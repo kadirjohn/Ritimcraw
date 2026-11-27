@@ -164,6 +164,70 @@ class ProxyGpuSpecTest {
         assertTrue(maxOf(tw, th) > minOf(tw, th))
     }
 
+    /**
+     * The 2026-11-28 fallback-wiring finding: the encode's 10-bit ask must
+     * honor the SETTINGS' bit depth too — the fallback re-queue carries
+     * bitDepth 8 (h264FallbackSettings), and without this AND the re-queue
+     * would just attempt 10-bit HEVC again.
+     */
+    @Test fun tenBitNeedsBothTheSettingsAndTheSourceDepth() {
+        // 10-bit settings + 10-bit source: 10-bit HEVC
+        assertTrue(ProxyGpuSpec.encodeTenBit(10, 10))
+        // the FALLBACK settings (bitDepth 8): never 10-bit again, whatever
+        // the source is
+        assertFalse(ProxyGpuSpec.encodeTenBit(8, 10))
+        // 8-bit settings + 8-bit source: 8-bit
+        assertFalse(ProxyGpuSpec.encodeTenBit(8, 8))
+        // 10-bit settings + an 8-bit source: never an upconvert
+        assertFalse(ProxyGpuSpec.encodeTenBit(10, 8))
+    }
+
+    /**
+     * The 2026-11-28 poll-deadlock finding: a post onto a DEAD looper
+     * returns false and does NOT throw, so a waiter that only listens for
+     * an exception hangs forever. [ProxyGpuSpec.awaitPosted] hears the
+     * false as an immediate release, and a post that never runs degrades
+     * to a bounded wait — never a hang.
+     */
+    @Test fun aDeadLooperPostNeverHangsTheWaiter() {
+        // the happy path: the posted body runs and releases the latch
+        run {
+            val released = java.util.concurrent.CountDownLatch(1)
+            val ran = ProxyGpuSpec.awaitPosted(
+                post = { released.countDown(); true },
+                released = released,
+                timeoutMs = 500L,
+            )
+            assertTrue(ran)
+        }
+        // a post that returns false (a dead looper): the waiter falls
+        // through IMMEDIATELY — the timeout is never even reached
+        run {
+            val start = System.nanoTime()
+            val released = java.util.concurrent.CountDownLatch(1)
+            val ran = ProxyGpuSpec.awaitPosted(
+                post = { false },
+                released = released,
+                timeoutMs = 5_000L, // if this ever waited, the test would hang
+            )
+            assertFalse(ran)
+            assertTrue((System.nanoTime() - start) < java.util.concurrent.TimeUnit.SECONDS.toNanos(2))
+        }
+        // a post that runs but never releases the latch: the bounded wait
+        // degrades to false at the deadline instead of hanging
+        run {
+            val released = java.util.concurrent.CountDownLatch(1)
+            val start = System.nanoTime()
+            val ran = ProxyGpuSpec.awaitPosted(
+                post = { true }, // queued, but the body is silent
+                released = released,
+                timeoutMs = 200L,
+            )
+            assertFalse(ran)
+            assertTrue((System.nanoTime() - start) >= java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(190))
+        }
+    }
+
     // ---- the signature bump: the OLD broken proxies are stale ----
 
     @Test fun encoderVersion2InvalidatesEveryVersion1Proxy() {

@@ -164,4 +164,38 @@ object ProxyGpuSpec {
      */
     fun gpuOutputSize(sourceWidth: Int, sourceHeight: Int, shortSide: Int): Pair<Int, Int> =
         ProxyDownscale.outputSize(sourceWidth, sourceHeight, shortSide)
+
+    /**
+     * True when the encode should ask for 10-bit (HEVC Main10): BOTH the
+     * build's own settings (the fallback re-queue carries bitDepth 8 — it
+     * must be honored, not overridden by the source) AND the source's own
+     * depth (never an 8->10 upconvert; a 10-bit source never silently drops
+     * to 8 either).
+     */
+    fun encodeTenBit(settingsBitDepth: Int, sourceBitDepth: Int): Boolean =
+        settingsBitDepth > 8 && encodeBitDepth(sourceBitDepth) > 8
+
+    /**
+     * The poll round-trip's wait (the 2026-11-28 deadlock fix): a posted
+     * lambda signals [released] when it ran; a post that returns false (a
+     * DEAD looper) never throws — so the waiter must hear "false" as an
+     * immediate release, and the await itself must carry a deadline. This
+     * pure helper is the whole shape: it answers whether the posted body
+     * RAN inside [timeoutMs] — a refused post (false) is NOT a run, so the
+     * answer is false the moment the queue refuses it, and the latch is
+     * still released so a naive await cannot hang; a post that never runs
+     * degrades to "no" at the deadline instead of hanging the caller.
+     */
+    fun awaitPosted(
+        post: () -> Boolean,
+        released: java.util.concurrent.CountDownLatch,
+        timeoutMs: Long,
+    ): Boolean {
+        val queued = post()
+        if (!queued) {
+            released.countDown() // a dead looper: fall through, never hang
+            return false // refused is not a run
+        }
+        return released.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
 }

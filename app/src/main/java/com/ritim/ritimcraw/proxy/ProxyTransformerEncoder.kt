@@ -141,17 +141,12 @@ internal class ProxyTransformerEncoder(
             runCatching { reader.release() }
         }
 
-        // The transcode fd: a SECOND fresh descriptor for Media3 itself (the
-        // probe's fd died with the reader). The raw int is adopted below
-        // into the FileDescriptorDataSource this build reads through —
-        // detached by the opener, kept for the whole transcode, closed in
-        // the finally (the per-open fd discipline of every other path).
-        val fd = openFd(spec)
-        if (fd < 0) return ProxyEncodeResult.Failed("the clip could not be opened (descriptor refused)")
-
-        // The pure decisions (JVM-tested): bitrate, keyframe, profile.
+        // The pure decisions (JVM-tested): bitrate, keyframe, profile. The
+        // Main10 probe runs BEFORE the transcode fd is opened — an early
+        // return must never leak a descriptor (the 2026-11-28 device-set
+        // fix: the old order opened the fd and then returned past it).
         val settings = spec.settings
-        val tenBit = ProxyGpuSpec.encodeBitDepth(source.color.declaredBitDepth) > 8
+        val tenBit = ProxyGpuSpec.encodeTenBit(settings.bitDepth, source.color.declaredBitDepth)
         val mime = if (tenBit) MimeTypes.VIDEO_H265 else settings.codec
         // No 10-bit encoder on this device: the honest 8-bit H.264 fallback
         // is this build's OWN decision to make here (the plan's fallback is
@@ -164,6 +159,14 @@ internal class ProxyTransformerEncoder(
                     "re-queue with 8-bit H.264 settings)",
             )
         }
+
+        // The transcode fd: a SECOND fresh descriptor for Media3 itself (the
+        // probe's fd died with the reader). The raw int is adopted below
+        // into the FileDescriptorDataSource this build reads through —
+        // detached by the opener, kept for the whole transcode, closed in
+        // the finally (the per-open fd discipline of every other path).
+        val fd = openFd(spec)
+        if (fd < 0) return ProxyEncodeResult.Failed("the clip could not be opened (descriptor refused)")
 
         val bitrate =
             if (mime == MimeTypes.VIDEO_H265) ProxyGpuSpec.hevcBitrateBps(fps)
@@ -314,18 +317,27 @@ internal class ProxyTransformerEncoder(
             // inside the post cannot propagate to this thread, so it is
             // translated into the honest Failed outcome AND releases the
             // latch — otherwise the poll loop below would wait forever (or,
-            // uncaught, a HandlerThread throw would kill the process).
-            handler.post {
-                try {
-                    transformer.start(composition, handle.videoFile.absolutePath)
-                    started.set(true)
-                } catch (e: Exception) {
-                    outcome.compareAndSet(
-                        null,
-                        ProxyEncodeResult.Failed("the transformer refused to start: ${e.message}"),
-                    )
-                    done.countDown()
+            // uncaught, a HandlerThread throw would kill the process). A
+            // post that returns false (a dead looper) is the same story: the
+            // listener would never fire, so the failure is reported here.
+            if (!handler.post {
+                    try {
+                        transformer.start(composition, handle.videoFile.absolutePath)
+                        started.set(true)
+                    } catch (e: Exception) {
+                        outcome.compareAndSet(
+                            null,
+                            ProxyEncodeResult.Failed("the transformer refused to start: ${e.message}"),
+                        )
+                        done.countDown()
+                    }
                 }
+            ) {
+                outcome.compareAndSet(
+                    null,
+                    ProxyEncodeResult.Failed("the transformer's looper refused the start (dead thread)"),
+                )
+                done.countDown()
             }
 
             // Cancel must arrive AFTER the start on the looper's own queue: a
@@ -345,20 +357,22 @@ internal class ProxyTransformerEncoder(
             // getProgress is a guarded call too, so each poll round-trips the
             // looper: the posted lambda writes the holder and the state, the
             // latch's release is the happens-before edge THIS thread reads
-            // through (a dead looper fails the post and falls through to the
-            // unavailable default — the loop then just coasts on the last
-            // forwarded frame count).
+            // through. A DEAD looper fails the post and returns false — it
+            // does NOT throw, so an onFailure branch alone would leave the
+            // latch un-counted and this await hung FOREVER (the 2026-11-28
+            // deadlock finding): the post's return value is checked
+            // directly, and the await itself carries a deadline so a lost
+            // round-trip degrades to "no progress this tick" instead of a
+            // hang (the shape is [ProxyGpuSpec.awaitPosted], JVM-tested).
             val holder = ProgressHolder()
             fun pollProgress(): Int {
                 val released = java.util.concurrent.CountDownLatch(1)
                 val state = AtomicReference(Transformer.PROGRESS_STATE_UNAVAILABLE)
-                runCatching {
-                    handler.post {
-                        runCatching { state.set(transformer.getProgress(holder)) }
-                        released.countDown()
-                    }
-                }.onFailure { released.countDown() }
-                released.await()
+                ProxyGpuSpec.awaitPosted(
+                    post = { handler.post { runCatching { state.set(transformer.getProgress(holder)) }; released.countDown() } },
+                    released = released,
+                    timeoutMs = 500L,
+                )
                 return state.get()
             }
 
