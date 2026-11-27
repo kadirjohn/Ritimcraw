@@ -469,6 +469,40 @@ fun AppNav(
                 },
                 gradeFor = { sourceId -> stores.grades.get(sourceId) },
                 lutPathFor = { id -> stores.luts.pathFor(id) },
+                // S7 (brif 2026-11-27): the image engine's analysis
+                // pre-stage for the TIMELINE arm — the same urgent ensure
+                // the per-clip MP4 arm uses: a placed source whose grade
+                // selects the image engine waits for its COMPLETE
+                // analysis before the timeline encode starts.
+                imageAnalysisFor = { sourceId ->
+                    val source = stores.sources.get(sourceId) ?: return@TimelineMp4Exporter null
+                    val encoded = com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                        source.kind,
+                        try {
+                            context.contentResolver.getType(Uri.parse(source.uri))
+                        } catch (e: Exception) { null },
+                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                    val ok = if (encoded) {
+                        imageStabService.ensureEncoded(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                fdOpener = {
+                                    try {
+                                        context.contentResolver.openFileDescriptor(
+                                            Uri.parse(source.uri), "r",
+                                        )?.detachFd() ?: -1
+                                    } catch (e: Exception) { -1 }
+                                },
+                            ),
+                        )
+                    } else {
+                        imageStabService.ensure(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, source.uri),
+                        )
+                    }
+                    if (ok) imageStabService.analysisPath(source.fingerprint) else null
+                },
                 stageLog = if (BuildConfig.DEBUG) {
                     { line -> Log.i(ExportStageTiming.TAG, line) }
                 } else {
