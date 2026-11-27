@@ -290,6 +290,60 @@ double coverageSlackPx(const Sim2& corr, double zoom, int w, int h) {
     return slack;
 }
 
+void warpArgbFrame(const uint32_t* src, uint32_t* dst, int w, int h,
+                   const double M[9]) {
+    // The ARGB twin of warpFrame's sampling loop (the encoded leg,
+    // audit item 3-1): every OUTPUT pixel is one homogeneous tap through
+    // M (output -> source, the frameWarpM layout) plus one bilinear tap,
+    // with the same edge clamp warpFrame uses. An identity M is the
+    // caller's no-op (it never calls here); a degenerate M is refused by
+    // composeWarpM before this runs. M's third row is [0,0,1] for a
+    // similarity, but the map stays homogeneous (the GPU pass's shape).
+    const double maxU = static_cast<double>(w) - 1.0;
+    const double maxV = static_cast<double>(h) - 1.0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const double u = M[0] * x + M[1] * y + M[2];
+            const double v = M[3] * x + M[4] * y + M[5];
+            double fx = u, fy = v;
+            if (!std::isfinite(fx) || !std::isfinite(fy)) {
+                fx = 0.0;
+                fy = 0.0;
+            }
+            if (fx < 0.0) fx = 0.0;
+            if (fx > maxU) fx = maxU;
+            if (fy < 0.0) fy = 0.0;
+            if (fy > maxV) fy = maxV;
+            const int x0 = static_cast<int>(fx);
+            const int y0 = static_cast<int>(fy);
+            const int x1 = x0 + 1 < w ? x0 + 1 : x0;
+            const int y1 = y0 + 1 < h ? y0 + 1 : y0;
+            const double ax = fx - static_cast<double>(x0);
+            const double ay = fy - static_cast<double>(y0);
+            const uint32_t p00 = src[static_cast<size_t>(y0) * w + x0];
+            const uint32_t p01 = src[static_cast<size_t>(y0) * w + x1];
+            const uint32_t p10 = src[static_cast<size_t>(y1) * w + x0];
+            const uint32_t p11 = src[static_cast<size_t>(y1) * w + x1];
+            // Bilinear per channel (the integer mix keeps the 8-bit
+            // domain: the GPU pass's fixed weights round the same way).
+            uint32_t out = 0xFF000000u;
+            for (int c = 0; c < 3; ++c) {
+                const int sh = 16 - 8 * c;
+                const uint32_t c00 = (p00 >> sh) & 0xFF;
+                const uint32_t c01 = (p01 >> sh) & 0xFF;
+                const uint32_t c10 = (p10 >> sh) & 0xFF;
+                const uint32_t c11 = (p11 >> sh) & 0xFF;
+                const double top = c00 + (c01 - c00) * ax;
+                const double bot = c10 + (c11 - c10) * ax;
+                const double val = top + (bot - top) * ay;
+                const auto q = static_cast<uint32_t>(val + 0.5);
+                out |= (q > 255u ? 255u : q) << sh;
+            }
+            dst[static_cast<size_t>(y) * w + x] = out;
+        }
+    }
+}
+
 // ---- the plan ---------------------------------------------------------------------
 
 ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,

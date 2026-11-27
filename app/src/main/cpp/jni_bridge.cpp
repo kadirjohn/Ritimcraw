@@ -6567,6 +6567,145 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeEnd(
     return out;
 }
 
+// Stateless file-backed plan resolve + the ARGB warp (the encoded/MP4
+// leg's render side, audit item 3-1). The MCRAW leg resolves through the
+// clip handle's Entry; the encoded leg has no handle registry, so the
+// analysis file is the ONLY state. A one-entry cache keeps an export's
+// per-frame calls from re-reading the file (the Kotlin side serializes
+// its callers on the export engine thread; the mutex covers the rest).
+namespace {
+std::mutex gFilePlanMutex;
+std::string gFilePlanPath;
+std::shared_ptr<rawedit::ImagePath> gFilePlanPathCache;
+struct FilePlanSlot {
+    ImageStabRequest req;
+    std::shared_ptr<const rawedit::ImageStabPlan> plan;
+};
+std::map<std::string, FilePlanSlot> gFilePlans;
+}  // namespace
+
+// [active, M x 9] with the SAME layout as nativeImageStabWarpResolve,
+// for a clip with NO handle: (analysisFile, mode, strength, zoomLimit,
+// rangeStart, rangeEnd, frameIndex, w, h). null = no verdict (missing /
+// stale file, out of range) — never a fabricated warp. (w, h) are the
+// frame the caller will warp (the developed frame's CODED-orientation
+// dims — the analysis luma was built the same way, so the normalized
+// plan maps straight).
+JNIEXPORT jfloatArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabWarpResolveFile(
+        JNIEnv* env, jclass, jstring analysisFile, jint mode, jfloat strength,
+        jfloat zoomLimit, jint rangeStart, jint rangeEnd, jint frameIndex,
+        jint w, jint h) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (analysisFile == nullptr || w <= 0 || h <= 0 || frameIndex < 0) return nullptr;
+    const char* chars = env->GetStringUTFChars(analysisFile, nullptr);
+    if (chars == nullptr) return nullptr;
+    const std::string file(chars);
+    env->ReleaseStringUTFChars(analysisFile, chars);
+
+    std::lock_guard<std::mutex> lk(gFilePlanMutex);
+    if (gFilePlanPath != file || !gFilePlanPathCache) {
+        auto path = std::make_shared<rawedit::ImagePath>();
+        if (rawedit::readImagePathFile(file, *path) != rawedit::PathParse::Ok ||
+            !path->complete) {
+            gFilePlanPath.clear();
+            gFilePlanPathCache.reset();
+            gFilePlans.clear();
+            return nullptr;
+        }
+        gFilePlanPath = file;
+        gFilePlanPathCache = path;
+        gFilePlans.clear();  // a new file never inherits another's plans
+    }
+    const rawedit::ImagePath& path = *gFilePlanPathCache;
+    if (static_cast<size_t>(frameIndex) >= path.recs.size()) return nullptr;
+    ImageStabRequest req;
+    req.mode = mode;
+    req.strength = strength;
+    req.zoomLimit = zoomLimit;
+    req.rangeStart = rangeStart;
+    req.rangeEnd = rangeEnd;
+    // Cache key: the parameters + the file (the file's plans were cleared
+    // above when it changed).
+    char key[96];
+    std::snprintf(key, sizeof key, "%d|%g|%g|%d|%d",
+                  mode, static_cast<double>(strength),
+                  static_cast<double>(zoomLimit), rangeStart, rangeEnd);
+    std::string kkey(key);
+    auto it = gFilePlans.find(kkey);
+    if (it == gFilePlans.end() || it->second.req.rangeStart != req.rangeStart ||
+        it->second.req.rangeEnd != req.rangeEnd ||
+        it->second.req.strength != req.strength || it->second.req.mode != req.mode ||
+        it->second.req.zoomLimit != req.zoomLimit) {
+        // Build the plan (the SAME pure function the handle leg uses).
+        const double aspect = static_cast<double>(w) / static_cast<double>(h);
+        rawedit::ImageStabParams p;
+        p.mode = req.mode;
+        p.strength = req.strength;
+        p.zoomLimit = req.zoomLimit;
+        FilePlanSlot slot;
+        slot.req = req;
+        const size_t rs = req.rangeStart < 0 ? 0
+            : std::min<size_t>(static_cast<size_t>(req.rangeStart), path.recs.size() - 1);
+        const size_t re = req.rangeEnd < 0 ? path.recs.size() - 1
+            : std::min<size_t>(static_cast<size_t>(req.rangeEnd), path.recs.size() - 1);
+        slot.plan = std::make_shared<const rawedit::ImageStabPlan>(
+            rawedit::ImageStabPlan::build(path.recs, p, rs, re, aspect));
+        gFilePlans[kkey] = slot;
+        it = gFilePlans.find(kkey);
+    }
+    const rawedit::ImageStabFrame& f = it->second.plan->frame(
+        static_cast<size_t>(frameIndex));
+    double m[9];
+    bool active = false;
+    if (!rawedit::frameWarpM(f, w, h, m, &active)) active = false;
+    if (!active) {
+        for (int i = 0; i < 9; ++i) m[i] = (i % 4 == 0) ? 1.0 : 0.0;
+    }
+    const float out[10] = {
+        active ? 1.0f : 0.0f,
+        static_cast<float>(m[0]), static_cast<float>(m[1]), static_cast<float>(m[2]),
+        static_cast<float>(m[3]), static_cast<float>(m[4]), static_cast<float>(m[5]),
+        static_cast<float>(m[6]), static_cast<float>(m[7]), static_cast<float>(m[8]),
+    };
+    jfloatArray result = env->NewFloatArray(10);
+    if (result == nullptr) return nullptr;
+    env->SetFloatArrayRegion(result, 0, 10, out);
+    return result;
+}
+
+// Warps one packed ARGB frame (IntArray, row-major, w*h) by the verdict
+// of nativeImageStabWarpResolveFile on the SAME analysis + parameters:
+// identity / inactive verdict = the input is returned untouched (the
+// caller checks active, but the door stays honest). Returns the warped
+// array, or null on malformed input.
+JNIEXPORT jintArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabWarpArgb(
+        JNIEnv* env, jclass, jintArray argb, jint w, jint h, jfloatArray verdict) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (argb == nullptr || verdict == nullptr || w <= 0 || h <= 0) return nullptr;
+    const jsize n = env->GetArrayLength(argb);
+    if (n < static_cast<jsize>(w) * h) return nullptr;
+    if (env->GetArrayLength(verdict) < 10) return nullptr;
+    jfloat vf[10];
+    env->GetFloatArrayRegion(verdict, 0, 10, vf);
+    if (vf[0] == 0.0f) return argb;  // inactive: no warp, no copy
+    double M[9];
+    for (int i = 0; i < 9; ++i) M[i] = static_cast<double>(vf[i + 1]);
+    jint* src = env->GetIntArrayElements(argb, nullptr);
+    if (src == nullptr) return nullptr;
+    std::vector<uint32_t> outV(static_cast<size_t>(w) * h);
+    rawedit::warpArgbFrame(reinterpret_cast<const uint32_t*>(src), outV.data(),
+                           w, h, M);
+    env->ReleaseIntArrayElements(argb, src, JNI_ABORT);
+    jintArray result = env->NewIntArray(n);
+    if (result == nullptr) return nullptr;
+    env->SetIntArrayRegion(result, 0, n, reinterpret_cast<const jint*>(outV.data()));
+    return result;
+}
+
 JNIEXPORT jintArray JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeAudioInfo(
         JNIEnv* env, jclass, jlong handle) {

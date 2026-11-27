@@ -349,4 +349,12 @@ bool composeWarpM(const double H[9], double zoom, int w, int h, double M[9]);
 // Convenience: frame -> M, and whether the warp is a no-op (identity, zoom 1).
 bool frameWarpM(const ImageStabFrame& f, int w, int h, double M[9], bool* active);
 
+// ARGB twin of warpFrame's sampling loop (the encoded leg, audit item
+// 3-1): warps a packed 0xAARRGGBB frame (row-major, w*h uint32_t) by the
+// SAME M frameWarpM produces (output pixel -> source pixel). The caller
+// guarantees non-degenerate w/h; an identity M should be skipped by the
+// caller (this loop still handles it correctly, just wastefully).
+void warpArgbFrame(const uint32_t* src, uint32_t* dst, int w, int h,
+                   const double M[9]);
+
 }  // namespace rawedit

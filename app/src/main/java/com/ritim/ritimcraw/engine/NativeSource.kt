@@ -2483,6 +2483,43 @@ class NativeSource private constructor(
             return nativeImageStabPushAnalyzeEnd(slot)
         }
 
+        // ---- The encoded leg's render side (audit item 3-1) ----
+
+        /**
+         * The stateless twin of [jniImageStabWarpResolve] for a clip with
+         * NO handle: the verdict ([active, M x 9]) of the analysis FILE at
+         * [analysisFile] for frame [frameIndex] of a [w]x[h] frame (the
+         * coded-orientation dims the analysis luma was built from). Null =
+         * no verdict (missing/stale file, out of range) — never a fabricated
+         * warp. Plans are cached per (file, parameters); ONE file at a time
+         * (the export engine serializes its callers).
+         */
+        internal fun jniImageStabWarpResolveFile(
+            analysisFile: String,
+            mode: Int,
+            strength: Float,
+            zoomLimit: Float,
+            rangeStart: Int,
+            rangeEnd: Int,
+            frameIndex: Int,
+            w: Int,
+            h: Int,
+        ): FloatArray? {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeImageStabWarpResolveFile(
+                analysisFile, mode, strength, zoomLimit, rangeStart, rangeEnd, frameIndex, w, h)
+        }
+
+        /**
+         * Warps one packed ARGB frame (row-major, w*h ints) by the
+         * [verdict] of [jniImageStabWarpResolveFile]. Inactive verdict =
+         * the input returned untouched. Null on malformed input.
+         */
+        internal fun jniImageStabWarpArgb(argb: IntArray, w: Int, h: Int, verdict: FloatArray): IntArray? {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeImageStabWarpArgb(argb, w, h, verdict)
+        }
+
         @JvmStatic private external fun nativeImageStabLoad(handle: Long, analysisPath: String): Int
 
         @JvmStatic private external fun nativeImageStabWarpResolve(
@@ -2538,6 +2575,25 @@ class NativeSource private constructor(
         ): Int
 
         @JvmStatic private external fun nativeImageStabPushAnalyzeEnd(slot: Int): Int
+
+        @JvmStatic private external fun nativeImageStabWarpResolveFile(
+            analysisFile: String,
+            mode: Int,
+            strength: Float,
+            zoomLimit: Float,
+            rangeStart: Int,
+            rangeEnd: Int,
+            frameIndex: Int,
+            w: Int,
+            h: Int,
+        ): FloatArray?
+
+        @JvmStatic private external fun nativeImageStabWarpArgb(
+            argb: IntArray,
+            w: Int,
+            h: Int,
+            verdict: FloatArray,
+        ): IntArray?
 
         /**
          * JNI bridge: see nativeSetSyncRefine. Throws IllegalStateException
