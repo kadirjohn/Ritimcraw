@@ -195,14 +195,27 @@ internal class ProxyTransformerEncoder(
         // ScaleAndRotate scale is recomputed against THAT width: the width
         // scale walks the source's width to the target's width, the
         // Presentation then pins both axes exactly.
-        val target = ProxyGpuSpec.gpuOutputSize(source.width, source.height, settings.shortSide)
+        // ROTATION: Media3 feeds the GL pipeline the DECODED, upright frame
+        // (getDecodedSize swaps the axes for a 90/270 track), so the
+        // geometry — and the portrait decision — is made on the UPRIGHT
+        // axes, never the container's raw track axes (a portrait-held shot
+        // stored as 3840x2160 + rotation 90 decodes to 2160x3840; the
+        // majority of phone clips).
+        val target = ProxyGpuSpec.gpuOutputSize(
+            source.width, source.height, source.orientationDeg, settings.shortSide,
+        )
+        val uprightW = if (source.orientationDeg % 180 != 0) source.height else source.width
+        val uprightH = if (source.orientationDeg % 180 != 0) source.width else source.height
         val videoEffects = ArrayList<androidx.media3.common.Effect>()
-        if (ProxyGpuSpec.isPortrait(source.width, source.height)) {
+        if (ProxyGpuSpec.isPortrait(uprightW, uprightH)) {
             videoEffects.add(
                 ScaleAndRotateTransformation.Builder()
                     .setScale(
-                        target.first.toFloat() / source.width,
-                        target.second.toFloat() / source.height,
+                        // against the UPRIGHT (decoded) axes — the frame the
+                        // GL pipeline actually scales (a 90/270 track's
+                        // decoded frame already carries the swap)
+                        target.first.toFloat() / uprightW,
+                        target.second.toFloat() / uprightH,
                     )
                     .build(),
             )

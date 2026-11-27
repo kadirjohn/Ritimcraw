@@ -124,19 +124,18 @@ class ProxyGpuSpecTest {
      * (even dimensions) can reject.
      */
     @Test fun theGpuPresentationSizeIsTheCpuPathSizeInBothOrientations() {
-        // LANDSCAPE 3840x2160: short side 1080 -> 1920x1080, both paths
-        assertEquals(ProxyDownscale.outputSize(3840, 2160, 1080), ProxyGpuSpec.gpuOutputSize(3840, 2160, 1080))
-        assertEquals(1920 to 1080, ProxyGpuSpec.gpuOutputSize(3840, 2160, 1080))
-        // PORTRAIT 2160x3840: short side is the WIDTH -> 1080x1920 (never the
-        // 304x1080 a height pin produces)
-        assertEquals(ProxyDownscale.outputSize(2160, 3840, 1080), ProxyGpuSpec.gpuOutputSize(2160, 3840, 1080))
-        assertEquals(1080 to 1920, ProxyGpuSpec.gpuOutputSize(2160, 3840, 1080))
+        // LANDSCAPE 3840x2160, rotation 0: short side 1080 -> 1920x1080
+        assertEquals(ProxyDownscale.outputSize(3840, 2160, 1080), ProxyGpuSpec.gpuOutputSize(3840, 2160, 0, 1080))
+        assertEquals(1920 to 1080, ProxyGpuSpec.gpuOutputSize(3840, 2160, 0, 1080))
+        // PORTRAIT 2160x3840, rotation 0: short side is the WIDTH -> 1080x1920
+        assertEquals(ProxyDownscale.outputSize(2160, 3840, 1080), ProxyGpuSpec.gpuOutputSize(2160, 3840, 0, 1080))
+        assertEquals(1080 to 1920, ProxyGpuSpec.gpuOutputSize(2160, 3840, 0, 1080))
         // even dimensions both axes, never an upscale, odd sources round
         // honestly to the CPU path's own even numbers (2161x3841 ->
         // 1080x1918: 3841*1080/2161 = 1918.35 -> 1918)
-        assertEquals(ProxyDownscale.outputSize(2161, 3841, 1080), ProxyGpuSpec.gpuOutputSize(2161, 3841, 1080))
-        assertEquals(1080 to 1918, ProxyGpuSpec.gpuOutputSize(2161, 3841, 1080))
-        assertEquals(720 to 1280, ProxyGpuSpec.gpuOutputSize(720, 1280, 1080)) // no upscale
+        assertEquals(ProxyDownscale.outputSize(2161, 3841, 1080), ProxyGpuSpec.gpuOutputSize(2161, 3841, 0, 1080))
+        assertEquals(1080 to 1918, ProxyGpuSpec.gpuOutputSize(2161, 3841, 0, 1080))
+        assertEquals(720 to 1280, ProxyGpuSpec.gpuOutputSize(720, 1280, 0, 1080)) // no upscale
     }
 
     /**
@@ -147,7 +146,7 @@ class ProxyGpuSpecTest {
      * lands.
      */
     @Test fun portraitScaleAgainstTheTargetLandsOnTheCpuGeometry() {
-        val (targetW, targetH) = ProxyGpuSpec.gpuOutputSize(2160, 3840, 1080)
+        val (targetW, targetH) = ProxyGpuSpec.gpuOutputSize(2160, 3840, 0, 1080)
         assertEquals(1080, targetW)
         val scaleX = targetW.toFloat() / 2160
         val scaleY = targetH.toFloat() / 3840
@@ -157,11 +156,32 @@ class ProxyGpuSpecTest {
         assertEquals(0.5f, scaleY, 1e-6f)
         // an odd portrait source: the target is even, the short side lands
         // within one even step of the ask (rounding, never a collapse)
-        val (tw, th) = ProxyGpuSpec.gpuOutputSize(1441, 3201, 1080)
+        val (tw, th) = ProxyGpuSpec.gpuOutputSize(1441, 3201, 0, 1080)
         assertEquals(0, tw % 2)
         assertEquals(0, th % 2)
         assertTrue(minOf(tw, th) in 1078..1080)
         assertTrue(maxOf(tw, th) > minOf(tw, th))
+    }
+
+    /**
+     * The 2026-11-28 rotation finding: Media3 feeds the GL pipeline the
+     * DECODED, upright frame (getDecodedSize swaps the axes for a 90/270
+     * track), so the geometry the encode asks for is the UPRIGHT frame's —
+     * a portrait-held shot stored as 3840x2160 + rotation 90 decodes to
+     * 2160x3840 in the pipeline. The majority of phone clips.
+     */
+    @Test fun rotatedClipsAskForTheUprightGeometry() {
+        // portrait-held, stored landscape + rotation 90: upright 2160x3840
+        assertEquals(1080 to 1920, ProxyGpuSpec.gpuOutputSize(3840, 2160, 90, 1080))
+        // the same clip at 270: same upright answer
+        assertEquals(1080 to 1920, ProxyGpuSpec.gpuOutputSize(3840, 2160, 270, 1080))
+        // landscape-held, stored portrait + rotation 90: upright 3840x2160
+        assertEquals(1920 to 1080, ProxyGpuSpec.gpuOutputSize(2160, 3840, 90, 1080))
+        // rotation 180: NO swap (the upright axes are the track's own)
+        assertEquals(1920 to 1080, ProxyGpuSpec.gpuOutputSize(3840, 2160, 180, 1080))
+        assertEquals(1080 to 1920, ProxyGpuSpec.gpuOutputSize(2160, 3840, 180, 1080))
+        // the 8K landscape clip (rotation 0) is unchanged
+        assertEquals(1920 to 1080, ProxyGpuSpec.gpuOutputSize(7680, 4320, 0, 1080))
     }
 
     /**
@@ -350,8 +370,8 @@ class ProxyGpuSpecTest {
         // createForWidthAndHeight Presentation asks for
         assertEquals(1920 to 1080, ProxyDownscale.outputSize(3840, 2160, 1080))
         assertEquals(1080 to 1920, ProxyDownscale.outputSize(2160, 3840, 1080))
-        assertEquals(ProxyDownscale.outputSize(3840, 2160, 1080), ProxyGpuSpec.gpuOutputSize(3840, 2160, 1080))
-        assertEquals(ProxyDownscale.outputSize(2160, 3840, 1080), ProxyGpuSpec.gpuOutputSize(2160, 3840, 1080))
+        assertEquals(ProxyDownscale.outputSize(3840, 2160, 1080), ProxyGpuSpec.gpuOutputSize(3840, 2160, 0, 1080))
+        assertEquals(ProxyDownscale.outputSize(2160, 3840, 1080), ProxyGpuSpec.gpuOutputSize(2160, 3840, 0, 1080))
     }
 
     @Test fun aGpuWrittenEntryCommitsWithTheHonestCounts() {

@@ -161,9 +161,28 @@ object ProxyGpuSpec {
      * LAYOUT_SCALE_TO_FIT)`; for a portrait source the ScaleAndRotate scale
      * is recomputed against THIS width (see [portraitScale] — the pair must
      * be applied together, never scale-for-createForHeight).
+     *
+     * ROTATION (the 2026-11-28 device finding, the majority of phone
+     * clips): Media3 feeds the GL pipeline the DECODED frame with the
+     * rotation already applied (getDecodedSize swaps the axes for a 90/270
+     * track), so the geometry the encode must ask for is the UPRIGHT
+     * frame's, not the container's raw track axes — a portrait-held shot
+     * stored as 3840x2160 + rotation 90 decodes to 2160x3840 in the
+     * pipeline. [orientationDeg] % 180 != 0 swaps the axes before the
+     * downscale math; the CPU path's own numbers stay the answer for an
+     * unrotated clip.
      */
-    fun gpuOutputSize(sourceWidth: Int, sourceHeight: Int, shortSide: Int): Pair<Int, Int> =
-        ProxyDownscale.outputSize(sourceWidth, sourceHeight, shortSide)
+    fun gpuOutputSize(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        orientationDeg: Int,
+        shortSide: Int,
+    ): Pair<Int, Int> {
+        val swapped = orientationDeg % 180 != 0
+        val w = if (swapped) sourceHeight else sourceWidth
+        val h = if (swapped) sourceWidth else sourceHeight
+        return ProxyDownscale.outputSize(w, h, shortSide)
+    }
 
     /**
      * True when the encode should ask for 10-bit (HEVC Main10): BOTH the
