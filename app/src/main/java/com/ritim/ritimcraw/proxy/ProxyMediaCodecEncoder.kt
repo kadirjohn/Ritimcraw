@@ -176,7 +176,19 @@ internal class ProxyMediaCodecEncoder(
                 if (sawFrame) decoderDry = 0 else decoderDry++
                 if (eosQueued) {
                     // the decoder is drained: end the encoder and drain it out
-                    enc.signalEndOfInputStream()
+                    // buffer-input encoder (no input surface): the end of stream is an
+                    // empty input buffer carrying the EOS flag, not signalEndOfInputStream()
+                    // (device finding 2026-11-27: "called without an input surface set").
+                    var eosIndex = -1
+                    var eosTries = 0
+                    while (eosIndex < 0) {
+                        if (++eosTries > EOS_GUARD_POLLS) {
+                            return ProxyEncodeResult.Failed("the proxy encoder gave no input buffer for the end of stream")
+                        }
+                        drain()
+                        eosIndex = enc.dequeueInputBuffer(INPUT_TIMEOUT_US)
+                    }
+                    enc.queueInputBuffer(eosIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     var guard = 0
                     while (true) {
                         if (drain()) return finish(muxer, written, frames)
