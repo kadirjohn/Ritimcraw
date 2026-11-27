@@ -94,6 +94,12 @@ internal class ProxyMediaCodecEncoder(
             encoder = createEncoder(spec, outW, outH, fps, bits, source)
             val enc = encoder
 
+            // The decoder must be configured with the source's own format before the
+            // first sample (device finding 2026-11-27: "configure the decoder first").
+            decoder.configure(source)?.let {
+                return ProxyEncodeResult.Failed("the decoder could not be configured: $it")
+            }
+
             var track = -1
             var muxerStarted = false
             var written = 0L
