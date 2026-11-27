@@ -2,8 +2,14 @@ package com.ritim.ritimcraw.proxy
 
 import java.security.MessageDigest
 
-/** Bump when the writer, downscale or proxy transfer changes: every older proxy becomes stale. */
-const val PROXY_ENCODER_VERSION = 1
+/**
+ * Bump when the writer, downscale or proxy transfer changes: every older proxy becomes stale.
+ * 2 = the GPU Transformer path (2026-11-27): Media3 decode-scale-encode replaces the CPU
+ * box-average; HEVC ≈ 70 % of the 12 Mbit/s H.264 reference instead of the CPU path's
+ * ~20 Mbit/s table. Every proxy written by the version-1 CPU path (including the broken
+ * 10-bit P010 reads) is stale by signature and never played again.
+ */
+const val PROXY_ENCODER_VERSION = 2
 
 /**
  * Hex characters of the signature hash in a file name: 16 = 64 bits (decision 2026-11-26,

@@ -110,4 +110,11 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+    // GPU proxy path (G3, docs/PROXY_PLAN.md): Transformer (transcode) +
+    // effect (Presentation downscale) + common. Versions live in
+    // gradle/libs.versions.toml (media3 = 1.5.1; 1.11.1 does not compile
+    // with Kotlin 2.0.21).
+    implementation(libs.media3.transformer)
+    implementation(libs.media3.effect)
+    implementation(libs.media3.common)
 }

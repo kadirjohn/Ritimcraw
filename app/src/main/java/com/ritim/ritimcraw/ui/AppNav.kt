@@ -591,9 +591,14 @@ fun AppNav(
             exportingProbe = {
                 stores.exports.all().any { it.state == com.ritim.ritimcraw.export.State.RUNNING }
             },
-            encoder = com.ritim.ritimcraw.proxy.ProxyMediaCodecEncoder(
+            // The GPU path is the DEFAULT encoder (2026-11-27 brief, Method A:
+            // Media3 Transformer 1.5.1 — hardware decode, GLES downscale,
+            // hardware HEVC). The old CPU ProxyMediaCodecEncoder stays in the
+            // tree as the rollback path; it is only one line away.
+            encoder = com.ritim.ritimcraw.proxy.ProxyTransformerEncoder(
+                context = context,
                 openFd = { spec ->
-                    val rec = recordFor(spec.signature.sourceFingerprint) ?: return@ProxyMediaCodecEncoder -1
+                    val rec = recordFor(spec.signature.sourceFingerprint) ?: return@ProxyTransformerEncoder -1
                     try {
                         context.contentResolver
                             .openFileDescriptor(Uri.parse(rec.uri), "r")
