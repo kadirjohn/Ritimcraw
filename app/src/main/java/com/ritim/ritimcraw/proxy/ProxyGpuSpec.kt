@@ -131,23 +131,37 @@ object ProxyGpuSpec {
         settings.keyFrameIntervalSec.toFloat()
 
     /**
-     * True when the source is portrait (width < height) — the adapter then
-     * scales the source's WIDTH to the short side (the axis createForHeight
-     * cannot reach for a portrait clip: it pins the HEIGHT). This mirrors
-     * Klipp's `Presentation.createForShortSide` semantics with 1.5.1's own
-     * API surface (createForHeight + an explicit width scale for portrait).
+     * True when the source is portrait (width < height). The adapter then
+     * needs the width scale ([portraitScale]) — the axis a height-pinning
+     * Presentation cannot reach for a portrait clip.
      */
     fun isPortrait(sourceWidth: Int, sourceHeight: Int): Boolean = sourceWidth < sourceHeight
 
     /**
-     * The portrait path's width scale (Klipp's createForShortSide math for
-     * the swapped axes): the source's WIDTH becomes the short side; the
-     * height follows the aspect ratio. The adapter applies this as a
-     * ScaleAndRotateTransformation BEFORE the Presentation effect.
+     * The portrait path's width scale: the source's WIDTH becomes the short
+     * side, the height follows. The adapter applies this as a
+     * ScaleAndRotateTransformation BEFORE the Presentation effect, and the
+     * Presentation must then be [gpuOutputSize]-driven (NOT
+     * createForHeight(shortSide) — for a portrait clip that pins the LONG
+     * axis to the short-side value and collapses the width to a fraction of
+     * it, 2160x3840 -> 304x1080 instead of 1080x1920).
      */
     fun portraitScale(sourceWidth: Int, sourceHeight: Int, shortSide: Int): Float {
         require(sourceWidth > 0 && sourceHeight > 0) { "empty frame (${sourceWidth}x$sourceHeight)" }
         require(shortSide > 0) { "shortSide must be positive" }
         return shortSide.toFloat() / sourceWidth
     }
+
+    /**
+     * The exact (width, height) the GPU path's Presentation asks Media3 for
+     * — the CPU path's own [ProxyDownscale.outputSize] answer, verbatim:
+     * short side pinned to [shortSide] (both orientations), aspect kept,
+     * even dimensions (the encoder contract), never an upscale. The adapter
+     * turns this into `Presentation.createForWidthAndHeight(w, h,
+     * LAYOUT_SCALE_TO_FIT)`; for a portrait source the ScaleAndRotate scale
+     * is recomputed against THIS width (see [portraitScale] — the pair must
+     * be applied together, never scale-for-createForHeight).
+     */
+    fun gpuOutputSize(sourceWidth: Int, sourceHeight: Int, shortSide: Int): Pair<Int, Int> =
+        ProxyDownscale.outputSize(sourceWidth, sourceHeight, shortSide)
 }

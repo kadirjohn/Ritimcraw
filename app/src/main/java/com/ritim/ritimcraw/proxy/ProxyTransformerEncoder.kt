@@ -181,19 +181,36 @@ internal class ProxyTransformerEncoder(
             .setEnableFallback(true)
             .build()
 
-        // The downscale effects: Presentation.createForHeight pins the LONG
-        // axis for a portrait source, so a portrait clip gets an explicit
-        // width scale first (ProxyGpuSpec's own orientation math — Klipp's
-        // createForShortSide semantics on 1.5.1's API surface).
+        // The downscale effects: the Presentation must ask for the CPU
+        // path's own output size ([ProxyGpuSpec.gpuOutputSize] ->
+        // createForWidthAndHeight, SCALE_TO_FIT) — NOT createForHeight
+        // (shortSide): a portrait clip's LONG axis is its height, so a
+        // height pin collapses the width to a fraction of the short side
+        // (2160x3840 -> 304x1080 instead of 1080x1920; Presentation's own
+        // configure() runs the aspect fix AFTER the requested size, and the
+        // scale it applies can only shrink further). The portrait
+        // ScaleAndRotate scale is recomputed against THAT width: the width
+        // scale walks the source's width to the target's width, the
+        // Presentation then pins both axes exactly.
+        val target = ProxyGpuSpec.gpuOutputSize(source.width, source.height, settings.shortSide)
         val videoEffects = ArrayList<androidx.media3.common.Effect>()
         if (ProxyGpuSpec.isPortrait(source.width, source.height)) {
             videoEffects.add(
                 ScaleAndRotateTransformation.Builder()
-                    .setScale(ProxyGpuSpec.portraitScale(source.width, source.height, settings.shortSide), 1f)
+                    .setScale(
+                        target.first.toFloat() / source.width,
+                        target.second.toFloat() / source.height,
+                    )
                     .build(),
             )
         }
-        videoEffects.add(Presentation.createForHeight(settings.shortSide))
+        videoEffects.add(
+            Presentation.createForWidthAndHeight(
+                target.first,
+                target.second,
+                Presentation.LAYOUT_SCALE_TO_FIT,
+            ),
+        )
         val effects = androidx.media3.transformer.Effects(emptyList(), videoEffects)
         val item = EditedMediaItem.Builder(MediaItem.fromUri(sourceFdUri(fd)))
             .setRemoveAudio(true) // the proxy plays no sound of its own (plan section 1)
@@ -358,7 +375,7 @@ internal class ProxyTransformerEncoder(
             // thread, after the latch — so onProgress keeps ONE writer (this
             // loop) and the engine reads the final count before its commit.
             if (result == ProxyEncodeResult.Ok) {
-                onProgress((frames * 99) / 100, frames) // SABOTAGE: simulate missing final step
+                onProgress(frames, frames)
                 pacer()
             }
             // a cancel that raced a completion: the cancel wins (the .tmp is
