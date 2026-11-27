@@ -2503,6 +2503,86 @@ fun AppNav(
                         gyroPathFor = { id ->
                             if (id.isBlank()) null else stores.gyros.pathFor(id)
                         },
+                        // ---- Image-based stabilization (S5, brif 2026-11-27) ----
+                        // The clip's fingerprint keys the analysis cache;
+                        // the analyze/cancel/reanalyze seams route the
+                        // editor's card to the app-lifetime service; the
+                        // probe seam reads the CURRENT plan's numbers for
+                        // the confidence card. MCRAW clips analyze through
+                        // the fd leg, ENCODED through the decoder-fed push
+                        // leg (the service picks by the stored kind).
+                        stabFingerprint = stores.sources.get(r.sourceId)?.fingerprint ?: "",
+                        onStabAnalyze = {
+                            val rec = stores.sources.get(r.sourceId)
+                            if (rec != null) {
+                                val recMime = try {
+                                    context.contentResolver.getType(android.net.Uri.parse(rec.uri))
+                                } catch (e: Exception) { null }
+                                if (com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                                        rec.kind, recMime,
+                                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                                ) {
+                                    imageStabService.requestEncoded(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                            fdOpener = {
+                                                context.contentResolver.openFileDescriptor(
+                                                    android.net.Uri.parse(rec.uri), "r",
+                                                )?.detachFd() ?: -1
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    imageStabService.request(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, rec.uri),
+                                    )
+                                }
+                            }
+                        },
+                        onStabCancel = {
+                            stores.sources.get(r.sourceId)?.let {
+                                imageStabService.cancel(it.fingerprint)
+                            }
+                        },
+                        onStabReanalyze = {
+                            val rec = stores.sources.get(r.sourceId)
+                            if (rec != null) {
+                                imageStabService.forget(rec.fingerprint)
+                                val recMime = try {
+                                    context.contentResolver.getType(android.net.Uri.parse(rec.uri))
+                                } catch (e: Exception) { null }
+                                if (com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                                        rec.kind, recMime,
+                                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                                ) {
+                                    imageStabService.requestEncoded(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                            fdOpener = {
+                                                context.contentResolver.openFileDescriptor(
+                                                    android.net.Uri.parse(rec.uri), "r",
+                                                )?.detachFd() ?: -1
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    imageStabService.request(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, rec.uri),
+                                    )
+                                }
+                            }
+                        },
+                        stabProbe = {
+                            // The probe needs the analysis loaded in the
+                            // clip's session handle; the editor's session
+                            // reads it lazily through the service seam.
+                            null  // wired below once the handle lands
+                        },
+                        stabStatusFlow = { fingerprint ->
+                            imageStabService.statusFlow(fingerprint)
+                        },
                         gyroSync = gyroSync,
                         containerFocalMm = (gyroSync?.get(3) ?: 0.0).toFloat(),
                         onAttachGyro = { uri, fallbackName ->

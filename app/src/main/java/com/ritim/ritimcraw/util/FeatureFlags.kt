@@ -26,8 +26,27 @@ object FeatureFlags {
      * 2026-11-23, plan section 6 item 10). While false, `engineFor` never
      * returns IMAGE, so every preview/export path is byte-for-byte the
      * pre-S4 behavior; a stored `stabilizationEngine = 1` is kept untouched.
+     *
+     * Debug override (the proxy flag's rule, brif 2026-11-27):
+     * `adb shell setprop debug.ritim.imagestab 1` lifts the flag ON in a
+     * DEBUG build only (read once per process; staging/release never read
+     * the property). This is how the owner flips the engine on for the
+     * on-device acceptance run without a rebuild. NOT a const: the read
+     * happens once per process, at first use.
      */
-    const val IMAGE_STABILIZATION_ENABLED = false
+    val IMAGE_STABILIZATION_ENABLED: Boolean
+        get() = imageStabEnabled
+
+    /** The property can only ever TURN ON, and only in debug (resolveProxyEnabled's rule). */
+    fun resolveImageStabEnabled(default: Boolean, isDebug: Boolean, prop: () -> String?): Boolean =
+        default || (isDebug && prop() == "1")
+
+    private val imageStabEnabled: Boolean by lazy {
+        resolveImageStabEnabled(
+            false,
+            com.ritim.ritimcraw.BuildConfig.DEBUG,
+        ) { readSystemProperty("debug.ritim.imagestab") }
+    }
 
     /**
      * Background proxy generation (G3, docs/PROXY_PLAN.md): the P1 cache and
