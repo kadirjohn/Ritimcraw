@@ -403,12 +403,53 @@ fun AppNav(
                 // exactly as before.
                 imageAnalysisFor = { sourceId ->
                     val source = stores.sources.get(sourceId) ?: return@Mp4Exporter null
-                    val ok = imageStabService.ensure(
-                        source.fingerprint,
-                        com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, source.uri),
-                    )
+                    val encoded = SourcePathDecision.decide(
+                        source.kind,
+                        try {
+                            context.contentResolver.getType(Uri.parse(source.uri))
+                        } catch (e: Exception) { null },
+                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                    val ok = if (encoded) {
+                        imageStabService.ensureEncoded(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                fdOpener = {
+                                    try {
+                                        context.contentResolver.openFileDescriptor(
+                                            Uri.parse(source.uri), "r",
+                                        )?.detachFd() ?: -1
+                                    } catch (e: Exception) { -1 }
+                                },
+                            ),
+                        )
+                    } else {
+                        imageStabService.ensure(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, source.uri),
+                        )
+                    }
                     if (ok) imageStabService.analysisPath(source.fingerprint) else null
                 },
+                // S7 (brif 2026-11-27): the encoded session's warp seams —
+                // the stateless file-backed resolver + the ARGB warp door
+                // (the parameters travel per-open through loadImageStab;
+                // these seams are the pure native dispatches). The MCRAW
+                // leg warps inside its own develop and needs none of this.
+                encodedSessionFactory = {
+                    com.ritim.ritimcraw.export.EncodedMp4Session(
+                        stabWarpFor = { analysisPath, mode, strength, zoomLimit, frameIndex, w, h ->
+                            if (!com.ritim.ritimcraw.engine.NativeSource.nativeAvailable) null
+                            else com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpResolveFile(
+                                analysisPath, mode, strength, zoomLimit, 0, -1, frameIndex, w, h,
+                            )
+                        },
+                        stabWarpArgb = { argb, w, h, verdict ->
+                            com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpArgb(argb, w, h, verdict)
+                                ?: argb
+                        },
+                    )
+                },
+
                 // Export stage timing (owner request 2026-11-13): one
                 // sample/average/summary line set per export under the
                 // app's export-diagnostics tag, DEBUG builds only — the
