@@ -42,16 +42,15 @@ class HdrStaticMetadataTest {
     }
 
     @Test
-    fun bt2020_d65_luminances_decode_to_1000_nits_peak_and_the_industry_floor() {
+    fun bt2020_d65_luminances_decode_to_1000_nits_peak_and_the_reference_floor() {
         val md = HdrStaticMetadata.BT2020_D65_1000NITS
-        // 1000 cd/m² is exact in 24.8: 1000 * 256 = 256000.
-        assertEquals(256000, md.maxLuminanceCode)
+        // CORRECTED units (0.0001 cd/m², BOTH fields): 1000 cd/m² = 10000000
+        // — the exact L(10000000,50) the committed x265 reference encode
+        // writes, decoded by ffprobe to max_luminance=10000000/10000.
+        assertEquals(10_000_000, md.maxLuminanceCode)
         assertEquals(1000.0, md.maxLuminanceNits, EPS)
-        // The 18.14 floor: the industry writes code 1 for "0.0001 cd/m²"
-        // (the Dolby master-display string "L(10000000,1)"), which decodes
-        // to 6.1e-5 — the intent, not the exact decimal.
         assertEquals(HdrStaticMetadata.MIN_LUMINANCE_INDUSTRY_CODE, md.minLuminanceCode)
-        assertEquals(1.0 / 16384.0, md.minLuminanceNits, EPS)
+        assertEquals(0.005, md.minLuminanceNits, EPS)
     }
 
     @Test
@@ -73,16 +72,20 @@ class HdrStaticMetadataTest {
     }
 
     @Test
-    fun luminance_encoding_scales_are_the_standards_fixed_point_forms() {
-        // 24.8: 1 cd/m² = 256; 1000 nits exact, 10 000 nits exact.
-        assertEquals(256, HdrStaticMetadata.encodeMaxLuminanceCode(1.0))
-        assertEquals(256000, HdrStaticMetadata.encodeMaxLuminanceCode(1000.0))
-        assertEquals(2560000, HdrStaticMetadata.encodeMaxLuminanceCode(10000.0))
-        // 18.14: 1 cd/m² = 16384; the common 0.0001 floor half-ups to 2
-        // (the industry's 1 is the canonical instance's field, not this
-        // helper's arithmetic).
-        assertEquals(16384, HdrStaticMetadata.encodeMinLuminanceCode(1.0))
-        assertEquals(2, HdrStaticMetadata.encodeMinLuminanceCode(0.0001))
+    fun luminance_encoding_scales_are_the_corrected_mdcv_units() {
+        // CORRECTED (feat-hdr10-export E2): BOTH mdcv luminance fields
+        // are 0.0001 cd/m² units — pinned against a REAL x265 4.2
+        // encode (the committed reference MP4) and this Mac's ffprobe
+        // 8.1.1 decode of it (min_luminance=50/10000,
+        // max_luminance=10000000/10000). The old 24.8/18.14 split was
+        // wrong on the wire.
+        assertEquals(10_000, HdrStaticMetadata.encodeMaxLuminanceCode(1.0))
+        assertEquals(10_000_000, HdrStaticMetadata.encodeMaxLuminanceCode(1000.0))
+        assertEquals(100_000_000, HdrStaticMetadata.encodeMaxLuminanceCode(10000.0))
+        // The min side shares the SAME unit: a 0.005 cd/m² floor is 50.
+        assertEquals(10_000, HdrStaticMetadata.encodeMinLuminanceCode(1.0))
+        assertEquals(50, HdrStaticMetadata.encodeMinLuminanceCode(0.005))
+        assertEquals(1, HdrStaticMetadata.encodeMinLuminanceCode(0.0001))
         assertEquals(0, HdrStaticMetadata.encodeMinLuminanceCode(0.0))
         // A non-positive peak is not a mastering display.
         assertThrows(IllegalArgumentException::class.java) {
@@ -106,11 +109,11 @@ class HdrStaticMetadataTest {
             CieChromaticity(11141, 52232),
             CieChromaticity(8585, 3015),
         )
-        val good = MasteringDisplay(p, CieChromaticity(20493, 21561), 256000, 1)
+        val good = MasteringDisplay(p, CieChromaticity(20493, 21561), 10_000_000, 50)
         assertEquals(24, good.mdcvBytes().size)
         // Two primaries is not ST 2086.
         assertThrows(IllegalArgumentException::class.java) {
-            MasteringDisplay(p.take(2), good.whitePoint, 256000, 1)
+            MasteringDisplay(p.take(2), good.whitePoint, 10_000_000, 50)
         }
         // A zero peak is not a mastering display.
         assertThrows(IllegalArgumentException::class.java) {
@@ -118,10 +121,10 @@ class HdrStaticMetadataTest {
         }
         // min >= max is a lie about a display.
         assertThrows(IllegalArgumentException::class.java) {
-            MasteringDisplay(p, good.whitePoint, 256000, 256000)
+            MasteringDisplay(p, good.whitePoint, 10_000_000, 10_000_000)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            MasteringDisplay(p, good.whitePoint, 256000, 256001)
+            MasteringDisplay(p, good.whitePoint, 10_000_000, 10_000_001)
         }
         // Chromaticity codes must fit u16.
         assertThrows(IllegalArgumentException::class.java) {
@@ -142,10 +145,12 @@ class HdrStaticMetadataTest {
         assertEquals(11141, u16(4)); assertEquals(52232, u16(6))
         assertEquals(8585, u16(8)); assertEquals(3015, u16(10))
         assertEquals(20493, u16(12)); assertEquals(21561, u16(14))
-        // max (24.8) then min (18.14) as u32, big-endian.
-        assertEquals(256000, ((b[16].toInt() and 0xFF) shl 24) or ((b[17].toInt() and 0xFF) shl 16) or
+        // max then min as u32, big-endian, BOTH at 0.0001-nit units —
+        // the exact bytes the reference encode's SEI 137 body carries
+        // (verified by reading that file's SEI: L(10000000,50)).
+        assertEquals(10_000_000, ((b[16].toInt() and 0xFF) shl 24) or ((b[17].toInt() and 0xFF) shl 16) or
             ((b[18].toInt() and 0xFF) shl 8) or (b[19].toInt() and 0xFF))
-        assertEquals(1, ((b[20].toInt() and 0xFF) shl 24) or ((b[21].toInt() and 0xFF) shl 16) or
+        assertEquals(50, ((b[20].toInt() and 0xFF) shl 24) or ((b[21].toInt() and 0xFF) shl 16) or
             ((b[22].toInt() and 0xFF) shl 8) or (b[23].toInt() and 0xFF))
     }
 
@@ -168,7 +173,8 @@ class HdrStaticMetadataTest {
     fun mdcv_bytes_round_trip_through_the_parser() {
         val md = HdrStaticMetadata.BT2020_D65_1000NITS
         assertEquals(md, MasteringDisplay.parse(md.mdcvBytes()))
-        // A different display round-trips too (P3-D65 4000-nit master).
+        // A different display round-trips too (P3-D65 4000-nit master,
+        // corrected units).
         val p3 = MasteringDisplay(
             listOf(
                 CieChromaticity(44565, 20972),   // (0.680, 0.320) rounded
@@ -176,7 +182,7 @@ class HdrStaticMetadataTest {
                 CieChromaticity(9830, 3932),     // (0.150, 0.060) rounded
             ),
             CieChromaticity(20493, 21561),
-            1024000, 1,
+            40_000_000, 50,
         )
         assertEquals(p3, MasteringDisplay.parse(p3.mdcvBytes()))
         assertEquals(4000.0, p3.maxLuminanceNits, EPS)

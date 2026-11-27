@@ -16,15 +16,25 @@ package com.ritim.ritimcraw.export.hevc
  * set) adds the two CONTENT light levels, MaxCLL and MaxFALL, and fixes
  * the wire encoding both share:
  *  - chromaticities: 0.16 fixed point (unsigned 16-bit, 65536 = 1.0)
- *  - max luminance: 24.8 fixed point (unsigned 32-bit, 256 = 1 cd/m²)
- *  - min luminance: 18.14 fixed point (unsigned 32-bit, 16384 = 1 cd/m²)
+ *  - max AND min luminance: 0.0001 cd/m² units (unsigned 32-bit) —
+ *    CORRECTED in package E2 of feat-hdr10-export: the 24.8/18.14
+ *    split this file originally carried is NOT what the wire holds.
+ *    Independent double evidence: a real x265 4.2 encode of a
+ *    P3-D65/1000-nit/0.005-nit master (the committed
+ *    app/src/test/resources/data/hdr10/reference_hdr10_p3d65_1000nit_2s.mp4)
+ *    writes L(10000000,50) — and this Mac's ffprobe 8.1.1 decodes the
+ *    same SEI to min_luminance=50/10000, max_luminance=10000000/10000
+ *    cd/m². ffmpeg's AVMasteringDisplayMetadata carries both fields
+ *    as /10000 rationals; the x265 CLI's own "--master-display
+ *    ...L(max,min)" help quotes the same raw codes.
  *  - MaxCLL / MaxFALL: unsigned 16-bit cd/m²; **0 means "unknown"**
  *  - the mastering display block is 24 bytes (R,G,B,WP pairs then the
- *    two luminances), the content light block is 4 bytes — and the
- *    CTA-861.3 static metadata blob Android's
- *    `MediaFormat.KEY_HDR_STATIC_INFO` ("hdr-static-info", the exact
- *    string verified against the installed android-34 jar) carries is
- *    those 28 bytes back to back.
+ *    two luminances), the content light block is 4 bytes — the
+ *    BOX/SEI carrier bodies. (Android's
+ *    `MediaFormat.KEY_HDR_STATIC_INFO` carries a DIFFERENT wire — the
+ *    25-byte little-endian CTA-861.3 Type 1 block — modeled in
+ *    [HdrStaticInfoCta]; see docs/HDR10_AUDIT.md §3. The blob helpers
+ *    below stay as the box/SEI-side bodies they were.)
  *
  * THE ENCODED CONSTANTS (the honesty table: "resmî belgeden alıntı,
  * uygulanışı doğrulandı" — quoted from the official document, the
@@ -38,11 +48,9 @@ package com.ritim.ritimcraw.export.hevc
  *    representable pair straddling both coordinates. [MasteringDisplay]
  *    carries ENCODED codes as fields, so the canonical instance
  *    [BT2020_D65] pins the ecosystem pair, never a re-derivation.
- *  - A 1000-nit mastering peak encodes 256000 (1000 x 256), 10 000-nit
- *    2560000; both exact in 24.8. The 18.14 min side is coarser: the
- *    common "0.0001 cd/m²" floor rounds to 2, but the industry (the
- *    Dolby master-display string "L(10000000,1)", filmcraft's oracle)
- *    writes code 1 (= 6.1e-5 cd/m²). [MasteringDisplay.MIN_CODE] pins 1.
+ *  - A 1000-nit mastering peak encodes 10000000, 10 000-nit 100000000
+ *    (both exact at 0.0001-nit units); a 0.005 cd/m² floor is 50 — the
+ *    exact L(10000000,50) the committed reference encode carries.
  *  - MaxCLL: "the maximum content light level of any single sample
  *    (pixel) in the entire program" (CTA-861.3). MaxFALL: "the maximum
  *    frame-average light level" — the greatest per-frame average of the
@@ -91,10 +99,15 @@ object HdrStaticMetadata {
     /** The 0.16 fixed-point scale of every chromaticity code (1.0 = 65536). */
     const val CHROMA_SCALE = 65536
 
-    /** The 24.8 fixed-point scale of max luminance (1 cd/m² = 256). */
+    /** The mdcv luminance scale, BOTH fields (1 cd/m² = 10000; corrected in feat-hdr10-export E2). */
+    const val MDCV_LUMA_SCALE = 10_000
+
+    /** The pre-correction 24.8 scale the original E4 model carried (kept: the old constant's readers). */
+    @Deprecated("the mdcv wire is 0.0001-nit units on BOTH fields; see MDCV_LUMA_SCALE")
     const val MAX_LUMA_SCALE = 256
 
-    /** The 18.14 fixed-point scale of min luminance (1 cd/m² = 16384). */
+    /** The pre-correction 18.14 scale the original E4 model carried (kept: the old constant's readers). */
+    @Deprecated("the mdcv wire is 0.0001-nit units on BOTH fields; see MDCV_LUMA_SCALE")
     const val MIN_LUMA_SCALE = 16384
 
     /**
@@ -121,9 +134,10 @@ object HdrStaticMetadata {
     /**
      * SMPTE ST 2086 mastering display metadata — the MASTERING DISPLAY's
      * color volume, encoded exactly as the wire carries it: three
-     * primaries in R, G, B order, the white point, max luminance at 24.8
-     * and min luminance at 18.14. Pure data; [mdcvBytes] serializes and
-     * [MasteringDisplay.parse] reads back.
+     * primaries in R, G, B order, the white point, then the two
+     * luminances, BOTH at 0.0001 cd/m² units (the corrected unit —
+     * see the object KDoc's evidence). Pure data; [mdcvBytes]
+     * serializes and [MasteringDisplay.parse] reads back.
      */
     data class MasteringDisplay(
         val primaries: List<CieChromaticity>,
@@ -134,18 +148,18 @@ object HdrStaticMetadata {
         init {
             require(primaries.size == 3) { "ST 2086 carries exactly 3 primaries (R, G, B), got ${primaries.size}" }
             require(maxLuminanceCode > 0) { "ST 2086 max luminance is a display peak; 0 is not one" }
-            require(maxLuminanceCode <= 0xFFFF_FF) { "max luminance code must fit u32: $maxLuminanceCode" }
-            require(minLuminanceCode in 0..0xFFFF_FF) { "min luminance code must fit u32: $minLuminanceCode" }
+            require(maxLuminanceCode <= 0xFFFF_FFFF) { "max luminance code must fit u32: $maxLuminanceCode" }
+            require(minLuminanceCode in 0..0xFFFF_FFFF) { "min luminance code must fit u32: $minLuminanceCode" }
             require(minLuminanceCode < maxLuminanceCode) {
                 "min luminance ($minLuminanceNits cd/m²) must be below max ($maxLuminanceNits cd/m²)"
             }
         }
 
-        /** The display's peak in cd/m² (24.8 decode). */
-        val maxLuminanceNits: Double get() = maxLuminanceCode / MAX_LUMA_SCALE.toDouble()
+        /** The display's peak in cd/m² (0.0001-nit decode, corrected). */
+        val maxLuminanceNits: Double get() = maxLuminanceCode / MDCV_LUMA_SCALE.toDouble()
 
-        /** The display's floor in cd/m² (18.14 decode). */
-        val minLuminanceNits: Double get() = minLuminanceCode / MIN_LUMA_SCALE.toDouble()
+        /** The display's floor in cd/m² (0.0001-nit decode, corrected). */
+        val minLuminanceNits: Double get() = minLuminanceCode / MDCV_LUMA_SCALE.toDouble()
 
         /**
          * The 24-byte mastering display block, big-endian, the order every
@@ -224,7 +238,8 @@ object HdrStaticMetadata {
      * (20493, 21561) — the ecosystem's canonical pair set (x265, ffmpeg,
      * Dolby tools, filmcraft's APV oracle; the 4-decimal standards'
      * values encode within 1 ULP of these) — peak 1000 cd/m² (code
-     * 256000), floor code 1 (the industry "0.0001 cd/m²" intent).
+     * 10000000 at the corrected 0.0001-nit units), floor code 50
+     * (0.005 cd/m² — the committed x265 reference file's own L(10000000,50)).
      */
     val BT2020_D65_1000NITS = MasteringDisplay(
         primaries = listOf(
@@ -233,16 +248,16 @@ object HdrStaticMetadata {
             CieChromaticity(8585, 3015),     // B (0.131, 0.046)
         ),
         whitePoint = CieChromaticity(20493, 21561),   // D65 (0.3127, 0.3290)
-        maxLuminanceCode = 256000,          // 1000 cd/m², exact in 24.8
-        minLuminanceCode = 1,               // the Dolby-string floor intent
+        maxLuminanceCode = 10_000_000,      // 1000 cd/m², corrected units
+        minLuminanceCode = 50,              // 0.005 cd/m² (the reference file's floor)
     )
 
     /**
-     * The mastering-display min-luminance code the ecosystem writes for
-     * "0.0001 cd/m²" — 18.14 rounds to 2, the writers use 1; pinned here
-     * so the canonical instance cannot drift from the writers.
+     * The mastering-display min-luminance code the committed reference
+     * encode writes for a 0.005 cd/m² floor — 50 (0.0001-nit units);
+     * pinned so the canonical instance cannot drift from the writers.
      */
-    const val MIN_LUMINANCE_INDUSTRY_CODE = 1
+    const val MIN_LUMINANCE_INDUSTRY_CODE = 50
 
     // ---- encoding helpers (float -> code; the canonical instances never use them) ----
 
@@ -252,21 +267,20 @@ object HdrStaticMetadata {
         return Math.round(value * CHROMA_SCALE).toInt().coerceAtMost(65535)
     }
 
-    /** Encode a max luminance in cd/m² at 24.8 (exact for whole-nit peaks). */
+    /** Encode a max luminance in cd/m² at the corrected 0.0001-nit units (u32). */
     fun encodeMaxLuminanceCode(nits: Double): Int {
         require(nits > 0.0) { "max luminance is a display peak, > 0 cd/m²" }
-        return Math.round(nits * MAX_LUMA_SCALE).toInt()
+        return Math.round(nits * MDCV_LUMA_SCALE).toInt()
     }
 
     /**
-     * Encode a min luminance in cd/m² at 18.14 — HALF-UP. For the common
-     * 0.0001 cd/m² floor this yields 2, while the industry writes 1
-     * ([MIN_LUMINANCE_INDUSTRY_CODE]); use the canonical instance for the
-     * wire, this helper for arithmetic.
+     * Encode a min luminance in cd/m² at the corrected 0.0001-nit units
+     * (u32) — HALF-UP. A 0.005 cd/m² floor yields 50, exactly what the
+     * committed reference encode writes.
      */
     fun encodeMinLuminanceCode(nits: Double): Int {
         require(nits >= 0.0) { "min luminance cannot be negative" }
-        return Math.round(nits * MIN_LUMA_SCALE).toInt()
+        return Math.round(nits * MDCV_LUMA_SCALE).toInt()
     }
 
     // ---- the measurement (the brief's pure synthetic-frame API) ----

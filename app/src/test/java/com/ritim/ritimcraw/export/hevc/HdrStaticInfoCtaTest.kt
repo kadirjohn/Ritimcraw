@@ -180,11 +180,12 @@ class HdrStaticInfoCtaTest {
         assertEquals(8500, display.g.codeX); assertEquals(39850, display.g.codeY)
         assertEquals(6550, display.b.codeX); assertEquals(2300, display.b.codeY)
         assertEquals(15635, display.white.codeX); assertEquals(16450, display.white.codeY)
-        // Luminances cross the unit gap exactly: 1000 nits -> 1000;
-        // E4's industry floor code 1 (18.14) decodes to 6.1e-5 cd/m²,
-        // which half-ups to CTA code 1 (0.0001-nit units).
+        // Luminances cross the unit gap exactly: 1000 nits -> 1000 (both
+        // carriers' max fields are 1-nit-family: CTA 1-nit, mdcv 0.0001-nit
+        // at u32); the 0.005-nit floor is 50 on BOTH wires (the corrected
+        // mdcv units and the CTA 0.0001-nit scale agree by construction).
         assertEquals(1000, info.maxMasteringLuminanceCode)
-        assertEquals(1, info.minMasteringLuminanceCode)
+        assertEquals(50, info.minMasteringLuminanceCode)
     }
 
     // ---- the encoder-leg ByteBuffer (the device seam's shape) ----
