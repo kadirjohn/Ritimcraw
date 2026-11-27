@@ -63,10 +63,30 @@ import java.util.concurrent.atomic.AtomicReference
  * (bitrate, keyframe interval, frame-rate hint, profile decision); this
  * class only assembles Media3's objects around them.
  *
- * Threading: [Transformer] wants a Looper; the build runs on the engine's
- * own worker thread (the [com.ritim.ritimcraw.proxy.ProxyRuntime] work
- * coroutine, Dispatchers.Default), so a dedicated HandlerThread is created
- * per build and shut down after — no shared state between builds.
+ * Threading (the 2026-11-28 device fix, from the owner's 23:52 finding):
+ * Media3 1.5.1's [Transformer] verifies on every public entry point that
+ * the CALLING thread's `Looper.myLooper()` is the looper given to its
+ * Builder — the 1.5.1 bytecode gates `start`, `getProgress`, `cancel` and
+ * `removeAllListeners` (and the listener add/remove methods; the Builder's
+ * own `addListener` is NOT gated). The device run hit exactly that gate
+ * (`ritim-proxy: failed reason=Transformer is accessed on the wrong
+ * thread.`) because `start` was called from the engine's build thread
+ * (the [com.ritim.ritimcraw.proxy.ProxyRuntime] work coroutine,
+ * Dispatchers.Default — a thread with no looper); the swallowed
+ * `getProgress`/`cancel` verifications were the same defect, silently (no
+ * progress frames, a cancel that only ever timed out). The contract now:
+ * every gated call is POSTED to the per-build HandlerThread's looper
+ * (queue order puts a cancel after the start; the listeners fire there
+ * too), while the await/poll loop — `done.await`, `isCancelled`,
+ * `onProgress`, `pacer` — stays on the engine's thread: the latch and the
+ * atomics make the handoff safe, and that loop must never move onto the
+ * looper itself (the listener that releases the latch is dispatched BY
+ * that same looper — a loop there would deadlock it). A `start` that
+ * throws inside its post is translated into the honest
+ * [ProxyEncodeResult.Failed] and releases the latch: an uncaught throw on
+ * a HandlerThread kills the whole process, and a swallowed one would hang
+ * the poll loop forever. A dedicated HandlerThread is still created per
+ * build and shut down after — no shared state between builds.
  *
  * DEVICE-DEPENDENT (all "doğrulanmadı" in the report): the real speed, the
  * Main10 encoder's presence, the actual GOP the device emits, and the
@@ -182,12 +202,15 @@ internal class ProxyTransformerEncoder(
             .setHdrMode(Composition.HDR_MODE_KEEP_HDR) // SDR input (untagged Mi-Log): no tone mapping, codes travel
             .build()
 
-        // Transformer wants a Looper it does not share with the build thread.
+        // Transformer wants a Looper it does not share with the build thread —
+        // and 1.5.1's thread gate makes every public call arrive ON it (see
+        // the KDoc above): the gated calls are posted through this Handler.
         val thread = android.os.HandlerThread("proxy-transformer").apply { start() }
+        val handler = android.os.Handler(thread.looper)
         val done = CountDownLatch(1)
         val outcome = AtomicReference<ProxyEncodeResult?>(null)
         val transformerRef = AtomicReference<Transformer?>(null)
-        var started = false
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             val transformer = Transformer.Builder(context)
                 .setVideoMimeType(mime)
@@ -226,28 +249,82 @@ internal class ProxyTransformerEncoder(
                 })
                 .build()
             transformerRef.set(transformer)
-            started = true
-            transformer.start(composition, handle.videoFile.absolutePath)
+
+            // The gate (KDoc above): `start` is a guarded call, so it is
+            // POSTED to the looper thread instead of run here. An exception
+            // inside the post cannot propagate to this thread, so it is
+            // translated into the honest Failed outcome AND releases the
+            // latch — otherwise the poll loop below would wait forever (or,
+            // uncaught, a HandlerThread throw would kill the process).
+            handler.post {
+                try {
+                    transformer.start(composition, handle.videoFile.absolutePath)
+                    started.set(true)
+                } catch (e: Exception) {
+                    outcome.compareAndSet(
+                        null,
+                        ProxyEncodeResult.Failed("the transformer refused to start: ${e.message}"),
+                    )
+                    done.countDown()
+                }
+            }
+
+            // Cancel must arrive AFTER the start on the looper's own queue: a
+            // cancel that ran first would hit 1.5.1's null
+            // `transformerInternal` and return without stopping anything,
+            // then the start would run anyway. One flag, set-and-never-cleared,
+            // keeps every later cancel behind the queued start (the looper
+            // runs its posts FIFO); Transformer itself is thread-safe for a
+            // cancel that arrives after a running start.
+            val cancelPosted = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun postCancel() {
+                if (cancelPosted.compareAndSet(false, true)) {
+                    handler.post { runCatching { transformer.cancel() } }
+                }
+            }
+
+            // getProgress is a guarded call too, so each poll round-trips the
+            // looper: the posted lambda writes the holder and the state, the
+            // latch's release is the happens-before edge THIS thread reads
+            // through (a dead looper fails the post and falls through to the
+            // unavailable default — the loop then just coasts on the last
+            // forwarded frame count).
+            val holder = ProgressHolder()
+            fun pollProgress(): Int {
+                val released = java.util.concurrent.CountDownLatch(1)
+                val state = AtomicReference(Transformer.PROGRESS_STATE_UNAVAILABLE)
+                runCatching {
+                    handler.post {
+                        runCatching { state.set(transformer.getProgress(holder)) }
+                        released.countDown()
+                    }
+                }.onFailure { released.countDown() }
+                released.await()
+                return state.get()
+            }
 
             // Progress + cancel loop: poll Transformer's own percent, forward
             // it as (approximate) frames, and honor the engine's cancel flag
-            // by Transformer.cancel() (the listener then fires and releases
-            // the latch; a stuck cancel falls through the deadline below).
+            // by Transformer.cancel() — both of those guarded calls are POSTED
+            // to the looper thread (the listener then fires there and
+            // releases the latch; a stuck cancel falls through the deadline
+            // below). The loop itself stays on this thread: the latch and the
+            // atomics make that safe, and moving it onto the looper would
+            // deadlock it (the listener that releases the latch is dispatched
+            // by that same looper).
             // No deadline on the success path: a build runs as long as the
             // device needs (the power policy interrupts through isCancelled).
-            val holder = ProgressHolder()
             var lastPercent = -1
             while (!done.await(200L, TimeUnit.MILLISECONDS)) {
                 if (isCancelled()) {
-                    runCatching { transformer.cancel() }
+                    postCancel()
                     if (!done.await(3_000L, TimeUnit.MILLISECONDS)) {
                         outcome.compareAndSet(null, ProxyEncodeResult.Cancelled)
                         done.countDown()
                     }
                     break
                 }
-                val state = runCatching { transformer.getProgress(holder) }
-                    .getOrDefault(Transformer.PROGRESS_STATE_UNAVAILABLE)
+                val state = pollProgress()
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE && holder.progress != lastPercent) {
                     lastPercent = holder.progress
                     val doneFrames = (lastPercent.toLong() * frames) / 100L
@@ -266,8 +343,11 @@ internal class ProxyTransformerEncoder(
         } catch (e: Exception) {
             return ProxyEncodeResult.Failed("the proxy encode failed: ${e.message}")
         } finally {
-            if (started) {
-                runCatching { transformerRef.get()?.removeAllListeners() }
+            // removeAllListeners is a guarded call too (same 1.5.1 gate), so
+            // the cleanup is posted behind whatever is still queued (the
+            // looper runs it before quitSafely's own termination message).
+            if (started.get() || transformerRef.get() != null) {
+                runCatching { handler.post { runCatching { transformerRef.get()?.removeAllListeners() } } }
             }
             thread.quitSafely()
             // the transcode fd: adopted from its int by us, closed by us
