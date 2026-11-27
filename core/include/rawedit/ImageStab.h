@@ -46,7 +46,14 @@ struct LumaFrame {
 enum class PairStatus : uint8_t {
     Ok = 0,    // trusted measurement
     Weak = 1,  // an estimate exists but few / poorly spread inliers
-    Lost = 2   // no usable estimate (motion is zeroed)
+    Lost = 2,  // no usable estimate (motion is zeroed)
+    // Scene cut / gross mismatch (audit item 3-2, 2026-11-27): the pair
+    // failed SO hard and SO suddenly that the frames are likely different
+    // content (a cut, a flash-covered cut, a total occlusion). The plan
+    // treats it like Lost for the path, but smoothing must NOT mix content
+    // across the boundary: an independent restart. Recorded as status 3 on
+    // disk (a stale reader maps unknown statuses to Lost, see toMotion).
+    Cut = 3
 };
 
 struct PairMotion {
@@ -220,6 +227,10 @@ private:
     ImagePyramid prev_;
     bool havePrev_ = false;
     StageTimes times_;
+    // 8-bit copy of the last pushed frame: the scene-cut probe needs the
+    // luma pair, and the pyramid (float) is not the source. One working-
+    // frame-sized buffer, reused per push.
+    std::vector<uint8_t> lastLuma_;
 };
 
 // The LK prior of pair i: the previous pair's motion if usable, else the one

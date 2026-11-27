@@ -82,30 +82,60 @@ double alphaFor(double dt, double tau) {
     return 1.0 - std::exp(-dt / tau);
 }
 
+// Scene-cut boundaries (audit item 3-2): cut[i] is true when the pair
+// (i-1, i) was a Cut — smoothing state must not cross i. A filter whose
+// window crosses a boundary folds content from the OTHER side of the cut
+// into the estimate (the brief's "kesme boyunca süzme yok"). The helpers
+// below take the cut flags and treat each boundary as a clip edge: the
+// forward pass restarts at i, the backward pass stops there, and the
+// Gaussian/rolling windows are clamped to the segment.
+
 // Zero-lag fixed-tau smoothing: forward then backward one-pole.
-void smoothPair(std::vector<double>& v, const std::vector<double>& dts, double tau) {
+void smoothPair(std::vector<double>& v, const std::vector<double>& dts, double tau,
+                const std::vector<uint8_t>* cut = nullptr) {
     const size_t n = v.size();
-    for (size_t i = 1; i < n; ++i) v[i] = v[i - 1] + alphaFor(dts[i], tau) * (v[i] - v[i - 1]);
-    for (size_t i = n - 1; i-- > 0;)
+    for (size_t i = 1; i < n; ++i) {
+        if (cut && (*cut)[i]) continue;  // restart: no state from before the cut
+        v[i] = v[i - 1] + alphaFor(dts[i], tau) * (v[i] - v[i - 1]);
+    }
+    for (size_t i = n - 1; i-- > 0;) {
+        if (cut && (*cut)[i + 1]) continue;  // stop: no state from after the cut
         v[i] = v[i + 1] + alphaFor(dts[i + 1], tau) * (v[i] - v[i + 1]);
+    }
 }
 
 // Velocity-adaptive zero-lag pair with per-frame alphas.
-std::vector<double> adaptivePair(const std::vector<double>& p, const std::vector<double>& alpha) {
+std::vector<double> adaptivePair(const std::vector<double>& p, const std::vector<double>& alpha,
+                                 const std::vector<uint8_t>* cut = nullptr) {
     const size_t n = p.size();
     std::vector<double> f(p);
-    for (size_t i = 1; i < n; ++i) f[i] = f[i - 1] + alpha[i] * (p[i] - f[i - 1]);
+    for (size_t i = 1; i < n; ++i) {
+        if (cut && (*cut)[i]) continue;
+        f[i] = f[i - 1] + alpha[i] * (p[i] - f[i - 1]);
+    }
     std::vector<double> b(f);
-    for (size_t i = n - 1; i-- > 0;) b[i] = b[i + 1] + alpha[i + 1] * (f[i] - b[i + 1]);
+    for (size_t i = n - 1; i-- > 0;) {
+        if (cut && (*cut)[i + 1]) continue;
+        b[i] = b[i + 1] + alpha[i + 1] * (f[i] - b[i + 1]);
+    }
     return b;
 }
 
-std::vector<double> rollingExtreme(const std::vector<double>& v, int half, bool wantMax) {
+std::vector<double> rollingExtreme(const std::vector<double>& v, int half, bool wantMax,
+                                   const std::vector<uint8_t>* cut = nullptr) {
     const int n = static_cast<int>(v.size());
     std::vector<double> o(v.size());
     for (int i = 0; i < n; ++i) {
         double e = v[i];
-        const int lo = std::max(0, i - half), hi = std::min(n - 1, i + half);
+        int lo = std::max(0, i - half), hi = std::min(n - 1, i + half);
+        // The window stays inside i's segment: a value across a cut never
+        // enters the extreme.
+        if (cut) {
+            for (int j = i; j > lo; --j)
+                if ((*cut)[j]) { lo = j; break; }
+            for (int j = i + 1; j <= hi; ++j)
+                if ((*cut)[j]) { hi = j - 1; break; }
+        }
         for (int j = lo; j <= hi; ++j) e = wantMax ? std::max(e, v[j]) : std::min(e, v[j]);
         o[i] = e;
     }
@@ -115,7 +145,8 @@ std::vector<double> rollingExtreme(const std::vector<double>& v, int half, bool 
 // Normalized Gaussian over +-half samples (sigma = half/2); the weights are
 // positive and sum to 1 at the clip ends too, so a convex combination of
 // values >= x stays >= x (the zoom proof) and one of values <= x stays <= x.
-std::vector<double> gauss(const std::vector<double>& v, int half) {
+std::vector<double> gauss(const std::vector<double>& v, int half,
+                          const std::vector<uint8_t>* cut = nullptr) {
     const int n = static_cast<int>(v.size());
     if (half <= 0) return v;
     const double sigma = std::max(0.5, half * 0.5);
@@ -124,7 +155,16 @@ std::vector<double> gauss(const std::vector<double>& v, int half) {
     std::vector<double> o(v.size());
     for (int i = 0; i < n; ++i) {
         double acc = 0, ws = 0;
-        const int lo = std::max(0, i - half), hi = std::min(n - 1, i + half);
+        int lo = std::max(0, i - half), hi = std::min(n - 1, i + half);
+        // Segment clamp: same rule as rollingExtreme — the Gaussian support
+        // never crosses a cut. The weights renormalize over the kept taps,
+        // so the convex-combination proof holds within each segment.
+        if (cut) {
+            for (int j = i; j > lo; --j)
+                if ((*cut)[j]) { lo = j; break; }
+            for (int j = i + 1; j <= hi; ++j)
+                if ((*cut)[j]) { hi = j - 1; break; }
+        }
         for (int j = lo; j <= hi; ++j) {
             const double ww = w[static_cast<size_t>(j - i + half)];
             acc += ww * v[j];
@@ -283,9 +323,15 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
     };
 
     // 1) Path: P_i = delta_i o P_{i-1}; a lost pair repeats the last good
-    //    delta for two frames, then stops (velocity hold).
+    //    delta for two frames, then stops (velocity hold). A CUT is NOT a
+    //    tracking failure: the content changed, so holding the old scene's
+    //    velocity would drag the new scene — a Cut contributes the identity
+    //    and resets the hold (the camera of the new scene starts fresh).
+    //    cut[i] also feeds every smoothing/filter window below: state never
+    //    crosses a cut (audit item 3-2).
     std::vector<double> ch[4];
     for (auto& c : ch) c.assign(n, 0.0);
+    std::vector<uint8_t> cut(n, 0);
     {
         Sim2 P;
         Sim2 lastGood;
@@ -294,7 +340,12 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
         for (size_t i = 1; i < n; ++i) {
             const PairMotion m = toMotion(recs[i]);
             Sim2 d;
-            if (m.status != PairStatus::Lost) {
+            if (m.status == PairStatus::Cut) {
+                cut[i] = 1;
+                lostRun = 0;
+                // d stays identity: the new scene's path restarts at the
+                // cut frame's own position.
+            } else if (m.status != PairStatus::Lost) {
                 d = simOfMotion(m);
                 lastGood = d;
                 lostRun = 0;
@@ -310,6 +361,12 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
             ch[2][i] = std::log(plan.raw_[i].s);
             ch[3][i] = plan.raw_[i].theta;
         }
+    }
+    const std::vector<uint8_t>* cutMask = &cut;  // nullptr when no cuts: the
+    {                                            // all-zero mask is equivalent
+        bool any = false;
+        for (uint8_t c : cut) any = any || c != 0;
+        if (!any) cutMask = nullptr;
     }
 
     const bool lock = prm.mode == 1;
@@ -335,22 +392,23 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
         std::vector<double> q[4];
         for (int k = 0; k < 4; ++k) {
             q[k] = ch[k];
-            smoothPair(q[k], dts, 0.25);
+            smoothPair(q[k], dts, 0.25, cutMask);
         }
         std::vector<double> speed(n, 0.0);
         for (size_t i = 1; i < n; ++i) {
+            if (cutMask && (*cutMask)[i]) continue;  // no velocity across a cut
             const double dx = q[0][i] - q[0][i - 1], dy = q[1][i] - q[1][i - 1];
             const double dl = std::fabs(q[2][i] - q[2][i - 1]), dr = std::fabs(q[3][i] - q[3][i - 1]);
             speed[i] = (std::hypot(dx, dy) + 0.5 * (dl + dr)) / dts[i];
         }
-        smoothPair(speed, dts, tauHigh);
+        smoothPair(speed, dts, tauHigh, cutMask);
         std::vector<double> alpha(n, 1.0);
         for (size_t i = 1; i < n; ++i) {
             const double r = std::max(0.0, std::min(1.0, speed[i] / std::max(1e-6, prm.panSpeed)));
             alpha[i] = std::max(0.0, std::min(1.0, alphaFor(dts[i], tauLow) * (1.0 - r) +
                                                        alphaFor(dts[i], tauHigh) * r));
         }
-        for (int k = 0; k < 4; ++k) T[k] = adaptivePair(ch[k], alpha);
+        for (int k = 0; k < 4; ++k) T[k] = adaptivePair(ch[k], alpha, cutMask);
     }
     for (size_t i = 0; i < n; ++i)
         plan.target_[i] = simOfChannels(T[0][i], T[1][i], T[2][i], T[3][i]);
@@ -363,6 +421,8 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
     // Confidence cap: pairs the tracker did not trust get less correction
     // (smoothed by a short window so the fade is not a step). Applied as a
     // min() on top of the budget, not folded into the budget's long window.
+    // A Cut frames caps at 0 like a Lost pair: the frames around a content
+    // boundary carry no usable correction anyway (the raw path restarts).
     std::vector<double> cap(n, 1.0);
     for (size_t i = 0; i < n; ++i) {
         const uint8_t st = recs[i].status;
@@ -371,7 +431,7 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
     }
     {
         const int nC = framesFor(0.2);
-        cap = gauss(rollingExtreme(cap, nC, false), nC);
+        cap = gauss(rollingExtreme(cap, nC, false, cutMask), nC, cutMask);
     }
 
     auto corrAt = [&](size_t i, double a) {
@@ -404,7 +464,7 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
     const int refW = std::max(16, static_cast<int>(std::lround(aspect * refH)));
     std::vector<double> aSm(n), zs(n), Z(n);
     auto resmooth = [&]() {
-        aSm = gauss(rollingExtreme(aRaw, nW, false), nW);
+        aSm = gauss(rollingExtreme(aRaw, nW, false, cutMask), nW, cutMask);
         // The tracker-confidence cap has its own SHORT window: a lost stretch
         // must not wipe out the correction for seconds around it.
         for (size_t i = 0; i < n; ++i) aSm[i] = std::min(aSm[i], cap[i]);
@@ -414,7 +474,7 @@ ImageStabPlan ImageStabPlan::build(const std::vector<PairRecord>& recs,
             zs[i] = z;
             lz[i] = std::log(std::min(std::max(z, 1.0), 1e3));
         }
-        std::vector<double> g = gauss(rollingExtreme(lz, nW, true), nW);
+        std::vector<double> g = gauss(rollingExtreme(lz, nW, true, cutMask), nW, cutMask);
         rateLimitUp(g, dts, prm.zoomRate);
         for (size_t i = 0; i < n; ++i) Z[i] = std::exp(g[i]);
     };

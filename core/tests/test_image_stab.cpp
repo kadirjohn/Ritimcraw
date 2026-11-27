@@ -710,6 +710,107 @@ TEST_CASE("plan: lost stretches fade the correction instead of inventing motion"
     CHECK(pl.stats().invalidSampleFrames == 0);
 }
 
+// ---- scene cut + translation fallback (audit items 3-2, 3-3) -----------------------
+
+TEST_CASE("analyzer: a hard cut is classified Cut, a tracking loss is not") {
+    // Two DIFFERENT textures = different content (a cut). A single texture
+    // pair with gross noise = same content, hard to track -> Lost, never Cut.
+    const Texture a(11), b(99);
+    const std::vector<uint8_t> f0 = render(a, Truth{});
+    const std::vector<uint8_t> f1 = render(b, Truth{});   // unrelated content
+    ImageStabAnalyzer an(ImageStabOptions(), 3);
+    an.push(view(f0), 0);
+    an.push(view(f1), 33333);
+    CHECK(an.path().recs[1].status == static_cast<uint8_t>(PairStatus::Cut));
+    // Same texture, huge noise (hard but SAME content): must NOT be a Cut.
+    ImageStabAnalyzer an2(ImageStabOptions(), 3);
+    const std::vector<uint8_t> g0 = render(a, Truth{}, 3.0, 128.0, 22.0, 3);
+    const std::vector<uint8_t> g1 = render(a, Truth{4, 3}, 3.0, 128.0, 22.0, 4);
+    an2.push(view(g0), 0);
+    an2.push(view(g1), 33333);
+    CHECK(an2.path().recs[1].status != static_cast<uint8_t>(PairStatus::Cut));
+}
+
+TEST_CASE("record round trip keeps the Cut status; stale readers map it to Lost") {
+    PairMotion m;
+    m.status = PairStatus::Cut;
+    const PairRecord r = toRecord(1000, m);
+    CHECK(r.status == 3);
+    CHECK(toMotion(r).status == PairStatus::Cut);
+    // A fabricated record with an UNKNOWN status (> 3) is still refused.
+    PairRecord bad = r;
+    bad.status = 9;
+    CHECK(toMotion(bad).status == PairStatus::Lost);
+}
+
+TEST_CASE("plan: smoothing never crosses a cut boundary") {
+    // A steady pan recorded Ok, a cut in the middle, then a DIFFERENT
+    // shake regime. The smoothed target on one side must not be influenced
+    // by the other side's raw path: with cutMask, frame 40's target equals
+    // what a plan of ONLY frames 0..49 would produce there (the smoothing
+    // state restarts at the cut).
+    auto recs = shakyRecords(21, 100, 0.001, 0.0);
+    PairMotion cut;
+    cut.status = PairStatus::Cut;
+    recs[50] = toRecord(recs[50].ptsUs, cut);
+    ImageStabParams p;
+    p.strength = 0.9;
+    p.zoomLimit = 1.5;
+    const ImageStabPlan whole = ImageStabPlan::build(recs, p, 0, 99, 16.0 / 9.0);
+    // Left side alone must reproduce its own targets (0..49).
+    std::vector<PairRecord> left(recs.begin(), recs.begin() + 50);
+    const ImageStabPlan leftAlone =
+        ImageStabPlan::build(left, p, 0, 49, 16.0 / 9.0);
+    const Sim2& a = whole.targetPath()[40];
+    const Sim2& b = leftAlone.targetPath()[40];
+    CHECK(std::fabs(a.tx - b.tx) < 1e-12);
+    CHECK(std::fabs(a.ty - b.ty) < 1e-12);
+    CHECK(whole.stats().invalidSampleFrames == 0);
+}
+
+TEST_CASE("translation fallback: a weakly tracked pan still yields a Weak translation, not Lost") {
+    // A pure-translation pair whose texture only survives in a narrow
+    // horizontal band: the corners that pass detection concentrate in one
+    // region (the similarity fit's SPREAD requirement dies), but the LK
+    // displacement of the survivors is still the truth — the median
+    // translation fallback carries it.
+    const Texture tex(31);
+    std::vector<uint8_t> f0(static_cast<size_t>(W) * H, 128);
+    std::vector<uint8_t> f1(static_cast<size_t>(W) * H, 128);
+    const int bandY0 = 150, bandY1 = 210;
+    const double dx = 6.0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            if (y < bandY0 || y >= bandY1) continue;  // flat 128 elsewhere
+            const int sx = x + static_cast<int>(dx);  // f1(x) = f0(x + dx): content moves -dx
+            f0[static_cast<size_t>(y) * W + x] = quant(tex.at(x, y), 3.0, 128.0);
+            f1[static_cast<size_t>(y) * W + x] =
+                (sx < W) ? quant(tex.at(sx, y), 3.0, 128.0) : 128;
+        }
+    const PairMotion m = estimatePair(view(f0), view(f1), ImageStabOptions());
+    // Content moved LEFT by dx (a point at x in f0 is at x - dx in f1) =>
+    // tx (content displacement, prev -> cur) is -dx. With the default
+    // thresholds the band tracks well enough for Ok or Weak; either way
+    // the translation is the truth.
+    CHECK(m.status != PairStatus::Lost);
+    CHECK(m.status != PairStatus::Cut);
+    CHECK(std::fabs(m.tx * H - (-dx)) < 1.5);
+    CHECK(std::fabs(m.ty) < 1.0);
+
+    // Force the similarity path to be REJECTED (ok/weak thresholds above
+    // the band's support count): the pair must degrade to the translation
+    // fallback — a pure translation estimate, never a Lost, never a made-up
+    // rotation/scale.
+    ImageStabOptions strict;
+    strict.okMinInliers = 400;   // unreachable: the band tracks fewer
+    strict.weakMinInliers = 400;
+    const PairMotion fb = estimatePair(view(f0), view(f1), strict);
+    CHECK(fb.status == PairStatus::Weak);
+    CHECK(std::fabs(fb.tx * H - (-dx)) < 1.5);
+    CHECK(fb.logS == 0.0);
+    CHECK(fb.theta == 0.0);
+}
+
 // ---- gyrocheck helpers (S2 cross-check derivation; image_stab_gyro.hpp) ------------
 
 #include "image_stab_gyro.hpp"
