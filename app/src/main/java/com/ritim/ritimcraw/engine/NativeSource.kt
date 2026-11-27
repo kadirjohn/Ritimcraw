@@ -2440,6 +2440,49 @@ class NativeSource private constructor(
             return nativeImageStabAnalyze(fd, finalFile, job, threads)
         }
 
+        // ---- Push-mode analysis (encoded/MP4 leg, audit item 3-1) ----
+        // The Kotlin side owns the decoder and pushes each frame's
+        // downscaled 8-bit luma; the native side owns the analyzer, the
+        // checkpoint and the final atomic write. See the bridge comments.
+
+        /**
+         * Opens a push analysis session on slot [job]. Returns the slot, or
+         * -1 when busy/bad args. Resumes from the checkpoint: the first
+         * [frame][jniImageStabPushAnalyzeSeed] re-seeds the analyzer, then
+         * frames continue from the resumed count (read through
+         * [jniImageStabJobProgress]).
+         */
+        internal fun jniImageStabPushAnalyzeBegin(finalFile: String, expectedFrames: Int, job: Int): Int {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeImageStabPushAnalyzeBegin(finalFile, expectedFrames, job)
+        }
+
+        /**
+         * Pushes one frame's 8-bit luma (tightly packed, w*h bytes).
+         * 0 pushed, 1 cancelled (stop feeding), 2 bad args, 3 checkpoint
+         * I/O failure (session aborted: call end).
+         */
+        internal fun jniImageStabPushAnalyzeFrame(slot: Int, luma: ByteArray, w: Int, h: Int, ptsUs: Long): Int {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeImageStabPushAnalyzeFrame(slot, luma, w, h, ptsUs)
+        }
+
+        /** Re-seeds a resumed session with its last analyzed frame's luma. */
+        internal fun jniImageStabPushAnalyzeSeed(slot: Int, luma: ByteArray, w: Int, h: Int): Int {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeImageStabPushAnalyzeSeed(slot, luma, w, h)
+        }
+
+        /**
+         * Closes the session: 0 Done (file written, partial removed),
+         * 1 Cancelled (partial kept), 2 incomplete (nothing written),
+         * 3 I/O failure. The slot is freed on every path.
+         */
+        internal fun jniImageStabPushAnalyzeEnd(slot: Int): Int {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeImageStabPushAnalyzeEnd(slot)
+        }
+
         @JvmStatic private external fun nativeImageStabLoad(handle: Long, analysisPath: String): Int
 
         @JvmStatic private external fun nativeImageStabWarpResolve(
@@ -2472,6 +2515,29 @@ class NativeSource private constructor(
             job: Int,
             threads: Int,
         ): Int
+
+        @JvmStatic private external fun nativeImageStabPushAnalyzeBegin(
+            finalFile: String,
+            expectedFrames: Int,
+            job: Int,
+        ): Int
+
+        @JvmStatic private external fun nativeImageStabPushAnalyzeFrame(
+            slot: Int,
+            luma: ByteArray,
+            w: Int,
+            h: Int,
+            ptsUs: Long,
+        ): Int
+
+        @JvmStatic private external fun nativeImageStabPushAnalyzeSeed(
+            slot: Int,
+            luma: ByteArray,
+            w: Int,
+            h: Int,
+        ): Int
+
+        @JvmStatic private external fun nativeImageStabPushAnalyzeEnd(slot: Int): Int
 
         /**
          * JNI bridge: see nativeSetSyncRefine. Throws IllegalStateException

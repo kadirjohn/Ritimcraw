@@ -1256,6 +1256,27 @@ class EncodedSource(
         internal val planes: YuvPlanes,
     )
 
+    /**
+     * The image-stabilization analysis leg (audit item 3-1): one frame's
+     * DECODED planes — the same sequential decode path the renders use
+     * (keyframe repositioning included), but WITHOUT the develop. The
+     * analysis reads the Y plane and downsamples it on the Kotlin side
+     * (ImageStabYuvLuma). Null on a decode failure; the caller stops
+     * honestly. Call [recyclePlanesPublic] with the result when done.
+     */
+    fun decodePlanesPublic(frameIndex: Int): YuvPlanes? {
+        return try {
+            decodePlanes(frameIndex)
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /** Hands a [decodePlanesPublic] result's planes back to the decoder pool. */
+    fun recyclePlanesPublic(planes: YuvPlanes) {
+        decoder.recycle(planes)
+    }
+
     fun gpuInput(frameIndex: Int, grade: GradeK, chainWire: FloatArray?, maxDim: Int, upright: Boolean = true): EncodedGpuInput? {
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }

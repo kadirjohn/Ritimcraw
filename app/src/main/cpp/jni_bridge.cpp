@@ -6197,6 +6197,24 @@ struct ImageStabJob {
 };
 ImageStabJob gImageJobs[kMaxImageJobs];
 
+// Push-mode analysis sessions (audit item 3-1, encoded/MP4 sources): the
+// frames arrive from the Kotlin side (MediaCodec decode + a Y-plane
+// downscale), so the analyzer cannot read a Source itself. A session owns
+// the ImageStabAnalyzer, the checkpoint file and its job slot's progress.
+// One mutex covers all four slots: the pushes are serialized by the
+// service anyway (ONE analysis at a time), the lock only keeps two
+// sessions from ever sharing a slot.
+struct PushSession {
+    bool inUse = false;
+    int job = -1;
+    std::string finalFile;
+    std::unique_ptr<rawedit::ImageStabAnalyzer> analyzer;
+    rawedit::StageTimes times;
+    size_t pushed = 0;
+};
+PushSession gPushSessions[kMaxImageJobs];
+std::mutex gPushMutex;
+
 }  // namespace
 
 // Returns 0 = loaded; 1 = bad handle; 2 = file missing/unreadable/stale
@@ -6400,6 +6418,153 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabAnalyze(
     if (!rawedit::writeImagePathFile(file, path)) return 3;
     std::remove(ctl.checkpointFile.c_str());
     return 0;
+}
+
+// Push-mode analysis (audit item 3-1, the encoded/MP4 leg). The Kotlin
+// side owns the decoder (MediaCodec) and hands each frame's DOWNSCALED
+// 8-bit luma here; the native side owns the analyzer, the checkpoint and
+// the final atomic write. The luma is produced on the Kotlin side from
+// the decoder's Y plane (area average to ~640 long side — never a
+// full-frame RGB readback), so the core stays decoder-free exactly like
+// the MCRAW analyzer contract.
+//
+// Contract:
+//   nativeImageStabPushAnalyzeBegin(finalFile, expectedFrames, job)
+//       -> slot index >= 0, or -1 (all slots busy). Resumes from the
+//          "<finalFile>.part" checkpoint when one exists: the FIRST push
+//          is then the frame at index pushedCount (the begin returns it
+//          in the progress slot: done = frames already analyzed).
+//   nativeImageStabPushAnalyzeFrame(slot, luma, w, h, ptsUs)
+//       -> 0 pushed; 1 cancelled (the job's cancel flag); 2 bad
+//          args/slot; 3 checkpoint write failure (session aborted).
+//   nativeImageStabPushAnalyzeEnd(slot)
+//       -> 0 Done (final file written atomically, partial removed);
+//          1 Cancelled (partial kept); 2 incomplete (fewer frames than
+//          expected — the file is NOT written); 3 I/O failure. The slot
+//          is freed on EVERY non-zero path and on Done.
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeBegin(
+        JNIEnv* env, jclass, jstring finalFile, jint expectedFrames, jint job) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (finalFile == nullptr || job < 0 || job >= kMaxImageJobs || expectedFrames < 1)
+        return -1;
+    const char* chars = env->GetStringUTFChars(finalFile, nullptr);
+    if (chars == nullptr) return -1;
+    const std::string file(chars);
+    env->ReleaseStringUTFChars(finalFile, chars);
+
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    PushSession& s = gPushSessions[job];
+    if (s.inUse || gImageJobs[job].inUse.load()) return -1;
+    s.inUse = true;
+    s.job = job;
+    s.finalFile = file;
+    s.pushed = 0;
+    s.times = rawedit::StageTimes{};
+    s.analyzer = std::make_unique<rawedit::ImageStabAnalyzer>(
+        rawedit::ImageStabOptions(), static_cast<uint32_t>(expectedFrames));
+    // Resume: the checkpoint holds the partial path (bit-exact contract,
+    // the MCRAW leg's analyzeSource). The Kotlin feeder re-seeds the
+    // analyzer with the LAST analyzed frame first — the begin reports how
+    // many frames the resumed path already holds through the progress slot.
+    size_t resumed = 0;
+    const std::string part = file + ".part";
+    rawedit::ImagePath partial;
+    if (rawedit::readImagePathFile(part, partial) == rawedit::PathParse::Ok &&
+        partial.frameCount == static_cast<uint32_t>(expectedFrames) &&
+        partial.recs.size() < static_cast<size_t>(expectedFrames) &&
+        s.analyzer->resume(partial)) {
+        resumed = partial.recs.size();
+    }
+    gImageJobs[job].cancel.store(false);
+    gImageJobs[job].done.store(static_cast<int64_t>(resumed));
+    gImageJobs[job].total.store(expectedFrames);
+    s.pushed = resumed;
+    return job;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeFrame(
+        JNIEnv* env, jclass, jint slot, jbyteArray luma, jint w, jint h,
+        jlong ptsUs) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    if (slot < 0 || slot >= kMaxImageJobs || !gPushSessions[slot].inUse ||
+        luma == nullptr || w < 16 || h < 16)
+        return 2;
+    PushSession& s = gPushSessions[slot];
+    if (gImageJobs[s.job].cancel.load(std::memory_order_relaxed)) return 1;
+    if (static_cast<jsize>(w) * h > env->GetArrayLength(luma)) return 2;
+    jboolean isCopy = JNI_FALSE;
+    jbyte* data = env->GetByteArrayElements(luma, &isCopy);
+    if (data == nullptr) return 2;
+    const rawedit::LumaFrame f{w, h, w,
+                               reinterpret_cast<const uint8_t*>(data)};
+    s.analyzer->push(f, ptsUs);
+    env->ReleaseByteArrayElements(luma, data, JNI_ABORT);
+    ++s.pushed;
+    gImageJobs[s.job].done.store(static_cast<int64_t>(s.pushed),
+                                 std::memory_order_relaxed);
+    // Checkpoint every 256 frames (the MCRAW leg's cadence).
+    if (s.pushed % 256 == 0) {
+        if (!rawedit::writeImagePathFile(s.finalFile + ".part", s.analyzer->path()))
+            return 3;
+    }
+    return 0;
+}
+
+// Resumes a paused push session: re-seeds the analyzer with the LAST
+// analyzed frame's luma (the Kotlin feeder kept it or re-decodes it),
+// then pushes continue from index pushedCount. 0 ok; 2 bad slot/args.
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeSeed(
+        JNIEnv* env, jclass, jint slot, jbyteArray luma, jint w, jint h) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    if (slot < 0 || slot >= kMaxImageJobs || !gPushSessions[slot].inUse ||
+        luma == nullptr || w < 16 || h < 16)
+        return 2;
+    PushSession& s = gPushSessions[slot];
+    if (static_cast<jsize>(w) * h > env->GetArrayLength(luma)) return 2;
+    jboolean isCopy = JNI_FALSE;
+    jbyte* data = env->GetByteArrayElements(luma, &isCopy);
+    if (data == nullptr) return 2;
+    s.analyzer->seed(rawedit::LumaFrame{w, h, w,
+                                        reinterpret_cast<const uint8_t*>(data)});
+    env->ReleaseByteArrayElements(luma, data, JNI_ABORT);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeEnd(
+        JNIEnv*, jclass, jint slot) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    if (slot < 0 || slot >= kMaxImageJobs || !gPushSessions[slot].inUse) return 2;
+    PushSession& s = gPushSessions[slot];
+    jint out = 0;
+    const bool cancelled = gImageJobs[s.job].cancel.load(std::memory_order_relaxed);
+    if (cancelled) {
+        // Keep the checkpoint (the service resumes from it).
+        rawedit::writeImagePathFile(s.finalFile + ".part", s.analyzer->path());
+        out = 1;
+    } else if (!s.analyzer->path().complete) {
+        out = 2;
+    } else if (!rawedit::writeImagePathFile(s.finalFile, s.analyzer->path())) {
+        out = 3;
+    } else {
+        std::remove((s.finalFile + ".part").c_str());
+    }
+    s.analyzer.reset();
+    s.inUse = false;
+    s.job = -1;
+    s.finalFile.clear();
+    s.pushed = 0;
+    return out;
 }
 
 JNIEXPORT jintArray JNICALL

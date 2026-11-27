@@ -128,6 +128,36 @@ class ImageStabAnalysisServiceTest {
                 running.set(false)
             }
         }
+
+        // Push-mode (encoded leg): the raw analyze contract in miniature —
+        // pushBegin opens, each pushFrame counts one frame, pushEnd writes
+        // the final file when all frames arrived.
+        override fun pushBegin(finalFile: String, expectedFrames: Int, job: Int): Int {
+            lastFile = finalFile
+            return job
+        }
+        override fun pushFrame(slot: Int, luma: ByteArray, w: Int, h: Int, ptsUs: Long): Int {
+            running.set(true)
+            try {
+                if (cancelFlags[slot]!!.get()) return 1
+                Thread.sleep(frameMs)
+                doneFrames.incrementAndGet()
+                return 0
+            } finally {
+                running.set(false)
+            }
+        }
+        override fun pushSeed(slot: Int, luma: ByteArray, w: Int, h: Int): Int = 0
+        override fun pushEnd(slot: Int): Int {
+            if (cancelFlags[slot]!!.get()) return 1
+            return if (doneFrames.get() >= framesNeeded) {
+                File(lastFile).also { it.parentFile.mkdirs() }.writeText("done")
+                0
+            } else {
+                2
+            }
+        }
+        var lastFile: String = ""
     }
 
     private val fds = ImageStabFdSource(open = { 7 }, close = {})
