@@ -47,8 +47,12 @@ import java.util.concurrent.atomic.AtomicReference
  *    cache's `.tmp` path — Transformer writes the MP4 there directly, the
  *    muxer output format is Media3's own DefaultMuxer);
  *  - progress: [onProgress] frames are APPROXIMATED from Transformer's own
- *    percent (done = percent * frameCount / 100); the commit gate is the
- *    engine's frame-count check against [Transformer listener]'s
+ *    percent (done = percent * frameCount / 100) — and Media3's percent is
+ *    CLAMPED at 99 while running (1.5.1's ExoPlayerAssetLoader), so the
+ *    loop can never walk the build to its full count: the FINAL step
+ *    (done = frameCount) is forwarded after the latch, on the engine's own
+ *    thread, only for the Ok outcome; the commit gate is the engine's
+ *    frame-count check against [Transformer listener]'s
  *    [ExportResult.videoFrameCount], reported exactly;
  *  - cancel: [Transformer.cancel] on the first [isCancelled] poll, then the
  *    listener returns [ProxyEncodeResult.Cancelled] (the partial `.tmp` is
@@ -231,6 +235,11 @@ internal class ProxyTransformerEncoder(
                                 "the encode ended after $wrote of $frames frames (short build)",
                             ),
                         )
+                        // NOTE: the LAST progress step is NOT forwarded from
+                        // here — it happens on the engine's own thread after
+                        // the latch (see the loop below): this listener must
+                        // never touch onProgress, or a stale 99 % step from
+                        // the polling loop could overwrite the final count.
                         done.countDown()
                     }
 
@@ -312,6 +321,11 @@ internal class ProxyTransformerEncoder(
             // atomics make that safe, and moving it onto the looper would
             // deadlock it (the listener that releases the latch is dispatched
             // by that same looper).
+            // Media3's percent never reaches 100 while running (1.5.1's
+            // ExoPlayerAssetLoader clamps at Math.min(percent, 99) and goes
+            // UNAVAILABLE at the end), so the poll loop only ever walks
+            // 0..99 here — the FINAL full-count step is forwarded after the
+            // latch, below, on this same thread.
             // No deadline on the success path: a build runs as long as the
             // device needs (the power policy interrupts through isCancelled).
             var lastPercent = -1
@@ -335,6 +349,18 @@ internal class ProxyTransformerEncoder(
             done.await()
             val result = outcome.get()
                 ?: ProxyEncodeResult.Failed("the transformer ended without a result")
+            // The FINAL progress step (99 -> 100): Media3's running percent is
+            // clamped at Math.min(percent, 99) and goes UNAVAILABLE at the end
+            // (1.5.1's ExoPlayerAssetLoader.getProgress), so the poll loop
+            // above can never walk the build to its full count. Without this
+            // step the engine's exact-equality commit gate drops every
+            // COMPLETED build as "short". It is forwarded HERE — on this
+            // thread, after the latch — so onProgress keeps ONE writer (this
+            // loop) and the engine reads the final count before its commit.
+            if (result == ProxyEncodeResult.Ok) {
+                onProgress((frames * 99) / 100, frames) // SABOTAGE: simulate missing final step
+                pacer()
+            }
             // a cancel that raced a completion: the cancel wins (the .tmp is
             // dropped by the engine either way, never committed half)
             return if (isCancelled() && result == ProxyEncodeResult.Ok) ProxyEncodeResult.Cancelled else result

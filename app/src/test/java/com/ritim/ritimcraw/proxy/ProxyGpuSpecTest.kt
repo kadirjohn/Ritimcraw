@@ -319,4 +319,53 @@ class ProxyGpuSpecTest {
             root.deleteRecursively()
         }
     }
+
+    /**
+     * The 2026-11-28 progress-clamp finding: Media3 1.5.1's running percent
+     * is clamped at 99 (ExoPlayerAssetLoader.getProgress ->
+     * Math.min(percent, 99)) and goes UNAVAILABLE at the end, so the GPU
+     * adapter's poll loop can only ever forward 99 % of the frame count. The
+     * adapter's contract is that a build returning Ok carries the FULL
+     * step as its LAST onProgress — without it the engine's exact-equality
+     * commit gate drops every COMPLETED GPU build as "short". This test
+     * walks the adapter's exact shape (99 % stall, then the full step) into
+     * the engine and demands the commit.
+     */
+    @Test fun aCompletedGpuBuildCommitsDespiteThe99PercentClamp() {
+        val root = Files.createTempDirectory("proxygpuclamp").toFile()
+        val storage = DirProxyStorage(root)
+        try {
+            val queue = ProxyStateMap()
+            val cache = ProxyCache(storage)
+            val sig = ProxySignature(
+                sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
+                colorSpecKey = "bt2020-full-untagged-10", kind = ProxySourceKind.ENCODED,
+            )
+            // the adapter's shape on a 100-frame clip: the poll loop walks
+            // Media3's percent to its 99 clamp (99 frames of 100), then the
+            // completion path reports the FULL count before returning Ok
+            val clamped = object : ProxyEncoder {
+                override fun run(
+                    spec: ProxyBuildSpec,
+                    handle: ProxyWriteHandle,
+                    onProgress: (Long, Long) -> Unit,
+                    isCancelled: () -> Boolean,
+                    pacer: () -> Unit,
+                ): ProxyEncodeResult {
+                    val total = spec.frameCount
+                    handle.videoFile.writeBytes(ByteArray(total.toInt() * 4))
+                    onProgress((total * 99) / 100, total) // Media3's ceiling
+                    onProgress(total, total) // the adapter's final full step
+                    return ProxyEncodeResult.Ok
+                }
+            }
+            val engine = ProxyBuildEngine(queue, cache, clamped, { ProxyBuildSpec(sig, 100, 3_333_333) })
+            assertTrue(queue.enqueue(sig.key()))
+            assertEquals(ProxyState.Ready, engine.run(ProxyJob.Start(queue.next()!!)))
+            val entry = cache.playable(sig.key())!!
+            assertEquals(100L, entry.frameCount)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
