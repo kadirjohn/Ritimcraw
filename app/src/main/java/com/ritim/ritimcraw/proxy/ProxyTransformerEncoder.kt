@@ -142,10 +142,10 @@ internal class ProxyTransformerEncoder(
         }
 
         // The transcode fd: a SECOND fresh descriptor for Media3 itself (the
-        // probe's fd died with the reader). The raw int travels as a
-        // file:///proc/self/fd/<n> URI; it is closed when this build ends
-        // (the descriptor was detached by the opener, so it is ours to keep
-        // for the whole transcode and close in the finally below).
+        // probe's fd died with the reader). The raw int is adopted below
+        // into the FileDescriptorDataSource this build reads through —
+        // detached by the opener, kept for the whole transcode, closed in
+        // the finally (the per-open fd discipline of every other path).
         val fd = openFd(spec)
         if (fd < 0) return ProxyEncodeResult.Failed("the clip could not be opened (descriptor refused)")
 
@@ -212,7 +212,34 @@ internal class ProxyTransformerEncoder(
             ),
         )
         val effects = androidx.media3.transformer.Effects(emptyList(), videoEffects)
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(sourceFdUri(fd)))
+        // EACCES fix (the 2026-11-28 device evidence: FileDataSource re-opens
+        // the /proc/self/fd/<n> URI as a RandomAccessFile PATH, and scoped
+        // storage refuses the re-open — ERROR_CODE_IO_NO_PERMISSION /
+        // EACCES /proc/self/fd/149). The fd contract is KEPT instead: the
+        // adopted descriptor is read DIRECTLY, through Media3's own
+        // [FileDescriptorDataSource] (FileInputStream + lseek over the
+        // descriptor — no path, no re-open, seeking intact for the
+        // extractor-backed asset loader), wired in with a custom
+        // DataSource.Factory -> DefaultMediaSourceFactory ->
+        // ExoPlayerAssetLoader.Factory -> setAssetLoaderFactory. The
+        // MediaItem URI is an inert label: the data source never looks at
+        // it (the extractor sniffs the real format from the bytes).
+        val sourcePfd = android.os.ParcelFileDescriptor.adoptFd(fd)
+        val dataSourceFactory = androidx.media3.datasource.DataSource.Factory {
+            androidx.media3.datasource.FileDescriptorDataSource(
+                sourcePfd.fileDescriptor,
+                /* offset = */ 0L,
+                /* length = */ -1L, // self-measured from the channel's size()
+            )
+        }
+        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
+        val assetLoaderFactory = androidx.media3.transformer.ExoPlayerAssetLoader.Factory(
+            context,
+            androidx.media3.transformer.DefaultDecoderFactory.Builder(context).build(),
+            androidx.media3.common.util.Clock.DEFAULT,
+            mediaSourceFactory,
+        )
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(SOURCE_LABEL_URI))
             .setRemoveAudio(true) // the proxy plays no sound of its own (plan section 1)
             .setFrameRate(ProxyGpuSpec.frameRateHint(fps))
             .setEffects(effects)
@@ -238,6 +265,7 @@ internal class ProxyTransformerEncoder(
                 .setVideoFrameProcessorFactory(
                     DefaultVideoFrameProcessor.Factory.Builder().build(),
                 )
+                .setAssetLoaderFactory(assetLoaderFactory) // the fd-direct read (EACCES fix)
                 .setEncoderFactory(encoderFactory)
                 .setLooper(thread.looper)
                 .addListener(object : Transformer.Listener {
@@ -265,6 +293,11 @@ internal class ProxyTransformerEncoder(
                         exportResult: ExportResult,
                         exportException: ExportException,
                     ) {
+                        // The signature line the device log is searched for:
+                        // the EACCES /proc/self/fd failure carried Media3's
+                        // own ERROR_CODE_IO_NO_PERMISSION (the owner's
+                        // 2026-11-28 debug log) — errorCodeName keeps that
+                        // recognizable if it ever comes back.
                         val reason = "the transformer failed: ${exportException.errorCodeName} ${exportException.message}"
                         val marked =
                             if (tenBit && mime == MimeTypes.VIDEO_H265) "$reason (h264-fallback candidate: re-queue with 8-bit H.264 settings)"
@@ -394,7 +427,10 @@ internal class ProxyTransformerEncoder(
             }
             thread.quitSafely()
             // the transcode fd: adopted from its int by us, closed by us
-            runCatching { android.os.ParcelFileDescriptor.adoptFd(fd).close() }
+            // (the FileDescriptorDataSource's own close() may already have
+            // shut the descriptor — a ParcelFileDescriptor's second close
+            // is the no-op this runCatching tolerates)
+            runCatching { sourcePfd.close() }
         }
     }
 
@@ -417,12 +453,17 @@ internal class ProxyTransformerEncoder(
     }.getOrNull()
 
     /**
-     * The fd Media3 reads: a `file:///proc/self/fd/<n>` URI keeps the per-open
-     * fd discipline (the descriptor is this build's own, detached by the
-     * opener) while Media3's DefaultDataSource opens it as a plain local
-     * file (FileDataSource -> RandomAccessFile over the path — seeking works,
-     * exactly what an extractor-backed asset loader needs). The descriptor
-     * is closed only after the latch released the export's end.
+     * The MediaItem's inert URI label (EACCES fix, 2026-11-28): the old
+     * `file:///proc/self/fd/<n>` URI let Media3's FileDataSource re-open the
+     * descriptor's PATH as a RandomAccessFile — and scoped storage refuses
+     * that re-open (`EACCES /proc/self/fd/149`,
+     * ERROR_CODE_IO_NO_PERMISSION). The bytes now flow straight from the
+     * adopted descriptor through [FileDescriptorDataSource] (see
+     * [dataSourceFactory] in [run]); this label is never resolved to
+     * anything — the data source reads it as a keyless DataSpec and the
+     * extractor sniffs the real format from the bytes themselves.
      */
-    private fun sourceFdUri(fd: Int): Uri = Uri.parse("file:///proc/self/fd/$fd")
+    private companion object {
+        val SOURCE_LABEL_URI: Uri = Uri.parse("file:///ritim-proxy-source")
+    }
 }
