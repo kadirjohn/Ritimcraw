@@ -552,7 +552,44 @@ class ExportQueue(
             } catch (e: Throwable) {
                 // Never propagate: publishing is additive.
             }
+            // (F4-1) The caption SIDE-CAR: a DONE timeline export with
+            // cue-bearing clips ALSO writes the SRT file next to the
+            // movie — the export's own cues, the data layer's own
+            // formatter, no re-timing (the µs are already the movie's
+            // timebase). Best-effort like the publish: a failed write
+            // never fails the DONE job; the movie keeps its burned-in
+            // captions either way.
+            if (result.timeline != null) {
+                try {
+                    val cues = timelineCuesOf(result)
+                    if (cues.isNotEmpty()) {
+                        val movie = io.outputFile(result, result.target)
+                        val srt = File(movie.parentFile, movie.nameWithoutExtension + ".srt")
+                        SubtitleBurnIn.writeSrtSidecar(cues, srt)
+                    }
+                } catch (e: Throwable) {
+                    // Never propagate: the side-car is additive.
+                }
+            }
         }
+    }
+
+    /**
+     * (F4-1) The snapshot's flattened caption cues, or empty when the
+     * snapshot carries none. Row-tolerant like [TimelineRef.parseOrNull]
+     * itself: a snapshot that cannot be read answers empty (the movie
+     * was still made; the side-car honestly has nothing to write).
+     */
+    private fun timelineCuesOf(job: ExportJob): List<com.ritim.ritimcraw.data.text.StyledCue> {
+        val ref = job.timeline ?: return emptyList()
+        val project = try {
+            com.ritim.ritimcraw.data.timeline.TimelineStore.parseTimeline(ref.projectJson)
+        } catch (e: IllegalArgumentException) {
+            return emptyList()
+        }
+        return project.clips
+            .sortedBy { it.timelineRange.start }
+            .flatMap { clip -> clip.subtitleCues ?: emptyList() }
     }
 
     companion object {

@@ -353,6 +353,19 @@ fun AppNav(
     // The serial queue runner: one job at a time, DNG via DngExporter, MP4
     // via Mp4Exporter. The output lands in the app's export directory.
     val exportDir = remember { File(context.filesDir, "exports").apply { mkdirs() } }
+    // (F4-1) The caption burn-in drawer the timeline export draws with:
+    // one instance for the app's lifetime (the per-size font cache rides
+    // it), Inter resolved at first draw with the platform's honest
+    // fallback (the stage log names whichever landed).
+    val timelineCaptionBurnIn = remember {
+        com.ritim.ritimcraw.export.SubtitleBurnIn(
+            stageLog = if (BuildConfig.DEBUG) {
+                { line -> Log.i(ExportStageTiming.TAG, line) }
+            } else {
+                null
+            },
+        )
+    }
     val queue = remember {
         ExportQueue(
             store = stores.exports,
@@ -548,6 +561,14 @@ fun AppNav(
                     { line -> Log.i(ExportStageTiming.TAG, line) }
                 } else {
                     null
+                },
+                // (F4-1) The caption burn-in: the real draw (Android
+                // Canvas + the resolved typeface) painting the movie's
+                // styled cues onto each composed output frame before
+                // the I420 conversion — the CPU packed-write path's own
+                // seat, the preview/export chain untouched.
+                captionBurnIn = { rgb, w, h, frame, fps, cues ->
+                    timelineCaptionBurnIn.drawFrame(rgb, w, h, frame, fps, cues)
                 },
             ),
             io = object : ExportIo {

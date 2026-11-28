@@ -3,6 +3,7 @@ package com.ritim.ritimcraw.export
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.RotationState
+import com.ritim.ritimcraw.data.text.SubtitleGrid
 import com.ritim.ritimcraw.engine.NativeSource
 import com.ritim.ritimcraw.data.timeline.TimelineExportPlan
 import com.ritim.ritimcraw.data.timeline.TimelineStore
@@ -132,6 +133,20 @@ class TimelineMp4Exporter(
      * the Mp4Exporter seam's twin).
      */
     private val apiLevel: () -> Int = { android.os.Build.VERSION.SDK_INT },
+    /**
+     * (F4-1) The caption BURN-IN seam: the draw that paints the
+     * project's styled cues onto each composed output frame, AFTER
+     * rotate/scale and BEFORE the I420 conversion — the packed-write
+     * path's own back seat (the chain/slot structure untouched, the
+     * plan's rule). NULL = no burn-in (a project without cues, or a
+     * pre-captions build's behavior): the frame loop never calls it
+     * and every frame is byte-identical to before.
+     *
+     * INJECTABLE so JVM tests assert the CALLS (which frames, which
+     * cues) with a fake that records; the real draw (SubtitleBurnIn)
+     * is the device leg — android.graphics does not run on the JVM.
+     */
+    private val captionBurnIn: ((rgb: ByteArray, width: Int, height: Int, frame: Int, fps: Int, cues: List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
 ) {
 
     /**
@@ -295,6 +310,22 @@ class TimelineMp4Exporter(
         if (plan.audioSkipped) {
             stageLog?.invoke("timeline audio: skipped (v1 exports the video track only)")
         }
+        // (F4-1) The movie's caption track: EVERY clip's styled cues,
+        // flattened in timeline order. The cues are PROJECT-RELATIVE by
+        // the model's contract (TimelineClip's CAPTIONS rule — a clip
+        // move never shifts them), so flattening is a plain concat: the
+        // cue list IS the movie's caption track, the clip only carries
+        // the editing handle. Empty = no burn-in call at all (the frame
+        // loop's own gate), byte-identical to a pre-captions export.
+        val projectCues: List<com.ritim.ritimcraw.data.text.StyledCue> =
+            project.clips
+                .sortedBy { it.timelineRange.start }
+                .flatMap { it.subtitleCues ?: emptyList() }
+        if (projectCues.isNotEmpty()) {
+            stageLog?.invoke(
+                "timeline captions: ${projectCues.size} cue(s) — burn-in on the composed frames"
+            )
+        }
         // (E5, night D2) A loudness target in the job's settings has
         // nothing to normalize here: the timeline export carries NO
         // audio track in v1 (the mix pass is AUD-05/07, a later
@@ -366,12 +397,45 @@ class TimelineMp4Exporter(
                 for (entry in plan.entries) {
                     when (entry) {
                         is TimelineExportPlan.Entry.Black -> {
-                            for (i in 0 until entry.frameCount) {
-                                writer.writeVideoFrame(
-                                    pts(done, plan.fps), black,
-                                )
-                                done++
-                                onProgress?.invoke(done, plan.totalFrames)
+                            // (F4-1) The caption track rides the BLACK
+                            // runs too: a cue whose window covers a gap
+                            // frame paints on the gap's own frame — the
+                            // movie's caption track, every output frame
+                            // the same rule. The packed black I420 is
+                            // converted from RGB first (a fresh solid
+                            // Y=16 frame), painted, converted back — the
+                            // straight-black fast path stays for cueless
+                            // projects (byte-identical, no allocation).
+                            val burnIn = captionBurnIn
+                            val cueCovered = burnIn != null && projectCues.isNotEmpty() &&
+                                SubtitleGrid.cuesAt(projectCues, done, plan.fps).isNotEmpty()
+                            if (!cueCovered) {
+                                for (i in 0 until entry.frameCount) {
+                                    writer.writeVideoFrame(
+                                        pts(done, plan.fps), black,
+                                    )
+                                    done++
+                                    onProgress?.invoke(done, plan.totalFrames)
+                                }
+                            } else {
+                                // The slow-but-honest path: per-frame RGB
+                                // paint for the frames whose cues show,
+                                // straight black write for the rest.
+                                var f = 0
+                                while (f < entry.frameCount) {
+                                    if (SubtitleGrid.cuesAt(projectCues, done, plan.fps).isNotEmpty()) {
+                                        val rgb = ByteArray(plan.width * plan.height * 3)
+                                        java.util.Arrays.fill(rgb, 16.toByte())
+                                        burnIn!!(rgb, plan.width, plan.height, done, plan.fps, projectCues)
+                                        val converted = convertFrame(rgb, plan.width, plan.height)
+                                        writer.writeVideoFrame(pts(done, plan.fps), converted.i420)
+                                    } else {
+                                        writer.writeVideoFrame(pts(done, plan.fps), black)
+                                    }
+                                    done++
+                                    f++
+                                    onProgress?.invoke(done, plan.totalFrames)
+                                }
                             }
                         }
                         is TimelineExportPlan.Entry.Clip -> {
@@ -471,6 +535,23 @@ class TimelineMp4Exporter(
                                     info?.orientationDeg ?: 0,
                                     plan.width, plan.height,
                                 )
+                                // (F4-1) Caption burn-in: the cues that
+                                // cover THIS output frame paint onto the
+                                // composed frame, BEFORE the I420
+                                // conversion — the packed-write path's
+                                // own back seat, one draw call per frame,
+                                // never touching the render/rotate/scale
+                                // seams above (the chain/slot structure
+                                // rule). A project without cues (or a
+                                // burnIn seam that is null) skips the
+                                // call entirely — byte-identical frames.
+                                val burnIn = captionBurnIn
+                                if (burnIn != null && projectCues.isNotEmpty()) {
+                                    burnIn(
+                                        scaled.rgb, plan.width, plan.height,
+                                        done, plan.fps, projectCues,
+                                    )
+                                }
                                 val converted = convertFrame(
                                     scaled.rgb, plan.width, plan.height,
                                 )
