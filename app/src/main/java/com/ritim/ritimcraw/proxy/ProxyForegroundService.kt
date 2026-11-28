@@ -129,9 +129,41 @@ class ProxyForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * The service's dataSync budget expired (brief 09, Android 15+; the
+     * export service's own onTimeout shape): release the wake lock FIRST
+     * (a dying service must not pin the CPU), set the proxy-side signal so
+     * the running build unwinds cooperatively at its next frame check (the
+     * PRIORITY-cancel path — the engine re-queues the job, it restarts from
+     * scratch when the policy allows again), flip the notification to the
+     * stopped text, then go away.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        ProxyForegroundHost.wakeLock().onServiceTimeout()
+        ProxyTimeoutSignal.set()
+        try {
+            val manager = NotificationManagerCompat.from(this)
+            if (manager.areNotificationsEnabled()) {
+                manager.notify(
+                    NOTIFICATION_ID,
+                    notification(this, "", framesDone = null, framesTotal = null, percent = 0, indeterminate = false, stoppedText = true),
+                )
+            }
+        } catch (e: Exception) {
+            // Never propagate: the service is going away regardless.
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // The build landed terminal (Ready/Failed/Cancelled): the
+                // wake lock was already released by the sink's onStopped
+                // path (the process-wide one); this late/duplicate end is
+                // the platform's own idempotent release path.
+                ProxyForegroundHost.wakeLock().end()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -143,6 +175,10 @@ class ProxyForegroundService : Service() {
                         notification(this, title, framesDone = null, framesTotal = null, percent = 0, indeterminate = true),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                     )
+                    // The wake lock itself is acquired by the SINK at the
+                    // first frame-count report (the build's own
+                    // framesTotal rides the same call) — the brief 09
+                    // shape the export service uses.
                 } catch (e: Exception) {
                     // A system refusal must never crash the build: it simply
                     // runs without the extra priority (the export service's
@@ -186,9 +222,12 @@ class ProxyForegroundService : Service() {
             framesTotal: Long?,
             percent: Int,
             indeterminate: Boolean,
+            stoppedText: Boolean = false,
         ): Notification {
             val text =
-                if (framesDone != null && framesTotal != null && framesTotal > 0) {
+                if (stoppedText) {
+                    context.getString(R.string.proxy_notification_stopped_timeout)
+                } else if (framesDone != null && framesTotal != null && framesTotal > 0) {
                     context.getString(R.string.proxy_notification_frames, framesDone, framesTotal)
                 } else {
                     context.getString(R.string.proxy_notification_running)
@@ -250,6 +289,11 @@ internal class ProxyNotificationSink(private val context: Context) : ProxyForegr
         percent: Int,
         indeterminate: Boolean,
     ) {
+        // CPU-side of the process priority (brief 09, the export sink's
+        // shape): the FIRST real frame-count report is where the build's
+        // total is known — acquire the wake lock HERE (time-limited:
+        // framesTotal through the timeout policy's headroom + cap).
+        if (framesTotal > 0) ProxyForegroundHost.wakeLock().begin(framesTotal)
         if (!notifications.areNotificationsEnabled()) return
         try {
             notifications.notify(
@@ -262,6 +306,10 @@ internal class ProxyNotificationSink(private val context: Context) : ProxyForegr
     }
 
     override fun onStopped(jobId: String) {
+        // The build left Building on ANY path (Ready/Failed/Cancelled/
+        // timeout): the CPU priority goes with it — the brief's "her yolda
+        // release". Idempotent (the platform's own un-held release rule).
+        ProxyForegroundHost.wakeLock().end()
         try {
             context.startService(
                 Intent(context, ProxyForegroundService::class.java)
@@ -280,6 +328,11 @@ private object ProxyForegroundHost {
     @Volatile
     private var appContext: Context? = null
 
+    /** The one proxy wake lock (process-wide, tag ritim:proxy — the
+     * export host's own shape). */
+    @Volatile
+    private var lock: com.ritim.ritimcraw.export.ServiceWakeLock? = null
+
     fun install(context: Context) {
         appContext = context.applicationContext
     }
@@ -288,4 +341,51 @@ private object ProxyForegroundHost {
         appContext
             ?.let { ProxyForegroundController(ProxyNotificationSink(it)) }
             ?: ProxyForeground.None
+
+    fun wakeLock(): com.ritim.ritimcraw.export.ServiceWakeLock =
+        lock ?: synchronized(this) {
+            lock ?: appContext
+                ?.let {
+                    com.ritim.ritimcraw.export.ServiceWakeLock(
+                        com.ritim.ritimcraw.export.AndroidWakeLock(
+                            it,
+                            com.ritim.ritimcraw.export.AndroidWakeLock.PROXY_TAG,
+                        ),
+                    )
+                }
+                .also { lock = it }
+                ?: com.ritim.ritimcraw.export.ServiceWakeLock(NoWakeLock)
+        }
+}
+
+/** The no-context fallback (JVM): a lock that is never really held. */
+private object NoWakeLock : com.ritim.ritimcraw.export.WakeLockHandle {
+    override fun acquire(timeoutMs: Long) {}
+    override fun release() {}
+    override val isHeld: Boolean get() = false
+}
+
+/**
+ * The proxy-side twin of [com.ritim.ritimcraw.export.ExportTimeoutSignal]:
+ * set by [ProxyForegroundService.onTimeout] (Android 15+ dataSync budget),
+ * read by the proxy engine's cancel path — a running build is asked to stop
+ * at its next frame check (PRIORITY, the re-queue route: the build restarts
+ * from scratch when the policy allows again, never half-played), and the
+ * work loop parks (no new builds under a revoked priority). Cleared when
+ * the work loop next parks (the service's death was delivered).
+ */
+object ProxyTimeoutSignal {
+
+    @Volatile
+    private var timedOut: Boolean = false
+
+    val isSet: Boolean get() = timedOut
+
+    fun set() {
+        timedOut = true
+    }
+
+    fun clear() {
+        timedOut = false
+    }
 }

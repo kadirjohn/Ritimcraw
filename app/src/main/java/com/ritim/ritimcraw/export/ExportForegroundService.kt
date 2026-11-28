@@ -220,11 +220,74 @@ class ExportForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * The service-side wake lock (brief 09): acquired by the sink when the
+     * job's first frame-count report lands (the job's own framesTotal rides
+     * the same call), released on EVERY path — the stop action, the
+     * timeout below, and Android's own acquire-timeout as the safety net.
+     * The lock object is process-wide ([ExportForegroundHost] owns one for
+     * the sink too — one per export service lifetime, never per-intent).
+     */
+    private val wakeLock: ServiceWakeLock by lazy {
+        ExportForegroundHost.wakeLock()
+    }
+
+    /**
+     * Android 15+ (targetSdk 36, minSdk 34: the `onTimeout(Int, Int)`
+     * overload exists on every device this app runs on): the dataSync
+     * foreground service type is capped at ~6 hours per 24-hour window;
+     * when the budget expires the system calls HERE and the service must
+     * stop itself promptly or the app is killed with an error (the brief's
+     * "temiz durdur" requirement).
+     *
+     * The clean stop, in order:
+     *  1. the wake lock releases FIRST (a dying service must not pin the
+     *     CPU);
+     *  2. [ExportTimeoutSignal] is set — the queue's frame-boundary check
+     *     sees it at the very next progress report and unwinds the job
+     *     COOPERATIVELY (the ExportCancelled shape: the engine thread is
+     *     never interrupted), landing it FAILED with the timeout's honest
+     *     recovery wording, never an eternal "Exporting…";
+     *  3. the notification flips to the stopped text;
+     *  4. stopForeground(REMOVE) + stopSelf() — the system's requirement.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        wakeLock.onServiceTimeout()
+        ExportTimeoutSignal.set()
+        // The notification flips to the stopped text (best-effort: the
+        // system's own foreground-removal follows immediately).
+        try {
+            val manager = NotificationManagerCompat.from(this)
+            if (manager.areNotificationsEnabled()) {
+                manager.notify(
+                    NOTIFICATION_ID,
+                    notification(
+                        this,
+                        "",
+                        framesDone = null,
+                        framesTotal = null,
+                        percent = 0,
+                        indeterminate = false,
+                        stoppedText = true,
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            // Never propagate: the service is going away regardless.
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 // The job left RUNNING (DONE/CANCELLED/FAILED): drop the
-                // priority and the notification, and go away.
+                // priority and the notification, and go away. The wake
+                // lock was released by the sink's onStopped path (the
+                // process-wide one); a late/duplicate stop action is the
+                // platform's own idempotent release path.
+                wakeLock.end()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -243,6 +306,13 @@ class ExportForegroundService : Service() {
                         ),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                     )
+                    // CPU-side of the process priority (brief 09, the
+                    // missing half): the foreground service keeps the
+                    // PROCESS alive, this keeps the CPU AWAKE while the
+                    // screen is off. Acquired at the first frame-count
+                    // report (the sink's onProgress — the job's own
+                    // framesTotal rides there), released on every terminal
+                    // path; the service itself stays lock-free here.
                 } catch (e: Exception) {
                     // Only reachable if the system rejected the start
                     // (background-start restrictions). The export then runs
@@ -307,7 +377,8 @@ class ExportForegroundService : Service() {
          * (indeterminate, "Export running") and every progress update
          * (the SAME frame counts the UI row shows — the shared
          * exports_job_running_frames string — with the percentage as the
-         * bar).
+         * bar). [stoppedText] swaps the body for the timeout's stopped
+         * wording (the onTimeout path).
          */
         fun notification(
             context: Context,
@@ -316,9 +387,12 @@ class ExportForegroundService : Service() {
             framesTotal: Int?,
             percent: Int,
             indeterminate: Boolean,
+            stoppedText: Boolean = false,
         ): Notification {
             val text =
-                if (framesDone != null && framesTotal != null && framesTotal > 0) {
+                if (stoppedText) {
+                    context.getString(R.string.exports_notification_stopped_timeout)
+                } else if (framesDone != null && framesTotal != null && framesTotal > 0) {
                     context.getString(R.string.exports_job_running_frames, framesDone, framesTotal)
                 } else {
                     context.getString(R.string.exports_notification_running)
@@ -409,6 +483,13 @@ internal class ExportNotificationSink(
         percent: Int,
         indeterminate: Boolean,
     ) {
+        // CPU-side of the process priority (brief 09): the FIRST real
+        // frame-count report is where the job's total is known — acquire
+        // the wake lock HERE (time-limited: the job's own framesTotal
+        // through the timeout policy's headroom + cap). Later reports are
+        // no-ops (one lock per job; the controller's throttle means this
+        // branch runs at most once per sink call anyway).
+        if (framesTotal > 0) ExportForegroundHost.wakeLock().begin(framesTotal.toLong())
         if (!notifications.areNotificationsEnabled()) return
         try {
             notifications.notify(
@@ -429,6 +510,10 @@ internal class ExportNotificationSink(
     }
 
     override fun onStopped(jobId: String) {
+        // The job left RUNNING on ANY path (DONE/CANCELLED/FAILED/timeout):
+        // the CPU priority goes with it — the brief's "her yolda release".
+        // Idempotent (a late stop is the platform's own no-op path).
+        ExportForegroundHost.wakeLock().end()
         try {
             context.startService(
                 Intent(context, ExportForegroundService::class.java)
@@ -460,6 +545,12 @@ private object ExportForegroundHost {
     @Volatile
     private var appContext: Context? = null
 
+    /** The one export wake lock (process-wide: the sink's acquire/release
+     * and the service's timeout path share it — never two locks, never
+     * reference-counted). */
+    @Volatile
+    private var lock: ServiceWakeLock? = null
+
     fun install(context: Context) {
         appContext = context.applicationContext
     }
@@ -468,6 +559,21 @@ private object ExportForegroundHost {
         appContext
             ?.let { ExportForegroundController(ExportNotificationSink(it)) }
             ?: ExportForeground.None
+
+    fun wakeLock(): ServiceWakeLock =
+        lock ?: synchronized(this) {
+            lock ?: appContext
+                ?.let { ServiceWakeLock(AndroidWakeLock(it, AndroidWakeLock.EXPORT_TAG)) }
+                .also { lock = it }
+                ?: ServiceWakeLock(NoWakeLock)
+        }
+}
+
+/** The no-context fallback (JVM): a lock that is never really held. */
+private object NoWakeLock : WakeLockHandle {
+    override fun acquire(timeoutMs: Long) {}
+    override fun release() {}
+    override val isHeld: Boolean get() = false
 }
 
 /**

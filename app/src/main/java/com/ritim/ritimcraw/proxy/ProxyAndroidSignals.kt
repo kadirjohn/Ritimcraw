@@ -363,6 +363,11 @@ class ProxyRuntime(
             while (go && scope.isActive) {
                 // Mode Off: nothing starts (a queue left over from before the switch just parks).
                 if (!playbackEnabled()) break
+                // SERVICE TIMEOUT (brief 09): the dataSync budget expired —
+                // the foreground service is gone, so no new build starts
+                // (the queue parks; the jobs re-queue themselves on the
+                // next drain when the app runs again).
+                if (ProxyTimeoutSignal.isSet) break
                 val state = power.state()
                 val (step, job) = runnerOps.act(state, power.playing())
                 when (step) {
@@ -374,6 +379,11 @@ class ProxyRuntime(
                     else -> go = false // IDLE / HOLD / WAIT_PLAYBACK: park
                 }
             }
+            // The parked loop clears the signal: the service's death was
+            // delivered, and the NEXT kick's start attempt gets a fresh
+            // foreground-service start (a system refusal there degrades
+            // honestly to no priority — never a wedged queue).
+            if (ProxyTimeoutSignal.isSet && !running) ProxyTimeoutSignal.clear()
         }
     }
 
@@ -416,6 +426,14 @@ class ProxyRuntime(
             delay(MONITOR_POLL_MS)
             if (!running) {
                 slowPace = false
+                continue
+            }
+            // SERVICE TIMEOUT (brief 09): the dataSync budget expired under
+            // the running build — stop it at its next frame check with the
+            // PRIORITY reason (the engine re-queues it; it restarts from
+            // scratch when the policy allows again, never half-played).
+            if (ProxyTimeoutSignal.isSet) {
+                engine.requestCancel(ProxyBuildEngine.CancelReason.PRIORITY)
                 continue
             }
             val state = power.state()
