@@ -46,7 +46,14 @@ struct LumaFrame {
 enum class PairStatus : uint8_t {
     Ok = 0,    // trusted measurement
     Weak = 1,  // an estimate exists but few / poorly spread inliers
-    Lost = 2   // no usable estimate (motion is zeroed)
+    Lost = 2,  // no usable estimate (motion is zeroed)
+    // Scene cut / gross mismatch (audit item 3-2, 2026-11-27): the pair
+    // failed SO hard and SO suddenly that the frames are likely different
+    // content (a cut, a flash-covered cut, a total occlusion). The plan
+    // treats it like Lost for the path, but smoothing must NOT mix content
+    // across the boundary: an independent restart. Recorded as status 3 on
+    // disk (a stale reader maps unknown statuses to Lost, see toMotion).
+    Cut = 3
 };
 
 struct PairMotion {
@@ -220,6 +227,10 @@ private:
     ImagePyramid prev_;
     bool havePrev_ = false;
     StageTimes times_;
+    // 8-bit copy of the last pushed frame: the scene-cut probe needs the
+    // luma pair, and the pyramid (float) is not the source. One working-
+    // frame-sized buffer, reused per push.
+    std::vector<uint8_t> lastLuma_;
 };
 
 // The LK prior of pair i: the previous pair's motion if usable, else the one
@@ -337,5 +348,13 @@ void simToHomographyPx(const Sim2& corr, int w, int h, double H[9]);
 bool composeWarpM(const double H[9], double zoom, int w, int h, double M[9]);
 // Convenience: frame -> M, and whether the warp is a no-op (identity, zoom 1).
 bool frameWarpM(const ImageStabFrame& f, int w, int h, double M[9], bool* active);
+
+// ARGB twin of warpFrame's sampling loop (the encoded leg, audit item
+// 3-1): warps a packed 0xAARRGGBB frame (row-major, w*h uint32_t) by the
+// SAME M frameWarpM produces (output pixel -> source pixel). The caller
+// guarantees non-degenerate w/h; an identity M should be skipped by the
+// caller (this loop still handles it correctly, just wastefully).
+void warpArgbFrame(const uint32_t* src, uint32_t* dst, int w, int h,
+                   const double M[9]);
 
 }  // namespace rawedit

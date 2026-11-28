@@ -17,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 import java.util.concurrent.ConcurrentHashMap
 
 /** Why a running analysis stands down (the Paused status carries it). */
@@ -78,6 +79,19 @@ interface ImageStabBackend {
 
     /** Blocking. 0 Done, 1 Cancelled (checkpoint kept), 2 Failed, 3 I/O failure. */
     fun analyze(fd: Int, finalFile: String, job: Int, threads: Int): Int
+
+    // ---- Push-mode (encoded/MP4 leg, audit item 3-1) ----
+    /** Opens a push session on the slot; -1 when busy/bad. */
+    fun pushBegin(finalFile: String, expectedFrames: Int, job: Int): Int
+
+    /** Pushes one frame's tight 8-bit luma. 0 ok, 1 cancelled, 2 bad, 3 checkpoint I/O. */
+    fun pushFrame(slot: Int, luma: ByteArray, w: Int, h: Int, ptsUs: Long): Int
+
+    /** Re-seeds a resumed session with its last analyzed frame. */
+    fun pushSeed(slot: Int, luma: ByteArray, w: Int, h: Int): Int
+
+    /** Closes the session. 0 Done, 1 Cancelled, 2 incomplete, 3 I/O. */
+    fun pushEnd(slot: Int): Int
 }
 
 internal object NativeImageStabBackend : ImageStabBackend {
@@ -87,10 +101,103 @@ internal object NativeImageStabBackend : ImageStabBackend {
     override fun jobProgress(job: Int): LongArray? = NativeSource.jniImageStabJobProgress(job)
     override fun analyze(fd: Int, finalFile: String, job: Int, threads: Int): Int =
         NativeSource.jniImageStabAnalyze(fd, finalFile, job, threads)
+
+    override fun pushBegin(finalFile: String, expectedFrames: Int, job: Int): Int =
+        NativeSource.jniImageStabPushAnalyzeBegin(finalFile, expectedFrames, job)
+
+    override fun pushFrame(slot: Int, luma: ByteArray, w: Int, h: Int, ptsUs: Long): Int =
+        NativeSource.jniImageStabPushAnalyzeFrame(slot, luma, w, h, ptsUs)
+
+    override fun pushSeed(slot: Int, luma: ByteArray, w: Int, h: Int): Int =
+        NativeSource.jniImageStabPushAnalyzeSeed(slot, luma, w, h)
+
+    override fun pushEnd(slot: Int): Int = NativeSource.jniImageStabPushAnalyzeEnd(slot)
 }
 
 /** Opens (and closes) a descriptor on the clip; the native side dup()s it. */
 class ImageStabFdSource(val open: () -> Int, val close: (Int) -> Unit)
+
+/**
+ * The encoded (MP4) analysis feeder (audit item 3-1): decodes the clip's
+ * frames on the ANALYSIS's own thread (a fresh descriptor + a fresh
+ * [EncodedSource], never the editor's session), converts each Y plane to
+ * the ~640 working luma ([ImageStabYuvLuma.yPlaneToLuma] — no full-frame
+ * RGB) and pushes it into the native push-mode session.
+ *
+ * [open]/[close] run on the analysis coroutine; [frames] is the clip's
+ * presentation-order count; [frame] decodes + downsamples one frame
+ * (its pts travels with it, so the plan's PTS-based smoothing and the
+ * clip handle's frame indexing agree).
+ */
+class ImageStabEncodedSource(
+    private val fdOpener: () -> Int,
+    private val sourceFactory: () -> EncodedSource = { EncodedSource(readAhead = false) },
+) {
+    private var source: EncodedSource? = null
+    private var fd: Int = -1
+
+    val frames: Int
+        get() = source?.frameCount ?: 0
+
+    /** Opens the clip; null on success, an error message on failure. */
+    fun open(): String? {
+        val f = fdOpener()
+        if (f < 0) return "could not open the clip"
+        return try {
+            fd = f
+            source = sourceFactory().also { it.open(f) }
+            if ((source?.frameCount ?: 0) < 2) "the clip has fewer than two frames" else null
+        } catch (e: Throwable) {
+            close()
+            e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    /**
+     * Frame [index]'s tight 8-bit luma + its pts (presentation order —
+     * the same index domain the clip handle's resolves use). Null on a
+     * decode failure (the caller stops honestly).
+     */
+    fun frame(index: Int): Frame? {
+        val s = source ?: return null
+        return try {
+            val planes = s.decodePlanesPublic(index) ?: return null
+            val yp = planes.y
+            val luma = ImageStabYuvLuma.yPlaneToLuma(
+                planes.y.buffer,
+                planes.width,
+                planes.height,
+                yp.rowStride,
+                yp.pixelStride,
+                planes.bitDepth,
+            ) ?: return null
+            s.recyclePlanesPublic(planes)
+            Frame(luma.first, luma.second, luma.third, planes.ptsUs)
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+    /** One frame's analysis payload: the luma, its dims and the frame's pts. */
+    class Frame(val luma: ByteArray, val w: Int, val h: Int, val ptsUs: Long)
+
+    fun close() {
+        try {
+            source?.close()
+        } catch (e: Throwable) {
+            // best effort
+        }
+        source = null
+        if (fd >= 0) {
+            try {
+                android.os.ParcelFileDescriptor.adoptFd(fd).close()
+            } catch (e: Throwable) {
+                // already closed
+            }
+            fd = -1
+        }
+    }
+}
 
 /**
  * Whole-clip image-stabilization analysis, run in the app's coroutines (no
@@ -104,7 +211,10 @@ class ImageStabFdSource(val open: () -> Int, val close: (Int) -> Unit)
  *
  * [request] is the editor's (low priority, pausable); [ensure] is the
  * export pre-stage's (urgent: ignores the policy, because the export
- * itself is what is waiting).
+ * itself is what is waiting). The [requestEncoded]/[ensureEncoded] twins
+ * feed the analyzer from the DECODER (audit item 3-1, the encoded/MP4
+ * leg): the raw push-mode session replaces the fd-based analyze call, the
+ * pause/resume/checkpoint contract is identical.
  */
 class ImageStabAnalysisService(
     private val cache: ImageStabCache,
@@ -139,7 +249,12 @@ class ImageStabAnalysisService(
      * Starts (or joins) the analysis of [fingerprint] in the background and
      * returns immediately. A complete analysis is Done at once.
      */
-    fun request(fingerprint: String, fd: ImageStabFdSource): Job? = launchRun(fingerprint, fd, urgent = false)
+    fun request(fingerprint: String, fd: ImageStabFdSource): Job? =
+        launchRun(fingerprint, Feeder.Raw(fd), urgent = false)
+
+    /** The encoded twin of [request] (audit item 3-1, the MP4 leg). */
+    fun requestEncoded(fingerprint: String, src: ImageStabEncodedSource): Job? =
+        launchRun(fingerprint, Feeder.Encoded(src), urgent = false)
 
     /**
      * The export pre-stage: runs (or joins) the analysis ignoring the
@@ -147,8 +262,20 @@ class ImageStabAnalysisService(
      * afterwards. False = failed/cancelled (the export must fail loudly).
      */
     suspend fun ensure(fingerprint: String, fd: ImageStabFdSource): Boolean {
-        launchRun(fingerprint, fd, urgent = true)?.join()
+        launchRun(fingerprint, Feeder.Raw(fd), urgent = true)?.join()
         return cache.isComplete(fingerprint)
+    }
+
+    /** The encoded twin of [ensure] (the export pre-stage's MP4 leg). */
+    suspend fun ensureEncoded(fingerprint: String, src: ImageStabEncodedSource): Boolean {
+        launchRun(fingerprint, Feeder.Encoded(src), urgent = true)?.join()
+        return cache.isComplete(fingerprint)
+    }
+
+    /** The two ways frames reach the analyzer (the MCRAW leg's fd vs the encoded decoder). */
+    private sealed interface Feeder {
+        data class Raw(val fd: ImageStabFdSource) : Feeder
+        data class Encoded(val src: ImageStabEncodedSource) : Feeder
     }
 
     /** User cancel: the native run stops at the next frame and keeps its checkpoint. */
@@ -199,7 +326,7 @@ class ImageStabAnalysisService(
     fun analysisPath(fingerprint: String): String? =
         cache.fileFor(fingerprint).takeIf { cache.isComplete(fingerprint) }?.absolutePath
 
-    private fun launchRun(fingerprint: String, fd: ImageStabFdSource, urgent: Boolean): Job? {
+    private fun launchRun(fingerprint: String, feeder: Feeder, urgent: Boolean): Job? {
         if (cache.isComplete(fingerprint)) {
             set(fingerprint, ImageStabStatus.Done)
             return null
@@ -210,7 +337,7 @@ class ImageStabAnalysisService(
             set(fingerprint, ImageStabStatus.Queued)
             val job = scope.launch {
                 try {
-                    runLock.withLock { runOne(fingerprint, fd, urgent) }
+                    runLock.withLock { runOne(fingerprint, feeder, urgent) }
                 } catch (e: CancellationException) {
                     set(fingerprint, ImageStabStatus.Idle(cache.hasPartial(fingerprint)))
                     throw e
@@ -224,11 +351,17 @@ class ImageStabAnalysisService(
         }
     }
 
-    private suspend fun runOne(fingerprint: String, src: ImageStabFdSource, urgent: Boolean) {
-        var thermalPaused = false
+    private suspend fun runOne(fingerprint: String, feeder: Feeder, urgent: Boolean) {
         lastProgress = 0L to 0L
+        when (feeder) {
+            is Feeder.Raw -> runOneRaw(fingerprint, feeder.fd, urgent)
+            is Feeder.Encoded -> runOneEncoded(fingerprint, feeder.src, urgent)
+        }
+    }
+
+    private suspend fun runOneRaw(fingerprint: String, src: ImageStabFdSource, urgent: Boolean) {
+        var thermalPaused = false
         while (true) {
-            // Stand-down gate (the editor's analysis only).
             while (!urgent) {
                 val why = ImageStabRunPolicy.decide(
                     signals.exporting(), signals.playing(), signals.thermalHeadroom(), thermalPaused,
@@ -311,10 +444,130 @@ class ImageStabAnalysisService(
         }
     }
 
+    /**
+     * The encoded leg (audit item 3-1): decode + downscale on the analysis
+     * coroutine, push each frame's luma into the native session. The pause
+     * gate re-checks between frames (a stand-down stops the FEEDING; the
+     * checkpoint keeps what was pushed); a resumed run re-opens the source
+     * and pushes the frames after the checkpoint's count.
+     */
+    private suspend fun runOneEncoded(fingerprint: String, src: ImageStabEncodedSource, urgent: Boolean) {
+        var thermalPaused = false
+        while (true) {
+            while (!urgent) {
+                val why = ImageStabRunPolicy.decide(
+                    signals.exporting(), signals.playing(), signals.thermalHeadroom(), thermalPaused,
+                )
+                thermalPaused = why == ImageStabPause.THERMAL
+                if (why == null) break
+                val p = lastProgress
+                set(fingerprint, ImageStabStatus.Paused(why, p.first, p.second))
+                delay(pollMs)
+            }
+            val job = backend.jobNew()
+            if (job < 0) {
+                set(fingerprint, ImageStabStatus.Failed(CODE_NO_JOB_SLOT))
+                return
+            }
+            val openError = src.open()
+            if (openError != null) {
+                backend.jobFree(job)
+                set(fingerprint, ImageStabStatus.Failed(CODE_OPEN))
+                return
+            }
+            val total = src.frames
+            val slot = backend.pushBegin(cache.targetPath(fingerprint), total, job)
+            if (slot < 0) {
+                src.close()
+                backend.jobFree(job)
+                set(fingerprint, ImageStabStatus.Failed(CODE_NO_JOB_SLOT))
+                return
+            }
+            // The resumed count (the begin reports it through the progress slot).
+            val done = backend.jobProgress(job)?.getOrNull(0) ?: 0L
+            set(fingerprint, ImageStabStatus.Running(done, total.toLong()))
+            var stoodDown = false
+            var failedCode = 0
+            try {
+                var index = done.toInt()
+                if (index > 0) {
+                    // Re-seed: the analyzer needs its last analyzed frame.
+                    val seedFrame = src.frame(index - 1)
+                    if (seedFrame == null || backend.pushSeed(slot, seedFrame.luma, seedFrame.w, seedFrame.h) != 0) {
+                        failedCode = CODE_OPEN
+                    }
+                }
+                while (failedCode == 0 && index < total) {
+                    if (!urgent) {
+                        val why = ImageStabRunPolicy.decide(
+                            signals.exporting(), signals.playing(),
+                            signals.thermalHeadroom(), thermalPaused,
+                        )
+                        if (why != null) {
+                            stoodDown = true
+                            break
+                        }
+                    }
+                    val frame = src.frame(index)
+                    if (frame == null) {
+                        failedCode = CODE_DECODE
+                        break
+                    }
+                    val r = backend.pushFrame(slot, frame.luma, frame.w, frame.h, frame.ptsUs)
+                    if (r == 1) { stoodDown = true; break }
+                    if (r != 0) {
+                        failedCode = if (r == 3) CODE_IO else CODE_DECODE
+                        break
+                    }
+                    ++index
+                    if (index % 4 == 0 || index == total) {
+                        set(fingerprint, ImageStabStatus.Running(index.toLong(), total.toLong()))
+                    }
+                    yield()
+                }
+            } catch (e: CancellationException) {
+                // The coroutine is being cancelled: ask the session to keep
+                // its checkpoint, then rethrow (launchRun's catch sets Idle).
+                backend.jobCancel(job)
+                backend.pushEnd(slot)
+                src.close()
+                backend.jobFree(job)
+                throw e
+            }
+            // Close the session: 0 writes the final file, 1 keeps the partial.
+            val end = if (failedCode != 0) 2 else backend.pushEnd(slot)
+            src.close()
+            backend.jobFree(job)
+            when {
+                failedCode != 0 -> {
+                    set(fingerprint, ImageStabStatus.Failed(failedCode))
+                    return
+                }
+                end == 0 -> {
+                    lastProgress = 0L to 0L
+                    set(fingerprint, ImageStabStatus.Done)
+                    return
+                }
+                end == 1 && stoodDown && !userCancelled.contains(fingerprint) ->
+                    continue  // resume from the checkpoint
+                end == 1 -> {
+                    set(fingerprint, ImageStabStatus.Idle(cache.hasPartial(fingerprint)))
+                    return
+                }
+                else -> {
+                    set(fingerprint, ImageStabStatus.Failed(if (end == 3) CODE_IO else end))
+                    return
+                }
+            }
+        }
+    }
+
     @Volatile private var lastProgress: Pair<Long, Long> = 0L to 0L
 
     companion object {
         const val CODE_NO_JOB_SLOT = 100
         const val CODE_OPEN = 101
+        const val CODE_DECODE = 102
+        const val CODE_IO = 103
     }
 }

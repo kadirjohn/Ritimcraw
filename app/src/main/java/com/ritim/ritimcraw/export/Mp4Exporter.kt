@@ -130,8 +130,20 @@ interface Mp4Session {
      * open clip [handle] (S4). 0 = loaded; non-zero = not usable (see
      * NativeSource.jniImageStabLoad). The default keeps fakes honest: a
      * fake that does not override it never claims an analysis.
+     *
+     * S7 (brif 2026-11-27): the plan's parameters travel WITH the load —
+     * the ENCODED leg's file-backed resolver needs them per frame (the
+     * MCRAW leg resolves them itself through the render call's own
+     * arguments and ignores these). Defaults keep every existing
+     * implementation and call site working.
      */
-    fun loadImageStab(handle: Long, analysisPath: String): Int = 1
+    fun loadImageStab(
+        handle: Long,
+        analysisPath: String,
+        mode: Int = 0,
+        strength: Float = 0.5f,
+        zoomLimit: Float = 1.15f,
+    ): Int = 1
 
     /**
      * Develops frame [frameIndex] at FULL resolution with [grade]:
@@ -229,8 +241,16 @@ internal object NativeMp4Session : Mp4Session {
         }
     }
 
-    override fun loadImageStab(handle: Long, analysisPath: String): Int {
+    override fun loadImageStab(
+        handle: Long,
+        analysisPath: String,
+        mode: Int,
+        strength: Float,
+        zoomLimit: Float,
+    ): Int {
         requireNative()
+        // The MCRAW leg resolves the plan from the render call's own grade
+        // fields; the load only attaches the records.
         return NativeSource.jniImageStabLoad(handle, analysisPath)
     }
 
@@ -1497,7 +1517,16 @@ class ExportPipeline(
             return WarpResolver.stabPathArg(grade, attachedGyroPath, imageAnalysisReady = false)
         }
         val analysis = imageAnalysisPath
-        val code = if (analysis == null) 1 else session.loadImageStab(info.handle, analysis)
+        // S7: the plan's parameters travel with the load (the encoded
+        // leg's file-backed resolver needs them; the MCRAW leg resolves
+        // its own and ignores these).
+        val code = if (analysis == null) 1
+        else session.loadImageStab(
+            info.handle, analysis,
+            grade.stabilizationMode,
+            grade.stabilizationStrength / 100f,
+            grade.stabilizationZoomLimit,
+        )
         if (code != 0) {
             throw IllegalStateException(
                 Mp4ExportErrors.message(

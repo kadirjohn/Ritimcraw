@@ -92,6 +92,16 @@ class TimelineMp4Exporter(
     private val gradeFor: (String) -> GradeK,
     /** The LUT path seam (the per-clip export's lutPathFor pattern). */
     private val lutPathFor: (String?) -> String? = { null },
+    /**
+     * The image-stabilization analysis seam (S7, brif 2026-11-27): the
+     * COMPLETE analysis file path of a source whose grade selects the
+     * image engine, or null = none (the entry renders unstabilized and
+     * the stage log says so — a grade that ASKS for the image engine with
+     * no analysis never silently renders unstabilized, the pre-stage's
+     * contract: the app wires this to the service's ensure + analysisPath
+     * so the timeline export waits for the run like the per-clip export).
+     */
+    private val imageAnalysisFor: (suspend (String) -> String?) = { null },
     /** Per-export stage log sink; null = no logging. */
     private val stageLog: ((String) -> Unit)? = null,
     /**
@@ -146,6 +156,28 @@ class TimelineMp4Exporter(
             )
         val partial = ExportStaging.partial(out)
         val run = job.settings?.let { ExportPlanRun(it, encoderFacts, ExportContext(), planLog) }
+        // S7 (brif 2026-11-27): every source whose grade selects the image
+        // engine resolves its COMPLETE analysis BEFORE the engine runs (the
+        // suspend context; the service's urgent ensure runs through the
+        // seam). A source without an analysis marks its entries honestly
+        // (black frames + the stage log) — never a silently unstabilized
+        // render.
+        val stabAnalyses = HashMap<String, String?>()
+        if (com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED) {
+            val placedSources = try {
+                TimelineStore.parseTimeline(ref.projectJson)
+                    .clips.mapNotNull { it.sourceId }.toSet()
+            } catch (e: IllegalArgumentException) {
+                emptySet()
+            }
+            for (sourceId in placedSources) {
+                val grade = gradeFor(sourceId)
+                if (!grade.stabilization ||
+                    grade.stabilizationEngine != com.ritim.ritimcraw.engine.StabilizationGate.ENGINE_IMAGE
+                ) continue
+                stabAnalyses[sourceId] = imageAnalysisFor(sourceId)
+            }
+        }
         val startedNs = System.nanoTime()
         val outcome: Result<Unit> = suspendCoroutine { cont ->
             try {
@@ -153,7 +185,7 @@ class TimelineMp4Exporter(
                     val res = try {
                         while (true) {
                             try {
-                                exportOnce(ref, partial, onProgress, run)
+                                exportOnce(ref, partial, onProgress, run, stabAnalyses)
                                 break
                             } catch (e: VideoConfigRejected) {
                                 // E1b: the encoder refused the plan's format in
@@ -219,6 +251,7 @@ class TimelineMp4Exporter(
         partial: File,
         onProgress: ((framesDone: Int, framesTotal: Int) -> Unit)?,
         planRun: ExportPlanRun? = null,
+        stabAnalyses: Map<String, String?> = emptyMap(),
     ) {
         // The snapshot back to a project (row-tolerant parse upstream; a
         // null here is a degraded row — fail honestly, never guess).
@@ -359,17 +392,56 @@ class TimelineMp4Exporter(
                             val lutPath = lutPathFor(
                                 if (grade.lutId.isNullOrBlank()) null else grade.lutId,
                             )
+                            // S7 (brif 2026-11-27): the image engine rides
+                            // the renderFrame gyroPath slot as the image
+                            // argument (the per-clip pipeline's rule). The
+                            // analysis resolves ONCE per source here, BEFORE
+                            // the frame loop (the service's urgent ensure runs
+                            // through the seam); a grade that asks for the
+                            // image engine with no analysis FAILS this entry
+                            // honestly (black frames + the stage log), never
+                            // a silently unstabilized render.
+                            var stabArg: String? = null
+                            var stabFailed = false
+                            if (com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED &&
+                                grade.stabilization &&
+                                grade.stabilizationEngine == com.ritim.ritimcraw.engine.StabilizationGate.ENGINE_IMAGE
+                            ) {
+                                val analysis = stabAnalyses[entry.sourceId]
+                                val code = if (analysis == null) 1 else session.loadImageStab(handle, analysis)
+                                if (code == 0 && analysis != null) {
+                                    stabArg = com.ritim.ritimcraw.engine.WarpResolver.imageArg()
+                                } else {
+                                    stabFailed = true
+                                    stageLog?.invoke(
+                                        "timeline stab: source=${entry.sourceId} " +
+                                            "the image analysis is not ready (code $code) " +
+                                            "— its frames render black"
+                                    )
+                                }
+                            }
                             var lastFrame: Int = -1
                             var lastRgb: ByteArray? = null
                             for (f in entry.sourceFrames) {
+                                if (stabFailed) {
+                                    // The entry's frames render black: the
+                                    // honest-completion rule (the analysis
+                                    // contract: never unstabilized by accident).
+                                    writer.writeVideoFrame(pts(done, plan.fps), black)
+                                    done++
+                                    onProgress?.invoke(done, plan.totalFrames)
+                                    continue
+                                }
                                 val rgb = if (f == lastFrame && lastRgb != null) {
                                     // Repeated source frame (frame-nearest
                                     // mapping repeats): reuse the decoded
                                     // frame — decode once per DISTINCT frame.
+                                    // (The warp is per-frame too: a repeated
+                                    // source frame repeats its warp verdict.)
                                     lastRgb
                                 } else {
                                     val rendered = session.renderFrame(
-                                        handle, f, grade, lutPath, null,
+                                        handle, f, grade, lutPath, stabArg,
                                     )
                                     if (rendered == null) {
                                         // Mid-render failure: this frame

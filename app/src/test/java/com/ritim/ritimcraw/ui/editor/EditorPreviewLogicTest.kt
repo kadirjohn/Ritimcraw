@@ -285,10 +285,16 @@ class EditorPreviewLogicTest {
     }
 
     @Test
-    fun encoded_hides_stabilization() {
-        // The encoded (Mi-Log MP4) path has no CFA frames and no gyro
-        // anchor: the group is hidden rather than showing a dead control.
-        assertFalse(EditorPreviewLogic.showStabilization(SourcePath.ENCODED))
+    fun encoded_shows_stabilization_the_image_engine_works_on_both_kinds() {
+        // S5 (brif 2026-11-27): the IMAGE engine works on BOTH clip kinds
+        // (MCRAW through the clip handle, MP4 through the decoder-fed
+        // analysis + the ARGB warp), so the Stabilize tab shows on the
+        // encoded path too. The GYRO engine's extras stay MCRAW-only.
+        assertTrue(EditorPreviewLogic.showStabilization(SourcePath.ENCODED))
+        assertTrue(EditorPreviewLogic.showStabilization(SourcePath.MCRAW))
+        // The gyro extras (sync section, focal, trim) stay MCRAW-gated.
+        assertTrue(EditorPreviewLogic.showGyroStabExtras(SourcePath.MCRAW))
+        assertFalse(EditorPreviewLogic.showGyroStabExtras(SourcePath.ENCODED))
     }
 
     // ---- Color tools visibility (COL-13: wheel + split tone, MCRAW only) ----

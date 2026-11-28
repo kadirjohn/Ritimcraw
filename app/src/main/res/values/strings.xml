@@ -218,6 +218,34 @@
     <string name="editor_stabilization_focal_from_container">From container: %1$s</string>
     <string name="editor_stabilization_intrinsics_assumed">Intrinsics assumed</string>
     <string name="editor_stabilization_gyro_name">Gyro: %1$s</string>
+    <!-- S5: the image-based (gyro-free) Stabilize engine's strings. -->
+    <string name="editor_stab_engine">Engine</string>
+    <string name="editor_stab_engine_image">Image</string>
+    <string name="editor_stab_engine_gyro">Gyro</string>
+    <string name="editor_stab_image_intro">Image stabilization analyzes the clip once, then smooths the camera path. Works without a gyro log.</string>
+    <string name="editor_stab_analyze">Analyze</string>
+    <string name="editor_stab_analyzing">Analyzing %1$d%%</string>
+    <string name="editor_stab_analyzed_ready">Ready</string>
+    <string name="editor_stab_cancel">Cancel analysis</string>
+    <string name="editor_stab_reanalyze">Analyze again</string>
+    <string name="editor_stab_paused_export">Analysis paused: an export is running</string>
+    <string name="editor_stab_paused_playback">Analysis paused: playback is running</string>
+    <string name="editor_stab_paused_thermal">Analysis paused: the device is hot</string>
+    <string name="editor_stab_conf_good">Good tracking</string>
+    <string name="editor_stab_conf_fair">Fair tracking</string>
+    <string name="editor_stab_conf_poor">Weak tracking</string>
+    <string name="editor_stab_conf_unusable">Cannot stabilize this clip</string>
+    <string name="editor_stab_conf_details">Tracking %1$d%% · inliers %2$d%% · coverage %3$d%%</string>
+    <string name="editor_stab_reason_low_texture">Too little texture in the scene</string>
+    <string name="editor_stab_reason_subject">A large moving subject fills the frame</string>
+    <string name="editor_stab_reason_fast">The camera moved too fast to follow</string>
+    <string name="editor_stab_reason_noise">Too much noise to track reliably</string>
+    <string name="editor_stab_unreliable_ranges">Unreliable stretches: the correction is reduced there (%1$d%% of the clip)</string>
+    <string name="editor_stab_crop_readout">Crop: avg %1$s · max %2$s</string>
+    <string name="editor_stab_crop_limited">Zoom limit is not enough: correction reduced by %1$d%%</string>
+    <string name="editor_stab_mode_lock">Lock</string>
+    <string name="editor_stab_analysis_error">Analysis failed (%1$s). Try again; if it repeats, re-import the clip.</string>
+    <string name="editor_stab_debug_hint">Enabled with: adb shell setprop debug.ritim.imagestab 1</string>
     <!-- COL-13: color wheel + split tone section in the Color tab. -->
     <string name="editor_color_wheel">Color wheel</string>
     <string name="editor_wheel_band_shadows">Shadows</string>

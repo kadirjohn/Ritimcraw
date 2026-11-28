@@ -403,12 +403,53 @@ fun AppNav(
                 // exactly as before.
                 imageAnalysisFor = { sourceId ->
                     val source = stores.sources.get(sourceId) ?: return@Mp4Exporter null
-                    val ok = imageStabService.ensure(
-                        source.fingerprint,
-                        com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, source.uri),
-                    )
+                    val encoded = SourcePathDecision.decide(
+                        source.kind,
+                        try {
+                            context.contentResolver.getType(Uri.parse(source.uri))
+                        } catch (e: Exception) { null },
+                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                    val ok = if (encoded) {
+                        imageStabService.ensureEncoded(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                fdOpener = {
+                                    try {
+                                        context.contentResolver.openFileDescriptor(
+                                            Uri.parse(source.uri), "r",
+                                        )?.detachFd() ?: -1
+                                    } catch (e: Exception) { -1 }
+                                },
+                            ),
+                        )
+                    } else {
+                        imageStabService.ensure(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, source.uri),
+                        )
+                    }
                     if (ok) imageStabService.analysisPath(source.fingerprint) else null
                 },
+                // S7 (brif 2026-11-27): the encoded session's warp seams —
+                // the stateless file-backed resolver + the ARGB warp door
+                // (the parameters travel per-open through loadImageStab;
+                // these seams are the pure native dispatches). The MCRAW
+                // leg warps inside its own develop and needs none of this.
+                encodedSessionFactory = {
+                    com.ritim.ritimcraw.export.EncodedMp4Session(
+                        stabWarpFor = { analysisPath, mode, strength, zoomLimit, frameIndex, w, h ->
+                            if (!com.ritim.ritimcraw.engine.NativeSource.nativeAvailable) null
+                            else com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpResolveFile(
+                                analysisPath, mode, strength, zoomLimit, 0, -1, frameIndex, w, h,
+                            )
+                        },
+                        stabWarpArgb = { argb, w, h, verdict ->
+                            com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpArgb(argb, w, h, verdict)
+                                ?: argb
+                        },
+                    )
+                },
+
                 // Export stage timing (owner request 2026-11-13): one
                 // sample/average/summary line set per export under the
                 // app's export-diagnostics tag, DEBUG builds only — the
@@ -469,6 +510,40 @@ fun AppNav(
                 },
                 gradeFor = { sourceId -> stores.grades.get(sourceId) },
                 lutPathFor = { id -> stores.luts.pathFor(id) },
+                // S7 (brif 2026-11-27): the image engine's analysis
+                // pre-stage for the TIMELINE arm — the same urgent ensure
+                // the per-clip MP4 arm uses: a placed source whose grade
+                // selects the image engine waits for its COMPLETE
+                // analysis before the timeline encode starts.
+                imageAnalysisFor = { sourceId ->
+                    val source = stores.sources.get(sourceId) ?: return@TimelineMp4Exporter null
+                    val encoded = com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                        source.kind,
+                        try {
+                            context.contentResolver.getType(Uri.parse(source.uri))
+                        } catch (e: Exception) { null },
+                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                    val ok = if (encoded) {
+                        imageStabService.ensureEncoded(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                fdOpener = {
+                                    try {
+                                        context.contentResolver.openFileDescriptor(
+                                            Uri.parse(source.uri), "r",
+                                        )?.detachFd() ?: -1
+                                    } catch (e: Exception) { -1 }
+                                },
+                            ),
+                        )
+                    } else {
+                        imageStabService.ensure(
+                            source.fingerprint,
+                            com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, source.uri),
+                        )
+                    }
+                    if (ok) imageStabService.analysisPath(source.fingerprint) else null
+                },
                 stageLog = if (BuildConfig.DEBUG) {
                     { line -> Log.i(ExportStageTiming.TAG, line) }
                 } else {
@@ -2507,6 +2582,98 @@ fun AppNav(
                         // warp) — the same keying as the export arm above.
                         gyroPathFor = { id ->
                             if (id.isBlank()) null else stores.gyros.pathFor(id)
+                        },
+                        // ---- Image-based stabilization (S5, brif 2026-11-27) ----
+                        // The clip's fingerprint keys the analysis cache;
+                        // the analyze/cancel/reanalyze seams route the
+                        // editor's card to the app-lifetime service; the
+                        // probe seam reads the CURRENT plan's numbers for
+                        // the confidence card. MCRAW clips analyze through
+                        // the fd leg, ENCODED through the decoder-fed push
+                        // leg (the service picks by the stored kind).
+                        stabFingerprint = stores.sources.get(r.sourceId)?.fingerprint ?: "",
+                        onStabAnalyze = {
+                            val rec = stores.sources.get(r.sourceId)
+                            if (rec != null) {
+                                val recMime = try {
+                                    context.contentResolver.getType(android.net.Uri.parse(rec.uri))
+                                } catch (e: Exception) { null }
+                                if (com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                                        rec.kind, recMime,
+                                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                                ) {
+                                    imageStabService.requestEncoded(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                            fdOpener = {
+                                                context.contentResolver.openFileDescriptor(
+                                                    android.net.Uri.parse(rec.uri), "r",
+                                                )?.detachFd() ?: -1
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    imageStabService.request(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, rec.uri),
+                                    )
+                                }
+                            }
+                        },
+                        onStabCancel = {
+                            stores.sources.get(r.sourceId)?.let {
+                                imageStabService.cancel(it.fingerprint)
+                            }
+                        },
+                        onStabReanalyze = {
+                            val rec = stores.sources.get(r.sourceId)
+                            if (rec != null) {
+                                imageStabService.forget(rec.fingerprint)
+                                val recMime = try {
+                                    context.contentResolver.getType(android.net.Uri.parse(rec.uri))
+                                } catch (e: Exception) { null }
+                                if (com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                                        rec.kind, recMime,
+                                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                                ) {
+                                    imageStabService.requestEncoded(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabEncodedSource(
+                                            fdOpener = {
+                                                context.contentResolver.openFileDescriptor(
+                                                    android.net.Uri.parse(rec.uri), "r",
+                                                )?.detachFd() ?: -1
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    imageStabService.request(
+                                        rec.fingerprint,
+                                        com.ritim.ritimcraw.engine.ImageStabAndroid.fdSource(context, rec.uri),
+                                    )
+                                }
+                            }
+                        },
+                        // S5 preview-leg wiring (audit finding 2,
+                        // 2026-11-28): the COMPLETE analysis file's path
+                        // for a fingerprint — the cache's own answer. The
+                        // editor's attach effect loads it into the clip's
+                        // session handle when the analysis turns Done,
+                        // which is what makes the preview warp and the
+                        // confidence card appear.
+                        stabAnalysisPathFor = { fingerprint ->
+                            imageStabService.analysisPath(fingerprint)
+                        },
+                        stabProbe = {
+                            // The probe runs through the editor's own
+                            // session (imageStabProbe on the engine
+                            // thread, the stabZoomProbe precedent) — the
+                            // effect above re-probes after the attach.
+                            // This seam stays as the sessionless fallback.
+                            null
+                        },
+                        stabStatusFlow = { fingerprint ->
+                            imageStabService.statusFlow(fingerprint)
                         },
                         gyroSync = gyroSync,
                         containerFocalMm = (gyroSync?.get(3) ?: 0.0).toFloat(),

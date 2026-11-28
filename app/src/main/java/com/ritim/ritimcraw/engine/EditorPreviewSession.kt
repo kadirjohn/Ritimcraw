@@ -175,6 +175,39 @@ interface EditorPreviewSession : AutoCloseable {
     ): DoubleArray? = null
 
     /**
+     * Image engine (S5, the 2026-11-28 preview-leg wiring): loads the
+     * COMPLETE analysis file at [analysisPath] into this session's clip
+     * handle, ONCE per (session, analysis) — the render path's own per-
+     * frame resolve then reads it. 0 = loaded; non-zero = not usable (a
+     * dead handle, a stale/corrupt file); the caller must NOT treat a
+     * failure as "no analysis" silently — the confidence card stays
+     * hidden until a load succeeds. Runs on the engine thread like every
+     * native call. The DEFAULT is 1 (the honest refusal, the
+     * rawHistogram precedent): an ENCODED clip has no clip handle to
+     * load into — its preview warp is the encoded leg's own later step.
+     */
+    suspend fun loadImageStab(analysisPath: String): Int = 1
+
+    /**
+     * Image engine (S5): the confidence card's 12 numbers for the CURRENT
+     * plan ([frames, meanZoom, maxZoom, meanA, limitedFraction,
+     * maxZoomRate, invalidSampleFrames, hardFallbackFrames, okFraction,
+     * weakFraction, lostFraction, medianInlierRatio]) — the same
+     * numbers the analysis service's native probe returns. Null = no
+     * verdict (no analysis LOADED through [loadImageStab], a dead
+     * handle) — never a fabricated readout; the card renders nothing.
+     * Runs on the engine thread like every native call. The DEFAULT is
+     * null (an encoded clip has no handle-based probe).
+     */
+    suspend fun imageStabProbe(
+        stabMode: Int,
+        stabStrength: Float,
+        stabZoomLimit: Float,
+        rangeStart: Int,
+        rangeEnd: Int,
+    ): DoubleArray? = null
+
+    /**
      * Opens the clip's AUDIO for editor playback (owner request 2026-11-11
      * section 4) as a positionable PCM stream for [EditorAudioPlayback].
      * Null = the clip has no audio (silent playback — the previous

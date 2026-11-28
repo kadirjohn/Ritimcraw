@@ -520,6 +520,67 @@ class PreviewSession private constructor(
     }
 
     /**
+     * Image engine (S5, the 2026-11-28 preview-leg wiring): loads the
+     * analysis into THIS session's handle on the engine thread (the
+     * bridge's thread-local binding rule), exactly like [stabZoomProbe].
+     * A closed session's handle is dead: the honest non-zero, never a
+     * throw, never a fabricated load.
+     */
+    override suspend fun loadImageStab(analysisPath: String): Int = suspendCoroutine { cont ->
+        try {
+            engine.execute {
+                cont.resume(
+                    try {
+                        if (closed.get()) {
+                            1 // closed while queued: never touch the dead handle
+                        } else {
+                            NativeSource.jniImageStabLoad(handle, analysisPath)
+                        }
+                    } catch (t: Throwable) {
+                        1 // unavailable guard: no load, never fabricated
+                    },
+                )
+            }
+        } catch (e: RejectedExecutionException) {
+            cont.resume(1)
+        }
+    }
+
+    /**
+     * Image engine (S5): the confidence card's numbers through this
+     * session's handle (the analysis must be loaded first), on the engine
+     * thread like [stabZoomProbe]. Null = no verdict — never fabricated.
+     */
+    override suspend fun imageStabProbe(
+        stabMode: Int,
+        stabStrength: Float,
+        stabZoomLimit: Float,
+        rangeStart: Int,
+        rangeEnd: Int,
+    ): DoubleArray? = suspendCoroutine { cont ->
+        try {
+            engine.execute {
+                cont.resume(
+                    try {
+                        if (closed.get()) {
+                            null // closed while queued: never touch the dead handle
+                        } else {
+                            NativeSource.jniImageStabProbe(
+                                handle, stabMode, stabStrength, stabZoomLimit,
+                                rangeStart, rangeEnd,
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        null // engine-side failure: no verdict, never fabricated
+                    },
+                )
+            }
+        } catch (e: RejectedExecutionException) {
+            cont.resume(null)
+        }
+    }
+
+    /**
      * The MCRAW clip's audio for editor playback (owner request
      * 2026-11-11 section 4): the native readAudio one-shot (whole-clip
      * interleaved 16-bit PCM — the core/Source.h contract), read ONCE on

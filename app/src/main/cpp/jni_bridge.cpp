@@ -6199,6 +6199,24 @@ struct ImageStabJob {
 };
 ImageStabJob gImageJobs[kMaxImageJobs];
 
+// Push-mode analysis sessions (audit item 3-1, encoded/MP4 sources): the
+// frames arrive from the Kotlin side (MediaCodec decode + a Y-plane
+// downscale), so the analyzer cannot read a Source itself. A session owns
+// the ImageStabAnalyzer, the checkpoint file and its job slot's progress.
+// One mutex covers all four slots: the pushes are serialized by the
+// service anyway (ONE analysis at a time), the lock only keeps two
+// sessions from ever sharing a slot.
+struct PushSession {
+    bool inUse = false;
+    int job = -1;
+    std::string finalFile;
+    std::unique_ptr<rawedit::ImageStabAnalyzer> analyzer;
+    rawedit::StageTimes times;
+    size_t pushed = 0;
+};
+PushSession gPushSessions[kMaxImageJobs];
+std::mutex gPushMutex;
+
 }  // namespace
 
 // Returns 0 = loaded; 1 = bad handle; 2 = file missing/unreadable/stale
@@ -6402,6 +6420,306 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabAnalyze(
     if (!rawedit::writeImagePathFile(file, path)) return 3;
     std::remove(ctl.checkpointFile.c_str());
     return 0;
+}
+
+// Push-mode analysis (audit item 3-1, the encoded/MP4 leg). The Kotlin
+// side owns the decoder (MediaCodec) and hands each frame's DOWNSCALED
+// 8-bit luma here; the native side owns the analyzer, the checkpoint and
+// the final atomic write. The luma is produced on the Kotlin side from
+// the decoder's Y plane (area average to ~640 long side — never a
+// full-frame RGB readback), so the core stays decoder-free exactly like
+// the MCRAW analyzer contract.
+//
+// Contract:
+//   nativeImageStabPushAnalyzeBegin(finalFile, expectedFrames, job)
+//       -> slot index >= 0, or -1 (the job slot was never allocated
+//          through nativeImageStabJobNew, or a push session is already
+//          open on it). The caller OWNS [job] first (jobNew set its
+//          inUse) — an unallocated slot is refused, an allocated one is
+//          expected. Resumes from the "<finalFile>.part" checkpoint when
+//          one exists: the FIRST push is then the frame at index
+//          pushedCount (the begin returns it in the progress slot:
+//          done = frames already analyzed).
+//   nativeImageStabPushAnalyzeFrame(slot, luma, w, h, ptsUs)
+//       -> 0 pushed; 1 cancelled (the job's cancel flag); 2 bad
+//          args/slot; 3 checkpoint write failure (session aborted).
+//   nativeImageStabPushAnalyzeEnd(slot)
+//       -> 0 Done (final file written atomically, partial removed);
+//          1 Cancelled (partial kept); 2 incomplete (fewer frames than
+//          expected — the file is NOT written); 3 I/O failure. The slot
+//          is freed on EVERY non-zero path and on Done.
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeBegin(
+        JNIEnv* env, jclass, jstring finalFile, jint expectedFrames, jint job) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (finalFile == nullptr || job < 0 || job >= kMaxImageJobs || expectedFrames < 1)
+        return -1;
+    const char* chars = env->GetStringUTFChars(finalFile, nullptr);
+    if (chars == nullptr) return -1;
+    const std::string file(chars);
+    env->ReleaseStringUTFChars(finalFile, chars);
+
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    PushSession& s = gPushSessions[job];
+    // The slot's job MUST already be owned: the Kotlin service allocated
+    // it through nativeImageStabJobNew (which set inUse=true) right before
+    // this call. Requiring inUse==false here would reject the ONLY legal
+    // caller shape (jobNew -> pushBegin) — the bug this line had: the
+    // slot it itself owned read as busy, so every encoded analysis died
+    // with -1 (CODE_NO_JOB_SLOT) before its first frame. The honest
+    // refusals that remain: the JOB slot was never allocated (a push
+    // without a jobNew) and a push SESSION already open on this slot
+    // (two feeders sharing one slot — the service serializes its runs,
+    // the mutex plus this check keep the rest honest).
+    if (s.inUse || !gImageJobs[job].inUse.load()) return -1;
+    s.inUse = true;
+    s.job = job;
+    s.finalFile = file;
+    s.pushed = 0;
+    s.times = rawedit::StageTimes{};
+    s.analyzer = std::make_unique<rawedit::ImageStabAnalyzer>(
+        rawedit::ImageStabOptions(), static_cast<uint32_t>(expectedFrames));
+    // Resume: the checkpoint holds the partial path (bit-exact contract,
+    // the MCRAW leg's analyzeSource). The Kotlin feeder re-seeds the
+    // analyzer with the LAST analyzed frame first — the begin reports how
+    // many frames the resumed path already holds through the progress slot.
+    size_t resumed = 0;
+    const std::string part = file + ".part";
+    rawedit::ImagePath partial;
+    if (rawedit::readImagePathFile(part, partial) == rawedit::PathParse::Ok &&
+        partial.frameCount == static_cast<uint32_t>(expectedFrames) &&
+        partial.recs.size() < static_cast<size_t>(expectedFrames) &&
+        s.analyzer->resume(partial)) {
+        resumed = partial.recs.size();
+    }
+    gImageJobs[job].cancel.store(false);
+    gImageJobs[job].done.store(static_cast<int64_t>(resumed));
+    gImageJobs[job].total.store(expectedFrames);
+    s.pushed = resumed;
+    return job;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeFrame(
+        JNIEnv* env, jclass, jint slot, jbyteArray luma, jint w, jint h,
+        jlong ptsUs) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    if (slot < 0 || slot >= kMaxImageJobs || !gPushSessions[slot].inUse ||
+        luma == nullptr || w < 16 || h < 16)
+        return 2;
+    PushSession& s = gPushSessions[slot];
+    if (gImageJobs[s.job].cancel.load(std::memory_order_relaxed)) return 1;
+    if (static_cast<jsize>(w) * h > env->GetArrayLength(luma)) return 2;
+    jboolean isCopy = JNI_FALSE;
+    jbyte* data = env->GetByteArrayElements(luma, &isCopy);
+    if (data == nullptr) return 2;
+    const rawedit::LumaFrame f{w, h, w,
+                               reinterpret_cast<const uint8_t*>(data)};
+    s.analyzer->push(f, ptsUs);
+    env->ReleaseByteArrayElements(luma, data, JNI_ABORT);
+    ++s.pushed;
+    gImageJobs[s.job].done.store(static_cast<int64_t>(s.pushed),
+                                 std::memory_order_relaxed);
+    // Checkpoint every 256 frames (the MCRAW leg's cadence).
+    if (s.pushed % 256 == 0) {
+        if (!rawedit::writeImagePathFile(s.finalFile + ".part", s.analyzer->path()))
+            return 3;
+    }
+    return 0;
+}
+
+// Resumes a paused push session: re-seeds the analyzer with the LAST
+// analyzed frame's luma (the Kotlin feeder kept it or re-decodes it),
+// then pushes continue from index pushedCount. 0 ok; 2 bad slot/args.
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeSeed(
+        JNIEnv* env, jclass, jint slot, jbyteArray luma, jint w, jint h) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    if (slot < 0 || slot >= kMaxImageJobs || !gPushSessions[slot].inUse ||
+        luma == nullptr || w < 16 || h < 16)
+        return 2;
+    PushSession& s = gPushSessions[slot];
+    if (static_cast<jsize>(w) * h > env->GetArrayLength(luma)) return 2;
+    jboolean isCopy = JNI_FALSE;
+    jbyte* data = env->GetByteArrayElements(luma, &isCopy);
+    if (data == nullptr) return 2;
+    s.analyzer->seed(rawedit::LumaFrame{w, h, w,
+                                        reinterpret_cast<const uint8_t*>(data)});
+    env->ReleaseByteArrayElements(luma, data, JNI_ABORT);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeEnd(
+        JNIEnv*, jclass, jint slot) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    std::lock_guard<std::mutex> lk(gPushMutex);
+    if (slot < 0 || slot >= kMaxImageJobs || !gPushSessions[slot].inUse) return 2;
+    PushSession& s = gPushSessions[slot];
+    jint out = 0;
+    const bool cancelled = gImageJobs[s.job].cancel.load(std::memory_order_relaxed);
+    if (cancelled) {
+        // Keep the checkpoint (the service resumes from it).
+        rawedit::writeImagePathFile(s.finalFile + ".part", s.analyzer->path());
+        out = 1;
+    } else if (!s.analyzer->path().complete) {
+        out = 2;
+    } else if (!rawedit::writeImagePathFile(s.finalFile, s.analyzer->path())) {
+        out = 3;
+    } else {
+        std::remove((s.finalFile + ".part").c_str());
+    }
+    s.analyzer.reset();
+    s.inUse = false;
+    s.job = -1;
+    s.finalFile.clear();
+    s.pushed = 0;
+    return out;
+}
+
+// Stateless file-backed plan resolve + the ARGB warp (the encoded/MP4
+// leg's render side, audit item 3-1). The MCRAW leg resolves through the
+// clip handle's Entry; the encoded leg has no handle registry, so the
+// analysis file is the ONLY state. A one-entry cache keeps an export's
+// per-frame calls from re-reading the file (the Kotlin side serializes
+// its callers on the export engine thread; the mutex covers the rest).
+namespace {
+std::mutex gFilePlanMutex;
+std::string gFilePlanPath;
+std::shared_ptr<rawedit::ImagePath> gFilePlanPathCache;
+struct FilePlanSlot {
+    ImageStabRequest req;
+    std::shared_ptr<const rawedit::ImageStabPlan> plan;
+};
+std::map<std::string, FilePlanSlot> gFilePlans;
+}  // namespace
+
+// [active, M x 9] with the SAME layout as nativeImageStabWarpResolve,
+// for a clip with NO handle: (analysisFile, mode, strength, zoomLimit,
+// rangeStart, rangeEnd, frameIndex, w, h). null = no verdict (missing /
+// stale file, out of range) — never a fabricated warp. (w, h) are the
+// frame the caller will warp (the developed frame's CODED-orientation
+// dims — the analysis luma was built the same way, so the normalized
+// plan maps straight).
+JNIEXPORT jfloatArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabWarpResolveFile(
+        JNIEnv* env, jclass, jstring analysisFile, jint mode, jfloat strength,
+        jfloat zoomLimit, jint rangeStart, jint rangeEnd, jint frameIndex,
+        jint w, jint h) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (analysisFile == nullptr || w <= 0 || h <= 0 || frameIndex < 0) return nullptr;
+    const char* chars = env->GetStringUTFChars(analysisFile, nullptr);
+    if (chars == nullptr) return nullptr;
+    const std::string file(chars);
+    env->ReleaseStringUTFChars(analysisFile, chars);
+
+    std::lock_guard<std::mutex> lk(gFilePlanMutex);
+    if (gFilePlanPath != file || !gFilePlanPathCache) {
+        auto path = std::make_shared<rawedit::ImagePath>();
+        if (rawedit::readImagePathFile(file, *path) != rawedit::PathParse::Ok ||
+            !path->complete) {
+            gFilePlanPath.clear();
+            gFilePlanPathCache.reset();
+            gFilePlans.clear();
+            return nullptr;
+        }
+        gFilePlanPath = file;
+        gFilePlanPathCache = path;
+        gFilePlans.clear();  // a new file never inherits another's plans
+    }
+    const rawedit::ImagePath& path = *gFilePlanPathCache;
+    if (static_cast<size_t>(frameIndex) >= path.recs.size()) return nullptr;
+    ImageStabRequest req;
+    req.mode = mode;
+    req.strength = strength;
+    req.zoomLimit = zoomLimit;
+    req.rangeStart = rangeStart;
+    req.rangeEnd = rangeEnd;
+    // Cache key: the parameters + the file (the file's plans were cleared
+    // above when it changed).
+    char key[96];
+    std::snprintf(key, sizeof key, "%d|%g|%g|%d|%d",
+                  mode, static_cast<double>(strength),
+                  static_cast<double>(zoomLimit), rangeStart, rangeEnd);
+    std::string kkey(key);
+    auto it = gFilePlans.find(kkey);
+    if (it == gFilePlans.end() || it->second.req.rangeStart != req.rangeStart ||
+        it->second.req.rangeEnd != req.rangeEnd ||
+        it->second.req.strength != req.strength || it->second.req.mode != req.mode ||
+        it->second.req.zoomLimit != req.zoomLimit) {
+        // Build the plan (the SAME pure function the handle leg uses).
+        const double aspect = static_cast<double>(w) / static_cast<double>(h);
+        rawedit::ImageStabParams p;
+        p.mode = req.mode;
+        p.strength = req.strength;
+        p.zoomLimit = req.zoomLimit;
+        FilePlanSlot slot;
+        slot.req = req;
+        const size_t rs = req.rangeStart < 0 ? 0
+            : std::min<size_t>(static_cast<size_t>(req.rangeStart), path.recs.size() - 1);
+        const size_t re = req.rangeEnd < 0 ? path.recs.size() - 1
+            : std::min<size_t>(static_cast<size_t>(req.rangeEnd), path.recs.size() - 1);
+        slot.plan = std::make_shared<const rawedit::ImageStabPlan>(
+            rawedit::ImageStabPlan::build(path.recs, p, rs, re, aspect));
+        gFilePlans[kkey] = slot;
+        it = gFilePlans.find(kkey);
+    }
+    const rawedit::ImageStabFrame& f = it->second.plan->frame(
+        static_cast<size_t>(frameIndex));
+    double m[9];
+    bool active = false;
+    if (!rawedit::frameWarpM(f, w, h, m, &active)) active = false;
+    if (!active) {
+        for (int i = 0; i < 9; ++i) m[i] = (i % 4 == 0) ? 1.0 : 0.0;
+    }
+    const float out[10] = {
+        active ? 1.0f : 0.0f,
+        static_cast<float>(m[0]), static_cast<float>(m[1]), static_cast<float>(m[2]),
+        static_cast<float>(m[3]), static_cast<float>(m[4]), static_cast<float>(m[5]),
+        static_cast<float>(m[6]), static_cast<float>(m[7]), static_cast<float>(m[8]),
+    };
+    jfloatArray result = env->NewFloatArray(10);
+    if (result == nullptr) return nullptr;
+    env->SetFloatArrayRegion(result, 0, 10, out);
+    return result;
+}
+
+// Warps one packed ARGB frame (IntArray, row-major, w*h) by the verdict
+// of nativeImageStabWarpResolveFile on the SAME analysis + parameters:
+// identity / inactive verdict = the input is returned untouched (the
+// caller checks active, but the door stays honest). Returns the warped
+// array, or null on malformed input.
+JNIEXPORT jintArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabWarpArgb(
+        JNIEnv* env, jclass, jintArray argb, jint w, jint h, jfloatArray verdict) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (argb == nullptr || verdict == nullptr || w <= 0 || h <= 0) return nullptr;
+    const jsize n = env->GetArrayLength(argb);
+    if (n < static_cast<jsize>(w) * h) return nullptr;
+    if (env->GetArrayLength(verdict) < 10) return nullptr;
+    jfloat vf[10];
+    env->GetFloatArrayRegion(verdict, 0, 10, vf);
+    if (vf[0] == 0.0f) return argb;  // inactive: no warp, no copy
+    double M[9];
+    for (int i = 0; i < 9; ++i) M[i] = static_cast<double>(vf[i + 1]);
+    jint* src = env->GetIntArrayElements(argb, nullptr);
+    if (src == nullptr) return nullptr;
+    std::vector<uint32_t> outV(static_cast<size_t>(w) * h);
+    rawedit::warpArgbFrame(reinterpret_cast<const uint32_t*>(src), outV.data(),
+                           w, h, M);
+    env->ReleaseIntArrayElements(argb, src, JNI_ABORT);
+    jintArray result = env->NewIntArray(n);
+    if (result == nullptr) return nullptr;
+    env->SetIntArrayRegion(result, 0, n, reinterpret_cast<const jint*>(outV.data()));
+    return result;
 }
 
 JNIEXPORT jintArray JNICALL

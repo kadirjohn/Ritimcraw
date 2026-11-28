@@ -44,6 +44,26 @@ internal class EncodedMp4Session(
     private val maxTextureSize: () -> Int? = ::probeMaxTextureSize,
     /** The JVM heap limit the CPU fallback is judged against. Injected for JVM tests. */
     private val heapLimitBytes: () -> Long = { Runtime.getRuntime().maxMemory() },
+    /**
+     * The image-stabilization warp seam (brif 2026-11-27, audit item 3-1):
+     * resolves frame [frameIndex]'s warp verdict ([active, M x 9], or null =
+     * no warp) against the analysis [analysisPath] with the loaded plan
+     * parameters. The app wires it to
+     * NativeSource.jniImageStabWarpResolveFile; JVM tests inject a pure
+     * fake; null (the default) = the pre-S7 behavior (no warp).
+     */
+    private val stabWarpFor: (
+        analysisPath: String, mode: Int, strength: Float, zoomLimit: Float,
+        frameIndex: Int, w: Int, h: Int,
+    ) -> FloatArray? = { _, _, _, _, _, _, _ -> null },
+    /**
+     * The ARGB warp seam (the verdict consumer): warps a packed ARGB frame
+     * by [stabWarpFor]'s verdict. The app wires it to
+     * NativeSource.jniImageStabWarpArgb; the default is the identity (the
+     * same contract: unwired = the pre-S7 behavior).
+     */
+    private val stabWarpArgb: (argb: IntArray, w: Int, h: Int, verdict: FloatArray) -> IntArray =
+        { argb, _, _, _ -> argb },
 ) : Mp4Session {
 
     private class Open(val source: EncodedSource, val info: EncodedClipInfo, val sourceFd: Int) {
@@ -57,6 +77,16 @@ internal class EncodedMp4Session(
          * job's downstream stays whole-frame-free, so non-1:1 frames keep the pre-A7 refusal.
          */
         var plannedOneToOne: Boolean? = null
+
+        /**
+         * S7: the image engine's analysis file path + the plan's
+         * parameters (the exporter's pre-stage resolved them and called
+         * [loadImageStab]); a null path = this clip does not warp.
+         */
+        var stabAnalysis: String? = null
+        var stabMode: Int = 0
+        var stabStrength: Float = 0.5f
+        var stabZoomLimit: Float = 1.15f
     }
 
     private var nextHandle = 1L
@@ -142,22 +172,66 @@ internal class EncodedMp4Session(
         }
     }
 
+    override fun loadImageStab(
+        handle: Long,
+        analysisPath: String,
+        mode: Int,
+        strength: Float,
+        zoomLimit: Float,
+    ): Int {
+        val s = sessions[handle] ?: return 1
+        // The path's own readability is the native door's job; here the
+        // session only REMEMBERS it (the resolve seam reads the file per
+        // frame, the stateless file-backed resolver). 0 = remembered.
+        s.stabAnalysis = analysisPath
+        s.stabMode = mode
+        s.stabStrength = strength
+        s.stabZoomLimit = zoomLimit
+        return 0
+    }
+
     override fun renderFrame(handle: Long, frameIndex: Int, grade: GradeK, lutPath: String?, gyroPath: String?, chainWire: FloatArray?): ByteArray? {
         val s = sessions[handle] ?: return fail("render: no open encoded session")
+        // S7 (brif 2026-11-27): the image argument rides the gyroPath
+        // slot (ristab-image:<range>); a null slot OR an unloaded
+        // analysis = no warp (the honest no-op, the pre-S7 behavior).
+        val stabArg = gyroPath?.takeIf {
+            com.ritim.ritimcraw.engine.StabilizationGate.isImageArg(it)
+        }
+        val analysis = if (stabArg != null) s.stabAnalysis else null
         return try {
             // E0b-3: the GPU door first (full-size RGB888 straight from the develop session); null = the CPU oracle.
-            val gpuRgb = s.source.renderFrameRgbGpu(frameIndex, grade, lutPath, chainWire)
-            if (!pathLogged) {
-                pathLogged = true
-                log("encoded export develop path: " + (if (gpuRgb != null) "gpu (readback)" else "cpu (oracle)"))
+            // S7 (brif 2026-11-27): a stabilized render takes the CPU
+            // oracle only — the GPU readback and the striped door do not
+            // apply the warp, so a warp through them would break the
+            // preview = export parity (the plan's own rule). The oracle
+            // path warps below; an unstabilized render keeps every door.
+            if (analysis == null) {
+                val gpuRgb = s.source.renderFrameRgbGpu(frameIndex, grade, lutPath, chainWire)
+                if (!pathLogged) {
+                    pathLogged = true
+                    log("encoded export develop path: " + (if (gpuRgb != null) "gpu (readback)" else "cpu (oracle)"))
+                }
+                if (gpuRgb != null) return gpuRgb
             }
-            if (gpuRgb != null) return gpuRgb
             // Whole-frame oracle while its allocations fit the heap — byte-identical to the pre-A7 path.
             if (EncodedExportPlanner.cpuOracleFits(
                     s.info.width, s.info.height, s.info.color.bitDepth, heapLimitBytes(),
                 )
             ) {
-                val argb = s.source.renderFrame(frameIndex, grade, lutPath, upright = false, chainWire = chainWire)
+                var argb = s.source.renderFrame(frameIndex, grade, lutPath, upright = false, chainWire = chainWire)
+                // S7: the warp applies to the CODED-orientation frame (the
+                // analysis luma was built the same way) BEFORE the RGB888
+                // pack — the plan's "warp upright'tan önce" rule.
+                if (analysis != null && argb.size == s.info.width * s.info.height) {
+                    val verdict = stabWarpFor(
+                        analysis, s.stabMode, s.stabStrength, s.stabZoomLimit,
+                        frameIndex, s.info.width, s.info.height,
+                    )
+                    if (verdict != null && verdict[0] != 0.0f) {
+                        argb = stabWarpArgb(argb, s.info.width, s.info.height, verdict)
+                    }
+                }
                 return argbToRgb888(argb, s.info.width, s.info.height)
             }
             // A7 (night 2026-11-26): the striped CPU oracle — the frame developed in horizontal
@@ -165,6 +239,16 @@ internal class EncodedMp4Session(
             // core kEncodedStripeMargin rows of context). Reached only for a 1:1 job (the planner
             // was asked and said geometryOneToOne): a cropped/scaled job's downstream rotate/scale
             // buffers still hold whole frames, so those keep the honest refusal below.
+            if (analysis != null) {
+                // The striped oracle does not apply the warp (above): a
+                // stabilized frame refuses it honestly instead of silently
+                // rendering unstabilized. The whole-frame oracle above
+                // handles every frame that fits the heap.
+                return fail(
+                    "a stabilized ${s.info.width}x${s.info.height} encoded frame needs the " +
+                        "whole-frame CPU oracle (recovery: free memory or export a smaller frame)"
+                )
+            }
             if (s.plannedOneToOne == true) {
                 EncodedExportPlanner.stripedCpuFallbackRefusal(
                     s.info.width, s.info.height, s.info.color.bitDepth, heapLimitBytes(),

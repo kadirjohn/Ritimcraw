@@ -459,14 +459,21 @@ object EditorPreviewLogic {
 
     /**
      * True when the Stabilization group (toggle + mode + strength + zoom +
-     * sync status + focal) belongs in the Detail tab. The warp consumes the
-     * gyro log against the clip's CFA frames, so it needs the MCRAW clip
-     * kind; the encoded (Mi-Log MP4) path takes the same Grade but the
-     * bridge ignores the stabilization fields there (no CFA, no gyro
-     * anchor). A separate named decision from [showTemporalNr] so the two
-     * can diverge (gyro Phase 5).
+     * sync status + focal) belongs in the Frame tab. The IMAGE engine (S5,
+     * brif 2026-11-27) works on BOTH clip kinds (MCRAW through the clip
+     * handle, MP4 through the decoder-fed analysis + the ARGB warp), so
+     * the tab shows everywhere; the GYRO engine's extras (the sync
+     * section, the focal/trim sliders) stay MCRAW-gated inside the body
+     * ([showGyroStabExtras]). A separate named decision from
+     * [showTemporalNr] so the two can diverge.
      */
-    fun showStabilization(path: SourcePath): Boolean = path == SourcePath.MCRAW
+    fun showStabilization(path: SourcePath): Boolean = true
+
+    /**
+     * True when the GYRO engine's extras (sync status, focal, trim, the
+     * attach/remove rows) compose: the gyro log only rides an MCRAW clip.
+     */
+    fun showGyroStabExtras(path: SourcePath): Boolean = path == SourcePath.MCRAW
 
     /**
      * True when the color wheel + split tone section (COL-13) belongs in
@@ -1096,6 +1103,34 @@ fun ClipEditorScreen(
     // a single attachment; the id is mirrored through rememberUpdatedState
     // for exactly that reason — the lutPathFor precedent).
     gyroPathFor: (String) -> String? = { null },
+    // ---- Image-based stabilization (S5, brif 2026-11-27) ----
+    // The clip's fingerprint (the analysis cache key) + the analyze/
+    // cancel/reanalyze seams + the native probe seam. All additive with
+    // defaults: a caller that does not wire them keeps the pre-S5
+    // behavior (the flag is off; the image body never composes).
+    stabFingerprint: String = "",
+    onStabAnalyze: () -> Unit = {},
+    onStabCancel: () -> Unit = {},
+    onStabReanalyze: () -> Unit = {},
+    // The COMPLETE analysis file's path for a fingerprint, or null when
+    // none exists (the service's analysisPath seam — the cache's own
+    // answer). The preview leg's attach effect resolves this when the
+    // analysis turns Done, then loads the file into the clip's session
+    // handle (the 2026-11-28 audit's finding 2: the analysis file was
+    // written but never attached, so the preview pump never warped).
+    stabAnalysisPathFor: (String) -> String? = { null },
+    // The native probe's 12 numbers ([frames, meanZoom, maxZoom, meanA,
+    // limitedFraction, maxZoomRate, invalidSampleFrames,
+    // hardFallbackFrames, okFraction, weakFraction, lostFraction,
+    // medianInlierRatio]) or null = no analysis loaded. The pure readout
+    // (StabilizeTabState.readout) turns them into the confidence card.
+    // The screen itself probes through the MCRAW session's
+    // [EditorPreviewSession.imageStabProbe] (the engine-thread contract);
+    // this seam stays for callers without a session (unused by AppNav).
+    stabProbe: (() -> DoubleArray?)? = null,
+    // The analysis status flow of THIS clip (the service's statusFlow
+    // keyed by the fingerprint); null = unwired (the pre-S5 behavior).
+    stabStatusFlow: (String) -> kotlinx.coroutines.flow.Flow<com.ritim.ritimcraw.engine.ImageStabStatus>? = { null },
     // The sidecar .gcsv's probe result (AppNav: jniGyroSyncProbe on the
     // clip's fd + the copied log's path — [anchored, offsetMs, boundMs,
     // focalMm, samples]). Null = no log attached or the probe failed; the
@@ -1827,6 +1862,36 @@ fun ClipEditorScreen(
         // by the probe effect below; keyed to the clip like every other
         // editor state.
         var stabZoom by remember(sourceId) { mutableStateOf<DoubleArray?>(null) }
+        // ---- Image engine (S5, brif 2026-11-27): the analysis state ----
+        // The seams arrive from AppNav (the service + the fingerprint);
+        // the screen owns only the observation + the pure readout. The
+        // engine flag is read once here (the debug property resolves at
+        // first use); the body composes only when BOTH the flag is on and
+        // the seams are wired.
+        val stabilizeEngineEnabled = com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED &&
+            stabFingerprint.isNotBlank() && stabStatusFlow(stabFingerprint) != null
+        val stabilizeStatus: com.ritim.ritimcraw.engine.ImageStabStatus by androidx.compose.runtime.produceState(
+            initialValue = com.ritim.ritimcraw.engine.ImageStabStatus.Idle()
+                as com.ritim.ritimcraw.engine.ImageStabStatus,
+            key1 = stabFingerprint,
+            key2 = stabilizeEngineEnabled,
+        ) {
+            val flow = if (stabilizeEngineEnabled) stabStatusFlow(stabFingerprint) else null
+            if (flow == null) {
+                value = com.ritim.ritimcraw.engine.ImageStabStatus.Idle()
+            } else {
+                flow.collect { status -> value = status }
+            }
+        }
+        // The confidence readout: re-probed when the grade's stab fields or
+        // the analysis status change (the probe reads the CURRENT plan).
+        var stabilizeProbe by remember(sourceId) { mutableStateOf<DoubleArray?>(null) }
+        val stabilizeReadout = com.ritim.ritimcraw.ui.editor.StabilizeTabState.readout(
+            stabilizeProbe, grade,
+        )
+        fun stabilizeAnalyze() { if (stabilizeEngineEnabled) onStabAnalyze() }
+        fun stabilizeCancel() { if (stabilizeEngineEnabled) onStabCancel() }
+        fun stabilizeReanalyze() { if (stabilizeEngineEnabled) onStabReanalyze() }
         // Optical sync refinement (M5 commit b): a RUNTIME user toggle,
         // deliberately NOT a grade field (GradeK is frozen — the grade
         // persists per clip, but the refine verdict is an engine-wide
@@ -1885,6 +1950,82 @@ fun ClipEditorScreen(
         // remember(sourceId)-keyed from AppNav, so the path is stable for
         // the clip's whole editor lifetime).
         val sourcePath = SourcePathDecision.decide(sourceKind, sourceMime)
+
+        // ---- Image engine (S5): the PREVIEW LEG'S ATTACH ----
+        // The 2026-11-28 audit's finding 2: the analysis service writes the
+        // .ristab file, but NOTHING ever loaded it into the clip's preview
+        // session handle — ImageStabLoads stayed false, so the preview
+        // pump's WarpResolver.stabPathArg returned null and the preview
+        // NEVER warped even with the analysis Done, and the stabProbe seam
+        // stayed null ("wired below once the handle lands" — it never
+        // landed). This effect closes both gaps for the MCRAW leg: when
+        // the analysis is Done and the clip's session holds a native
+        // handle, resolve the cache's own path (the stabAnalysisPathFor
+        // seam — the service's analysisPath) and load it into the session
+        // (once per (session, analysis): the keys cover the clip, the
+        // session and the status), mark the handle loaded (the pump's
+        // per-frame memo) and bump the tick the probe effect below keys
+        // on. An ENCODED clip reports no native handle: the attach
+        // honestly stays off (the encoded preview's warp is a later step
+        // of the encoded leg, documented in TEST-INSTRUCTIONS).
+        var stabAttachedTick by remember(sourceId) { mutableStateOf(0) }
+        val currentStabAnalysisPathFor by rememberUpdatedState(stabAnalysisPathFor)
+        val currentStabStatus by rememberUpdatedState(stabilizeStatus)
+        LaunchedEffect(
+            stabilizeEngineEnabled, stabilizeStatus, stabFingerprint,
+            session, sourcePath,
+        ) {
+            if (!stabilizeEngineEnabled ||
+                currentStabStatus != com.ritim.ritimcraw.engine.ImageStabStatus.Done
+            ) {
+                return@LaunchedEffect
+            }
+            val s = session ?: return@LaunchedEffect
+            // The MCRAW leg only: an encoded clip has no handle (its own
+            // loadImageStab default refuses it too, but the guard keeps
+            // the intent explicit and the tick unwritten).
+            if (sourcePath != SourcePath.MCRAW || s.nativeClipHandle == 0L) return@LaunchedEffect
+            val analysisPath = currentStabAnalysisPathFor(stabFingerprint) ?: return@LaunchedEffect
+            // Idempotent: the bridge's load replaces the entry, but this
+            // effect only fires again when its keys change anyway.
+            val code = s.loadImageStab(analysisPath)
+            if (code == 0) {
+                com.ritim.ritimcraw.engine.ImageStabLoads.markLoaded(s.nativeClipHandle)
+                stabAttachedTick++
+            }
+            // A non-zero load stays silent-honest: the confidence card's
+            // probe returns null (no fabricated readout) and the pump's
+            // isLoaded stays false (no fabricated warp).
+        }
+        // The confidence readout itself: re-probed when the grade's stab
+        // fields, the analysis status, the session or the attach change.
+        // The probe runs through the session's own engine-thread door
+        // (imageStabProbe, the stabZoomProbe precedent) — it reads the
+        // analysis the attach effect above loaded into THIS clip's
+        // handle. The AppNav stabProbe seam stays as the fallback for
+        // callers without a session.
+        LaunchedEffect(
+            stabilizeEngineEnabled, stabilizeStatus, stabAttachedTick,
+            grade.stabilization, grade.stabilizationMode,
+            grade.stabilizationStrength, grade.stabilizationZoomLimit,
+            session,
+        ) {
+            if (!stabilizeEngineEnabled) {
+                stabilizeProbe = null
+                return@LaunchedEffect
+            }
+            val s = session
+            stabilizeProbe = if (s != null && stabAttachedTick > 0) {
+                s.imageStabProbe(
+                    grade.stabilizationMode,
+                    grade.stabilizationStrength / 100f,
+                    grade.stabilizationZoomLimit,
+                    0, -1,
+                )
+            } else {
+                stabProbe?.invoke()
+            }
+        }
 
         // ---- .cube LUT export (G5 over the E7 core) ----
         // The Look tab's "Export as LUT" section's state, LOCAL to the
@@ -5613,6 +5754,14 @@ fun ClipEditorScreen(
                     // no gradeHistory involvement, one discrete persisted
                     // edit per tap.
                     onRotate = onRotate,
+                    // ---- Image engine (S5, brif 2026-11-27) ----
+                    sourcePath = sourcePath,
+                    stabEngineEnabled = stabilizeEngineEnabled,
+                    stabStatus = stabilizeStatus,
+                    stabReadout = stabilizeReadout,
+                    onStabAnalyze = { stabilizeAnalyze() },
+                    onStabCancel = { stabilizeCancel() },
+                    onStabReanalyze = { stabilizeReanalyze() },
                 )
             }
           }
@@ -7647,6 +7796,14 @@ private fun FramePanel(
     // button pair, driving the SAME AppNav route the clip-info sheet's
     // rows drive.
     onRotate: (byDeg: Int) -> Unit = {},
+    // ---- Image engine (S5, brif 2026-11-27): the frame's own clip facts ----
+    sourcePath: SourcePath = SourcePath.MCRAW,
+    stabEngineEnabled: Boolean = com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED,
+    stabStatus: com.ritim.ritimcraw.engine.ImageStabStatus = com.ritim.ritimcraw.engine.ImageStabStatus.Idle(),
+    stabReadout: StabilizeTabState.Readout? = null,
+    onStabAnalyze: () -> Unit = {},
+    onStabCancel: () -> Unit = {},
+    onStabReanalyze: () -> Unit = {},
 ) {
     when (subTab) {
         EditorCategories.FRAME_CROP -> FrameCropBody(
@@ -7679,6 +7836,13 @@ private fun FramePanel(
                 onDragActiveChange = onDragActiveChange,
                 onToggleChange = onToggleChange,
                 onReset = onReset,
+                sourcePath = sourcePath,
+                stabEngineEnabled = stabEngineEnabled,
+                stabStatus = stabStatus,
+                stabReadout = stabReadout,
+                onStabAnalyze = onStabAnalyze,
+                onStabCancel = onStabCancel,
+                onStabReanalyze = onStabReanalyze,
             )
         }
     }
@@ -8020,6 +8184,14 @@ private fun FrameStabilizeBody(
     onDragActiveChange: (Boolean) -> Unit = {},
     onToggleChange: (GradeK) -> Unit = {},
     onReset: (GradeK) -> Unit = {},
+    // ---- Image engine (S5, brif 2026-11-27): the engine selection + the analysis card ----
+    sourcePath: com.ritim.ritimcraw.engine.SourcePath = com.ritim.ritimcraw.engine.SourcePath.MCRAW,
+    stabEngineEnabled: Boolean = com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED,
+    stabStatus: com.ritim.ritimcraw.engine.ImageStabStatus = com.ritim.ritimcraw.engine.ImageStabStatus.Idle(),
+    stabReadout: com.ritim.ritimcraw.ui.editor.StabilizeTabState.Readout? = null,
+    onStabAnalyze: () -> Unit = {},
+    onStabCancel: () -> Unit = {},
+    onStabReanalyze: () -> Unit = {},
 ) {
     // Gyro mode is paused (owner decision 2026-11-23,
     // FeatureFlags.GYRO_STABILIZATION_ENABLED): the tab stays, the toggle
@@ -8027,6 +8199,23 @@ private fun FrameStabilizeBody(
     // render gate forces stabilization off), controls are hidden, and the
     // reason is stated. The image-based mode (plan 5b) will live here.
     if (!StabilizationGate.gyroWorkAllowed()) {
+        if (stabEngineEnabled) {
+            // The debug property lifted the image flag: the image engine's
+            // body composes here (the gyro section never does below).
+            StabilizeImageEngineBody(
+                grade = grade,
+                status = stabStatus,
+                readout = stabReadout,
+                onAnalyze = onStabAnalyze,
+                onCancel = onStabCancel,
+                onReanalyze = onStabReanalyze,
+                onChange = onChange,
+                onDragActiveChange = onDragActiveChange,
+                onToggleChange = onToggleChange,
+                onReset = onReset,
+            )
+            return
+        }
         Column(
             Modifier
                 .fillMaxWidth()

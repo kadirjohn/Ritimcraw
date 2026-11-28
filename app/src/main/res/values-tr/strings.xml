@@ -218,6 +218,34 @@
     <string name="editor_stabilization_focal_from_container">Konteynerden: %1$s</string>
     <string name="editor_stabilization_intrinsics_assumed">İç parametreler varsayıldı</string>
     <string name="editor_stabilization_gyro_name">Jiro: %1$s</string>
+    <!-- S5: görüntü tabanlı (jiro'suz) stabilizasyon motorunun dizeleri. -->
+    <string name="editor_stab_engine">Motor</string>
+    <string name="editor_stab_engine_image">Görüntü</string>
+    <string name="editor_stab_engine_gyro">Gyro</string>
+    <string name="editor_stab_image_intro">Görüntü stabilizasyonu klibi bir kez analiz eder, sonra kamera yolunu yumuşatır. Jiro kaydı olmadan çalışır.</string>
+    <string name="editor_stab_analyze">Analiz et</string>
+    <string name="editor_stab_analyzing">Analiz ediliyor %1$d%%</string>
+    <string name="editor_stab_analyzed_ready">Hazır</string>
+    <string name="editor_stab_cancel">Analizi iptal et</string>
+    <string name="editor_stab_reanalyze">Yeniden analiz et</string>
+    <string name="editor_stab_paused_export">Analiz duraklatıldı: dışa aktarım çalışıyor</string>
+    <string name="editor_stab_paused_playback">Analiz duraklatıldı: oynatma çalışıyor</string>
+    <string name="editor_stab_paused_thermal">Analiz duraklatıldı: cihaz sıcak</string>
+    <string name="editor_stab_conf_good">İyi takip</string>
+    <string name="editor_stab_conf_fair">Orta takip</string>
+    <string name="editor_stab_conf_poor">Zayıf takip</string>
+    <string name="editor_stab_conf_unusable">Bu klip stabilize edilemiyor</string>
+    <string name="editor_stab_conf_details">Takip %1$d%% · uyumlu nokta %2$d%% · kapsama %3$d%%</string>
+    <string name="editor_stab_reason_low_texture">Sahnede yeterli doku yok</string>
+    <string name="editor_stab_reason_subject">Büyük hareketli bir nesne kareyi dolduruyor</string>
+    <string name="editor_stab_reason_fast">Kamera takip edilemeyecek kadar hızlı hareket etti</string>
+    <string name="editor_stab_reason_noise">Güvenilir takip için fazla gürültü var</string>
+    <string name="editor_stab_unreliable_ranges">Güvenilmez aralıklar: düzeltme orada azaltıldı (klibin %1$d%%\'i)</string>
+    <string name="editor_stab_crop_readout">Kırpma: ort. %1$s · en çok %2$s</string>
+    <string name="editor_stab_crop_limited">Zoom limiti yetmiyor: düzeltme %1$d%% azaltıldı</string>
+    <string name="editor_stab_mode_lock">Kilit</string>
+    <string name="editor_stab_analysis_error">Analiz başarısız (%1$s). Tekrar deneyin; sürerse klibi yeniden içe aktarın.</string>
+    <string name="editor_stab_debug_hint">Şöyle açılır: adb shell setprop debug.ritim.imagestab 1</string>
     <!-- COL-13: renk tekerleği + split tone bölümü, Renk sekmesi. -->
     <string name="editor_color_wheel">Renk tekerleği</string>
     <string name="editor_wheel_band_shadows">Gölgeler</string>

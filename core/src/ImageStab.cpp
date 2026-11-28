@@ -433,7 +433,8 @@ PairMotion estimatePair(const ImagePyramid& A, const ImagePyramid& B,
 
     // Prior in working-res pixels: p_cur = a p_prev + t about the center.
     Sim prSim;
-    if (prior && prior->status != PairStatus::Lost) {
+    if (prior && prior->status != PairStatus::Lost &&
+        prior->status != PairStatus::Cut) {
         const double s = std::exp(prior->logS);
         prSim.ar = s * std::cos(prior->theta);
         prSim.ai = s * std::sin(prior->theta);
@@ -544,10 +545,80 @@ PairMotion estimatePair(const ImagePyramid& A, const ImagePyramid& B,
         out.ty = best.ti / h;
         out.logS = std::log(std::hypot(best.ar, best.ai));
         out.theta = std::atan2(best.ai, best.ar);
+    } else {
+        // Translation fallback (audit item 3-3): a translation-only
+        // estimate from the SAME tracked points is the honest degraded
+        // mode — wrong similarity is worse than pure translation (the
+        // research's line; a rotation/scale fit on 5 inliers near one
+        // object invents motion). Median displacement over the points
+        // that passed forward-backward: robust to the outliers that
+        // killed the similarity fit, no RANSAC needed. Two surviving
+        // points already fix a translation (the minimum the fit needs);
+        // the pair stays Weak so the plan's confidence cap fades its
+        // correction.
+        std::vector<double> dxs, dys;
+        dxs.reserve(pa.size());
+        dys.reserve(pa.size());
+        for (size_t k = 0; k < pa.size(); ++k) {
+            dxs.push_back(pb[k].x - pa[k].x);
+            dys.push_back(pb[k].y - pa[k].y);
+        }
+        if (dxs.size() >= 2) {
+            const auto medOf = [](std::vector<double> v) {
+                std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                return v[v.size() / 2];
+            };
+            out.tx = medOf(dxs) / h;
+            out.ty = medOf(dys) / h;
+            out.logS = 0.0;
+            out.theta = 0.0;
+            // The fallback keeps the honest inlier bookkeeping: the points
+            // that agree with the translation (1 px gate) are its support.
+            int agree = 0;
+            for (size_t k = 0; k < dxs.size(); ++k)
+                if (std::hypot(dxs[k] - out.tx * h, dys[k] - out.ty * h) <= 1.0)
+                    ++agree;
+            out.nInliers = static_cast<uint16_t>(agree);
+            out.inlierRatio =
+                static_cast<float>(agree) / static_cast<float>(dxs.size());
+            out.residualRms = 0.0f;  // translation support is not a fit residual
+            out.status = PairStatus::Weak;
+        }
     }
     if (times) times->fitMs += msSince(t);
     return out;
 }
+
+namespace {
+
+// Scene-cut probe (audit item 3-2): the mean absolute luma difference of
+// a sparse grid of samples, in units of the frames' own luma scale. A
+// cut (or a flash-covered cut) makes the WHOLE frame disagree, while a
+// tracking failure on a shake keeps most of the image aligned at some
+// offset. Threshold relative (0.20 of the scale): calibrated so a real
+// pan with changed content stays far below and a hard cut far above.
+// Sparse: 64x36 samples, stride-adaptive; never a full-frame scan.
+double frameMeanAbsDiffRel(const LumaFrame& a, const LumaFrame& b) {
+    if (!a.data || !b.data || a.w != b.w || a.h != b.h || a.w < 16 || a.h < 16)
+        return 1.0;  // incomparable: treat as a cut
+    const int sx = std::max(1, a.w / 64);
+    const int sy = std::max(1, a.h / 36);
+    const double sa = lumaScale(a);
+    if (!(sa >= 1.0)) return 1.0;
+    double sum = 0;
+    long cnt = 0;
+    for (int y = sy / 2; y < a.h; y += sy) {
+        const uint8_t* ra = a.data + static_cast<size_t>(y) * a.stride;
+        const uint8_t* rb = b.data + static_cast<size_t>(y) * b.stride;
+        for (int x = sx / 2; x < a.w; x += sx) {
+            sum += std::fabs(static_cast<double>(ra[x]) - static_cast<double>(rb[x]));
+            ++cnt;
+        }
+    }
+    return cnt == 0 ? 1.0 : (sum / static_cast<double>(cnt)) / sa;
+}
+
+}  // namespace
 
 // =========================================================================
 // S2
@@ -624,7 +695,7 @@ PairMotion toMotion(const PairRecord& r) {
     m.residualRms = r.residualMilliPx / 1000.0f;
     m.nInliers = r.nInliers;
     m.nTracked = r.nInliers;  // not stored; inliers is the honest lower bound
-    m.status = r.status <= 2 ? static_cast<PairStatus>(r.status) : PairStatus::Lost;
+    m.status = r.status <= 3 ? static_cast<PairStatus>(r.status) : PairStatus::Lost;
     return m;
 }
 
@@ -784,6 +855,7 @@ bool priorFromRecords(const std::vector<PairRecord>& recs, size_t i, PairMotion&
         if (i < back) return false;
         if (i - back == 0) return false;  // record 0 is the identity placeholder
         const PairRecord& r = recs[i - back];
+        if (r.status == static_cast<uint8_t>(PairStatus::Cut)) return false;  // old scene's velocity never seeds the new one
         if (r.status != static_cast<uint8_t>(PairStatus::Lost)) {
             out = toMotion(r);
             return true;
@@ -811,6 +883,7 @@ void ImageStabAnalyzer::seed(const LumaFrame& f) {
     havePrev_ = true;
     path_.workW = static_cast<uint32_t>(f.w);
     path_.workH = static_cast<uint32_t>(f.h);
+    lastLuma_.assign(f.data, f.data + static_cast<size_t>(f.w) * f.h);
 }
 
 void ImageStabAnalyzer::push(const LumaFrame& f, int64_t ptsUs) {
@@ -827,12 +900,25 @@ void ImageStabAnalyzer::push(const LumaFrame& f, int64_t ptsUs) {
         id.inlierRatio = 1.0f;
         id.coverage = 1.0f;
         path_.recs.push_back(toRecord(ptsUs, id));
+        lastLuma_.assign(f.data, f.data + static_cast<size_t>(f.w) * f.h);
     } else {
         PairMotion prior;
         const bool hasPrior = priorFromRecords(path_.recs, path_.recs.size(), prior);
-        const PairMotion m =
+        PairMotion m =
             estimatePair(prev_, cur, opts_, hasPrior ? &prior : nullptr, &times_);
+        // Scene-cut classification (audit item 3-2): frames that differ
+        // wholesale are different content — a boundary, not a tracking
+        // failure. This overrides even a "successful" match: a spurious
+        // alignment across a cut is exactly the wrong stabilization the
+        // brief refuses. The plan restarts smoothing independently at a
+        // Cut (ImageStabPlan) and the UI can say why.
+        if (!lastLuma_.empty() &&
+            lastLuma_.size() == static_cast<size_t>(f.w) * f.h) {
+            LumaFrame prev8{f.w, f.h, f.w, lastLuma_.data()};
+            if (frameMeanAbsDiffRel(prev8, f) >= 0.20) m.status = PairStatus::Cut;
+        }
         path_.recs.push_back(toRecord(ptsUs, m));
+        lastLuma_.assign(f.data, f.data + static_cast<size_t>(f.w) * f.h);
     }
     prev_ = std::move(cur);
     havePrev_ = true;
