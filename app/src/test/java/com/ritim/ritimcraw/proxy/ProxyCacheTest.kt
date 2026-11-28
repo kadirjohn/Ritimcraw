@@ -66,7 +66,7 @@ class ProxyCacheTest {
         val variants = listOf(
             base.copy(sourceFingerprint = "abc124"), base.copy(sourceSize = 101), base.copy(sourceModifiedMs = 6),
             base.copy(settings = ProxySettings(shortSide = 720)), base.copy(settings = ProxySettings(bitrateClass = "hi")),
-            base.copy(settings = ProxySettings(keyFrameIntervalSec = 2)), base.copy(colorSpecKey = "bt709-limited"),
+            base.copy(settings = ProxySettings(keyFrameIntervalSec = 2f)), base.copy(colorSpecKey = "bt709-limited"),
             base.copy(kind = ProxySourceKind.MCRAW), base.copy(mcrawTransferVersion = 1),
             base.copy(encoderVersion = base.encoderVersion + 1), base.copy(headroomAffine = true),
         )

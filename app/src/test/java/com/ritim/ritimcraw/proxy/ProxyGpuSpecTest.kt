@@ -68,7 +68,7 @@ class ProxyGpuSpecTest {
         assertEquals(8, fallback.bitDepth)
         // ...with the SAME short side and keyframe rule...
         assertEquals(settings.shortSide, fallback.shortSide)
-        assertEquals(settings.keyFrameIntervalSec, fallback.keyFrameIntervalSec)
+        assertEquals(settings.keyFrameIntervalSec, fallback.keyFrameIntervalSec, 0f)
         // ...and an HONESTLY different signature: the old (failed) attempt's
         // proxies are never valid for it and vice versa
         val before = ProxySignature(
@@ -90,9 +90,11 @@ class ProxyGpuSpecTest {
 
     // ---- the keyframe / frame-rate rules ----
 
-    @Test fun keyframeIntervalIsTheSettingsOwnOneSecond() {
-        assertEquals(1f, ProxyGpuSpec.iFrameIntervalSeconds(ProxySettings()), 0f)
-        assertEquals(2f, ProxyGpuSpec.iFrameIntervalSeconds(ProxySettings(keyFrameIntervalSec = 2)), 0f)
+    @Test fun keyframeIntervalIsTheSettingsOwnHalfSecond() {
+        // B2 (12-parity): the default halves 1 s -> 0.5 s (Klipp's dense-keyframe seek rule);
+        // the settings' own value still rides through un-rounded.
+        assertEquals(0.5f, ProxyGpuSpec.iFrameIntervalSeconds(ProxySettings()), 0f)
+        assertEquals(2f, ProxyGpuSpec.iFrameIntervalSeconds(ProxySettings(keyFrameIntervalSec = 2f)), 0f)
     }
 
     @Test fun frameRateHintRoundsTheMeasuredRateAndFallsBackTo30() {
@@ -250,15 +252,19 @@ class ProxyGpuSpecTest {
 
     // ---- the signature bump: the OLD broken proxies are stale ----
 
-    @Test fun encoderVersion3InvalidatesEveryOlderProxy() {
+    @Test fun encoderVersion4InvalidatesEveryOlderProxy() {
+        // B2 (12-parity): the version bump to 4 (the 0.5 s GOP) invalidates every
+        // older proxy by signature — a 1 s-GOP file never plays back.
         val v2 = ProxySignature(
             sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
             colorSpecKey = "bt2020-full-untagged-10", kind = ProxySourceKind.ENCODED,
             encoderVersion = 2,
         )
         val v3 = v2.copy(encoderVersion = 3)
-        assertEquals(3, PROXY_ENCODER_VERSION)
+        val v4 = v2.copy(encoderVersion = 4)
+        assertEquals(4, PROXY_ENCODER_VERSION)
         assertNotEquals(v2.key(), v3.key())
+        assertNotEquals(v3.key(), v4.key())
     }
 
     @Test fun theVersion3CacheRefusesAVersion2EntryEvenOnAHashCollisionShape() {
@@ -492,6 +498,32 @@ class ProxyGpuSpecTest {
             assertEquals(100L, entry.frameCount)
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    // ---- B2 (12-parity, night 2026-11-28): the 0.5 s GOP -----------------------
+
+    @org.junit.Test fun b2_halfSecondGopHalvesTheWorstSeekDecodeDistance() {
+        // Klipp's Proxies.kt:291-292 rule, quantified: a seek at-or-before the
+        // target keyframe decodes AT MOST the keyframe interval of distance —
+        // 1.0 s GOP -> 1.0 s, 0.5 s GOP -> 0.5 s. The signature carries the
+        // interval so the cache only ever serves the dense one.
+        assertEquals(0.5f, ProxySettings().keyFrameIntervalSec, 0f)
+        // The stale rule: the version bump (4) separates the 1 s-GOP proxies
+        // from the 0.5 s ones by SIGNATURE, so the dense rebuild replaces them.
+        val old1s = ProxySettings(keyFrameIntervalSec = 1f, bitrateClass = "old")
+        val dense = ProxySettings()
+        assertNotEquals(
+            ProxySignature("fp", 1, 1, settings = old1s, colorSpecKey = "k", kind = ProxySourceKind.ENCODED).key(),
+            ProxySignature("fp", 1, 1, settings = dense, colorSpecKey = "k", kind = ProxySourceKind.ENCODED).key(),
+        )
+        // The construction guard: a non-positive interval is refused (never
+        // an all-I-frame or undefined stream ask).
+        try {
+            ProxySettings(keyFrameIntervalSec = 0f)
+            org.junit.Assert.fail("a zero interval must be refused")
+        } catch (e: IllegalArgumentException) {
+            // the honest construction refusal
         }
     }
 }

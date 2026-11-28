@@ -14,7 +14,7 @@ package com.ritim.ritimcraw.proxy
  *    2026-11-25/26, [ProxySettings.bitDepth]); an 8-bit SOURCE is never
  *    upconverted (section 2.1: "8->10 yükseltme yapılmaz") — the ENCODE is
  *    10-bit, the samples keep the source's own depth until the encoder;
- *  - key frame interval: 1 s ([ProxySettings.keyFrameIntervalSec]) — the seek
+ *  - key frame interval: 0.5 s ([ProxySettings.keyFrameIntervalSec], B2 12-parity) — the seek
  *    cost the plan §2.1 row names;
  *  - B-frames: OFF (section 2.1: "B-kare | kapalı | seek/decode gecikmesi,
  *    sıralı PTS");

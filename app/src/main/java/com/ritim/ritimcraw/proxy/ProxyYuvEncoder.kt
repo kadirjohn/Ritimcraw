@@ -369,7 +369,7 @@ internal class ProxyYuvEncoder(
         f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
         f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
         f.setInteger(MediaFormat.KEY_FRAME_RATE, ProxyGpuSpec.frameRateHint(fps))
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, settings.keyFrameIntervalSec)
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, settings.keyFrameIntervalSec)
         if (tenBit && mime == "video/hevc") {
             f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
             info.main10Level?.let { f.setInteger(MediaFormat.KEY_LEVEL, it) }

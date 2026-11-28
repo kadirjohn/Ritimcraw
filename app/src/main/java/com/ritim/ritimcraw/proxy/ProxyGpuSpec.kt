@@ -16,7 +16,8 @@ package com.ritim.ritimcraw.proxy
  *  - bitrate: ~12 Mbit/s H.264-equivalent at 1080p, HEVC ≈ 70 % of that
  *    (Klipp's own reference numbers, `Proxies.bitrate`), scaling with the
  *    frame rate (a 1080p60 proxy carries twice the frames of a 1080p30 one);
- *  - keyframe interval: 1 s ([ProxySettings.keyFrameIntervalSec], "kfi=1");
+ *  - keyframe interval: 0.5 s ([ProxySettings.keyFrameIntervalSec], B2 12-parity — Klipp's
+ *    "dense keyframes" seek rule);
  *  - B-frames: off (the plan's section 2.1 "B-kare | kapalı"; Transformer's
  *    DefaultEncoderFactory does not request them either);
  *  - audio: never (the proxy is video-only, [EditedMediaItem.setRemoveAudio]);
@@ -124,11 +125,12 @@ object ProxyGpuSpec {
 
     /**
      * The encode's keyframe interval in SECONDS as Transformer wants it
-     * (a Float): the settings' own 1 s rule, kept as pure data here so the
-     * adapter applies no rounding of its own.
+     * (a Float): the settings' own interval (B2: 0.5 s — Klipp's dense-keyframe
+     * seek rule), kept as pure data here so the adapter applies no rounding
+     * of its own.
      */
     fun iFrameIntervalSeconds(settings: ProxySettings): Float =
-        settings.keyFrameIntervalSec.toFloat()
+        settings.keyFrameIntervalSec
 
     /**
      * True when the source is portrait (width < height). The adapter then

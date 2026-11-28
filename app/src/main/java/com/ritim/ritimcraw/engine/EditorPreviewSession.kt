@@ -465,7 +465,37 @@ class EncodedPreviewSession private constructor(
         gyroPath: String?,
         renderClass: PreviewTiers.RenderClass,
         chainWire: FloatArray?,
-    ): Result<PreviewFrame> = renderOnEngine(frameIndex, grade, maxDim, lutPath, chainWire = chainWire)
+    ): Result<PreviewFrame> {
+        // B1 (12-parity, night 2026-11-28): the keyframe-first DRAG fast path.
+        // A drag render asks for frame N but DEVELOPS the keyframe at-or-before
+        // N — only that frame decodes (never the delta frames in between), so a
+        // long drag's each step costs one keyframe decode instead of a whole
+        // GOP catch-up. The drag-end settle (SETTLE, below) renders the exact
+        // parked frame through the unchanged pipeline, so full accuracy lands
+        // the moment the finger stops — Klipp's RealMode scrubbing shape (the
+        // still during the drag, the exact frame on settle). Same-GOP small
+        // forward steps keep their no-flush rule (syncIndexAtOrBefore's own
+        // comparison; the pump's reposition decision is untouched).
+        val dragTarget =
+            if (renderClass == PreviewTiers.RenderClass.DRAG && frameIndex in 0 until frames) {
+                keyframeForDrag(frameIndex)
+            } else {
+                frameIndex
+            }
+        return renderOnEngine(dragTarget, grade, maxDim, lutPath, chainWire = chainWire)
+    }
+
+    /**
+     * B1: the drag render's target — the keyframe at-or-before [frameIndex]
+     * (read on the engine thread; the sync index is immutable after open).
+     * Falls back to the exact index when the source reports none (the
+     * honest degradation: the drag renders the exact frame, like today).
+     */
+    private fun keyframeForDrag(frameIndex: Int): Int = try {
+        source.keyframeIndexAtOrBefore(frameIndex)
+    } catch (t: Throwable) {
+        frameIndex
+    }
 
     private suspend fun renderOnEngine(
         frameIndex: Int,

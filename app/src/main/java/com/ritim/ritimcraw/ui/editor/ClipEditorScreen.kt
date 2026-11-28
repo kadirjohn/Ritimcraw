@@ -4749,7 +4749,16 @@ fun ClipEditorScreen(
                     // screen's scope — the callback is on the UI thread and
                     // must never block on the engine.
                     gpuWindowActive = gpuActive,
-                    gpuWindowServing = gpuWindowLive,
+                    // B3 (12-parity, night 2026-11-28): while the scrub cache serves
+                    // the drag, the window must NOT claim the display — the SurfaceView
+                    // draws BEHIND the Compose window, so a serving window would leave
+                    // the small scrub frame INVISIBLE behind it (the owner's finding:
+                    // the drag froze on the window's last frame instead of following the
+                    // finger). The moment the served frame clears (a Miss, the drag-end
+                    // settle — scrubPreviewFrame = null) the serving verdict flows back
+                    // and the window retakes the display; a CPU-path editor is unaffected
+                    // (gpuWindowLive is false there anyway).
+                    gpuWindowServing = gpuWindowLive && scrubPreviewFrame == null,
                     freezeSurfaceSize = panelDragging || panelOffAnchor || panelDrag.isAnimationRunning || barAnimating || panelSlideAnimating,
                     // B13 diagnosis: count every surfaceChanged into the open
                     // panel-animation window (see panelAnimTrace above). The

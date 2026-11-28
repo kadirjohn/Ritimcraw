@@ -7,8 +7,13 @@ import java.security.MessageDigest
  * 2 = the GPU Transformer path (2026-11-27).
  * 3 = Direct 10-bit P010 / YUV-to-YUV proxy encoder preserving source color/range/transfer
  *     without Media3 SDR BT.709 Limited conversion.
+ * 4 = B2 (12-parity, night 2026-11-28): the keyframe interval halves 1 s -> 0.5 s — the seek
+ *     bar's drag costs at most half a second of keyframe distance (Klipp's Proxies.kt:291-292
+ *     "dense keyframes: every seek (scrub) decodes at most half a second"), so the proxy's GOP
+ *     catch-up on a seek never re-decodes a whole second. Every 1 s GOP built before is stale
+ *     by signature and rebuilds on the owner's next playback.
  */
-const val PROXY_ENCODER_VERSION = 3
+const val PROXY_ENCODER_VERSION = 4
 
 /**
  * Hex characters of the signature hash in a file name: 16 = 64 bits (decision 2026-11-26,
@@ -26,8 +31,21 @@ data class ProxySettings(
     val codec: String = "video/hevc",
     val bitDepth: Int = 10,
     val bitrateClass: String = "default",
-    val keyFrameIntervalSec: Int = 1,
-)
+    /**
+     * B2 (12-parity): the GOP length in SECONDS. A FLOAT — the new default is
+     * 0.5 s (MediaFormat.KEY_I_FRAME_INTERVAL's documented float unit; the old
+     * Int 1 s survives as 1.0f in the signature's canonical text, so old
+     * projects' settings keep hashing exactly as they did).
+     */
+    val keyFrameIntervalSec: Float = 0.5f,
+) {
+    init {
+        // An interval at-or-below zero would ask the encoder for an all-I-frame
+        // or undefined stream — the honest construction refusal, the
+        // bitDepth/shortSide precedent.
+        require(keyFrameIntervalSec > 0f) { "keyFrameIntervalSec must be positive: $keyFrameIntervalSec" }
+    }
+}
 
 /** Identity of one cache entry: filename-safe, stable. */
 data class ProxyKey(val fingerprint: String, val sigHash: String) {
@@ -70,7 +88,7 @@ data class ProxySignature(
         "codec=${settings.codec}",
         "bits=${settings.bitDepth}",
         "br=${settings.bitrateClass}",
-        "kfi=${settings.keyFrameIntervalSec}",
+        "kfi=${settings.keyFrameIntervalSec.toRawBits()}",
         "color=$colorSpecKey",
         "xfer=$mcrawTransferVersion",
         "enc=$encoderVersion",

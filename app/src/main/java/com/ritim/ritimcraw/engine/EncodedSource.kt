@@ -952,6 +952,19 @@ class EncodedSource(
     }
 
     /**
+     * B1 (12-parity, night 2026-11-28): the greatest SYNC (keyframe) index
+     * at-or-before [frameIndex] — the frame a DRAG render develops instead of
+     * the exact target (the keyframe-first fast path: only the keyframe is
+     * decoded, never the delta frames in between; the drag-end settle renders
+     * the exact frame through the existing pipeline). Pure, engine-thread-free
+     * (the sync index is immutable after open).
+     */
+    fun keyframeIndexAtOrBefore(frameIndex: Int): Int {
+        require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
+        return syncIndexAtOrBefore(frameIndex).coerceAtLeast(0)
+    }
+
+    /**
      * Opens the clip at [fd] (a FRESH read-only descriptor, owned by the
      * source from here on) and starts the decoder. Returns the track
      * summary; throws IllegalStateException with a complete stage + cause +

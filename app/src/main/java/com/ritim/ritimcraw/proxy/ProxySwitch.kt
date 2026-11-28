@@ -20,7 +20,7 @@ package com.ritim.ritimcraw.proxy
  *    boundary event the player reports:
  *      - the session is not playing (paused / scrubbing / just opened) -> switch NOW;
  *      - playback just crossed a frame whose PTS is a multiple of the proxy's key-frame
- *        interval (the writer's GOP: [ProxySettings.keyFrameIntervalSec], default 1 s) ->
+ *        interval (the writer's GOP: [ProxySettings.keyFrameIntervalSec], default 0.5 s — B2) ->
  *        switch at that frame, the decode of the proxy can start exactly on its keyframe;
  *      - otherwise -> keep the original, ask again at the next boundary.
  *
@@ -29,8 +29,8 @@ package com.ritim.ritimcraw.proxy
 data class ProxySwitchRequest(
     /** The entry [ProxyCache.playable] returned, or null when it did not resolve. */
     val playableEntry: ProxyEntry?,
-    /** The proxy's key-frame interval, [ProxySettings.keyFrameIntervalSec] seconds. */
-    val keyFrameIntervalSec: Int,
+    /** The proxy's key-frame interval, [ProxySettings.keyFrameIntervalSec] seconds (B2: a float — 0.5 s GOPs). */
+    val keyFrameIntervalSec: Float,
     /** True while the playback clock is running (playing = the swap would be visible live). */
     val playing: Boolean,
     /**
@@ -60,9 +60,15 @@ object ProxySwitch {
 
         // Playing: only at a key-frame boundary of the proxy's own GOP grid.
         val intervalSec = request.keyFrameIntervalSec
-        if (intervalSec <= 0) return ProxySwitchDecision.SWITCH_AT_BOUNDARY
+        if (intervalSec <= 0f) return ProxySwitchDecision.SWITCH_AT_BOUNDARY
         if (request.lastPresentedPtsUs < 0L) return ProxySwitchDecision.STAY_ON_ORIGINAL
-        val intervalUs = intervalSec * 1_000_000L
+        // A float interval cannot use the Int modulo's exact-zero test: the
+        // proxy's GOP grid is intervalSec*1e6 us and a pts is AT a boundary
+        // when it sits ON a grid point (the exact test kept — a presented pts
+        // on the encoder's keyframe grid divides cleanly; 30/60 fps streams
+        // land on 0.5 s grid points exactly, e.g. 15 frames x 33333.33us is
+        // the stream's own quantization, never the boundary rule's).
+        val intervalUs = Math.round(intervalSec * 1_000_000.0)
         val atBoundary = request.lastPresentedPtsUs % intervalUs == 0L
         return if (atBoundary) ProxySwitchDecision.SWITCH_AT_BOUNDARY else ProxySwitchDecision.STAY_ON_ORIGINAL
     }
@@ -72,10 +78,10 @@ object ProxySwitch {
      * [ptsUs] on the GOP grid (never negative). At exactly a boundary the next one is a full
      * interval away — a presented frame AT the boundary is itself the switch point.
      */
-    fun nextBoundaryAfter(ptsUs: Long, intervalSec: Int): Long {
-        require(intervalSec > 0) { "intervalSec must be > 0" }
+    fun nextBoundaryAfter(ptsUs: Long, intervalSec: Float): Long {
+        require(intervalSec > 0f) { "intervalSec must be > 0" }
         if (ptsUs < 0L) return 0L
-        val intervalUs = intervalSec * 1_000_000L
+        val intervalUs = Math.round(intervalSec * 1_000_000.0)
         val rem = ptsUs % intervalUs
         return if (rem == 0L) intervalUs else intervalUs - rem
     }

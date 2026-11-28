@@ -33,7 +33,7 @@ package com.ritim.ritimcraw.proxy
  *  - 10-bit HEVC Main10 (COLOR_FormatSurface) FIRST; the 8-bit H.264
  *    fallback is a SEPARATE signature ([ProxyGpuSpec.h264FallbackSettings],
  *    never a silent swap inside one build);
- *  - keyframe 1 s ([ProxySettings.keyFrameIntervalSec]);
+ *  - keyframe 0.5 s ([ProxySettings.keyFrameIntervalSec], B2 12-parity);
  *  - B-frames off (the plan's section 2.1 "B-kare | kapalı");
  *  - bitrate: the GPU path's own table ([ProxyGpuSpec.hevcBitrateBps]
  *    at the clip's measured fps);

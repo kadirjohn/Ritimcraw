@@ -40,7 +40,7 @@ import com.ritim.ritimcraw.engine.NativeSource
  *    the 8-bit H.264 fallback is a SEPARATE build's settings
  *    ([ProxyGpuSpec.h264FallbackSettings], never a silent swap);
  *  - bitrate: [ProxyGpuSpec.hevcBitrateBps] at the clip's measured fps;
- *  - KEY_I_FRAME_INTERVAL = the settings' own 1 s; B-frames off (MediaFormat
+ *  - KEY_I_FRAME_INTERVAL = the settings' own interval (B2: 0.5 s); B-frames off (MediaFormat
  *    has no key for them — the C2 HEVC encoders default to none);
  *  - PTS: every frame's own presentation timestamp from the native index
  *    ([NativeSource.jniFramePtsUs]), birebir (the proxy's frame N is the
@@ -390,7 +390,7 @@ internal class ProxyMcrawEncoder(
         f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
         val rate = ProxyGpuSpec.frameRateHint(fps)
         f.setInteger(MediaFormat.KEY_FRAME_RATE, rate)
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, settings.keyFrameIntervalSec)
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, settings.keyFrameIntervalSec)
         if (mime == "video/hevc") {
             f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
             f.setInteger(MediaFormat.KEY_LEVEL, main10Level())

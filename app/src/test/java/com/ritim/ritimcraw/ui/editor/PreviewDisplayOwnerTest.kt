@@ -79,4 +79,24 @@ class PreviewDisplayOwnerTest {
             }
         }
     }
+
+    // ---- B3 (12-parity, night 2026-11-28): the scrub-frame display swap ----
+
+    @Test
+    fun b3_the_scrub_swap_is_the_pure_owner_rule_the_screen_applies() {
+        // The B3 fix lives in ClipEditorScreen's gpuWindowServing argument
+        // (gpuWindowLive && scrubPreviewFrame == null); the PURE half this
+        // locks is the owner table that argument drives — the swap line the
+        // screen composes reads exactly this pair of verdicts, so the rule is
+        // pinned where it is testable:
+        //  - a serving window with NO scrub frame -> GPU_WINDOW (the steady state);
+        //  - the moment a scrub frame serves, the screen passes serving=false
+        //    -> COMPOSE_IMAGE (the small frame shows; the SurfaceView keeps
+        //    drawing behind but the Image owns the display);
+        //  - the scrub frame cleared (settle) -> GPU_WINDOW again.
+        val f = frame()
+        assertEquals(PreviewDisplayOwner.Owner.GPU_WINDOW, PreviewDisplayOwner.ownerOf(f, gpuWindowServing = true))
+        assertEquals(PreviewDisplayOwner.Owner.COMPOSE_IMAGE, PreviewDisplayOwner.ownerOf(f, gpuWindowServing = false))
+        assertEquals(PreviewDisplayOwner.Owner.GPU_WINDOW, PreviewDisplayOwner.ownerOf(f, gpuWindowServing = true))
+    }
 }

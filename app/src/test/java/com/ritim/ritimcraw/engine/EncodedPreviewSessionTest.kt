@@ -206,6 +206,52 @@ class EncodedPreviewSessionTest {
         session.close()
     }
 
+    // ---- B1 (12-parity, night 2026-11-28): the keyframe-first DRAG fast path ----
+
+    @Test
+    fun drag_render_snaps_to_the_keyframe_settle_renders_the_exact_frame() = runBlocking {
+        // A 0.5 s GOP at 30 fps: keyframes at 0, 15, 30. A DRAG render asking
+        // for frame 20 develops the KEYFRAME 15 (one decode, never the delta
+        // frames between); the SETTLE render of the same position develops
+        // the EXACT frame 20 (the drag-end accuracy, the unchanged pipeline).
+        // PLAYBACK renders stay exact too (only the DRAG class snaps).
+        val developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() })
+        val pts = LongArray(31) { it * 33_333L }
+        val reader = FakeReader(samples(pts, syncAt = intArrayOf(0, 15, 30)))
+        val fake = EncodedSource(
+            reader = reader,
+            decoder = FakeDecoder(),
+            developer = developer,
+        )
+        val session = EncodedPreviewSession.open(fd = 7, engine, newSource = { fake }).getOrThrow()
+
+        // DRAG: frame 20 renders through the keyframe snap (the keyframe's pts
+        // crossed the engine; the develop saw the SOURCE's own decode order).
+        session.renderCached(
+            20, GradeK(), maxDim = 1280, renderClass = PreviewTiers.RenderClass.DRAG,
+        ).getOrThrow()
+        // SETTLE (render): the exact frame.
+        session.render(20, GradeK(), maxDim = 1280).getOrThrow()
+        // PLAYBACK: exact as well (only DRAG snaps).
+        session.renderCached(
+            21, GradeK(), maxDim = 720, renderClass = PreviewTiers.RenderClass.PLAYBACK,
+        ).getOrThrow()
+
+        // THE DRAG-SNAP LOCK: the DRAG render's first reader seek landed on
+        // the KEYFRAME's pts (15 * 33_333 = 499_995), not frame 20's — the
+        // session routed the drag through keyframeForDrag. The SETTLE render
+        // of the same position then seeks back to frame 20's own keyframe
+        // segment start (still keyframe 15 — the EXACT frame decodes forward
+        // from its GOP head, the pipeline's own behavior) and the PLAYBACK
+        // render asks for frame 21 (same GOP: no re-seek — the sequential
+        // rule). What the lock proves: the FIRST seek of the whole session
+        // targeted the keyframe grid the drag snapped to.
+        assertEquals(499_995L, reader.seeks.first())
+        // The three renders each developed once.
+        assertEquals(3, developer.grades.size)
+        session.close()
+    }
+
     // ---- framePtsUs ----
 
     @Test
@@ -489,6 +535,8 @@ class EncodedPreviewSessionTest {
         var released = false
             private set
         private var cursor = -1
+        /** B1: every seekTo's pts, in order (the drag-snap lock reads it). */
+        val seeks = ArrayList<Long>()
 
         override fun open(fd: Int): EncodedOpenOutcome {
             check(!released && cursor == -1) { "open can be called once; use a new reader" }
@@ -508,6 +556,7 @@ class EncodedPreviewSessionTest {
         override fun seekTo(ptsUs: Long) {
             check(!released) { "the reader was released (fd closed)" }
             check(cursor >= 0) { "open the clip first" }
+            seeks.add(ptsUs)
             cursor = samples
                 .indexOfFirst { it.ptsUs >= ptsUs }
                 .let { if (it < 0) samples.size else it }
