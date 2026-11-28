@@ -8246,47 +8246,32 @@ private fun FrameStabilizeBody(
     onStabCancel: () -> Unit = {},
     onStabReanalyze: () -> Unit = {},
 ) {
-    // Gyro mode is paused (owner decision 2026-11-23,
-    // FeatureFlags.GYRO_STABILIZATION_ENABLED): the tab stays, the toggle
-    // is shown disabled and OFF (the stored grade is untouched; the
-    // render gate forces stabilization off), controls are hidden, and the
-    // reason is stated. The image-based mode (plan 5b) will live here.
+    // Gyro is paused (owner decision 2026-11-23,
+    // FeatureFlags.GYRO_STABILIZATION_ENABLED) and the IMAGE engine is the
+    // Stabilize tab's content (owner decision 2026-11-28,
+    // fix-stab-visibility): the gyro-free body composes directly on BOTH
+    // clip kinds — the disabled toggle + "gyro paused" notice block is
+    // GONE from the UI (the owner asked for exactly that: no dead gyro
+    // control, the gyro-free stabilization visible by default). Stored
+    // grades are untouched: an old gyro-engine grade (stabilizationEngine
+    // 0/absent) keeps rendering unstabilized through
+    // StabilizationGate.engineFor until the user flips the master switch —
+    // whose copy selects the image engine — so nothing stabilizes
+    // silently. The full gyro body below stays composed-but-unreachable
+    // for the day the MotionCam gyro update lands.
     if (!StabilizationGate.gyroWorkAllowed()) {
-        if (stabEngineEnabled) {
-            // The debug property lifted the image flag: the image engine's
-            // body composes here (the gyro section never does below).
-            StabilizeImageEngineBody(
-                grade = grade,
-                status = stabStatus,
-                readout = stabReadout,
-                onAnalyze = onStabAnalyze,
-                onCancel = onStabCancel,
-                onReanalyze = onStabReanalyze,
-                onChange = onChange,
-                onDragActiveChange = onDragActiveChange,
-                onToggleChange = onToggleChange,
-                onReset = onReset,
-            )
-            return
-        }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            RawToggleRow(
-                label = stringResource(R.string.editor_stabilization),
-                checked = false,
-                onCheckedChange = {},
-                enabled = false,
-            )
-            Text(
-                stringResource(R.string.editor_stabilization_gyro_paused),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        StabilizeImageEngineBody(
+            grade = grade,
+            status = stabStatus,
+            readout = stabReadout,
+            onAnalyze = onStabAnalyze,
+            onCancel = onStabCancel,
+            onReanalyze = onStabReanalyze,
+            onChange = onChange,
+            onDragActiveChange = onDragActiveChange,
+            onToggleChange = onToggleChange,
+            onReset = onReset,
+        )
         return
     }
     Column(
