@@ -1131,6 +1131,13 @@ private fun ExportReportBlock(r: ExportReport) {
                         }
                         ExportRowModel.DetailLine.FIXED -> stringResource(R.string.exports_report_fixed)
                         ExportRowModel.DetailLine.CPU -> stringResource(R.string.exports_report_cpu)
+                        // (E5-C, night 29-11) The success line: the input
+                        // pair, the applied gain and the final pair — the
+                        // full honest measurement chain on one row.
+                        ExportRowModel.DetailLine.LOUDNESS_OK -> stringResource(
+                            R.string.exports_report_loudness_ok,
+                            ExportText.db1(r.audioLufs ?: 0.0), ExportText.db1(r.audioDbtp ?: 0.0),
+                        )
                         ExportRowModel.DetailLine.LOUDNESS_CAPPED -> stringResource(
                             R.string.exports_report_loudness_capped,
                             ExportText.db1(r.audioLufs ?: 0.0), ExportText.db1(r.audioDbtp ?: 0.0),

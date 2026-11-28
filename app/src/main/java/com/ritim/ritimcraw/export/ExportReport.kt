@@ -45,6 +45,19 @@ data class ExportReport(
      * exactly as it always did.
      */
     val audioLufs: Double? = null,
+    /**
+     * (E5-C, night 29-11) The INPUT measurement the chain made before it
+     * applied any gain: the clip's own integrated loudness, LUFS; null
+     * when the chain did not run or could not measure (the same gates as
+     * [audioLufs]). Omitted from the wire when null — a pre-E5-C report
+     * row parses exactly as it always did. Before this field the input
+     * pair lived only in the stage-log line, where the report's own
+     * takeLast(12) trail can drop it on a busy export — the report is
+     * where measurements persist.
+     */
+    val audioMeasuredLufs: Double? = null,
+    /** [audioMeasuredLufs]'s true-peak pair in dBTP; null together with it. */
+    val audioMeasuredDbtp: Double? = null,
     /** [audioLufs]'s true-peak pair in dBTP; null together with it. */
     val audioDbtp: Double? = null,
     /**
@@ -112,8 +125,10 @@ data class ExportReport(
             steps = run.steps.takeLast(MAX_STEPS),
             issues = plan.issues.map { it.kind.name + ":" + it.args.joinToString(",") },
             wallMs = wallMs,
-            audioLufs = run.audioMeasuredLufs,
-            audioDbtp = run.audioMeasuredDbtp,
+            audioLufs = run.audioFinalLufs,
+            audioDbtp = run.audioFinalDbtp,
+            audioMeasuredLufs = run.audioInputLufs,
+            audioMeasuredDbtp = run.audioInputDbtp,
             audioGainDb = run.audioAppliedGainDb,
             audioSampleRateHz = run.audioOutSampleRateHz,
             audioChannels = run.audioOutChannels,
@@ -151,6 +166,12 @@ object ExportReportWire {
         // report row without them parses exactly as it always did.
         if (r.audioLufs != null) sb.append(",\"audioLufs\":").append(r.audioLufs)
         if (r.audioDbtp != null) sb.append(",\"audioDbtp\":").append(r.audioDbtp)
+        // (E5-C, night 29-11) The INPUT measurement pair, the same rule:
+        // carried only when the chain measured it, so an old row keeps
+        // its exact bytes and a new row answers "what did the clip come
+        // in at" without the stage log.
+        if (r.audioMeasuredLufs != null) sb.append(",\"audioMeasuredLufs\":").append(r.audioMeasuredLufs)
+        if (r.audioMeasuredDbtp != null) sb.append(",\"audioMeasuredDbtp\":").append(r.audioMeasuredDbtp)
         // (E5, night G1) The chain's applied gain and the honest skip
         // reason, omit-when-absent — a pre-G1 row parses exactly as it
         // always did.
@@ -202,6 +223,8 @@ object ExportReportWire {
             wallMs = d("wallMs")?.toLong(),
             audioLufs = d("audioLufs"),
             audioDbtp = d("audioDbtp"),
+            audioMeasuredLufs = d("audioMeasuredLufs"),
+            audioMeasuredDbtp = d("audioMeasuredDbtp"),
             audioGainDb = d("audioGainDb"),
             audioSkipped = m["audioSkipped"] as? String,
             audioTargetNotReached = m["audioTargetNotReached"] as? String,

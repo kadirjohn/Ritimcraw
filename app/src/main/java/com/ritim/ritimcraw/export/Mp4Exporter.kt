@@ -1826,8 +1826,10 @@ class ExportPipeline(
                         "gain=${"%.2f".format(java.util.Locale.ROOT, r.appliedGainDb)}db " +
                         "iterations=${r.iterations} skipped=${skipName(r.skipped)}"
                 )
-                plan!!.audioMeasuredLufs = r.finalLufs
-                plan.audioMeasuredDbtp = r.finalDbtp
+                plan!!.audioFinalLufs = r.finalLufs
+                plan.audioFinalDbtp = r.finalDbtp
+                plan.audioInputLufs = r.measuredLufs
+                plan.audioInputDbtp = r.measuredDbtp
                 plan.audioAppliedGainDb = r.appliedGainDb
                 // (E5, night G1) The honest skip reason rides the report:
                 // a target that could not be applied says WHY, never a

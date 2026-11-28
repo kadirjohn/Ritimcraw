@@ -1072,8 +1072,13 @@ class Mp4ExporterTest {
         assertTrue(writer.audioSamples.all { it == 7.toShort() })
         assertEquals(47, writer.audioBlocks) // the block count (and pts) never change
         // The report carries the chain's measured pair, never the target.
-        assertEquals(-14.02, run.audioMeasuredLufs!!, 1e-9)
-        assertEquals(-1.0, run.audioMeasuredDbtp!!, 1e-9)
+        assertEquals(-14.02, run.audioFinalLufs!!, 1e-9)
+        assertEquals(-1.0, run.audioFinalDbtp!!, 1e-9)
+        // (E5-C, night 29-11) The chain's INPUT measurement rides beside
+        // the final pair — the clip's own loudness the gain was computed
+        // from (the fake's measured pair, never the target).
+        assertEquals(-20.0, run.audioInputLufs!!, 1e-9)
+        assertEquals(-3.5, run.audioInputDbtp!!, 1e-9)
         // And the trail says what ran.
         assertTrue(run.steps.any { it.startsWith("loudness:") })
     }
@@ -1091,7 +1096,8 @@ class Mp4ExporterTest {
             .run(7, GradeK(), "/tmp/out.partial")
         assertEquals(0, normalizer.calls)
         assertEquals(0, writer.audioBlocks)
-        assertNull(run.audioMeasuredLufs)
+        assertNull(run.audioFinalLufs)
+        assertNull(run.audioInputLufs)
     }
 
     // ---- (E5-B, night G1) the audio-shape (remix + resample) hook ----
