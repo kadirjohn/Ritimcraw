@@ -3964,7 +3964,9 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeFramePtsUs(
 //                                                  lutOutGamut,
 //                                                  lutOutTransfer,
 //                                                  warpActive, warpM,
-//                                                  rotationDeg) -> ok
+//                                                  rotationDeg,
+//                                                  mcrawProxy,
+//                                                  strideN) -> ok
 //   nativeDevelopSessionClose(handle)
 //
 // GRADE PARCEL (commit a + b): the 29 fragment-covered scalar grade
@@ -4640,13 +4642,20 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionSetEncoderSurfa
 // anything outside 0/90/180/270. ok=false means the export falls back
 // per the dispatcher's one-line rule.
 
-// The encoder-surface render door (GRADE PARCEL, commit a + b): 16
+// The encoder-surface render door (GRADE PARCEL, commit a + b): 17
 // parameters — the 29-field grade block collapsed into gradeParcel,
-// ptsUs/rotationDeg kept (job mechanics, not grade scalars), and the
-// MCRAW proxy flag (append-only, last): true = the frame is the NEUTRAL
-// develop of the MCRAW proxy build coded through the proxy transfer
-// (the TAIL applies linearToMcrawProxy instead of the Rec.709 OETF, so
-// the >1.0 highlight range survives the encode). The parcel
+// ptsUs/rotationDeg kept (job mechanics, not grade scalars), the
+// MCRAW proxy flag, and the CFA reduction stride (append-only, last):
+// true = the frame is the NEUTRAL develop of the MCRAW proxy build
+// coded through the proxy transfer (the TAIL applies
+// linearToMcrawProxy instead of the Rec.709 OETF, so the >1.0
+// highlight range survives the encode); strideN > 1 = the frame's CFA
+// is decimated to the caller's target INSIDE this door (the preview
+// seam's own cell-aligned binning, reduceCfaBinned — the 2026-11-28
+// audit finding 1: the session's blit is 1:1-pixels only, so the
+// develop must render the REDUCED mosaic for the blit to land it on
+// the smaller encoder surface the MCRAW proxy configures; strideN 1
+// is the identity, byte-identical for the export). The parcel
 // is decoded ONCE at the top (a refusal fails the render honestly with
 // setError + JNI_FALSE, never a silent misread); the grade rides the
 // struct-taking session overload (the GENERATED fold). Commit (b): the
@@ -4660,7 +4669,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         jint lutRole, jint lutInGamut, jint lutInTransfer,
         jint lutOutGamut, jint lutOutTransfer,
         jboolean warpActive, jfloatArray warpM, jint rotationDeg,
-        jboolean mcrawProxy) {
+        jboolean mcrawProxy, jint strideN) {
     gles::DevelopGrade grade;
     std::string parcelError;
     if (!readGradeParcel(env, gradeParcel, &grade, &parcelError)) {
@@ -4709,9 +4718,51 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         if (cfa == nullptr) return JNI_FALSE; // neighbor decode failed
         const std::chrono::steady_clock::time_point tStage2 = std::chrono::steady_clock::now();
 
+        // The MCRAW proxy's CFA reduction (2026-11-28 audit finding 1): the
+        // session's blit is 1:1-PIXELS ONLY, so the develop must render the
+        // REDUCED mosaic for the frame to land on the smaller encoder surface
+        // the caller configured — the preview seam's own cell-aligned binning
+        // (reduceCfaBinned, the same math the preview render door runs at
+        // 5170, keeping the 2x2 Bayer pattern so per-channel black levels and
+        // the shading plane stay valid). strideN 1 is the IDENTITY (the
+        // export's own value — this branch is skipped, byte-identical). A
+        // refusal (a frame too small to reduce) fails the render honestly.
+        const bool reduce = strideN > 1;
+        uint32_t reducedW = 0;
+        uint32_t reducedH = 0;
+        const std::vector<uint16_t>* srcCfa = cfa.get();
+        rawedit::FrameInfo effectiveInfo = info;
+        gles::DevelopGrade effectiveGrade = grade;
+        if (reduce) {
+            reducedW = rawedit::thumbnailWidth(info.width, strideN);
+            reducedH = rawedit::thumbnailHeight(info.height, strideN);
+            thread_local std::vector<uint16_t> scratch;
+            const bool reconstructBeforeBin =
+                grade.highlightReconstruction || grade.highlightRecovery;
+            const bool reducedOk = reconstructBeforeBin
+                ? rawedit::reduceCfaBinnedReconstructed(
+                      cfa->data(), info, meta, strideN, grade.keepVignetting,
+                      rawLevelsFromParcel(grade), scratch)
+                : rawedit::reduceCfaBinned(
+                      cfa->data(), info.width, info.height, strideN, scratch);
+            if (!reducedOk) {
+                setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                         "develop: unsupported — the frame is too small to reduce "
+                         "(recovery: re-import the clip)");
+                return JNI_FALSE;
+            }
+            if (reconstructBeforeBin) {
+                effectiveGrade.highlightReconstruction = false;
+                effectiveGrade.highlightRecovery = false;
+            }
+            srcCfa = &scratch;
+            effectiveInfo.width = reducedW;
+            effectiveInfo.height = reducedH;
+        }
+
         gles::DevelopFrameRequest req;
-        req.cfa = cfa.get();
-        req.info = info;
+        req.cfa = srcCfa;
+        req.info = effectiveInfo;
         req.meta = &meta;
         // Stage 24 LUT + gyro warp (the caller-resolved pair; warpM may be
         // null when inactive).
@@ -4733,7 +4784,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
             env->GetFloatArrayRegion(warpM, 0, 9, req.warpM);
         }
         const gles::DevelopFrameResult res =
-            session->renderFrameToEncoder(req, grade,
+            session->renderFrameToEncoder(req, effectiveGrade,
                                           static_cast<int64_t>(ptsUs),
                                           static_cast<int>(rotationDeg),
                                           mcrawProxy == JNI_TRUE);

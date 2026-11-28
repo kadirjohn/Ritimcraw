@@ -1,6 +1,9 @@
 # TEST-INSTRUCTIONS — GPU proxy (Transformer path), 2026-11-28 device fix
 
-Sahibin sabah cihaz testi için talimat. Bu daldaki düzeltmeler:
+Sahibin sabah cihaz testi için talimat. Bu daldaki düzeltmeler (en yeni
+önce): MCRAW proxy GEOMETRİ düzeltmesi v2 (Bölüm B — denetçi RED'in
+bulgusu: v1 kırpıyordu), MCRAW nötr develop proxy (Bölüm B), play/pause
+renk (Bölüm C), önceki 6 GPU-proxy bulgusu (Bölüm A).
 
 ## BÖLÜM A — MP4 GPU proxy (önceki 6 bulgu, sabah testi BEKLEMEDE)
 
@@ -59,31 +62,54 @@ Adımlar (sahip, cihazda):
 6. İptal testi: build sırasında iptal et — temiz şekilde vazgeçmeli
    (3 sn kilit yok).
 
-## BÖLÜM B — MCRAW nötr develop proxy (2026-11-28 gece, bu iş)
+## BÖLÜM B — MCRAW nötr develop proxy (2026-11-28 gece, bu iş; GEOMETRİ DÜZELTMESİ v2)
 
 **Ne değişti:** `.mcraw` klibinde `Create proxy` artık ÇALIŞIR (önce
 MediaExtractor'a giren .mcraw OPEN_IO hatası veriyordu). Yeni yol:
-nötr GPU develop (demosaic + as-shot WB, grade YOK) → sabit log-benzeri
-proxy transferi (v1: linear 1.0 → code 0.5, linear 16.0 → code 1.0) →
-10-bit HEVC Main10 encoder Surface. Kare PTS'leri kaynakla birebir.
+CFA azaltma (hücre-hizalı binning, önizlemenin kendi yolu) → nötr GPU
+develop (demosaic + as-shot WB, grade YOK) → sabit log-benzeri proxy
+transferi (eğri v1 DEĞİŞMEDİ: linear 1.0 → code 0.5, linear 16.0 →
+code 1.0) → 10-bit HEVC Main10 encoder Surface. Kare PTS'leri kaynakla
+birebir.
+
+**GEOMETRİ DÜZELTMESİ (denetçi RED, bu dalın 3. commit'i):** v1 build
+TAM CFA'yı (örn. 4080x3060) küçük encoder yüzeyine 1:1 blit ediyordu —
+oturumun blit'i "never resampled" tasarımı olduğundan kare KÖŞEDEN
+KIRPILIYORDU (ölçeklenmiyordu). v2: azaltma develop'dan ÖNCE köprüde
+yapılır (reduceCfaBinned, önizleme kuyruğunun kendi hücre-hizalı
+matematiği — 2x2 Bayer deseni korunur) ve encoder yüzeyi AYNI
+azaltılmış boyutta yapılandırılır; blit 1:1 kopya kalır. Eğri aynı,
+sürüm alanı 2'ye çıktı → eski v1 proxyliler imza ile STALE (yeniden
+üretilir).
 
 Adımlar (sahip, cihazda):
 1. Bir MCRAW klip aç, `Create proxy`'ye dokun. Build **Ready** olmalı.
+   (Cihazda önceden v1 proxy üretildiyse imza değiştiğinden otomatik
+   yeniden üretilir — eski dosya oynatılmaz.)
 2. Oynat: akıcı olmalı; renk NÖTR bir develop görünümü (grade yok —
    pozlama slider'ı 0'da bırakılırsa orijinal pause karesine yakın).
-3. **Grade canlılığı testi (kritik):** OYNATIRKEN pozlama slider'ını
+3. **Kırpmama testi (yeni, kritik):** karenin KÖŞELERİ tam olmalı —
+   vizörde görünen çerçeve kenarları (bir köşeye yakın bir nesneyle
+   çekilmiş klip en iyisi) proxy oynatımında da EKSİKSİZ görünmeli.
+   v1'de sağ/alt kenar kesik görünürdü.
+4. **Grade canlılığı testi (kritik):** OYNATIRKEN pozlama slider'ını
    çekin — kare AYDINLANMALI/KARARMALI (proxy üzerinde grade canlı;
    oynatma sırasında sabit log görünümü KALMAMALI). Sonra DURAKLATIN:
    tam çözünürlüklü orijinal kare yine grade'li görünmeli (pause karesi
    orijinalden — sahip kuralı, değişmedi).
-4. Duraklatıp bırakınca play/pause RENK TUTARLILIĞI (Bölüm C) aynı
+5. Duraklatıp bırakınca play/pause RENK TUTARLILIĞI (Bölüm C) aynı
    klipte de aranır.
 
 Beklenen (ffprobe):
 ```
-codec_name=hevc, pix_fmt=yuv420p10le, kısa kenar 1080,
+codec_name=hevc, pix_fmt=yuv420p10le, kısa kenar 1080'YE EŞİT VEYA
+BİRAZ ALTINDA (binning hücre adımları: 3840x2160 → 1920x1080 TAM;
+4080x3060 → 1360x1020 — hücre hizası 1080'yi biraz aşabilir altında
+kalır, asla ÜSTÜNE çıkmaz; azaltma hiçbir zaman up-scale değil),
 nb_read_packets = kaynağın kare sayısı
 ```
+Portre (rotation 90): kayıt eksenlerinde 3840x2160 → azaltılmış sensör
+ızgarası 1920x1080 → DİK çıktı 1080x1920 (kısa kenar 1080).
 
 ## BÖLÜM C — PLAY/PAUSE RENK TUTARSIZLIĞI (sahibin 02:3x bulgusu)
 
@@ -139,8 +165,10 @@ ffprobe -v error -select_streams v:0 -show_entries \
   -of default=noprint_wrappers=1 <proxy.mp4>
 ```
 Beklenen: `codec_name=hevc`, `pix_fmt=yuv420p10le` (10-bit kaynakta),
-`width/height` = CPU yolu geometrisi (portrede 1080x1920),
-`nb_read_packets` = kaynağın kare sayısı. `color_transfer` alanı
+`width/height` = azaltma planının DİK boyutları (portrede 1080x1920;
+MCRAW kısa kenar 1080'ye eşit ya da binning hücresi kadar altında —
+asla üstünde, Bölüm B), `nb_read_packets` = kaynağın kare sayısı.
+`color_transfer` alanı
 DEĞİŞEBİLİR (encoder'ın kendi yazdığı) — oynatma artık container
 etiketine DEĞİL kaynağın ölçülmüş transfer'ine güveniyor (Bölüm C);
 etiket yanlışsa bile görünüm doğru olmalı, etiket sadece bilgi.

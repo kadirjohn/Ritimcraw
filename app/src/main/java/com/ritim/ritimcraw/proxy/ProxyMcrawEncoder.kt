@@ -16,7 +16,8 @@ import com.ritim.ritimcraw.engine.NativeSource
  * the 2026-11-28 MCRAW brief): a NEUTRAL GPU develop (demosaic + as-shot WB +
  * the LinearRec709 working space, NO grade — poz/ton/node/LUT/stabilization
  * all off) of every frame of an .mcraw clip, coded through the FIXED
- * log-like proxy transfer ([McrawProxyTransfer], version 1) and blitted
+ * log-like proxy transfer ([McrawProxyTransfer], version 2 — the curve v1
+ * unchanged; the version bump is the GEOMETRY fix) and blitted
  * straight onto a hardware HEVC Main10 encoder's input Surface — the SAME
  * GPU develop session architecture the MP4 export rides
  * ([NativeGpuDevelop.openSessionTenBit] /
@@ -45,10 +46,16 @@ import com.ritim.ritimcraw.engine.NativeSource
  *    ([NativeSource.jniFramePtsUs]), birebir (the proxy's frame N is the
  *    source's frame N);
  *  - audio: never (the plan's "ses yok" — the proxy is video-only);
- *  - output: the proxy MP4 at the downscale target
- *    ([ProxyMcrawSpec.outputSize] — the CPU path's own
- *    [ProxyDownscale.outputSize] on the UPRIGHT axes), written to the
- *    handle's `.tmp` path;
+ *  - output: the proxy MP4 at the REDUCED size ([ProxyMcrawSpec.reductionPlan]
+ *    — the auditor's 2026-11-28 geometry finding: the develop session's blit
+ *    is 1:1-PIXELS ONLY ("never resampled"), so a full CFA blitted onto a
+ *    smaller encoder surface would be CLIPPED by the GL viewport, not scaled.
+ *    The build therefore REDUCES the CFA first (the preview's own
+ *    cell-aligned binning, rawedit::reduceCfaBinned via the JNI seam's
+ *    maxDim door) and configures the encoder at the SAME reduced dims — the
+ *    blit stays a plain 1:1 copy. The short side lands at-or-below the
+ *    target, the aspect is the sensor's own), written to the handle's
+ *    `.tmp` path;
  *  - THE NEUTRAL DEVELOP + TRANSFER: every frame renders through the GPU
  *    develop session with [ProxyMcrawSpec.neutralGrade] and the
  *    mcrawProxy flag TRUE (the TAIL applies linearToMcrawProxy instead of
@@ -133,9 +140,16 @@ internal class ProxyMcrawEncoder(
         val orientationDeg = opened[5]
         if (srcW <= 0 || srcH <= 0) return ProxyEncodeResult.Failed("the clip reports no frame geometry")
 
-        // 2. The pure decisions: the downscale target + the bitrate.
+        // 2. The pure decisions: the REDUCTION PLAN + the bitrate. The plan
+        // is the single geometry identity: the CFA is reduced to exactly
+        // these dims (the bridge's strideFor-on-maxDim door, the preview's
+        // own cell-aligned binning) and the encoder surface is configured at
+        // the SAME dims — the session's 1:1-pixels blit stays a plain copy
+        // (the auditor's finding 1: a full CFA onto a smaller surface is
+        // CLIPPED by the GL viewport, never scaled).
         val settings = spec.settings
-        val (outW, outH) = ProxyMcrawSpec.outputSize(srcW, srcH, orientationDeg, settings.shortSide)
+        val plan = ProxyMcrawSpec.reductionPlan(srcW, srcH, orientationDeg, settings.shortSide)
+        val (outW, outH) = if (orientationDeg % 180 != 0) plan.height to plan.width else plan.width to plan.height
         val fps = measuredClipFps(clipHandle, frames)
         val tenBit = ProxyGpuSpec.encodeTenBit(settings.bitDepth, MCRAW_SOURCE_BIT_DEPTH)
         if (!tenBit) {
@@ -227,6 +241,13 @@ internal class ProxyMcrawEncoder(
                         // THE PROXY TRANSFER: the TAIL applies
                         // linearToMcrawProxy instead of the Rec.709 OETF.
                         true,
+                        // THE GEOMETRY (the auditor's finding 1): the CFA
+                        // reduces to the plan's dims INSIDE the bridge —
+                        // the preview seam's own strideFor-on-maxDim door —
+                        // so the develop renders the reduced mosaic and the
+                        // blit is a plain 1:1 copy onto the surface this
+                        // build configured at the SAME dims.
+                        plan.strideN,
                     )
                 } catch (e: IllegalStateException) {
                     false // no .so mid-build: fail the frame honestly below
@@ -394,7 +415,9 @@ internal class ProxyMcrawEncoder(
      * ProxyTransformerEncoder] probe shape — [androidx.media3.transformer.
      * EncoderUtil] is cached per process; the device answer, never a guess).
      * 0 when no encoder supports Main10 (the caller then fails the build
-     * honestly with the h264-fallback marker).
+     * honestly — the MCRAW path has NO h264-fallback marker, unlike the
+     * Transformer path: a re-queue decides a fallback, and nothing re-queues
+     * from a failed MCRAW build in this version).
      */
     private fun main10Level(): Int = try {
         androidx.media3.transformer.EncoderUtil

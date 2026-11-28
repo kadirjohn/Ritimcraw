@@ -22,16 +22,25 @@ class ProxyMcrawSpecTest {
 
     // ---- the transfer curve (the encode/decode parity contract) ----
 
-    @Test fun theTransferVersionIs1AndTheSignatureCarriesIt() {
-        assertEquals(1, ProxyMcrawSpec.MCRAW_TRANSFER_VERSION)
-        assertEquals(1, McrawProxyTransfer.VERSION)
+    @Test fun theTransferVersionIs2AndTheSignatureCarriesIt() {
+        // v2 = the curve v1 UNCHANGED + the reduction-carried encode
+        // geometry (the auditor's finding 1: the v1 builds blitted the
+        // FULL CFA onto a smaller encoder surface — clipped, never
+        // scaled; v2 reduces the CFA first). The bump is what makes every
+        // v1-built proxy stale.
+        assertEquals(2, ProxyMcrawSpec.MCRAW_TRANSFER_VERSION)
+        assertEquals(2, McrawProxyTransfer.VERSION)
         val sig = ProxySignature(
             sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
             colorSpecKey = ProxyMcrawSpec.colorSpecKey(), kind = ProxySourceKind.MCRAW,
             mcrawTransferVersion = ProxyMcrawSpec.MCRAW_TRANSFER_VERSION,
         )
         // the canonical text carries the version: a bump invalidates every old proxy
-        assertTrue(sig.canonical().contains("xfer=1"))
+        assertTrue(sig.canonical().contains("xfer=2"))
+        // and the curve's own anchors are UNTOUCHED by the bump (the
+        // geometry changed, the color math did not)
+        assertEquals(0.5f, McrawProxyTransfer.encode(1.0f), 1e-6f)
+        assertEquals(1.0f, McrawProxyTransfer.encode(16.0f), 1e-6f)
     }
 
     @Test fun aTransferVersionBumpInvalidatesEveryOlderMcrawProxy() {
@@ -141,19 +150,125 @@ class ProxyMcrawSpecTest {
     private fun com.ritim.ritimcraw.data.GradeK.tempStabilizationActive(): Boolean =
         stabilization && (stabilizationStrength != 0f || stabilizationMode != 0)
 
-    // ---- the downscale geometry (the upright-axes rule) ----
+    // ---- the downscale geometry (the reduction plan — the auditor's finding 1) ----
 
-    @Test fun theProxySizeIsTheCpuPathGeometryOnTheUprightAxes() {
-        // landscape 4K -> 1920x1080 (the plan's own row)
-        assertEquals(1920 to 1080, ProxyMcrawSpec.outputSize(3840, 2160, 0, 1080))
-        // a portrait-held 4K clip stored with rotation 90: the ENCODE surface
-        // is the upright frame (the blit applies the rotation), so the target
-        // is 1080x1920 — never 608x1080 (the device-proven portrait rule)
-        assertEquals(1080 to 1920, ProxyMcrawSpec.outputSize(3840, 2160, 90, 1080))
-        // an already-small clip is never upscaled (even dims kept)
-        assertEquals(1280 to 720, ProxyMcrawSpec.outputSize(1280, 720, 0, 1080))
-        assertTrue(ProxyMcrawSpec.needsReduction(3840, 2160, 0, 1080))
+    @Test fun theReductionPlanPinsTheShortSideAtOrBelowTheTargetNeverAbove() {
+        // THE AUDITOR'S FINDING 1, the fix's own contract: the plan's binned
+        // UPRIGHT short edge lands at-or-below the target (the encode is a
+        // downscale, never an upscale) and within one binning cell of it
+        // (2*ceil(short/2/N) walks in N-cell steps). Landscape 4K:
+        // N=2 -> 2160/2 = 1080 exactly.
+        val plan = ProxyMcrawSpec.reductionPlan(3840, 2160, 0, 1080)
+        assertEquals(2, plan.strideN)
+        assertEquals(1920, plan.width)
+        assertEquals(1080, plan.height)
+        assertTrue(plan.reduces)
+        // the audit's own example: a 4080x3060 CFA. N=2 binned short edge
+        // = 2*ceil(3060/2/2) = 1530 > 1080 -> N=3: 2*ceil(3060/2/3) = 1024
+        // <= 1080. The stride WALKS until the short edge fits — never a
+        // fixed guess.
+        val fourK = ProxyMcrawSpec.reductionPlan(4080, 3060, 0, 1080)
+        assertEquals(3, fourK.strideN)
+        assertEquals(2 * ((4080 / 2 + 2) / 3), fourK.width)
+        assertEquals(2 * ((3060 / 2 + 2) / 3), fourK.height)
+        assertTrue(fourK.height <= 1080)
+        // one cell of headroom at most: N-1 would NOT fit
+        val nMinusOne = fourK.strideN - 1
+        assertTrue(2 * ((3060 / 2 + nMinusOne - 1) / nMinusOne) > 1080)
+    }
+
+    @Test fun anAlreadySmallSourceIsTheIdentityNoReductionPass() {
+        // N = 1: the frame passes through untouched — no reduction pass in
+        // the bridge, the develop renders the full CFA, the encode surface
+        // is the frame's own dims (the plan's own guarantee for a clip
+        // already at the target).
+        val plan = ProxyMcrawSpec.reductionPlan(1280, 720, 0, 1080)
+        assertEquals(1, plan.strideN)
+        assertEquals(1280, plan.width)
+        assertEquals(720, plan.height)
+        assertTrue(!plan.reduces)
         assertTrue(!ProxyMcrawSpec.needsReduction(1280, 720, 0, 1080))
+    }
+
+    @Test fun thePortraitPlanReducesOnTheSensorGridAndEncodesUpright() {
+        // A portrait-held 4K clip stored as 3840x2160 + rotation 90: the
+        // UPRIGHT short edge is the sensor's HEIGHT axis (2160 — upright
+        // swaps the axes), the stride is decided on THAT edge (N=2), the
+        // binned dims are the SENSOR's own grid (the blit applies the
+        // rotation AFTER the develop), and outputSize returns the UPRIGHT
+        // pair the encoder surface is configured at — 1080x1920, never
+        // 608x1080 (the device-proven portrait rule).
+        val plan = ProxyMcrawSpec.reductionPlan(3840, 2160, 90, 1080)
+        assertEquals(2, plan.strideN)
+        // the SENSOR-grid dims (pre-rotation)
+        assertEquals(1920, plan.width)
+        assertEquals(1080, plan.height)
+        // the UPRIGHT encode dims (the rotation applied)
+        assertEquals(1080 to 1920, ProxyMcrawSpec.outputSize(3840, 2160, 90, 1080))
+        // 0/180: the sensor grid IS the upright grid
+        assertEquals(1920 to 1080, ProxyMcrawSpec.outputSize(3840, 2160, 0, 1080))
+    }
+
+    @Test fun thePlanIsTheSingleGeometryIdentityBothSidesCarry() {
+        // THE 1:1-BLIT CONTRACT (the auditor's finding 1): the encoder
+        // surface is configured at the SAME dims the plan produces — the
+        // session's blit is 1:1-PIXELS ONLY ("never resampled"), so the
+        // develop MUST render exactly the reduced mosaic. The lock: the
+        // outputSize pair equals the plan's dims, rotation-swapped — a
+        // drift between the two sides (a target-only encoder, a
+        // full-CFA develop) breaks this equality and this test fails.
+        val (w, h) = ProxyMcrawSpec.outputSize(4080, 3060, 90, 1080)
+        val plan = ProxyMcrawSpec.reductionPlan(4080, 3060, 90, 1080)
+        // portrait 90: outputSize swaps the sensor-grid plan dims
+        assertEquals(plan.height to plan.width, w to h)
+        // and the binned dims keep the 2x2 Bayer grid (Thumbnail.h's own
+        // math: every axis is 2*ceil(axis/2/N), always EVEN)
+        assertEquals(0, plan.width % 2)
+        assertEquals(0, plan.height % 2)
+    }
+
+    @Test fun theEncoderConsultsThePlanAndCarriesItsStrideToTheBridge() {
+        // THE PRODUCTION WIRING (the auditor's K-4: needsReduction was
+        // test-only; the plan is now CARRIED): the encoder's own source
+        // consults [reductionPlan] for the encode geometry and threads
+        // plan.strideN into the encoder parcel — the stride the bridge's
+        // CFA reduction consumes. Source-content pins (the honest JVM
+        // contract for a device-gated adapter, the PlaybackTest's own
+        // pattern): the two lines that carry the geometry, exactly as
+        // written.
+        val encoder = java.io.File(
+            "src/main/java/com/ritim/ritimcraw/proxy/ProxyMcrawEncoder.kt",
+        ).readText()
+        // the plan IS the encode geometry (no separate target-only size)
+        assertTrue(encoder.contains("ProxyMcrawSpec.reductionPlan(srcW, srcH, orientationDeg, settings.shortSide)"))
+        // the stride crosses the seam (the bridge reduces the CFA)
+        assertTrue(
+            encoder.contains("plan.strideN,") ||
+                encoder.contains("plan.strideN)"),
+        )
+        // and the encoder is CONFIGURED at the plan's own upright pair (not
+        // a ProxyDownscale target): the outW/outH derivation reads the plan
+        assertTrue(encoder.contains("plan.height to plan.width else plan.width to plan.height"))
+    }
+
+    @Test fun theBridgeReducesTheCfaThroughThePreviewsOwnBinning() {
+        // The bridge side of the geometry (the auditor's finding 1's
+        // correction (i)): the encoder parcel door decimates the CFA with
+        // rawedit::reduceCfaBinned — the PREVIEW path's own cell-aligned
+        // binning (jni_bridge's preview render door at ~5170 rides the same
+        // call), keeping the 2x2 Bayer pattern, and the identity stride 1
+        // skips the pass (the export's byte-identical value).
+        val bridge = java.io.File("src/main/cpp/jni_bridge.cpp").readText()
+        // the encoder door's reduction block (the only strideN > 1 consumer)
+        val encoderDoor = bridge.substringAfter("nativeDevelopSessionRenderFrameToEncoderParcel(")
+        assertTrue(encoderDoor.contains("const bool reduce = strideN > 1;"))
+        assertTrue(encoderDoor.contains("rawedit::reduceCfaBinned("))
+        assertTrue(encoderDoor.contains("rawedit::thumbnailWidth(info.width, strideN)"))
+        // the reduced info rides the request (the develop renders the mosaic)
+        assertTrue(encoderDoor.contains("req.info = effectiveInfo;"))
+        // the effective grade (highlight reconstruction folded before the
+        // bin, the preview door's own rule) rides the render
+        assertTrue(encoderDoor.contains("renderFrameToEncoder(req, effectiveGrade,"))
     }
 
     // ---- the kind routing (the brief's architecture item 1) ----

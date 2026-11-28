@@ -2713,6 +2713,11 @@ class Mp4ExporterTest {
         var lastEncoderPtsUs = -1L
         var lastEncoderSessionHandle = 0L
         var lastEncoderRotationDeg = Int.MIN_VALUE
+        // The CFA reduction stride the dispatch carried (the MCRAW proxy's
+        // geometry fix): 1 for every export render (the identity — the
+        // export's encoderDrawEligible gate guarantees 1:1; the recording
+        // locks the identity so a future accidental reduction would show).
+        var lastEncoderStrideN = 1
         var lastEncoderPointwise: PointwiseControls? = null
 
         // The encoder blit reuses the SAME develop program family (the NR
@@ -2841,9 +2846,10 @@ class Mp4ExporterTest {
          * GRADE PARCEL (commit a + b): the encoder render door — the ONLY
          * encoder entry since the flat 43-parameter door died with commit
          * (b). Same decode-and-record shape as the readback door plus the
-         * two plumbing values the encoder blit adds (ptsUs, rotationDeg)
-         * and the MCRAW proxy transfer flag (append-only, last; the fake
-         * records it like the rotation, never interprets it).
+         * two plumbing values the encoder blit adds (ptsUs, rotationDeg),
+         * the MCRAW proxy transfer flag and the CFA reduction stride
+         * (append-only pair; the fake records the flags like the rotation,
+         * never interprets them).
          */
         override fun renderFrameToEncoderParcel(
             sessionHandle: Long,
@@ -2862,6 +2868,7 @@ class Mp4ExporterTest {
             warpM: FloatArray,
             rotationDeg: Int,
             mcrawProxy: Boolean,
+            strideN: Int,
         ): Boolean {
             val g = GradeParcel.decode(gradeParcel)
             if (failEncoderRenderFrom >= 0 && frameIndex >= failEncoderRenderFrom) {
@@ -2871,6 +2878,7 @@ class Mp4ExporterTest {
             lastEncoderPtsUs = ptsUs
             lastEncoderSessionHandle = sessionHandle
             lastEncoderRotationDeg = rotationDeg
+            lastEncoderStrideN = strideN
             lastEncoderNr = NrControls(g.chromaDenoise, g.noiseReduction)
             lastEncoderTemporal = TemporalControls(g.temporalNr, g.temporalStrength)
             lastEncoderSharpnessDetail = SharpnessDetailControls(g.sharpness, g.detail)

@@ -159,6 +159,7 @@ class NativeSourceDevelopSessionTest {
                 warpM = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f),
                 rotationDeg = 0,
                 mcrawProxy = false,
+                strideN = 1,
             )
             throw AssertionError("expected IllegalStateException")
         } catch (expected: IllegalStateException) {
@@ -254,17 +255,21 @@ class NativeSourceDevelopSessionTest {
     @Test
     fun render_to_encoder_parcel_carries_exactly_the_parcel_shape() {
         // GRADE PARCEL (commit a + b): the encoder render door's signature
-        // lock — 16 parameters: the readback parcel door's thirteen plus
+        // lock — 17 parameters: the readback parcel door's thirteen plus
         // ptsUs (the encoder presentation time) and rotationDeg (the
         // blit's uRotation fold input, the tail parameter — the flat
         // precedent) plus mcrawProxy (the MCRAW neutral proxy build's
-        // transfer flag, APPEND-ONLY last: true = the TAIL applies
-        // linearToMcrawProxy instead of the Rec.709 OETF). Commit (b):
-        // the flat 43-parameter door died with its wrapper — the parcel
-        // is the ONLY encoder door, so this lock is re-counted DOWN from
-        // the flat 43, then UP by the one appended proxy flag.
+        // transfer flag, APPEND-ONLY: true = the TAIL applies
+        // linearToMcrawProxy instead of the Rec.709 OETF) plus strideN
+        // (the MCRAW proxy's 2026-11-28 geometry fix, APPEND-ONLY last:
+        // 1 = the identity the export rides, > 1 = the bridge reduces
+        // the CFA with the preview's cell-aligned binning so the
+        // 1:1-pixels blit lands the reduced frame). Commit (b): the flat
+        // 43-parameter door died with its wrapper — the parcel is the
+        // ONLY encoder door, so this lock is re-counted DOWN from the
+        // flat 43, then UP by the two appended flags.
         val renderToEncoder = method("jniDevelopSessionRenderFrameToEncoderParcel")
-        assertEquals(16, renderToEncoder.parameterCount)
+        assertEquals(17, renderToEncoder.parameterCount)
     }
 
     @Test

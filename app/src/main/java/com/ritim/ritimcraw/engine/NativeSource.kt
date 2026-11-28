@@ -1430,6 +1430,12 @@ class NativeSource private constructor(
          * honestly (setError + false). mcrawProxy (the MCRAW neutral
          * proxy build): true = the TAIL applies linearToMcrawProxy (the
          * proxy transfer) instead of the Rec.709 OETF. APPEND-ONLY, last.
+         * strideN (the MCRAW proxy's geometry fix, 2026-11-28 audit
+         * finding 1): 1 = the identity (the export's value, byte-identical);
+         * > 1 = the bridge decimates the frame's CFA with the preview's
+         * cell-aligned binning (reduceCfaBinned) BEFORE the develop — the
+         * develop renders the reduced mosaic so the 1:1-pixels blit lands
+         * it onto the surface the caller configured at the SAME dims.
          */
         @JvmStatic private external fun nativeDevelopSessionRenderFrameToEncoderParcel(
             sessionHandle: Long,
@@ -1448,6 +1454,7 @@ class NativeSource private constructor(
             warpM: FloatArray,
             rotationDeg: Int,
             mcrawProxy: Boolean,
+            strideN: Int,
         ): Boolean
 
         @JvmStatic private external fun nativeDevelopSessionClose(sessionHandle: Long)
@@ -2715,7 +2722,9 @@ class NativeSource private constructor(
          * holds for every parameter of every wrapper here.
          * mcrawProxy (the MCRAW neutral proxy build): true = the TAIL
          * applies linearToMcrawProxy (the proxy transfer) instead of the
-         * Rec.709 OETF. APPEND-ONLY, last.
+         * Rec.709 OETF. APPEND-ONLY. strideN (the MCRAW proxy's geometry
+         * fix): 1 = the identity, > 1 = the bridge reduces the CFA before
+         * the develop (the 1:1-pixels blit stays a plain copy). LAST.
          */
         internal fun jniDevelopSessionRenderFrameToEncoderParcel(
             sessionHandle: Long,
@@ -2734,6 +2743,7 @@ class NativeSource private constructor(
             warpM: FloatArray,
             rotationDeg: Int,
             mcrawProxy: Boolean,
+            strideN: Int,
         ): Boolean {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
@@ -2742,7 +2752,7 @@ class NativeSource private constructor(
                 sessionHandle, clipHandle, frameIndex, ptsUs, gradeParcel,
                 lutPath, lutStrength, lutRole, lutInGamut, lutInTransfer,
                 lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg,
-                mcrawProxy,
+                mcrawProxy, strideN,
             )
         }
 

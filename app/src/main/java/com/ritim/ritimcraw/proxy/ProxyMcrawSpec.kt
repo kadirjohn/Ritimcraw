@@ -48,20 +48,26 @@ object ProxyMcrawSpec {
 
     /**
      * The proxy transfer's VERSION (the brief's ProxySignature.
-     * mcrawTransferVersion): 1 = the two-segment log-like curve v1
-     * (toe to code 0.5 at linear 1.0, log2 slope 0.5 above). Bump when
-     * the curve changes; the signature carries it, so every proxy
-     * written by an older curve is stale.
+     * mcrawTransferVersion): 2 = the curve v1 UNCHANGED + the
+     * REDUCTION-CARRIED encode geometry (2026-11-28 audit finding 1: the
+     * v1 builds blitted the FULL CFA onto a smaller encoder surface —
+     * clipped, never scaled; v2 reduces the CFA first and configures the
+     * encode at the reduced dims, the same cell-aligned binning the
+     * preview rides). Every proxy written by the v1 geometry is stale.
+     * The curve itself is untouched: linear 1.0 -> code 0.5, linear 16.0
+     * -> code 1.0, exact inverse on both segments.
      */
-    const val MCRAW_TRANSFER_VERSION = 1
+    const val MCRAW_TRANSFER_VERSION = 2
 
     /**
      * The colorSpecKey fragment the MCRAW signature carries: the neutral
-     * working space plus the proxy transfer version. The ENCODED kind's
-     * signature writes the SOURCE's own color key ("untagged" for a
-     * Mi-Log clip); the MCRAW kind's proxy IS a transfer of its own, so
-     * the key names it (the signature's xfer= field carries the version
-     * separately — this is the human-readable color key).
+     * working space plus the proxy transfer version (the color key moves
+     * with the geometry bump: the v1 files are clipped — stale, both
+     * fields say so). The ENCODED kind's signature writes the SOURCE's
+     * own color key ("untagged" for a Mi-Log clip); the MCRAW kind's
+     * proxy IS a transfer of its own, so the key names it (the
+     * signature's xfer= field carries the version separately — this is
+     * the human-readable color key).
      */
     fun colorSpecKey(): String = "mcraw-neutral-LinearRec709-proxylog-v$MCRAW_TRANSFER_VERSION"
 
@@ -87,31 +93,91 @@ object ProxyMcrawSpec {
     )
 
     /**
-     * The proxy's encode size for an MCRAW source of [width] x [height]
-     * with the container's [orientationDeg]: the CPU path's own
-     * [ProxyDownscale.outputSize] on the UPRIGHT axes (the GPU develop
-     * session's blit applies the rotation; the ENCODE surface the
-     * blit fills is the rotated/upright frame). Matches
-     * [ProxyGpuSpec.gpuOutputSize]'s rotation-swap rule (a 90/270
-     * container swaps the axes before the downscale math).
+     * The proxy's REDUCTION PLAN for an MCRAW source of [width] x [height]
+     * with the container's [orientationDeg] at [shortSide]: the cell-aligned
+     * binning stride N and the SENSOR-grid dims it produces. The neutral
+     * develop runs on the REDUCED CFA (rawedit::reduceCfaBinned — the
+     * preview's own decimation, keeping the 2x2 Bayer pattern), and the
+     * encoder surface is configured at the SAME reduced dims (rotated
+     * upright), so the session's 1:1-pixels blit is a plain copy (the
+     * auditor's geometry finding: the blit NEVER resamples — a full-size
+     * CFA onto a smaller surface would be CLIPPED by the GL viewport, not
+     * scaled).
+     *
+     * THE MATH: the stride is decided on the UPRIGHT short edge (a 90/270
+     * container swaps the axes — the proxy's contract pins the SHORT side
+     * of the UPRIGHT frame the encoder carries), the smallest N whose
+     * binned axis fits the target; the binned dims themselves are the
+     * SENSOR's own grid (2*ceil(width/2/N)) x (2*ceil(height/2/N)) —
+     * Thumbnail.h's exact output math, the same N on both axes so the
+     * 2x2 Bayer pattern survives. The result is within one N-cell of the
+     * target: the upright short side lands at-or-below [shortSide], never
+     * above (the encode is a downscale, never an upscale). N = 1 (a
+     * source already at the target) hands the frame through untouched —
+     * the identity case, no reduction pass at all.
      */
-    fun outputSize(width: Int, height: Int, orientationDeg: Int, shortSide: Int): Pair<Int, Int> =
-        ProxyGpuSpec.gpuOutputSize(width, height, orientationDeg, shortSide)
-
-    /**
-     * True when the source frame dims are NOT already the proxy's target:
-     * the develop session renders at the frame's own size and the encoder
-     * surface is configured at the TARGET size, so a mismatch needs the
-     * CFA reduction (the preview's own [strideFor] binning —
-     * rawedit::reduceCfaBinned — the proxy rides the same cell-aligned
-     * decimation, keeping the 2x2 Bayer pattern).
-     */
-    fun needsReduction(width: Int, height: Int, orientationDeg: Int, shortSide: Int): Boolean {
-        val (w, h) = outputSize(width, height, orientationDeg, shortSide)
+    fun reductionPlan(width: Int, height: Int, orientationDeg: Int, shortSide: Int): ReductionPlan {
+        require(width > 0 && height > 0) { "empty frame (${width}x$height)" }
+        require(shortSide > 0) { "shortSide must be positive" }
         val uprightW = if (orientationDeg % 180 != 0) height else width
         val uprightH = if (orientationDeg % 180 != 0) width else height
-        return uprightW != w || uprightH != h
+        // The smallest stride whose binned UPRIGHT short edge fits the
+        // target: outShort = 2*ceil(short/2/N) <= shortSide. Walk up from 1
+        // (the preview strideFor's own rule, on the short edge because the
+        // proxy's contract pins the SHORT side).
+        var n = 1
+        while (n < 64) {
+            val outShort = binnedAxis(minOf(uprightW, uprightH), n)
+            if (outShort in 1..shortSide) break
+            n++
+        }
+        // The binned dims are the SENSOR's grid: the reduction decimates the
+        // CFA (the sensor's own rows), the blit rotates AFTER the develop.
+        val outW = binnedAxis(width, n)
+        val outH = binnedAxis(height, n)
+        return ReductionPlan(strideN = n, width = outW, height = outH)
     }
+
+    /** 2*ceil(axis/2/N), Thumbnail.h's own output-axis math (never 0 for a valid axis). */
+    private fun binnedAxis(axis: Int, n: Int): Int = 2 * ((axis / 2 + n - 1) / n)
+
+    /**
+     * The reduction plan the encoder build runs under: the binning stride
+     * plus the dims the develop renders and the encode surface carries —
+     * one identity, both sides of the seam.
+     */
+    data class ReductionPlan(
+        /** The binning stride N (1 = identity, no reduction pass). */
+        val strideN: Int,
+        /** The reduced frame's width, the SENSOR's axis space (pre-rotation). */
+        val width: Int,
+        /** The reduced frame's height, the SENSOR's axis space (pre-rotation). */
+        val height: Int,
+    ) {
+        /** True when the plan reduces at all (stride > 1). */
+        val reduces: Boolean get() = strideN > 1
+    }
+
+    /**
+     * The proxy's encode size for an MCRAW source (the reduction plan's own
+     * dims, rotated to the upright frame): the UPRIGHT pair the encoder
+     * surface is configured at — a quarter-turn container swaps the axes
+     * (the blit's uRotation fold fills the rotated viewport).
+     */
+    fun outputSize(width: Int, height: Int, orientationDeg: Int, shortSide: Int): Pair<Int, Int> {
+        val plan = reductionPlan(width, height, orientationDeg, shortSide)
+        return if (orientationDeg % 180 != 0) plan.height to plan.width else plan.width to plan.height
+    }
+
+    /**
+     * True when the source frame dims are NOT already the proxy's target —
+     * the build needs the CFA reduction pass (the plan's stride > 1). The
+     * auditor's K-4: this decision is now PRODUCTION-CARRIED (the encoder
+     * consults it through [reductionPlan], the bridge reduces through the
+     * same N), never test-only.
+     */
+    fun needsReduction(width: Int, height: Int, orientationDeg: Int, shortSide: Int): Boolean =
+        reductionPlan(width, height, orientationDeg, shortSide).reduces
 
     /**
      * The neutral develop's PROXY TRANSFER application, as pure math
