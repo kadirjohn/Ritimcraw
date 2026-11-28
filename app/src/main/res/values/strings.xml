@@ -565,6 +565,10 @@
          export alive. IMPORTANCE_LOW channel — silent, no heads-up. -->
     <string name="exports_notification_channel">Exports</string>
     <string name="exports_notification_running">Export running</string>
+    <!-- (brief 09) The onTimeout stop text: Android's dataSync time limit
+         ended the export — the job row carries the same wording with its
+         Retry recovery. -->
+    <string name="exports_notification_stopped_timeout">Export stopped — Android\'s background time limit was reached. Retry it from the Exports tab.</string>
 
     <!-- Proxy background build notification (G3): the visible side of the
          process priority that keeps a backgrounded proxy build alive — the
@@ -572,6 +576,8 @@
     <string name="proxy_notification_channel">Proxy builds</string>
     <string name="proxy_notification_running">Proxy building</string>
     <string name="proxy_notification_frames">%1$d / %2$d frames</string>
+    <!-- (brief 09) The proxy service's onTimeout stop text. -->
+    <string name="proxy_notification_stopped_timeout">Proxy build stopped — Android\'s background time limit was reached. It resumes automatically the next time the app runs.</string>
 
     <!-- Proxy storage page section (G3, plan section 6): usage against the
          cap, per-clip rows, the over-cap line (owner decision 2026-11-26),

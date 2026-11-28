@@ -299,11 +299,24 @@ class ExportQueue(
             var ran = 0
             while (true) {
                 val job = nextJob() ?: break
+                // SERVICE TIMEOUT (brief 09): the drain STOPS here — the
+                // dataSync service is gone, so a new job would run without
+                // the process priority the system just revoked. The jobs
+                // stay QUEUED for the next drain (a retry or a new
+                // enqueue kick); the signal is cleared so the app's NEXT
+                // session (the user reopens it, the budget window has
+                // moved on) drains normally.
+                if (ExportTimeoutSignal.isSet) break
                 runOne(job)
                 ran++
             }
             return ran
         } finally {
+            // Clear the signal at the drain's end: whatever landed, the
+            // service's death was delivered (a new drain gets a fresh
+            // service start; a system refusal there degrades honestly to
+            // no priority, never a wedged queue).
+            ExportTimeoutSignal.clear()
             draining.set(false)
         }
     }
@@ -370,6 +383,15 @@ class ExportQueue(
             synchronized(controlLock) {
                 if (job.id in cancelRequests) {
                     throw ExportCancelled(job.id)
+                }
+                // SERVICE TIMEOUT (brief 09): the dataSync budget expired
+                // under this job — unwind it here, the same cooperative
+                // frame-boundary shape as a cancel (the engine thread is
+                // never interrupted; the exporter's catch-all releases its
+                // writer/session and discards the staged partial). The
+                // terminal write below lands the timeout's FAILED detail.
+                if (ExportTimeoutSignal.isSet) {
+                    throw ExportTimeoutStop(job.id)
                 }
                 progress.report(done, total)
             }
@@ -456,10 +478,14 @@ class ExportQueue(
             }
         } catch (e: Throwable) {
             // An exporter must never throw, but the queue must survive one
-            // that does: FAILED with the cause, keep the queue moving.
+            // that does: FAILED with the cause, keep the queue moving. The
+            // service-timeout stop carries its OWN honest wording (the
+            // stage+cause+recovery shape — never a bare "failed").
+            val detail = if (e is ExportTimeoutStop) ExportTimeoutDetail.EXPORT
+                else e.message ?: "unknown failure"
             job.copy(
                 state = State.FAILED,
-                detail = e.message ?: "unknown failure",
+                detail = detail,
                 framesDone = null,
                 framesTotal = null,
             )
@@ -731,6 +757,47 @@ class ExportQueue(
 internal class ExportCancelled(
     val jobId: String,
 ) : IllegalStateException("export cancelled by the user")
+
+/**
+ * Control-flow exception the queue's progress callback throws on the
+ * engine thread when the dataSync foreground service's time budget expired
+ * under a RUNNING job (brief 09, Android 15+ onTimeout — see
+ * [ExportTimeoutSignal]): the cooperative-stop twin of [ExportCancelled].
+ * Thrown at a frame boundary between native calls, absorbed by the
+ * exporters' existing catch-all exactly like a cancel; the terminal write
+ * recognizes it and lands the job FAILED with [ExportTimeoutDetail.EXPORT]
+ * (the honest stopped+retry wording).
+ */
+internal class ExportTimeoutStop(
+    val jobId: String,
+) : IllegalStateException(ExportTimeoutDetail.EXPORT)
+
+/**
+ * Process-wide signal the export service's `onTimeout` sets (brief 09:
+ * Android 15+ caps dataSync foreground services at ~6 hours per 24; the
+ * system calls the service, the service stops itself, and the QUEUE needs
+ * to hear it too — the running job must unwind cooperatively and the drain
+ * must not start new work under a revoked priority).
+ *
+ * A bare volatile object (the ProxyInUseGlobal shape): set by the service
+ * side, read at the queue's frame boundaries and the drain's pick, cleared
+ * at the drain's end. Tests set/clear it directly to pin the table.
+ */
+object ExportTimeoutSignal {
+
+    @Volatile
+    private var timedOut: Boolean = false
+
+    val isSet: Boolean get() = timedOut
+
+    fun set() {
+        timedOut = true
+    }
+
+    fun clear() {
+        timedOut = false
+    }
+}
 
 /**
  * Throttled progress persistence for one running job (JVM-testable via an

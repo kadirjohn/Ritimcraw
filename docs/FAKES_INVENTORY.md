@@ -216,6 +216,7 @@ atar; `finish` sonrası `release` şart.
 | FakeGpuDevelop (E1) | Mp4ExporterTest.kt:2639 | SERT YAKIN | — |
 | FakeGpu (E2/E3) | HlgChainGpuDoorTest.kt:56, EncodedMp4SessionTest.kt:194 | SERT YAKIN | — |
 | FakeEncoder (D1) | ProxyProductionTest.kt:126 | NÖTR (yapısal) | — |
+| StrictWakeLock (K1) | StrictFakes.kt:146 | SERT | — (bu gece SERT doğdu) |
 
 ## Bu gece eklenen taze sahtelerin yerleşimi (brifin kendisi istedi)
 
@@ -228,6 +229,36 @@ atar; `finish` sonrası `release` şart.
 - **Captions (CaptionImportTest)**: sahte session YOK — ölçer lambda
   (NÖTR), brifteki "sahte session" ifadesi bu testte karşılıksız; envanter
   dürüst notu: captions'ın JVM tarafında codec benzeri bir sahte yok.
+
+---
+
+## K. PowerManager sahteleri (09 wake lock, 2026-11-28 gece)
+
+Gerçek kurallar (`PowerManager.WakeLock`, AOSP): `acquire(timeoutMs)` pozitif
+timeout ile uygulama-önerilen biçim; `acquire()` (timeout'suz) pil ekibinin
+bayrakladığı süresiz tutma; `release()` tutulmayan kilidin üstünde logcat
+UYARI'sı ("already released"), asla exception; referans-sayımlı çift
+acquire bir release sonrası KİLİDİ TUTULU bırakır; süreç ölümü kilidi fd
+ile çekirdekten düşer.
+
+### K1. `StrictWakeLock` + `StrictWakeLockHandle` — engine/StrictFakes.kt:146/213
+- **SERT**. Modellenen kurallar:
+  - release-alınmadan → HATA DEĞİL (platformun uyarı yolu; olay
+    `heldAtRelease=false` ile KAYDEDİLİR — idempotence pinlenir,
+    yutulmaz);
+  - pozitif-olmayan timeout'lu acquire → IllegalStateException
+    ("positive timeout" — süresiz tutma bug'ının JVM'deki karşılığı);
+  - çift acquire → IllegalStateException ("acquired twice" — uygulamanın
+    kendi sözleşmesi: servis başına bir acquire, referans-sayı asla);
+  - SIZINTI: release edilmemiş acquire sayısı `leakedAcquires()` ile
+    sayılır, `assertNoLeaks()` çağrı-izle birlikte hata atar — gerçekte
+    `dumpsys power`'da SAATLER sonra görülen bug JVM'de test biterken
+    kırmızı.
+- **Kullanan**: `WakePolicyTest` (16 vaka — tablolar + GERÇEK üretim
+  `ServiceWakeLock`'ı sert sahte üstünde + kuyruk entegrasyonunun
+  sızıntı-ücretsiz çıkışları) ve `ProxyTimeoutSignalTest` (3 vaka).
+  Üretim tarafı: `export/AndroidWakeLock.kt` (ServiceWakeLock kural
+  motoru + AndroidWakeLock PowerManager kenarı).
 
 ## Sıkılaştırma önceliği (brifin 2. maddesi)
 

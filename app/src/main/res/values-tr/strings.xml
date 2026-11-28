@@ -562,6 +562,7 @@
          export alive. IMPORTANCE_LOW channel — silent, no heads-up. -->
     <string name="exports_notification_channel">Dışa aktarımlar</string>
     <string name="exports_notification_running">Dışa aktarım sürüyor</string>
+    <string name="exports_notification_stopped_timeout">Dışa aktarım durdu — Android\'in arka plan süre sınırı doldu. Dışa Aktarımlar sekmesinden yeniden deneyin.</string>
 
     <!-- Proxy background build notification (G3): the visible side of the
          process priority that keeps a backgrounded proxy build alive — the
@@ -569,6 +570,7 @@
     <string name="proxy_notification_channel">Proxy üretimi</string>
     <string name="proxy_notification_running">Proxy üretiliyor</string>
     <string name="proxy_notification_frames">%1$d / %2$d kare</string>
+    <string name="proxy_notification_stopped_timeout">Proxy üretimi durdu — Android\'in arka plan süre sınırı doldu. Uygulama bir sonraki açılışta otomatik devam eder.</string>
 
     <!-- Proxy storage page section (G3, plan section 6): usage against the
          cap, per-clip rows, the over-cap line (owner decision 2026-11-26),

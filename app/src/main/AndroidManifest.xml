@@ -15,6 +15,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- (brief 09, 2026-11-28) PARTIAL wake lock for the export and proxy
+         foreground services: the dataSync service keeps the PROCESS alive
+         while the user is away, but the CPU may still SLEEP with the screen
+         off — a long 4K/8K export can slow to a crawl or stall. The lock
+         is time-limited (the job's own frame-count estimate through
+         WakeTimeoutPolicy's headroom + 3h cap) and released on every exit
+         path (terminal state, cancel, error, service timeout); the
+         acquire-timeout is the safety net for a lost release path —
+         process death drops it with the fd anyway. Tags: ritim:export /
+         ritim:proxy (dumpsys power | grep ritim). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:name=".export.ExportApp"

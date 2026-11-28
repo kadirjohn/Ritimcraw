@@ -220,11 +220,74 @@ class ExportForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * The service-side wake lock (brief 09): acquired by the sink when the
+     * job's first frame-count report lands (the job's own framesTotal rides
+     * the same call), released on EVERY path — the stop action, the
+     * timeout below, and Android's own acquire-timeout as the safety net.
+     * The lock object is process-wide ([ExportForegroundHost] owns one for
+     * the sink too — one per export service lifetime, never per-intent).
+     */
+    private val wakeLock: ServiceWakeLock by lazy {
+        ExportForegroundHost.wakeLock()
+    }
+
+    /**
+     * Android 15+ (targetSdk 36, minSdk 34: the `onTimeout(Int, Int)`
+     * overload exists on every device this app runs on): the dataSync
+     * foreground service type is capped at ~6 hours per 24-hour window;
+     * when the budget expires the system calls HERE and the service must
+     * stop itself promptly or the app is killed with an error (the brief's
+     * "temiz durdur" requirement).
+     *
+     * The clean stop, in order:
+     *  1. the wake lock releases FIRST (a dying service must not pin the
+     *     CPU);
+     *  2. [ExportTimeoutSignal] is set — the queue's frame-boundary check
+     *     sees it at the very next progress report and unwinds the job
+     *     COOPERATIVELY (the ExportCancelled shape: the engine thread is
+     *     never interrupted), landing it FAILED with the timeout's honest
+     *     recovery wording, never an eternal "Exporting…";
+     *  3. the notification flips to the stopped text;
+     *  4. stopForeground(REMOVE) + stopSelf() — the system's requirement.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        wakeLock.onServiceTimeout()
+        ExportTimeoutSignal.set()
+        // The notification flips to the stopped text (best-effort: the
+        // system's own foreground-removal follows immediately).
+        try {
+            val manager = NotificationManagerCompat.from(this)
+            if (manager.areNotificationsEnabled()) {
+                manager.notify(
+                    NOTIFICATION_ID,
+                    notification(
+                        this,
+                        "",
+                        framesDone = null,
+                        framesTotal = null,
+                        percent = 0,
+                        indeterminate = false,
+                        stoppedText = true,
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            // Never propagate: the service is going away regardless.
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 // The job left RUNNING (DONE/CANCELLED/FAILED): drop the
-                // priority and the notification, and go away.
+                // priority and the notification, and go away. The wake
+                // lock was released by the sink's onStopped path (the
+                // process-wide one); a late/duplicate stop action is the
+                // platform's own idempotent release path.
+                wakeLock.end()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -243,6 +306,13 @@ class ExportForegroundService : Service() {
                         ),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                     )
+                    // CPU-side of the process priority (brief 09, the
+                    // missing half): the foreground service keeps the
+                    // PROCESS alive, this keeps the CPU AWAKE while the
+                    // screen is off. Acquired at the first frame-count
+                    // report (the sink's onProgress — the job's own
+                    // framesTotal rides there), released on every terminal
+                    // path; the service itself stays lock-free here.
                 } catch (e: Exception) {
                     // Only reachable if the system rejected the start
                     // (background-start restrictions). The export then runs
@@ -307,7 +377,8 @@ class ExportForegroundService : Service() {
          * (indeterminate, "Export running") and every progress update
          * (the SAME frame counts the UI row shows — the shared
          * exports_job_running_frames string — with the percentage as the
-         * bar).
+         * bar). [stoppedText] swaps the body for the timeout's stopped
+         * wording (the onTimeout path).
          */
         fun notification(
             context: Context,
@@ -316,9 +387,12 @@ class ExportForegroundService : Service() {
             framesTotal: Int?,
             percent: Int,
             indeterminate: Boolean,
+            stoppedText: Boolean = false,
         ): Notification {
             val text =
-                if (framesDone != null && framesTotal != null && framesTotal > 0) {
+                if (stoppedText) {
+                    context.getString(R.string.exports_notification_stopped_timeout)
+                } else if (framesDone != null && framesTotal != null && framesTotal > 0) {
                     context.getString(R.string.exports_job_running_frames, framesDone, framesTotal)
                 } else {
                     context.getString(R.string.exports_notification_running)
@@ -374,21 +448,59 @@ class ExportForegroundService : Service() {
  *    the stop action must never (re)start foreground.
  */
 internal class ExportNotificationSink(
-    private val context: Context,
+    /** The app context (unused when [edge] is injected — the JVM test
+     * path; nullable for exactly that reason, and never dereferenced
+     * before the production branch below uses it). */
+    private val context: Context?,
+    /**
+     * (09 audit, finding 2) The framework edge, injectable so the JVM test
+     * runs THIS class (its begin() in onProgress and its terminal end()
+     * in onStopped — the wake-lock release the audit found untested)
+     * against the strict fake. Null (production) keeps the direct
+     * framework calls exactly as before.
+     */
+    private val edge: FrameworkEdge? = null,
+    private val lockEdge: () -> ServiceWakeLock = { ExportForegroundHost.wakeLock() },
 ) : ExportForegroundController.Sink {
 
-    private val notifications = NotificationManagerCompat.from(context)
+    /**
+     * (09 audit) Every framework touch this sink makes outside its
+     * try/catch walls, behind one interface. Production answers null
+     * (the direct calls below — unchanged); the JVM test injects a
+     * recording double so the REAL sink code path runs without a
+     * framework.
+     */
+    interface FrameworkEdge {
+        /** True while notifications may show (NotificationManagerCompat). */
+        fun areNotificationsEnabled(): Boolean
+
+        /** NotificationManager.notify — the double records the call. */
+        fun notify(id: Int)
+
+        /** ContextCompat.startForegroundService — the double records it. */
+        fun startForegroundService()
+
+        /** Context.startService (the stop action's delivery). */
+        fun startService()
+    }
 
     init {
         // Before any notify() can race the service's own start path.
-        ExportForegroundService.ensureChannel(context)
+        // (A test edge skips it: no framework to talk to.)
+        if (edge == null) context?.let { ExportForegroundService.ensureChannel(it) }
     }
 
     override fun onStarted(jobId: String, title: String) {
+        val e = edge
+        if (e != null) {
+            e.startForegroundService()
+            return
+        }
+        val ctx = context ?: return
         try {
             ContextCompat.startForegroundService(
-                context,
-                Intent(context, ExportForegroundService::class.java)
+                ctx,
+                Intent(ctx, ExportForegroundService::class.java)
                     .setAction(ExportForegroundService.ACTION_START)
                     .putExtra(ExportForegroundService.EXTRA_JOB_ID, jobId)
                     .putExtra(ExportForegroundService.EXTRA_TITLE, title),
@@ -409,12 +521,25 @@ internal class ExportNotificationSink(
         percent: Int,
         indeterminate: Boolean,
     ) {
-        if (!notifications.areNotificationsEnabled()) return
+        // CPU-side of the process priority (brief 09): the FIRST real
+        // frame-count report is where the job's total is known — acquire
+        // the wake lock HERE (time-limited: the job's own framesTotal
+        // through the timeout policy's headroom + cap). Later reports are
+        // no-ops (one lock per job; the controller's throttle means this
+        // branch runs at most once per sink call anyway).
+        if (framesTotal > 0) lockEdge().begin(framesTotal.toLong())
+        val e = edge
+        if (e != null) {
+            if (e.areNotificationsEnabled()) e.notify(ExportForegroundService.NOTIFICATION_ID)
+            return
+        }
+        val nm = NotificationManagerCompat.from(context!!)
+        if (!nm.areNotificationsEnabled()) return
         try {
-            notifications.notify(
+            nm.notify(
                 ExportForegroundService.NOTIFICATION_ID,
                 ExportForegroundService.notification(
-                    context,
+                    context!!,
                     title,
                     framesDone,
                     framesTotal,
@@ -429,9 +554,15 @@ internal class ExportNotificationSink(
     }
 
     override fun onStopped(jobId: String) {
+        // The job left RUNNING on ANY path (DONE/CANCELLED/FAILED/timeout):
+        // the CPU priority goes with it — the brief's "her yolda release".
+        // Idempotent (a late stop is the platform's own no-op path).
+        lockEdge().end()
+        edge?.let { it.startService(); return }
+        val ctx = context ?: return
         try {
-            context.startService(
-                Intent(context, ExportForegroundService::class.java)
+            ctx.startService(
+                Intent(ctx, ExportForegroundService::class.java)
                     .setAction(ExportForegroundService.ACTION_STOP)
                     .putExtra(ExportForegroundService.EXTRA_JOB_ID, jobId),
             )
@@ -444,6 +575,7 @@ internal class ExportNotificationSink(
             // itself is DONE/CANCELLED/FAILED at this point regardless.
         }
     }
+
 }
 
 /**
@@ -460,6 +592,12 @@ private object ExportForegroundHost {
     @Volatile
     private var appContext: Context? = null
 
+    /** The one export wake lock (process-wide: the sink's acquire/release
+     * and the service's timeout path share it — never two locks, never
+     * reference-counted). */
+    @Volatile
+    private var lock: ServiceWakeLock? = null
+
     fun install(context: Context) {
         appContext = context.applicationContext
     }
@@ -468,6 +606,21 @@ private object ExportForegroundHost {
         appContext
             ?.let { ExportForegroundController(ExportNotificationSink(it)) }
             ?: ExportForeground.None
+
+    fun wakeLock(): ServiceWakeLock =
+        lock ?: synchronized(this) {
+            lock ?: appContext
+                ?.let { ServiceWakeLock(AndroidWakeLock(it, AndroidWakeLock.EXPORT_TAG)) }
+                .also { lock = it }
+                ?: ServiceWakeLock(NoWakeLock)
+        }
+}
+
+/** The no-context fallback (JVM): a lock that is never really held. */
+private object NoWakeLock : WakeLockHandle {
+    override fun acquire(timeoutMs: Long) {}
+    override fun release() {}
+    override val isHeld: Boolean get() = false
 }
 
 /**
@@ -477,10 +630,21 @@ private object ExportForegroundHost {
  * foreground seam resolves to the real adapter without the UI layer
  * passing a Context around (the queue stays context-free, the way
  * MediaStorePublisher keeps the resolver out of the queue).
+ *
+ * (09 audit, 2026-11-28) The PROXY host gets the SAME install, right
+ * after: [com.ritim.ritimcraw.proxy.ProxyForegroundHost.resolve] is the
+ * verbatim twin of the export seam's resolve, and without this line it
+ * answered [com.ritim.ritimcraw.proxy.ProxyForeground.None] for the whole
+ * process — the proxy foreground service NEVER started (the G3
+ * notification, the brief-09 wake lock and onTimeout all unreachable on
+ * the proxy side; the gap has been there since G3 landed). Same order
+ * rule: BEFORE any ProxyRuntime is constructed (AppNav), same
+ * application-context, context-free-queue justification.
  */
 class ExportApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ExportForegroundHost.install(this)
+        com.ritim.ritimcraw.proxy.ProxyForegroundHost.install(this)
     }
 }

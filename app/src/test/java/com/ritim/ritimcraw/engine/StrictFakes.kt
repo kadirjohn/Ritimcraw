@@ -119,3 +119,104 @@ object StrictP010 {
         )
     }
 }
+
+/**
+ * STRICT PowerManager.WakeLock rules (brief 09, 2026-11-28 — the same
+ * discipline StrictCodecLifecycle gives MediaCodec, applied to the wake
+ * lock seam the export/proxy services hold).
+ *
+ * THE REAL RULES this models (PowerManager.WakeLock, AOSP):
+ *  - `acquire(timeoutMs)` with a positive timeout is the app-recommended
+ *    form; `acquire()` (no timeout) is the forever-hold the battery
+ *    team flags. The strict fake REJECTS a non-positive timeout —
+ *    production code must never hold a lock without the safety net;
+ *  - `release()` on an un-held lock is a WARNING in logcat ("already
+ *    released"), NOT an exception — so the fake records it as a
+ *    benign event and NEVER throws (the brief's "alınmadan release →
+ *    hata değil");
+ *  - a LEAK — acquire without a matching release before the test
+ *    finishes — is exactly the bug the real platform only surfaces in
+ *    `dumpsys power` hours later. The fake surfaces it HERE:
+ *    [assertNoLeaks] / [leakedAcquires] let a test fail the moment a
+ *    code path forgets the release;
+ *  - a reference-counted double-acquire keeps a real lock held after one
+ *    release — the fake rejects the second acquire (the app's own
+ *    contract: one acquire per service, never ref-counted).
+ */
+class StrictWakeLock {
+
+    /** One recorded call, in order (the leak test's evidence trail). */
+    sealed interface Event {
+        val timeoutMs: Long?
+        data class Acquire(override val timeoutMs: Long) : Event
+        data class Release(val heldAtRelease: Boolean) : Event {
+            override val timeoutMs: Long? = null
+        }
+    }
+
+    private val events = mutableListOf<Event>()
+    private var held = false
+
+    /** The strict acquire: rejects a non-positive timeout and a double. */
+    fun acquire(timeoutMs: Long) {
+        check(timeoutMs > 0) {
+            "wake lock acquire without a positive timeout — the forever-hold " +
+                "the real PowerManager flags in dumpsys power"
+        }
+        check(!held) {
+            "wake lock acquired twice — the app's contract is one acquire " +
+                "per service (a ref-counted lock stays held after one release)"
+        }
+        held = true
+        events.add(Event.Acquire(timeoutMs))
+    }
+
+    /**
+     * The platform rule: releasing an un-held lock is logcat's
+     * "already released" warning, never an exception. Recorded as a
+     * benign event so tests can pin the idempotence honestly.
+     */
+    fun release() {
+        val wasHeld = held
+        held = false
+        events.add(Event.Release(wasHeld))
+    }
+
+    val isHeld: Boolean get() = held
+
+    /** Every call in order (tests assert exact sequences). */
+    fun calls(): List<Event> = events.toList()
+
+    /**
+     * LEAK DETECTION: the count of acquires that were never followed by a
+     * release that actually un-held them. The brief's core requirement —
+     * "sızıntı testi: her yolda release" — asserts 0.
+     */
+    fun leakedAcquires(): Int = events.count { it is Event.Acquire } -
+        events.count { it is Event.Release && it.heldAtRelease }
+
+    /** The test-end assertion: fail with the call trail when a path leaked. */
+    fun assertNoLeaks() {
+        val leaked = leakedAcquires()
+        check(leaked == 0) {
+            "wake lock leaked ($leaked acquire(s) never released) — events: $events"
+        }
+    }
+}
+
+/**
+ * The [com.ritim.ritimcraw.export.WakeLockHandle] adapter over
+ * [StrictWakeLock]: the fake the ServiceWakeLock/Service tests inject, so
+ * the REAL rule engine (the production ServiceWakeLock class) runs against
+ * the strict platform rules instead of a permissive stub.
+ */
+class StrictWakeLockHandle(
+    val strict: StrictWakeLock = StrictWakeLock(),
+) : com.ritim.ritimcraw.export.WakeLockHandle {
+
+    override fun acquire(timeoutMs: Long) = strict.acquire(timeoutMs)
+
+    override fun release() = strict.release()
+
+    override val isHeld: Boolean get() = strict.isHeld
+}

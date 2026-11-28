@@ -138,6 +138,10 @@ class ProxyRuntime(
     private val filesDir: java.io.File = context.applicationContext.filesDir
     private val percentByFp = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var currentFp: String? = null
+
+    /** (09 audit) The running build's job id — the foreground seam's
+     * progress key, set by runWithForeground, cleared in its finally. */
+    @Volatile private var currentJobId: String? = null
     private val progressLog = ProxyProgressLogThrottle(10)
     private var lastNotifiedPercent = -1
 
@@ -260,6 +264,17 @@ class ProxyRuntime(
 
     private fun onBuildProgress(done: Long, total: Long) {
         val fp = currentFp ?: return
+        // (09 audit, 2026-11-28) The foreground seam's progress leg: the
+        // ExportQueue.onProgress -> ExportForegroundController.progress
+        // twin. Without this the sink never heard a frame count, so its
+        // wake lock never acquired (the acquire rides the FIRST real
+        // framesTotal) and the notification sat at "building" with an
+        // indeterminate bar — the G3 progress contract and the brief-09
+        // lock were both unreachable from the real build path. The job id
+        // is the one runWithForeground started with (the queue is serial
+        // — one build at a time; a late report after the stop is dropped
+        // by the controller's own startedId guard).
+        currentJobId?.let { foreground.progress(it, done, total) }
         val pct = ProxyStatusMapper.percent(done, total)
         percentByFp[fp] = pct
         if (pct != lastNotifiedPercent) {
@@ -363,6 +378,11 @@ class ProxyRuntime(
             while (go && scope.isActive) {
                 // Mode Off: nothing starts (a queue left over from before the switch just parks).
                 if (!playbackEnabled()) break
+                // SERVICE TIMEOUT (brief 09): the dataSync budget expired —
+                // the foreground service is gone, so no new build starts
+                // (the queue parks; the jobs re-queue themselves on the
+                // next drain when the app runs again).
+                if (ProxyTimeoutSignal.isSet) break
                 val state = power.state()
                 val (step, job) = runnerOps.act(state, power.playing())
                 when (step) {
@@ -374,6 +394,11 @@ class ProxyRuntime(
                     else -> go = false // IDLE / HOLD / WAIT_PLAYBACK: park
                 }
             }
+            // The parked loop clears the signal: the service's death was
+            // delivered, and the NEXT kick's start attempt gets a fresh
+            // foreground-service start (a system refusal there degrades
+            // honestly to no priority — never a wedged queue).
+            if (ProxyTimeoutSignal.isSet && !running) ProxyTimeoutSignal.clear()
         }
     }
 
@@ -383,6 +408,7 @@ class ProxyRuntime(
         slowPace = false
         foreground.start(jobId, job.key.fingerprint)
         currentFp = job.key.fingerprint
+        currentJobId = jobId
         lastNotifiedPercent = -1
         progressLog.reset()
         ProxyLog.d("build start ${job.key.fingerprint.take(8)} queueLeft=${queue.queued().size}")
@@ -391,6 +417,7 @@ class ProxyRuntime(
             engine.run(job)
         } finally {
             currentFp = null
+            currentJobId = null
             percentByFp.remove(job.key.fingerprint)
             // an interrupted (re-queued) build never reaches onTerminal: refresh its status here
             onStatusChanged(job.key.fingerprint)
@@ -416,6 +443,14 @@ class ProxyRuntime(
             delay(MONITOR_POLL_MS)
             if (!running) {
                 slowPace = false
+                continue
+            }
+            // SERVICE TIMEOUT (brief 09): the dataSync budget expired under
+            // the running build — stop it at its next frame check with the
+            // PRIORITY reason (the engine re-queues it; it restarts from
+            // scratch when the policy allows again, never half-played).
+            if (ProxyTimeoutSignal.isSet) {
+                engine.requestCancel(ProxyBuildEngine.CancelReason.PRIORITY)
                 continue
             }
             val state = power.state()
