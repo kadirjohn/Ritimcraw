@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1080" height="1080">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="46%" r="68%">
+      <stop offset="0%" stop-color="#17171B"/>
+      <stop offset="100%" stop-color="#0A0A0C"/>
+    </radialGradient>
+    <linearGradient id="blade-a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7E7E8A"/>
+      <stop offset="100%" stop-color="#565662"/>
+    </linearGradient>
+    <linearGradient id="blade-b" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6A6A76"/>
+      <stop offset="100%" stop-color="#464650"/>
+    </linearGradient>
+    <clipPath id="iris-ring-clip">
+      <circle cx="54" cy="54" r="40.0"/>
+    </clipPath>
+    <radialGradient id="red-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="45%" stop-color="#FF3B30" stop-opacity="0.38"/>
+      <stop offset="78%" stop-color="#FF3B30" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FF3B30" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="red-body" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FF5950"/>
+      <stop offset="52%" stop-color="#FF3B30"/>
+      <stop offset="100%" stop-color="#DC2318"/>
+    </linearGradient>
+    <linearGradient id="r-yellow" gradientUnits="userSpaceOnUse" x1="54" y1="34" x2="54" y2="73">
+      <stop offset="0%" stop-color="#FFE866"/>
+      <stop offset="48%" stop-color="#FFCC0A"/>
+      <stop offset="100%" stop-color="#F2AA00"/>
+    </linearGradient>
+  </defs>
+
+  <g id="layer-1-background">
+    <rect width="108" height="108" fill="url(#bg)"/>
+  </g>
+
+  <g id="layer-2-aperture-blades">
+    <g clip-path="url(#iris-ring-clip)">
+    <path d="M 54.00 14.00 A 40.0 40.0 0 0 1 88.64 34.00 L 76.76 55.43 Q 76.06 43.05 66.62 35.01 Z" fill="url(#blade-a)"/>
+    <path d="M 88.64 34.00 A 40.0 40.0 0 0 1 88.64 74.00 L 64.14 74.42 Q 74.51 67.63 76.76 55.43 Z" fill="url(#blade-b)"/>
+    <path d="M 88.64 74.00 A 40.0 40.0 0 0 1 54.00 94.00 L 41.38 72.99 Q 52.45 78.58 64.14 74.42 Z" fill="url(#blade-a)"/>
+    <path d="M 54.00 94.00 A 40.0 40.0 0 0 1 19.36 74.00 L 31.24 52.57 Q 31.94 64.95 41.38 72.99 Z" fill="url(#blade-b)"/>
+    <path d="M 19.36 74.00 A 40.0 40.0 0 0 1 19.36 34.00 L 43.86 33.58 Q 33.49 40.37 31.24 52.57 Z" fill="url(#blade-a)"/>
+    <path d="M 19.36 34.00 A 40.0 40.0 0 0 1 54.00 14.00 L 66.62 35.01 Q 55.55 29.42 43.86 33.58 Z" fill="url(#blade-b)"/>
+    <path d="M 53.49 13.14 L 67.13 35.87" fill="none" stroke="#0A0A0C" stroke-width="2.3" stroke-linecap="butt"/>
+    <path d="M 89.13 33.13 L 76.27 56.31" fill="none" stroke="#0A0A0C" stroke-width="2.3" stroke-linecap="butt"/>
+    <path d="M 89.64 73.98 L 63.14 74.44" fill="none" stroke="#0A0A0C" stroke-width="2.3" stroke-linecap="butt"/>
+    <path d="M 54.51 94.86 L 40.87 72.13" fill="none" stroke="#0A0A0C" stroke-width="2.3" stroke-linecap="butt"/>
+    <path d="M 18.87 74.87 L 31.73 51.69" fill="none" stroke="#0A0A0C" stroke-width="2.3" stroke-linecap="butt"/>
+    <path d="M 18.36 34.02 L 44.86 33.56" fill="none" stroke="#0A0A0C" stroke-width="2.3" stroke-linecap="butt"/>
+    </g>
+    <circle cx="54" cy="54" r="22.8" fill="#0B0B0E"/>
+    <circle cx="54" cy="54" r="22.45" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="0.9"/>
+  </g>
+
+  <g id="layer-3-red-rec-dot">
+    <circle cx="29.0" cy="26.8" r="11.0" fill="url(#red-halo)"/>
+    <circle cx="29.0" cy="26.8" r="8.0" fill="#0A0A0C"/>
+    <circle cx="29.0" cy="26.8" r="6.0" fill="url(#red-body)"/>
+  </g>
+
+  <g id="layer-4-italic-r">
+    <path d="M 48.05 33.66 C 44.82 46.06 41.35 58.46 37.63 70.86" fill="none" stroke="url(#r-yellow)" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 47.30 35.65 C 55.49 34.41 67.14 34.90 68.38 41.35 C 69.62 47.80 62.93 52.76 44.58 53.50" fill="none" stroke="url(#r-yellow)" stroke-width="5.77" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 53.01 53.26 C 58.46 58.71 64.17 64.66 70.62 70.86" fill="none" stroke="url(#r-yellow)" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
