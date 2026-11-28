@@ -36,12 +36,31 @@ import android.provider.DocumentsContract
  * itself carries NO JVM tests — the owner exercises it on device (grant
  * the folder, watch the grid). The pure rules live in
  * [isSupportedVideoName], [kindFor], [documentIdOf] and [isImported]
- * (JVM-tested).
+ * (JVM-tested); the ordering the browser's sort menu applies is the
+ * pure [com.ritim.ritimcraw.ui.library.FolderSort] (JVM-tested).
  */
 object VideoTree {
 
-    /** One supported video child of the granted tree: its display name + document URI. */
-    data class VideoDocument(val displayName: String, val uri: String)
+    /**
+     * One supported video child of the granted tree: its display name +
+     * document URI, plus the sort fields the browser's list view and the
+     * sort-by menu ride (owner request 2026-11-28: "sort by.. seçenekleri
+     * olmalı, size, ad vs.") — the file's SIZE and LAST-MODIFIED time as
+     * the SAME child query reports them (both columns join the ONE
+     * projection: no extra per-file round-trip).
+     *
+     * Both are NULLABLE and honestly so: a provider may not spell a
+     * column, or spell it null, and an unknown size/date is UNKNOWN —
+     * never a faked 0 (a 0-byte sort would pin every such file to one
+     * end; null sorts LAST in every direction, the "unknown does not
+     * measure" rule the sort carries).
+     */
+    data class VideoDocument(
+        val displayName: String,
+        val uri: String,
+        val sizeBytes: Long? = null,
+        val lastModifiedMs: Long? = null,
+    )
 
     /**
      * The video file extensions the import browser offers, lowercase —
@@ -99,6 +118,14 @@ object VideoTree {
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            // The sort fields (owner request 2026-11-28): both join the
+            // SAME child query — the columns ride the one cursor the
+            // query already returns, no per-file stat. cursor.getLong
+            // returns 0 for a NULL cell, which would be a FAKE "0
+            // bytes"/"1970" — the null check goes through
+            // cursor.isNull first so an unknown stays null.
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
         val out = mutableListOf<VideoDocument>()
         context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
@@ -108,7 +135,16 @@ object VideoTree {
                 if (!isSupportedVideoName(name)) continue
                 val documentUri =
                     DocumentsContract.buildDocumentUriUsingTree(tree, documentId)
-                out.add(VideoDocument(displayName = name, uri = documentUri.toString()))
+                val size = cursor.getLong(2).takeIf { !cursor.isNull(2) }
+                val modified = cursor.getLong(3).takeIf { !cursor.isNull(3) }
+                out.add(
+                    VideoDocument(
+                        displayName = name,
+                        uri = documentUri.toString(),
+                        sizeBytes = size,
+                        lastModifiedMs = modified,
+                    ),
+                )
             }
         }
         return out
