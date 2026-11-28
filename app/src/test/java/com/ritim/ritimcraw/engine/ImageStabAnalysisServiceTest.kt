@@ -100,16 +100,28 @@ class ImageStabAnalysisServiceTest {
      * Writes the final file after [framesNeeded] "frames" of work in total
      * across calls, honoring cancel with a kept checkpoint counter (the
      * native resume contract: progress survives a cancelled run).
+     *
+     * Slot contract (mirrors the native bridge exactly — the fake-object
+     * rule: a fake that skips a real hardware rule hides the bug the JVM
+     * could have caught; this one hid the encoded leg's jobNew-inUse
+     * rejection until 2026-11-28): [jobNew] owns the slot (inUse=true),
+     * [jobFree] releases it, and a push session opens ONLY on an OWNED
+     * slot with NO session already on it — an unallocated slot or a
+     * double begin is refused with -1, exactly like
+     * nativeImageStabPushAnalyzeBegin.
      */
     private class FakeBackend(val framesNeeded: Int = 40, val frameMs: Long = 5) : ImageStabBackend {
         val cancelFlags = HashMap<Int, AtomicBoolean>()
         val doneFrames = AtomicInteger(0) // the "checkpoint"
         val analyzeCalls = AtomicInteger(0)
+        val beginCalls = AtomicInteger(0)
         val running = AtomicBoolean(false)
         var nextJob = 0
         var failWith: Int? = null
-        override fun jobNew(): Int = synchronized(this) { nextJob++.also { cancelFlags[it] = AtomicBoolean(false) } }
-        override fun jobFree(job: Int) {}
+        private val ownedJobs = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        private val openPushSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+        override fun jobNew(): Int = synchronized(this) { nextJob++.also { cancelFlags[it] = AtomicBoolean(false); ownedJobs.add(it) } }
+        override fun jobFree(job: Int) { ownedJobs.remove(job) }
         override fun jobCancel(job: Int) { cancelFlags[job]?.set(true) }
         override fun jobProgress(job: Int): LongArray = longArrayOf(doneFrames.get().toLong(), framesNeeded.toLong())
         override fun analyze(fd: Int, finalFile: String, job: Int, threads: Int): Int {
@@ -130,9 +142,12 @@ class ImageStabAnalysisServiceTest {
         }
 
         // Push-mode (encoded leg): the raw analyze contract in miniature —
-        // pushBegin opens, each pushFrame counts one frame, pushEnd writes
-        // the final file when all frames arrived.
+        // pushBegin opens (ONLY on an owned, session-free slot), each
+        // pushFrame counts one frame, pushEnd writes the final file when
+        // all frames arrived and closes the session.
         override fun pushBegin(finalFile: String, expectedFrames: Int, job: Int): Int {
+            beginCalls.incrementAndGet()
+            if (job !in ownedJobs || !openPushSessions.add(job)) return -1
             lastFile = finalFile
             return job
         }
@@ -149,6 +164,7 @@ class ImageStabAnalysisServiceTest {
         }
         override fun pushSeed(slot: Int, luma: ByteArray, w: Int, h: Int): Int = 0
         override fun pushEnd(slot: Int): Int {
+            if (!openPushSessions.remove(slot)) return 2
             if (cancelFlags[slot]!!.get()) return 1
             return if (doneFrames.get() >= framesNeeded) {
                 File(lastFile).also { it.parentFile.mkdirs() }.writeText("done")
@@ -300,5 +316,236 @@ class ImageStabAnalysisServiceTest {
         delay(100)
         assertFalse(c.hasPartial("fp"))
         assertFalse(c.isComplete("fp"))
+    }
+
+    // ---- push-mode slot contract (the encoded leg, finding 1 of the
+    // 2026-11-28 audit): jobNew OWNS the slot, pushBegin opens ONLY on an
+    // owned session-free slot — the native bridge rejects the opposite
+    // shape, and the fake must model that or the JVM hides the bug
+    // (the old fake returned `job` unconditionally, so the service's
+    // jobNew-then-pushBegin order was never exercised against a refusal).
+
+    @Test
+    fun pushBegin_refusesAnUnallocatedSlot_andADoubleBegin() {
+        val b = FakeBackend()
+        // An allocated slot opens (the service's own order).
+        val job = b.jobNew()
+        assertEquals(job, b.pushBegin("/tmp/x.ristab", 10, job))
+        // A second begin on the same slot is refused (one session per slot).
+        assertEquals(-1, b.pushBegin("/tmp/y.ristab", 10, job))
+        // End closes the session; a begin may then open again.
+        assertEquals(2, b.pushEnd(job)) // incomplete: no frames pushed
+        assertEquals(job, b.pushBegin("/tmp/x.ristab", 10, job))
+        // A slot that was never allocated (no jobNew) is refused.
+        assertEquals(-1, b.pushBegin("/tmp/z.ristab", 10, 99))
+        // jobFree releases the ownership: a begin on a freed slot is refused.
+        b.pushEnd(job)
+        b.jobFree(job)
+        assertEquals(-1, b.pushBegin("/tmp/x.ristab", 10, job))
+    }
+
+    @Test
+    fun pushEnd_onASlotWithNoSessionIsBad() {
+        val b = FakeBackend()
+        assertEquals(-1, b.pushBegin("x", 1, 7)) // 7 was never allocated
+        assertEquals(2, b.pushEnd(7)) // no session to close
+    }
+
+    /**
+     * The encoded leg end to end through the REAL feeder
+     * ([ImageStabEncodedSource]): the fake decoder hands out Y planes, the
+     * feeder downscales them, the service opens the session on the jobNew'd
+     * slot, pushes every frame and writes the keyed file. This is the JVM
+     * regression lock for the 2026-11-28 finding 1: with the old
+     * accept-anything fake the run reached Done, while the REAL native
+     * pushBegin rejected the slot the service itself owned (jobNew set
+     * inUse, the bridge required !inUse) — the device leg died with
+     * Failed(100) before its first frame.
+     */
+    @Test
+    fun encodedRunFeedsEveryFrameAndReachesDone() = runBlocking {
+        val c = cache()
+        val b = FakeBackend(framesNeeded = 6, frameMs = 1)
+        val feeder = encodedFeeder(frames = 6)
+        val svc = service(b, FakeSignals(), c)
+        svc.requestEncoded("fp", feeder.src)
+        withTimeout(10_000) { svc.awaitTerminal("fp") }
+        assertEquals(ImageStabStatus.Done, svc.status("fp"))
+        assertTrue(c.isComplete("fp"))
+        // The whole clip was fed (the begin/frame/end order the native
+        // contract pins): 6 frames reached the analyzer through the
+        // feeder's own downscale path.
+        assertEquals(6, feeder.decodes)
+        assertEquals("the session opened on the jobNew'd slot", 1, b.beginCalls.get())
+        assertEquals("a Done request is a no-op afterwards", null, svc.requestEncoded("fp", feeder.src))
+        feeder.src.close()
+    }
+
+    @Test
+    fun encodedRunFailsHonestlyWhenTheSlotIsRefused() = runBlocking {
+        // A backend whose pushBegin always refuses (all slots busy): the
+        // service must report Failed(NO_JOB_SLOT), never hang and never
+        // write the file — the exact code the device showed before the
+        // bridge fix.
+        val c = cache()
+        val b = object : ImageStabBackend by FakeBackend(framesNeeded = 6) {
+            override fun pushBegin(finalFile: String, expectedFrames: Int, job: Int): Int = -1
+        }
+        val feeder = encodedFeeder(frames = 6)
+        val svc = service(b, FakeSignals(), c)
+        svc.requestEncoded("fp", feeder.src)
+        withTimeout(10_000) { svc.awaitTerminal("fp") }
+        assertEquals(ImageStabStatus.Failed(ImageStabAnalysisService.CODE_NO_JOB_SLOT), svc.status("fp"))
+        assertFalse(c.isComplete("fp"))
+        feeder.src.close()
+    }
+
+    @Test
+    fun encodedRunFailsHonestOnADecodeFailure() = runBlocking {
+        // The feeder cannot decode the last frame: the run reports
+        // Failed(CODE_DECODE) and no file is written.
+        val c = cache()
+        val b = FakeBackend(framesNeeded = 6, frameMs = 1)
+        val feeder = encodedFeeder(frames = 6, failAt = 4)
+        val svc = service(b, FakeSignals(), c)
+        svc.requestEncoded("fp", feeder.src)
+        withTimeout(10_000) { svc.awaitTerminal("fp") }
+        assertEquals(ImageStabStatus.Failed(ImageStabAnalysisService.CODE_DECODE), svc.status("fp"))
+        assertFalse(c.isComplete("fp"))
+        feeder.src.close()
+    }
+
+    @Test
+    fun encodedEnsureIsUrgentAndIgnoresThePausePolicy() = runBlocking {
+        val sig = FakeSignals()
+        sig.exporting = true
+        val b = FakeBackend(framesNeeded = 4, frameMs = 1)
+        val feeder = encodedFeeder(frames = 4)
+        val svc = service(b, sig)
+        assertTrue(withTimeout(10_000) { svc.ensureEncoded("fp", feeder.src) })
+        assertTrue(svc.status("fp") is ImageStabStatus.Done)
+        feeder.src.close()
+    }
+
+    /** A JVM-safe [ImageStabEncodedSource] over a fake [EncodedSource]. */
+    private class FeederHarness(val frames: Int, val failAt: Int = -1) {
+        private val decoder = FakeFrameDecoder(frames) { index -> failAt >= 0 && index >= failAt }
+        val src = ImageStabEncodedSource(
+            fdOpener = { 42 },
+            sourceFactory = {
+                EncodedSource(
+                    reader = FakeTrackReader(frames),
+                    decoder = decoder,
+                    developer = object : EncodedDeveloper {
+                        override fun develop(
+                            frame: YuvFrameK,
+                            color: EncodedColorSpec,
+                            orientationDeg: Int,
+                            grade: GradeK,
+                            lutPath: String?,
+                            chainWire: FloatArray?,
+                        ): IntArray? = null // never reached: the feeder reads planes, it never develops
+                        override fun code(): Int = 0
+                        override fun stage(): Int = 0
+                        override fun detail(): String? = null
+                    },
+                    gpuDeveloper = null, // no GPU door on the JVM
+                    readAhead = false,
+                )
+            },
+        )
+        /** The decodes that actually produced planes (the feeder's view). */
+        val decodes: Int get() = decoder.readCount.get()
+    }
+
+    private fun encodedFeeder(frames: Int, failAt: Int = -1): FeederHarness =
+        FeederHarness(frames, failAt)
+
+    /**
+     * The MediaExtractor boundary on the JVM: a track of [count] sync
+     * samples whose ptsUs are i * 33_366 (a 29.97 fps grid).
+     */
+    private class FakeTrackReader(private val count: Int) : EncodedTrackReader {
+        private var cursor = -1
+        override fun open(fd: Int): EncodedOpenOutcome = EncodedOpenOutcome.Opened(
+            format = EncodedVideoFormat(
+                mime = "video/avc",
+                width = 64,
+                height = 48,
+                orientationDeg = 0,
+                color = EncodedColorSpec.legacy8bit(),
+                codecConfig = listOf(byteArrayOf(1, 2)),
+            ),
+            index = EncodedSampleIndex(
+                ptsUs = LongArray(count) { it * 33_366L },
+                sync = BooleanArray(count) { true },
+            ),
+            sampleRate = 0,
+            channels = 0,
+        ).also { cursor = count } // end of stream after indexing (the contract)
+
+        override fun seekTo(ptsUs: Long) {
+            check(cursor >= 0) { "open the clip first" }
+            cursor = 0
+        }
+
+        override fun readSample(): EncodedSample? {
+            if (cursor < 0) return null
+            if (cursor >= count) return null
+            val s = EncodedSample(ByteArray(4), cursor * 33_366L, true)
+            cursor++
+            return s
+        }
+
+        override fun release() {}
+    }
+
+    /**
+     * The MediaCodec boundary on the JVM: every queued sample decodes to a
+     * 64x48 luma plane whose bytes encode the frame index; [refuseAt] lets
+     * a test make one decode fail (the honest stop path).
+     */
+    private class FakeFrameDecoder(
+        private val count: Int,
+        private val refuseAt: (Int) -> Boolean = { false },
+    ) : EncodedFrameDecoder {
+        private val pending = ArrayList<EncodedSample>()
+        private val decoded = HashMap<Int, Int>() // pts -> index
+        var readCount = AtomicInteger()
+
+        override fun configure(format: EncodedVideoFormat): String? = null
+
+        override fun flush() {
+            pending.clear()
+        }
+
+        override fun queueSample(sample: EncodedSample) {
+            pending.add(sample)
+        }
+
+        override fun queueEos() {}
+
+        override fun dequeueFrame(timeoutUs: Long): YuvPlanes? =
+            dequeueFrame(timeoutUs, copyPixels = true)
+
+        override fun dequeueFrame(timeoutUs: Long, copyPixels: Boolean): YuvPlanes? {
+            if (pending.isEmpty()) return null
+            val s = pending.removeAt(0)
+            val index = (s.ptsUs / 33_366L).toInt()
+            if (refuseAt(index)) return null // this decode fails honestly
+            readCount.incrementAndGet()
+            val y = ByteArray(64 * 48) { ((index * 7 + it) and 0xFF).toByte() }
+            val c = ByteArray(32 * 24)
+            return YuvPlanes(
+                ptsUs = s.ptsUs,
+                width = 64,
+                height = 48,
+                y = YuvPlane(y, 0, 64, 1),
+                u = YuvPlane(c, 0, 32, 1),
+                v = YuvPlane(c, 0, 32, 1),
+            )
+        }
+
+        override fun release() {}
     }
 }

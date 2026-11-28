@@ -2446,8 +2446,11 @@ class NativeSource private constructor(
         // checkpoint and the final atomic write. See the bridge comments.
 
         /**
-         * Opens a push analysis session on slot [job]. Returns the slot, or
-         * -1 when busy/bad args. Resumes from the checkpoint: the first
+         * Opens a push analysis session on slot [job], which the caller
+         * MUST own first ([jniImageStabJobNew] set its inUse — the service's
+         * jobNew -> pushBegin order). Returns the slot, or -1 when the slot
+         * was never allocated or a push session is already open on it.
+         * Resumes from the checkpoint: the first
          * [frame][jniImageStabPushAnalyzeSeed] re-seeds the analyzer, then
          * frames continue from the resumed count (read through
          * [jniImageStabJobProgress]).

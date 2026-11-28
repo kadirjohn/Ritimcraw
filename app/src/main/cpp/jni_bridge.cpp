@@ -6430,10 +6430,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabAnalyze(
 //
 // Contract:
 //   nativeImageStabPushAnalyzeBegin(finalFile, expectedFrames, job)
-//       -> slot index >= 0, or -1 (all slots busy). Resumes from the
-//          "<finalFile>.part" checkpoint when one exists: the FIRST push
-//          is then the frame at index pushedCount (the begin returns it
-//          in the progress slot: done = frames already analyzed).
+//       -> slot index >= 0, or -1 (the job slot was never allocated
+//          through nativeImageStabJobNew, or a push session is already
+//          open on it). The caller OWNS [job] first (jobNew set its
+//          inUse) — an unallocated slot is refused, an allocated one is
+//          expected. Resumes from the "<finalFile>.part" checkpoint when
+//          one exists: the FIRST push is then the frame at index
+//          pushedCount (the begin returns it in the progress slot:
+//          done = frames already analyzed).
 //   nativeImageStabPushAnalyzeFrame(slot, luma, w, h, ptsUs)
 //       -> 0 pushed; 1 cancelled (the job's cancel flag); 2 bad
 //          args/slot; 3 checkpoint write failure (session aborted).
@@ -6456,7 +6460,17 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabPushAnalyzeBegin(
 
     std::lock_guard<std::mutex> lk(gPushMutex);
     PushSession& s = gPushSessions[job];
-    if (s.inUse || gImageJobs[job].inUse.load()) return -1;
+    // The slot's job MUST already be owned: the Kotlin service allocated
+    // it through nativeImageStabJobNew (which set inUse=true) right before
+    // this call. Requiring inUse==false here would reject the ONLY legal
+    // caller shape (jobNew -> pushBegin) — the bug this line had: the
+    // slot it itself owned read as busy, so every encoded analysis died
+    // with -1 (CODE_NO_JOB_SLOT) before its first frame. The honest
+    // refusals that remain: the JOB slot was never allocated (a push
+    // without a jobNew) and a push SESSION already open on this slot
+    // (two feeders sharing one slot — the service serializes its runs,
+    // the mutex plus this check keep the rest honest).
+    if (s.inUse || !gImageJobs[job].inUse.load()) return -1;
     s.inUse = true;
     s.job = job;
     s.finalFile = file;
