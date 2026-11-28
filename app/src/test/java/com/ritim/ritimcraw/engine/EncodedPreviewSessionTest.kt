@@ -474,7 +474,11 @@ class EncodedPreviewSessionTest {
 
     // ---- fakes (the EncodedSourceTest patterns, minimal for these paths) ----
 
-    /** A reader that reports an index and lands seeks at the first sync sample. */
+    /**
+     * A reader that reports an index and lands seeks at the first sync
+     * sample. 08-STRICT: a released reader refuses reads (the closed-fd
+     * rule) and a second open is refused.
+     */
     private class FakeReader(
         private val samples: List<EncodedSample>,
         private val openOutcome: EncodedOpenOutcome? = null,
@@ -483,9 +487,11 @@ class EncodedPreviewSessionTest {
     ) : EncodedTrackReader {
 
         var released = false
+            private set
         private var cursor = -1
 
         override fun open(fd: Int): EncodedOpenOutcome {
+            check(!released && cursor == -1) { "open can be called once; use a new reader" }
             if (openOutcome != null) return openOutcome
             cursor = samples.size
             return EncodedOpenOutcome.Opened(
@@ -500,44 +506,64 @@ class EncodedPreviewSessionTest {
         }
 
         override fun seekTo(ptsUs: Long) {
+            check(!released) { "the reader was released (fd closed)" }
             check(cursor >= 0) { "open the clip first" }
             cursor = samples
                 .indexOfFirst { it.ptsUs >= ptsUs }
                 .let { if (it < 0) samples.size else it }
         }
 
-        override fun readSample(): EncodedSample? =
-            if (cursor < 0 || cursor >= samples.size) null else samples[cursor++]
+        override fun readSample(): EncodedSample? {
+            check(!released) { "the reader was released (fd closed)" }
+            return if (cursor < 0 || cursor >= samples.size) null else samples[cursor++]
+        }
 
         override fun release() {
             released = true
         }
     }
 
-    /** A decoder that emits each queued sample immediately, in queue order. */
+    /**
+     * A decoder that emits each queued sample immediately, in queue order.
+     * 08-STRICT (2026-11-28): the real MediaCodec usage-order rules via
+     * [StrictCodecLifecycle] — pre-configure use, a second configure and
+     * post-release use all throw the way the real codec does.
+     */
     private class FakeDecoder : EncodedFrameDecoder {
 
+        private val lifecycle = StrictCodecLifecycle()
         var released = false
+            private set
         private val pending = ArrayDeque<EncodedSample>()
 
-        override fun configure(format: EncodedVideoFormat): String? = null
+        override fun configure(format: EncodedVideoFormat): String? {
+            lifecycle.enterConfigure()
+            lifecycle.configureDone()
+            return null
+        }
 
         override fun flush() {
+            lifecycle.requireAlive("flush")
             pending.clear()
         }
 
         override fun queueSample(sample: EncodedSample) {
+            lifecycle.requireConfigured("queueSample")
             pending.addLast(sample)
         }
 
-        override fun queueEos() {}
+        override fun queueEos() {
+            lifecycle.requireConfigured("queueEos")
+        }
 
         override fun dequeueFrame(timeoutUs: Long): YuvPlanes? {
+            lifecycle.requireConfigured("dequeueFrame")
             val s = pending.removeFirstOrNull() ?: return null
             return planes(s.ptsUs)
         }
 
         override fun release() {
+            lifecycle.release()
             released = true
         }
 
@@ -585,12 +611,16 @@ class EncodedPreviewSessionTest {
         override fun detail(): String? = null
     }
 
-    /** A reader whose open records the calling thread's name (thread checks). */
+    /** A reader whose open records the calling thread's name (thread checks).
+     * 08-STRICT: reads after release are refused (the closed-fd rule). */
     private class ThreadNameReader(
         private val onOpen: (String) -> Unit,
     ) : EncodedTrackReader {
 
+        private var released = false
+
         override fun open(fd: Int): EncodedOpenOutcome {
+            check(!released) { "open can be called once; use a new reader" }
             onOpen(Thread.currentThread().name)
             return EncodedOpenOutcome.Opened(
                 format = testFormat(),
@@ -600,11 +630,16 @@ class EncodedPreviewSessionTest {
             )
         }
 
-        override fun seekTo(ptsUs: Long) {}
+        override fun seekTo(ptsUs: Long) {
+            check(!released) { "the reader was released (fd closed)" }
+        }
 
-        override fun readSample(): EncodedSample? = null
+        override fun readSample(): EncodedSample? {
+            check(!released) { "the reader was released (fd closed)" }
+            return null
+        }
 
-        override fun release() {}
+        override fun release() { released = true }
     }
 
     // ---- helpers ----

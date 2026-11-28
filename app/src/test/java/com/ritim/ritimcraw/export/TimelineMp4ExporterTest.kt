@@ -98,7 +98,12 @@ class TimelineMp4ExporterTest {
         override fun detail(): String? = null
     }
 
-    /** A fake writer: records frames/pts, writes the staged file on finish. */
+    /**
+     * A fake writer: records frames/pts, writes the staged file on finish.
+     * 08-STRICT: the real usage-order rules — writes before start throw,
+     * writes after release throw, a second finish() throws (the encoder's
+     * end of stream is once).
+     */
     private class FakeWriter(
         private val finishOk: Boolean = true,
         private val throwOnStart: Boolean = false,
@@ -110,6 +115,7 @@ class TimelineMp4ExporterTest {
         val frames = ArrayList<ByteArray>()
         var startArgs: Array<Any>? = null
         var outPath: String? = null
+        private var finished = false
 
         override fun start(
             outPath: String,
@@ -119,6 +125,8 @@ class TimelineMp4ExporterTest {
             sampleRate: Int,
             channels: Int,
         ) {
+            check(!started) { "start can be called once; use a new writer" }
+            check(!released) { "the writer was released" }
             if (throwOnStart) {
                 throw IllegalStateException(
                     Mp4ExportErrors.kotlinMessage(
@@ -134,14 +142,20 @@ class TimelineMp4ExporterTest {
         }
 
         override fun writeVideoFrame(ptsUs: Long, i420: ByteArray) {
+            requireStarted()
             videoFrames++
             sawPts.add(ptsUs)
             frames.add(i420.copyOf())
         }
 
-        override fun writeAudioBlock(ptsUs: Long, pcm: ShortArray) {}
+        override fun writeAudioBlock(ptsUs: Long, pcm: ShortArray) {
+            requireStarted()
+        }
 
         override fun finish(): Boolean {
+            requireStarted()
+            check(!finished) { "the encoder already received end of stream" }
+            finished = true
             if (finishOk) {
                 File(outPath!!).writeBytes(ByteArray(64))
             }
@@ -150,6 +164,11 @@ class TimelineMp4ExporterTest {
 
         override fun release() {
             released = true
+        }
+
+        private fun requireStarted() {
+            check(!released) { "the writer was released" }
+            check(started) { "the writer was used before start" }
         }
     }
 
