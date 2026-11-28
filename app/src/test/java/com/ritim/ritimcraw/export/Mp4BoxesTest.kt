@@ -174,6 +174,23 @@ class Mp4BoxesTest {
         }
     }
 
+    @Test
+    fun fix_mdcv_min_luminance_repairs_ten_thousand_fold_rom_bug_in_place() {
+        val temp = kotlin.io.path.createTempFile("mp4boxes-fix-", ".mp4").toFile()
+        try {
+            temp.writeBytes(mp4(mdcvBox(min = 500_000)))
+            assertTrue(Mp4Boxes.fixMdcvMinLuminance(temp, canonicalCtaMinCode = 50))
+            val repaired = Mp4Boxes.readVideoSampleEntry(temp.readBytes()).masteringDisplay!!
+            assertEquals(50, repaired.minLuminanceCode)
+            assertEquals(10_000_000, repaired.maxLuminanceCode)
+            assertFalse(repaired.looksLikeTenThousandFoldMinBug(50))
+            // Idempotent: a second call sees canonical 50 and does not touch anything.
+            assertFalse(Mp4Boxes.fixMdcvMinLuminance(temp, canonicalCtaMinCode = 50))
+        } finally {
+            temp.delete()
+        }
+    }
+
     // Local helper mirroring the builder above for the escape test.
     private fun box(type: String, payload: ByteArray): ByteArray {
         val out = ByteArray(8 + payload.size)

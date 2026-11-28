@@ -1,6 +1,8 @@
 package com.ritim.ritimcraw.export
 
 import com.ritim.ritimcraw.export.hevc.HdrStaticMetadata
+import java.io.File
+import java.io.RandomAccessFile
 
 /**
  * THE source-independent MP4 box reader (BOARD 02, step 6) — the P0
@@ -263,4 +265,115 @@ object Mp4Boxes {
 
     private fun u16(bytes: ByteArray, at: Int): Int =
         ((bytes[at].toInt() and 0xFF) shl 8) or (bytes[at + 1].toInt() and 0xFF)
+
+    /**
+     * Streaming in-place repair for the AOSP MPEG4Writer 10000x mdcv min-luminance
+     * bug (writes 500000 instead of 50 for a 0.005 cd/m² floor). Walks the box tree
+     * using seeks so huge MP4 files (mdat > 1 GB) are handled with zero large buffer
+     * allocations; parent box sizes do not change because the field is fixed 4 bytes.
+     *
+     * Returns true iff a matching `mdcv` box with `minLuminanceCode == canonicalCtaMinCode * 10_000`
+     * was found and patched to [canonicalCtaMinCode].
+     */
+    fun fixMdcvMinLuminance(file: File, canonicalCtaMinCode: Int): Boolean {
+        if (!file.exists() || file.length() < 8L) return false
+        val brokenCode = canonicalCtaMinCode.toLong() * 10_000L
+        RandomAccessFile(file, "rw").use { raf ->
+            val len = raf.length()
+            val moov = findBox(raf, 0L, len, "moov") ?: return false
+            var pos = moov.payloadStart
+            while (pos + 8L <= moov.end) {
+                val child = readBoxHeader(raf, pos, moov.end) ?: break
+                if (child.type == "trak") {
+                    if (patchTrakMdcvMin(raf, child, brokenCode, canonicalCtaMinCode)) return true
+                }
+                pos = child.end
+            }
+        }
+        return false
+    }
+
+    private class FileBox(val type: String, val payloadStart: Long, val end: Long)
+
+    private fun readBoxHeader(raf: RandomAccessFile, pos: Long, parentEnd: Long): FileBox? {
+        if (pos + 8L > parentEnd) return null
+        raf.seek(pos)
+        val size = raf.readInt().toLong() and 0xFFFF_FFFFL
+        val typeBytes = ByteArray(4)
+        raf.readFully(typeBytes)
+        val type = String(typeBytes, Charsets.US_ASCII)
+        val payloadStart: Long
+        val boxEnd: Long
+        when {
+            size == 1L -> {
+                if (pos + 16L > parentEnd) return null
+                val large = raf.readLong()
+                if (large < 16L || pos + large > parentEnd) return null
+                payloadStart = pos + 16L
+                boxEnd = pos + large
+            }
+            size == 0L -> {
+                payloadStart = pos + 8L
+                boxEnd = parentEnd
+            }
+            else -> {
+                if (size < 8L || pos + size > parentEnd) return null
+                payloadStart = pos + 8L
+                boxEnd = pos + size
+            }
+        }
+        return FileBox(type, payloadStart, boxEnd)
+    }
+
+    private fun findBox(raf: RandomAccessFile, start: Long, end: Long, targetType: String): FileBox? {
+        var pos = start
+        while (pos + 8L <= end) {
+            val box = readBoxHeader(raf, pos, end) ?: return null
+            if (box.type == targetType) return box
+            pos = box.end
+        }
+        return null
+    }
+
+    private fun patchTrakMdcvMin(
+        raf: RandomAccessFile,
+        trak: FileBox,
+        brokenCode: Long,
+        canonicalCode: Int,
+    ): Boolean {
+        val mdia = findBox(raf, trak.payloadStart, trak.end, "mdia") ?: return false
+        val hdlr = findBox(raf, mdia.payloadStart, mdia.end, "hdlr")
+        if (hdlr != null && hdlr.payloadStart + 12L <= hdlr.end) {
+            raf.seek(hdlr.payloadStart + 8L)
+            val handler = ByteArray(4)
+            raf.readFully(handler)
+            if (String(handler, Charsets.US_ASCII) != "vide") return false
+        }
+        val minf = findBox(raf, mdia.payloadStart, mdia.end, "minf") ?: return false
+        val stbl = findBox(raf, minf.payloadStart, minf.end, "stbl") ?: return false
+        val stsd = findBox(raf, stbl.payloadStart, stbl.end, "stsd") ?: return false
+        if (stsd.payloadStart + 8L > stsd.end) return false
+        var entryPos = stsd.payloadStart + 8L
+        while (entryPos + 8L <= stsd.end) {
+            val entry = readBoxHeader(raf, entryPos, stsd.end) ?: return false
+            if (entry.type == "hvc1" || entry.type == "hev1") {
+                val childStart = entry.payloadStart + 78L
+                if (childStart <= entry.end) {
+                    val mdcv = findBox(raf, childStart, entry.end, "mdcv")
+                    if (mdcv != null && mdcv.end - mdcv.payloadStart == 24L) {
+                        val minOffset = mdcv.payloadStart + 20L
+                        raf.seek(minOffset)
+                        val minVal = raf.readInt().toLong() and 0xFFFF_FFFFL
+                        if (minVal == brokenCode) {
+                            raf.seek(minOffset)
+                            raf.writeInt(canonicalCode)
+                            return true
+                        }
+                    }
+                }
+            }
+            entryPos = entry.end
+        }
+        return false
+    }
 }
