@@ -561,6 +561,8 @@ class EncodedPreviewSessionTest {
 
         val frames = ArrayList<YuvFrameK>()
         val grades = ArrayList<GradeK>()
+        /** The color spec each develop was handed (the transfer-override lock reads it). */
+        val colors = ArrayList<EncodedColorSpec>()
 
         override fun develop(
             frame: YuvFrameK,
@@ -572,6 +574,7 @@ class EncodedPreviewSessionTest {
         ): IntArray? {
             frames.add(frame)
             grades.add(grade)
+            colors.add(color)
             return result
         }
 
@@ -658,25 +661,25 @@ class EncodedPreviewSessionTest {
 
     @Test
     fun factory_threads_the_proxy_transfer_into_the_source_the_open_resolves() = runBlocking {
-        // The transfer override reaches the EncodedSource the factory built:
-        // the session's frames render through the McrawProxy decode (the
-        // color spec's nativeTransfer == 4), never the untagged MiLog default
-        // an untagged container would resolve to.
+        // The transfer override reaches the EncodedSource the factory built
+        // AND survives the source's own open into the color spec the frames
+        // develop through (the auditor's K-2 lock: a sabotage that drops
+        // the override anywhere on the path — the factory's argument, the
+        // source's construction, or the open's application — fails HERE,
+        // not silently).
         var sourceTransferArg: com.ritim.ritimcraw.data.color.SourceTransfer? = null
         val developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() })
         val fakeSourceFactory = { transfer: com.ritim.ritimcraw.data.color.SourceTransfer? ->
             sourceTransferArg = transfer
-            fakeSource(pts = longArrayOf(0, 33_333), developer = developer).let {
-                // A source carrying the override (the production shape the
-                // default factory builds; the test mirrors it explicitly so
-                // the color the develop sees is the overridden one).
-                com.ritim.ritimcraw.engine.EncodedSource(
-                    reader = FakeReader(samples(longArrayOf(0, 33_333))),
-                    decoder = FakeDecoder(),
-                    developer = developer,
-                    transferOverride = transfer,
-                )
-            }
+            // A source carrying the override (the production shape the
+            // default factory builds; the test mirrors it explicitly so
+            // the color the develop sees is the overridden one).
+            com.ritim.ritimcraw.engine.EncodedSource(
+                reader = FakeReader(samples(longArrayOf(0, 33_333))),
+                decoder = FakeDecoder(),
+                developer = developer,
+                transferOverride = transfer,
+            )
         }
         val outcome = PreviewSessions.open(
             path = SourcePath.MCRAW,
@@ -690,8 +693,24 @@ class EncodedPreviewSessionTest {
         // 1. The factory RECEIVED the override (the facts-after-fd contract:
         //    the transfer lambda ran inside the open, not at the call site).
         assertEquals(com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy, sourceTransferArg)
-        // 2. The session's renders develop through the McrawProxy tag (the
-        //    spec the source's own open resolved with the override applied).
+        // 2. The OPEN APPLIED it: the develop the session's render hands the
+        //    frame to sees the McrawProxy decode — nativeTransfer 4 (core's
+        //    EncodedTransfer::McrawProxy), the profile's own transfer field,
+        //    and the CALLER-declared provenance (Probed, never Container —
+        //    the container cannot declare this curve; a stripped override
+        //    leaves the untagged MiLog default here and this fails).
+        session.render(0, com.ritim.ritimcraw.data.GradeK(), maxDim = 256, lutPath = null,
+            gyroPath = null, renderClass = PreviewTiers.RenderClass.SETTLE, chainWire = null)
+        val spec = developer.colors.single()
+        assertEquals(4, spec.nativeTransfer)
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy,
+            spec.profile.transfer,
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+            spec.profile.transferProvenance,
+        )
         session.close()
     }
 
