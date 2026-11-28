@@ -387,6 +387,15 @@ private fun ExportSheet(
     // own copy at queue time.
     val context = LocalContext.current
     var settings by remember { mutableStateOf(ExportSettingsPrefs.load(context)) }
+    // (owner request 2026-11-28, option A) Every dismissal path (back
+    // press, scrim, swipe, the X) remembers the settings too: what the
+    // owner last SAW is what the next open starts from, not just what
+    // the last EXPORT ran with. The Export button's own save stays — a
+    // dismissal right after it re-saves the same values, harmless.
+    val rememberAndDismiss: () -> Unit = {
+        ExportSettingsPrefs.save(context, settings)
+        onDismiss()
+    }
     LaunchedEffect(Unit) {
         val s = settings
         if (s.resolutionW != null && s.resolutionH != null) {
@@ -567,7 +576,7 @@ private fun ExportSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetScope = rememberCoroutineScope()
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = rememberAndDismiss,
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
@@ -575,7 +584,7 @@ private fun ExportSheet(
             if (page != null) {
                 page = null
             } else {
-                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { rememberAndDismiss() }
             }
         }
         Column(Modifier.fillMaxWidth()) {
