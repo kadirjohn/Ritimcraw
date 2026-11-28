@@ -287,5 +287,6 @@ that passed the legacy `6σ` pixel guard and `431 DN` high-contrast test.
   - After: `P99(|bias|) = 1.10–2.17 DN`, `PQ_diff = 0.84–1.55` codes across `vx = 1, 2, 3, 4, 6, 8 px/frame` (~88% reduction), `platOut/In = 0.6811`
 - **`ghost 73 0.50`** (431 DN): `accept = 0.983–1.000`, `G_bias = 0.010–0.122 DN`
 - **`cam72` (`261110_004208_VIDEO_24mm.mcraw` c36)**: `acc = 1.000`, `ratio out/in = 0.4873`, `decorr median = 3.536 DN`
+- **`test_temporal` real-clip check, strength 100**: whole-frame mean `|out − center|` dropped from `4.236 DN` to `4.066 DN`. The `4.25 DN` bound uses the pre-round-3 result with the current `0.50` static cap as its reference.
 - **`temporal_bench` `cam72`**: 4K parallel `median 87.7 ms`, `1080p parallel 20.7 ms` (serial == parallel bit-identical)
 - New golden checksums (`test_temporal`): `9694772375057690871 / 15848437127071021096`.
