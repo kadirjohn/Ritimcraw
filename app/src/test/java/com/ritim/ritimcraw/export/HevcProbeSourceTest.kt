@@ -21,6 +21,7 @@ class HevcProbeSourceTest {
 
     private val SURFACE = 0x7F000789
     private val P010 = 54
+    private val RGBA1010102 = 0x7F00AAA2
 
     private fun probe(maxW: Int, maxH: Int) = SizeRateProbe { w, h, _ ->
         (w <= maxW && h <= maxH) || (w <= maxH && h <= maxW)
@@ -200,6 +201,123 @@ class HevcProbeSourceTest {
         assertEquals(ExportDynamicRange.HLG, plan.effective.dynamicRange)
         assertEquals(ExportColorTags.Hlg, plan.colorTags)
         assertTrue(plan.ok)
+    }
+
+    // ---- (fix-hdr10-gate-pick) the HDR10 gate reads the HDR-CAPABLE pick ----
+
+    /**
+     * The OWNER'S DEVICE SHAPE (the supervisor's 2026-11-28 measurement:
+     * c2.qti.hevc.encoder features=[hlg-editing], c2.qti.hevc.encoder.hdr
+     * features=[hdr-editing]): the general encoder carries HLG only, the
+     * .hdr variant carries HDR. The HDR10 gate must read the variant's
+     * feature — the gate's question is the DEVICE's capability, not the
+     * general pick's feature list.
+     */
+    private fun deviceFacts(): List<EncoderFacts> = listOf(
+        EncoderFacts(
+            "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+            profiles = setOf(1, 4, 2, 4096, 8192, 32),
+            colorFormats = setOf(SURFACE, P010, RGBA1010102),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+            maxWidth = 8192, maxHeight = 8192,
+            features = setOf("hlg-editing"),
+            sizeRate = probe(8192, 8192),
+        ),
+        EncoderFacts(
+            "c2.qti.hevc.encoder.hdr", "video/hevc", hardware = true,
+            profiles = setOf(1, 4, 2, 4096, 8192, 32),
+            colorFormats = setOf(SURFACE, P010, RGBA1010102),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+            maxWidth = 4096, maxHeight = 2176,
+            features = setOf("hdr-editing"),
+            sizeRate = probe(4096, 2176),
+        ),
+        EncoderFacts(
+            "c2.qti.avc.encoder", "video/avc", hardware = true,
+            profiles = setOf(1, 2, 8), colorFormats = setOf(SURFACE),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..220_000_000,
+            maxWidth = 8192, maxHeight = 4320, sizeRate = probe(8192, 4320),
+        ),
+    )
+
+    @Test
+    fun the_hdr10_gate_opens_when_only_the_hdr_variant_carries_hdr_editing() {
+        // THE BUG: the fold read the GENERAL pick's features, so this exact
+        // device shape closed the HDR10 gate ("HLG is not available..." +
+        // SDR) while the phone's HDR10 encode path works. The gate now
+        // reads the HDR-CAPABLE pick — the variant is a candidate because
+        // it was BUILT for HDR work, never support inferred from a name.
+        val gate = HevcProbeSource.fromFacts(deviceFacts(), 3840, 2160, 30.0, apiLevel = 37)
+        assertTrue(gate.hdrEditingSupported)
+        val verdict = HevcPreflight.decide(HevcProfile.HDR10, gate)
+        assertTrue(verdict is HevcPreflight.HevcVerdict.Supported)
+        assertEquals(
+            "c2.qti.hevc.encoder",
+            (verdict as HevcPreflight.HevcVerdict.Supported).codecName,
+        )
+        assertFalse(verdict.trialEncodeRequired)
+    }
+
+    @Test
+    fun the_hdr10_gate_stays_closed_when_no_encoder_carries_hdr_editing() {
+        // No encoder probes the feature (the honest FEATURE_QUERY refusal —
+        // never a flag inferred from a name or a phone model).
+        val noHdr = deviceFacts().map {
+            if (it.name == "c2.qti.hevc.encoder.hdr") EncoderFacts(
+                it.name, it.mime, it.hardware, it.profiles, it.colorFormats, it.bitrateModes,
+                it.bitrateRangeBps, it.maxWidth, it.maxHeight, it.supportedFps,
+                emptySet(), it.sizeRate,
+            ) else it
+        }
+        val gate = HevcProbeSource.fromFacts(noHdr, 3840, 2160, 30.0, apiLevel = 37)
+        assertFalse(gate.hdrEditingSupported)
+        val verdict = HevcPreflight.decide(HevcProfile.HDR10, gate)
+        assertTrue(verdict is HevcPreflight.HevcVerdict.Refused)
+        assertEquals(
+            HevcPreflight.HevcRefusalStage.FEATURE_QUERY,
+            (verdict as HevcPreflight.HevcVerdict.Refused).stage,
+        )
+    }
+
+    @Test
+    fun the_hdr_variant_does_not_leak_into_the_gate_s_other_facts() {
+        // The probe's OTHER fields stay the GENERAL pick's: the HLG gate's
+        // encoder name, the listed profiles, P010 and size/rate are the
+        // general encoder's own answers (the HLG gate's contract is
+        // unchanged by the HDR10 gate's own pick).
+        val gate = HevcProbeSource.fromFacts(deviceFacts(), 3840, 2160, 30.0, apiLevel = 37)
+        assertEquals("c2.qti.hevc.encoder", gate.hevcEncoderName)
+        assertTrue(gate.listedProfiles.contains(4096))
+        assertTrue(gate.acceptsP010)
+        assertTrue(gate.sizeRateAccepted)
+        assertTrue(gate.hlgEditingSupported)
+        // The fold is still pure: a size the GENERAL pick refuses maps the
+        // same honest SIZE_RATE refusal it always did (the variant does not
+        // rescue the size — the plan's encoder is the general one).
+        val oversized = HevcProbeSource.fromFacts(deviceFacts(), 99999, 99999, 30.0, apiLevel = 37)
+        assertFalse(oversized.sizeRateAccepted)
+    }
+
+    @Test
+    fun the_hdr10_gate_opens_on_the_owner_s_device_facts_and_the_plan_stays_hdr10() {
+        // End to end on the DEVICE SHAPE: the gate opens, the planner
+        // keeps HDR10 (no DYNAMIC_RANGE_UNAVAILABLE), and the plan's
+        // encoder carries the hdr-editing feature (the general encoder on
+        // this shape — the one whose HDR10 contract the device run proved).
+        val gate = HevcProbeSource.fromFacts(deviceFacts(), 3840, 2160, 30.0, apiLevel = 37)
+        val ctx = ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate)
+        val plan = ExportPlanner.resolve(
+            ExportSettings(
+                codec = ExportCodec.HEVC, bitDepth = 10,
+                dynamicRange = ExportDynamicRange.HDR10,
+            ),
+            ExportInput(3840, 2160, 30.0), deviceFacts(), ctx,
+        )
+        assertEquals(ExportDynamicRange.HDR10, plan.effective.dynamicRange)
+        assertEquals(ExportColorTags.Pq, plan.colorTags)
+        assertEquals("c2.qti.hevc.encoder", plan.encoderName)
+        assertTrue(plan.ok)
+        assertFalse(plan.issues.any { it.kind == ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE })
     }
 
     @Test

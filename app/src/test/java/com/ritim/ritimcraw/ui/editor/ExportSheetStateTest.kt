@@ -368,4 +368,72 @@ class ExportSheetStateTest {
             ),
         )
     }
+
+    // ---- (fix-hdr10-gate-pick) hdr10GateOpen: the owner's device shape ----
+
+    /**
+     * The OWNER'S PHONE (supervisor measurement 2026-11-28): the general
+     * c2.qti.hevc.encoder carries hlg-editing ONLY, the .hdr variant
+     * carries hdr-editing. Before the fix the fold read the GENERAL pick's
+     * features, so the HDR10 row read "not available" on this exact device
+     * while the phone's HDR10 export path works.
+     */
+    private val hdrDeviceFacts = listOf(
+        com.ritim.ritimcraw.export.EncoderFacts(
+            "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+            profiles = setOf(1, 4, 2, 4096, 8192, 32), colorFormats = setOf(0x7F000789, 54, 0x7F00AAA2),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+            maxWidth = 8192, maxHeight = 8192, features = setOf("hlg-editing"),
+        ),
+        com.ritim.ritimcraw.export.EncoderFacts(
+            "c2.qti.hevc.encoder.hdr", "video/hevc", hardware = true,
+            profiles = setOf(1, 4, 2, 4096, 8192, 32), colorFormats = setOf(0x7F000789, 54, 0x7F00AAA2),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+            maxWidth = 4096, maxHeight = 2176, features = setOf("hdr-editing"),
+        ),
+    )
+
+    @Test
+    fun the_hdr10_row_opens_when_only_the_hdr_variant_carries_hdr_editing() {
+        // The regression: on this exact device shape the HDR10 row was
+        // greyed ("HLG is not available on this phone" + SDR) because the
+        // gate read the GENERAL pick's features. The row now asks through
+        // the fold's HDR-CAPABLE pick, so it opens.
+        val gate = com.ritim.ritimcraw.export.HevcProbeSource.fromFacts(hdrDeviceFacts, 3840, 2160, 30.0, 37)
+        val sdr = ExportSettings() // dynamicRange = SDR (the default)
+        assertTrue(
+            ExportSheetState.hdr10GateOpen(
+                sdr, hlgSubject, hdrDeviceFacts,
+                com.ritim.ritimcraw.export.ExportContext(tenBitPathAvailable = true, hdr10Gate = gate),
+            ),
+        )
+        // And the HLG row stays open too (the general pick's own feature).
+        assertTrue(
+            ExportSheetState.hlgGateOpen(
+                sdr, hlgSubject, hdrDeviceFacts,
+                com.ritim.ritimcraw.export.ExportContext(tenBitPathAvailable = true, hlgGate = gate),
+            ),
+        )
+    }
+
+    @Test
+    fun the_hdr10_row_stays_closed_without_the_feature_anywhere() {
+        // No encoder probes hdr-editing (the variant's features stripped):
+        // the honest closed row, never a flag inferred from a name.
+        val noHdr = hdrDeviceFacts.map {
+            if (it.name.endsWith(".hdr")) com.ritim.ritimcraw.export.EncoderFacts(
+                it.name, it.mime, it.hardware, it.profiles, it.colorFormats, it.bitrateModes,
+                it.bitrateRangeBps, it.maxWidth, it.maxHeight, it.supportedFps,
+                emptySet(), it.sizeRate,
+            ) else it
+        }
+        val gate = com.ritim.ritimcraw.export.HevcProbeSource.fromFacts(noHdr, 3840, 2160, 30.0, 37)
+        val sdr = ExportSettings()
+        assertFalse(
+            ExportSheetState.hdr10GateOpen(
+                sdr, hlgSubject, noHdr,
+                com.ritim.ritimcraw.export.ExportContext(tenBitPathAvailable = true, hdr10Gate = gate),
+            ),
+        )
+    }
 }

@@ -3,6 +3,7 @@ package com.ritim.ritimcraw.export
 import com.ritim.ritimcraw.export.ExportIssue.Kind
 import com.ritim.ritimcraw.export.hevc.HdrStaticInfoCta
 import com.ritim.ritimcraw.export.hevc.HevcPreflight
+import com.ritim.ritimcraw.export.hevc.HevcProfile
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -176,6 +177,150 @@ class ExportPlannerHdr10Test {
         val g = gate().copy(listedProfiles = listOf(1, 2))
         val ctx = ExportContext(tenBitPathAvailable = true, hdr10Gate = g)
         val plan = ExportPlanner.resolve(hdr10Settings(), uhd30, ultra, ctx)
+        assertEquals(ExportDynamicRange.SDR, plan.effective.dynamicRange)
+        assertTrue(Kind.DYNAMIC_RANGE_UNAVAILABLE in plan.kinds())
+    }
+
+    // ---- (fix-hdr10-gate-pick) the plan's encoder can RUN the HDR10 contract ----
+
+    /**
+     * The owner's DEVICE SHAPE (supervisor measurement 2026-11-28): the
+     * general encoder carries hlg-editing only; the .hdr variant carries
+     * hdr-editing but is limited to 4096x2176. Both directions of the
+     * gate-to-plan consistency are pinned here.
+     */
+    private val deviceShape = listOf(
+        EncoderFacts(
+            "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+            profiles = setOf(1, 4, 2, 4096, 8192, 32),
+            colorFormats = setOf(SURFACE, P010, RGBA1010102),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+            maxWidth = 8192, maxHeight = 8192, features = setOf("hlg-editing"),
+            sizeRate = probe(8192, 8192, 480.0),
+        ),
+        EncoderFacts(
+            "c2.qti.hevc.encoder.hdr", "video/hevc", hardware = true,
+            profiles = setOf(1, 4, 2, 4096, 8192, 32),
+            colorFormats = setOf(SURFACE, P010, RGBA1010102),
+            bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+            maxWidth = 4096, maxHeight = 2176, features = setOf("hdr-editing"),
+            sizeRate = probe(4096, 2176, 120.0),
+        ),
+    )
+
+    @Test
+    fun the_hdr10_gate_opens_through_the_variant_and_the_general_encoder_stays_the_pick() {
+        // The gate fold reads the HDR-CAPABLE pick (the variant's feature),
+        // and the PLAN still runs on the general encoder — the device leg's
+        // own proof (2026-11-28: the general encoder accepts and writes the
+        // full HDR10 contract — hdr-static-info in the output format,
+        // ST2084/BT2020 accepted — even without the hdr-editing feature
+        // flag), so the variant is the gate's ANSWER, never a forced
+        // encoder switch.
+        val gate = HevcProbeSource.fromFacts(deviceShape, 3840, 2160, 30.0, apiLevel = 37)
+        val ctx = ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate)
+        val plan = ExportPlanner.resolve(hdr10Settings(), uhd30, deviceShape, ctx)
+        assertTrue(gate.hdrEditingSupported)
+        assertEquals(ExportDynamicRange.HDR10, plan.effective.dynamicRange)
+        assertEquals("c2.qti.hevc.encoder", plan.encoderName)
+        assertEquals(4096, plan.profile)
+        assertTrue(plan.ok)
+        assertFalse(Kind.DYNAMIC_RANGE_UNAVAILABLE in plan.kinds())
+    }
+
+    @Test
+    fun an_hdr10_plan_falls_to_the_variant_only_when_no_general_encoder_fits() {
+        // THE CONSISTENCY PIN (why the planner needs NO variant rule — the
+        // supervisor's "check the planner" question answered in a test):
+        // when the general HEVC encoder does NOT fit the job, the GATE
+        // itself already refuses — the fold's sizeRateAccepted is the
+        // GENERAL pick's own probe (the named encoder the verdict and the
+        // plan share), so HevcPreflight's SIZE_RATE stage closes the gate
+        // BEFORE the planner ever sees an open HDR10 request. A plan that
+        // handed the job to the .hdr variant on such a device would be a
+        // plan the gate never opened (the silent half-file the fix's
+        // honesty rule forbids) — the two walls stay LOCKED TOGETHER, and
+        // the plan degrades to SDR exactly as it did before this fix.
+        val variantFitsOnly = deviceShape.map {
+            if (it.name == "c2.qti.hevc.encoder") EncoderFacts(
+                it.name, it.mime, it.hardware, it.profiles, it.colorFormats, it.bitrateModes,
+                it.bitrateRangeBps, 4096, 4096, it.supportedFps, it.features,
+                // A general box that CANNOT make 4096x2176 (the job below):
+                SizeRateProbe { w, h, fps -> (w <= 3840 && h <= 2160) && fps <= 120.0 },
+            ) else it
+        }
+        val job = ExportInput(4096, 2176, 30.0)
+        val gate = HevcProbeSource.fromFacts(variantFitsOnly, 4096, 2176, 30.0, apiLevel = 37)
+        // The gate's flag opens (a hdr-editing encoder exists)...
+        assertTrue(gate.hdrEditingSupported)
+        // ...but the fold's size/rate fact is the NAMED (general) pick's —
+        // the honest SIZE_RATE refusal, so the verdict closes the gate.
+        assertFalse(gate.sizeRateAccepted)
+        val verdict = HevcPreflight.decide(HevcProfile.HDR10, gate)
+        assertTrue(verdict is HevcPreflight.HevcVerdict.Refused)
+        assertEquals(
+            HevcPreflight.HevcRefusalStage.SIZE_RATE,
+            (verdict as HevcPreflight.HevcVerdict.Refused).stage,
+        )
+        // ...and the plan takes the wall's honest SDR path, never a silent
+        // variant pick the gate did not open.
+        val ctx = ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate)
+        val plan = ExportPlanner.resolve(
+            ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10, dynamicRange = ExportDynamicRange.HDR10),
+            job, variantFitsOnly, ctx,
+        )
+        assertEquals(ExportDynamicRange.SDR, plan.effective.dynamicRange)
+        assertTrue(Kind.DYNAMIC_RANGE_UNAVAILABLE in plan.kinds())
+    }
+
+    @Test
+    fun an_hdr10_plan_never_falls_to_the_variant_when_the_general_encoder_carries_the_feature() {
+        // The precedence is over FIT, never a forced switch: when the
+        // general encoder itself carries hdr-editing (the 15 Ultra's
+        // earlier shape, ultra's own features=[hlg-editing, hdr-editing]),
+        // it stays the plan's encoder for the HDR10 job.
+        val gate = HevcProbeSource.fromFacts(ultra, 3840, 2160, 30.0, apiLevel = 37)
+        val ctx = ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate)
+        val plan = ExportPlanner.resolve(hdr10Settings(), uhd30, ultra, ctx)
+        assertEquals("c2.qti.hevc.encoder", plan.encoderName)
+    }
+
+    @Test
+    fun sdr_and_hlg_plans_still_never_pick_the_hdr_variant() {
+        // The variant's eligibility is the HDR10 plan's own: an SDR/10-bit
+        // and an HLG plan keep today's GENERAL-only select (the variant
+        // would be a wrong encoder for a non-HDR job).
+        val gate = HevcProbeSource.fromFacts(deviceShape, 3840, 2160, 30.0, apiLevel = 37)
+        val ctx = ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate)
+        val sdr10 = ExportPlanner.resolve(
+            ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10), uhd30, deviceShape, ctx,
+        )
+        assertEquals("c2.qti.hevc.encoder", sdr10.encoderName)
+        val hlg = ExportPlanner.resolve(
+            ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10, dynamicRange = ExportDynamicRange.HLG),
+            uhd30, deviceShape, ctx,
+        )
+        assertEquals("c2.qti.hevc.encoder", hlg.encoderName)
+        assertEquals(ExportColorTags.Hlg, hlg.colorTags)
+    }
+
+    @Test
+    fun an_hdr10_request_on_a_device_with_no_hdr_editing_at_all_degrades_to_sdr_with_the_wall() {
+        // The gate's honest refusal still reaches the plan: no encoder
+        // carries hdr-editing -> the FEATURE_QUERY refusal -> the plan
+        // degrades to SDR with DYNAMIC_RANGE_UNAVAILABLE (the wall's own
+        // issue, never a silent SDR file with an HDR10 request).
+        val noHdr = deviceShape.map {
+            if (it.name == "c2.qti.hevc.encoder.hdr") EncoderFacts(
+                it.name, it.mime, it.hardware, it.profiles, it.colorFormats, it.bitrateModes,
+                it.bitrateRangeBps, it.maxWidth, it.maxHeight, it.supportedFps,
+                emptySet(), it.sizeRate,
+            ) else it
+        }
+        val gate = HevcProbeSource.fromFacts(noHdr, 3840, 2160, 30.0, apiLevel = 37)
+        assertFalse(gate.hdrEditingSupported)
+        val ctx = ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate)
+        val plan = ExportPlanner.resolve(hdr10Settings(), uhd30, noHdr, ctx)
         assertEquals(ExportDynamicRange.SDR, plan.effective.dynamicRange)
         assertTrue(Kind.DYNAMIC_RANGE_UNAVAILABLE in plan.kinds())
     }
