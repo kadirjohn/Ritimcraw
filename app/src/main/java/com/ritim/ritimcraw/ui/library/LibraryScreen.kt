@@ -4,6 +4,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -187,11 +193,16 @@ enum class LibraryFilter(val labelRes: Int) {
  * through the caller's [sources] flow, and deleting everything lands on
  * the empty-library state.
  *
- * Title alignment (owner finding 2026-11-11 E4): the header (and the
- * selection bar that replaces it) composes OUTSIDE the nested list
- * Scaffold, so the title's layout chain matches Projects/Exports/Settings
- * exactly — all four titles sit at the same height. The nested Scaffold
- * serves only the list + snackbar.
+ * Selection UX (owner request 2026-11-28): the title STAYS while rows
+ * are checked — the selection bar composes UNDER it (in the toolbar's
+ * slot, same geometry), so the title never vanishes and the clips never
+ * shift up; the swap animates through AnimatedContent (the pure
+ * [LibrarySelection.topBarOf] rule keys it).
+ *
+ * Title alignment (owner finding 2026-11-11 E4): the header composes
+ * OUTSIDE the nested list Scaffold, so the title's layout chain matches
+ * Projects/Exports/Settings exactly — all four titles sit at the same
+ * height. The nested Scaffold serves only the list + snackbar.
  *
  * This screen is the CANONICAL header call site (ScreenHeader's doc
  * contract, owner finding 2026-11-12): the root Column pads NOTHING, the
@@ -647,117 +658,85 @@ private fun LibraryScreenContent(
     // previously composed INSIDE the nested Scaffold below — putting its
     // Surface + SubcomposeLayout layers in the title's own layout chain,
     // and the owner measured the Library title visibly lower than the
-    // other three screens on the device. Hoisting the header (and the
-    // selection bar that replaces it) OUT of the Scaffold makes the
-    // title's chain structurally identical to ProjectsScreen's:
-    // AppNav Scaffold -> Box(padding) -> Crossfade -> Column ->
-    // ScreenHeader.
+    // other three screens on the device. Hoisting the header OUT of the
+    // Scaffold makes the title's chain structurally identical to
+    // ProjectsScreen's: AppNav Scaffold -> Box(padding) -> Crossfade ->
+    // Column -> ScreenHeader.
+    //
+    // Owner request 2026-11-28 (selection UX): the title now composes in
+    // BOTH modes — it no longer vanishes when selection enters, and the
+    // list never shifts up. Only the TITLE-UNDER slot swaps: the toolbar
+    // outside selection, the selection bar while rows are checked (the
+    // pure [LibrarySelection.topBarOf] rule), rendered through
+    // AnimatedContent so the swap is a fade/slide instead of a jump. Both
+    // rows share the SAME geometry (the toolbar's own 16/8 x 4/8 paddings
+    // + 48dp minimum height — LibrarySelectionBar matches LibraryToolbar),
+    // so the swap never changes the slot's height and the clips below
+    // cannot move.
     Column(Modifier.fillMaxSize()) {
-        if (selecting) {
-            // The selection bar (E2) replaces the title + filter row:
-            // close (X) exits the mode, the count carries the state,
-            // trash opens the confirm dialog. Plain Row of IconButtons
-            // (48dp targets each) — stock M3, browse screens.
-            val closeDescription = stringResource(R.string.library_selection_close)
-            val deleteDescription = stringResource(R.string.library_selection_delete)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { selectedIds = emptySet() }) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = closeDescription,
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.library_selection_count, selection.size),
-                    style = MaterialTheme.typography.titleMedium.merge(Tnum),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp),
+        // Library toolbar redesign (2026-11-16): the title row is
+        // title-only — the + and folder actions moved down into the
+        // pinned toolbar, with the SAME callbacks (the SAF document
+        // picker and the SAF tree picker). The toolbar composes in
+        // this outer Column, so it stays pinned above the scrolling
+        // list exactly where the chip strip was.
+        ScreenHeader(title = stringResource(R.string.library_title))
+        // The title-under slot: the toolbar while idle, the selection
+        // bar while rows are checked — the toolbar still HIDES during
+        // selection (the selection lives in the visible (filtered) list,
+        // so switching filters mid-selection could orphan checked rows),
+        // but the swap now happens INSIDE this slot, under a title that
+        // stays put.
+        AnimatedContent(
+            targetState = LibrarySelection.topBarOf(selection),
+            transitionSpec = {
+                // A short cross-fade with a slight vertical drift
+                // (togetherWith, the ExportSettingsPanel page-swap
+                // precedent): the entering bar fades in rising, the
+                // leaving one fades out sinking — a mode change that
+                // reads as one continuous top area.
+                (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 4 }) togetherWith
+                    (fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 4 })
+            },
+            label = "library-top-bar",
+        ) { bar ->
+            when (bar) {
+                LibraryTopBar.SELECTION_BAR -> LibrarySelectionBar(
+                    selectionSize = selection.size,
+                    proxyMenuVisible = proxyMenuVisible,
+                    onClose = { selectedIds = emptySet() },
+                    onRename = { renameOpen = true },
+                    onCreateProxy = {
+                        onCreateProxy(selection.toList())
+                        selectedIds = emptySet()
+                    },
+                    onDeleteProxy = {
+                        onDeleteProxy(selection.toList())
+                        selectedIds = emptySet()
+                    },
+                    onDelete = { confirmDeleteOpen = true },
                 )
-                if (selection.size == 1) {
-                    val renameDescription = stringResource(R.string.library_selection_rename)
-                    IconButton(onClick = { renameOpen = true }) {
-                        Icon(
-                            painterResource(R.drawable.ic_edit),
-                            contentDescription = renameDescription,
-                        )
-                    }
-                }
-                if (proxyMenuVisible) {
-                    // The clip long-press menu's proxy actions: long-press selects, this overflow
-                    // creates or deletes the proxies of the selected clips.
-                    var proxyMenuOpen by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { proxyMenuOpen = true }) {
-                            Icon(
-                                Icons.Filled.MoreVert,
-                                contentDescription = stringResource(R.string.proxy_menu_more),
-                            )
-                        }
-                        DropdownMenu(expanded = proxyMenuOpen, onDismissRequest = { proxyMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.proxy_action_create)) },
-                                onClick = {
-                                    proxyMenuOpen = false
-                                    onCreateProxy(selection.toList())
-                                    selectedIds = emptySet()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.proxy_action_delete)) },
-                                onClick = {
-                                    proxyMenuOpen = false
-                                    onDeleteProxy(selection.toList())
-                                    selectedIds = emptySet()
-                                },
-                            )
-                        }
-                    }
-                }
-                IconButton(onClick = { confirmDeleteOpen = true }) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = deleteDescription,
-                    )
-                }
+                LibraryTopBar.TOOLBAR -> LibraryToolbar(
+                    filter = filter,
+                    onFilterSelect = { filter = it },
+                    sortKey = sortKey,
+                    sortAscending = sortAscending,
+                    viewMode = viewMode,
+                    onSortKeySelect = onSortKeyChange,
+                    onSortAscendingSelect = onSortAscendingChange,
+                    onViewModeToggle = onViewModeChange,
+                    onImport = { picker.launch(arrayOf("*/*")) },
+                    // Routing (owner request 2026-11-16): a remembered
+                    // folder opens the browser on it DIRECTLY — no picker,
+                    // no re-asking ("sürekli folder sormak mantıklı bir
+                    // tasarım mı?"); only a first-time user (no remembered
+                    // folder) sees the tree picker.
+                    onOpenFolder = {
+                        FolderFlow.browserTree(rememberedFolder)?.let { folderUri = it }
+                            ?: folderPicker.launch(null)
+                    },
+                )
             }
-        } else {
-            // Library toolbar redesign (2026-11-16): the title row is
-            // title-only — the + and folder actions moved down into the
-            // pinned toolbar, with the SAME callbacks (the SAF document
-            // picker and the SAF tree picker). The toolbar composes in
-            // this outer Column, so it stays pinned above the scrolling
-            // list exactly where the chip strip was.
-            ScreenHeader(title = stringResource(R.string.library_title))
-            // The toolbar hides while selecting, exactly like the chips
-            // did: the selection lives in the visible (filtered) list, so
-            // switching filters mid-selection could orphan checked rows —
-            // the bar owns the top area instead.
-            LibraryToolbar(
-                filter = filter,
-                onFilterSelect = { filter = it },
-                sortKey = sortKey,
-                sortAscending = sortAscending,
-                viewMode = viewMode,
-                onSortKeySelect = onSortKeyChange,
-                onSortAscendingSelect = onSortAscendingChange,
-                onViewModeToggle = onViewModeChange,
-                onImport = { picker.launch(arrayOf("*/*")) },
-                // Routing (owner request 2026-11-16): a remembered
-                // folder opens the browser on it DIRECTLY — no picker,
-                // no re-asking ("sürekli folder sormak mantıklı bir
-                // tasarım mı?"); only a first-time user (no remembered
-                // folder) sees the tree picker.
-                onOpenFolder = {
-                    FolderFlow.browserTree(rememberedFolder)?.let { folderUri = it }
-                        ?: folderPicker.launch(null)
-                },
-            )
         }
         Scaffold(
             Modifier.weight(1f),
@@ -1038,6 +1017,101 @@ private fun rememberGridColumns(contentWidth: Dp): State<Int> {
 }
 
 /**
+ * The selection bar (E2, owner request 2026-11-28 geometry): close (X)
+ * exits the mode, the count carries the state, trash opens the confirm
+ * dialog — the SAME content the bar always had, now composed UNDER the
+ * title instead of replacing it. Plain Row of IconButtons (48dp targets
+ * each) — stock M3, browse screens.
+ *
+ * GEOMETRY CONTRACT (the 2026-11-28 fix's own rule): this row MUST match
+ * [LibraryToolbar]'s box — the same 16dp start / 8dp end / 4dp top / 8dp
+ * bottom paddings and the same 48dp minimum height — so the title-under
+ * slot's height is IDENTICAL in both modes. The swap between this bar
+ * and the toolbar then animates content only (AnimatedContent) and the
+ * clips below never shift up.
+ */
+@Composable
+private fun LibrarySelectionBar(
+    selectionSize: Int,
+    proxyMenuVisible: Boolean,
+    onClose: () -> Unit,
+    onRename: () -> Unit,
+    onCreateProxy: () -> Unit,
+    onDeleteProxy: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val closeDescription = stringResource(R.string.library_selection_close)
+    val deleteDescription = stringResource(R.string.library_selection_delete)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            // LibraryToolbar's own box, verbatim: the slot's height is
+            // the same in both modes (the no-shift rule above).
+            .padding(start = 16.dp, top = 4.dp, end = 8.dp, bottom = 8.dp)
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClose) {
+            Icon(
+                Icons.Filled.Close,
+                contentDescription = closeDescription,
+            )
+        }
+        Text(
+            text = stringResource(R.string.library_selection_count, selectionSize),
+            style = MaterialTheme.typography.titleMedium.merge(Tnum),
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 8.dp),
+        )
+        if (selectionSize == 1) {
+            val renameDescription = stringResource(R.string.library_selection_rename)
+            IconButton(onClick = onRename) {
+                Icon(
+                    painterResource(R.drawable.ic_edit),
+                    contentDescription = renameDescription,
+                )
+            }
+        }
+        if (proxyMenuVisible) {
+            // The clip long-press menu's proxy actions: long-press selects, this overflow
+            // creates or deletes the proxies of the selected clips.
+            var proxyMenuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { proxyMenuOpen = true }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(R.string.proxy_menu_more),
+                    )
+                }
+                DropdownMenu(expanded = proxyMenuOpen, onDismissRequest = { proxyMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.proxy_action_create)) },
+                        onClick = {
+                            proxyMenuOpen = false
+                            onCreateProxy()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.proxy_action_delete)) },
+                        onClick = {
+                            proxyMenuOpen = false
+                            onDeleteProxy()
+                        },
+                    )
+                }
+            }
+        }
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = deleteDescription,
+            )
+        }
+    }
+}
+
+/**
  * The Library toolbar (library toolbar redesign 2026-11-16): one pinned
  * Row that replaces the old scrollable chip strip — the filter chip at
  * start (at most the free share of the row, ellipsizing label), then the
@@ -1069,8 +1143,9 @@ private fun rememberGridColumns(contentWidth: Dp): State<Int> {
  * at the top.
  *
  * The toolbar composes in the screen's outer Column (pinned above the
- * scrolling list, never inside it) and hides during selection mode,
- * exactly like the chip strip did — the selection bar owns the top area.
+ * scrolling list, never inside it) and swaps with the selection bar
+ * UNDER the title (owner request 2026-11-28): both rows render at this
+ * row's own geometry, so the slot's height is mode-invariant.
  */
 @Composable
 private fun LibraryToolbar(

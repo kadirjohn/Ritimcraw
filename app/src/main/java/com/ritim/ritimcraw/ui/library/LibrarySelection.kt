@@ -1,6 +1,17 @@
 package com.ritim.ritimcraw.ui.library
 
 /**
+ * The row the Library composes UNDER its title (owner request
+ * 2026-11-28): the toolbar outside selection, the selection bar while
+ * rows are checked. The title itself is never part of this decision —
+ * it stays composed in both modes (the fix's own rule: the title never
+ * disappears, the content never shifts up), so only this slot swaps,
+ * and the screen renders it through AnimatedContent keyed on
+ * [LibrarySelection.topBarOf] — a pure, JVM-testable swap.
+ */
+enum class LibraryTopBar { SELECTION_BAR, TOOLBAR }
+
+/**
  * Pure multi-select rules for the Library list (owner finding
  * 2026-11-11 E2): long-press a row to enter selection mode with that row
  * checked, tap rows to toggle them, trash to delete. The composable keeps
@@ -40,4 +51,18 @@ object LibrarySelection {
      * selection; an empty input is still mapped to empty for totality.
      */
     fun onBack(selected: Set<String>): Set<String> = emptySet()
+
+    /**
+     * The title-under slot's decision (owner request 2026-11-28: the
+     * Library title must not vanish when selection mode enters — the
+     * videos must not shift up): the toolbar while no row is checked,
+     * the selection bar while the set is non-empty. Pure, so the
+     * composition's top-bar swap is a JVM-testable table exactly like
+     * the toggle/prune/onBack rules above; the screen keys AnimatedContent
+     * on this value, and both rows render at the SAME geometry (the
+     * toolbar's own 16/8 x 4/8 + 48dp minimum — see LibraryToolbar), so
+     * the swap animates content, never the list's own position.
+     */
+    fun topBarOf(selected: Set<String>): LibraryTopBar =
+        if (selected.isEmpty()) LibraryTopBar.TOOLBAR else LibraryTopBar.SELECTION_BAR
 }
