@@ -287,6 +287,9 @@ fun TimelineScreen(
         // with no sheet (every action already saved; nothing is lost;
         // the saveable selection makes one tap reopen it).
         var showAudioSheet by remember { mutableStateOf(false) }
+        // (F4-1) The caption edit sheet: same session rule as the audio
+        // sheet — NOT saveable; the saveable selection reopens it.
+        var showCaptionSheet by remember { mutableStateOf(false) }
         // The CURRENT audio state, reloaded from the store after every
         // audio write so the sheet always renders the record on disk
         // (the sheet's honesty rule). One state write per action.
@@ -1031,6 +1034,22 @@ fun TimelineScreen(
                                 onClick = { showAudioSheet = true },
                             )
                         }
+                        // (F4-1) The caption edit entry: every selection
+                        // offers it (a caption track belongs to any
+                        // clip's span on the movie axis; the cue times
+                        // are movie-relative by the model's contract).
+                        OperationButton(
+                            label = stringResource(R.string.timeline_captions),
+                            icon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = null,
+                                )
+                            },
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { showCaptionSheet = true },
+                        )
                         OperationButton(
                             label = stringResource(R.string.timeline_split),
                             icon = {
@@ -1206,6 +1225,58 @@ fun TimelineScreen(
                     }
                 },
                 onDismiss = { showAudioSheet = false },
+            )
+        }
+        // (F4-1) The caption edit sheet: opens for any selection (the
+        // button's rule above); Save commits ONE SetClipCues transaction
+        // (one undo step per session), the SRT/VTT import runs the SAF
+        // picker and merges the parsed cues into the SAME working state.
+        if (showCaptionSheet && selected != null) {
+            val selectedClip = selected
+            // The SAF picker (the LibraryScreen import pattern):
+            // ACTION_OPEN_DOCUMENT with the text MIME types, the picked
+            // file read ONCE here, the import's pure rules applied, the
+            // merged cues committed through the SAME transaction the
+            // sheet's Save uses (one undo step either way).
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val srtPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val text = try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    } ?: return@rememberLauncherForActivityResult
+                } catch (e: Exception) {
+                    return@rememberLauncherForActivityResult
+                }
+                val outcome = com.ritim.ritimcraw.data.text.CaptionImport.import(text)
+                if (outcome.cues.isEmpty()) return@rememberLauncherForActivityResult
+                // The merge: the imported cues APPEND to whatever the
+                // clip already carries (the author's own cues are never
+                // replaced by an import — the merge is additive, stated).
+                val merged = (selectedClip.subtitleCues ?: emptyList()) + outcome.cues
+                applyEdit(TimelineEdit.SetClipCues(selectedClip.id, merged))
+            }
+            CaptionSheet(
+                initialCues = selectedClip.subtitleCues,
+                addAtSec = CaptionSheetState.playheadSec(
+                    playheadFrame,
+                    displayProject.output.fps,
+                ),
+                onImportSrt = {
+                    srtPicker.launch(
+                        arrayOf(
+                            "application/x-subrip", "text/vtt",
+                            "application/octet-stream", "text/plain",
+                        ),
+                    )
+                },
+                onSave = { cues ->
+                    applyEdit(TimelineEdit.SetClipCues(selectedClip.id, cues))
+                    showCaptionSheet = false
+                },
+                onDismiss = { showCaptionSheet = false },
             )
         }
     }

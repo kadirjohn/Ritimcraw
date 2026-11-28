@@ -635,6 +635,36 @@
          timeline's video track as an MP4 through the export queue. -->
     <string name="timeline_export">Export timeline</string>
     <string name="timeline_export_name">Timeline</string>
+    <!-- Captions (F4-1): the per-clip caption editor sheet + import. -->
+    <string name="timeline_captions">Captions</string>
+    <string name="timeline_captions_edit">Edit captions</string>
+    <string name="timeline_captions_add">Add caption</string>
+    <string name="timeline_captions_none">This clip has no captions yet. Add one, or import an SRT/VTT file.</string>
+    <string name="timeline_captions_text">Text</string>
+    <string name="timeline_captions_start">Start (s)</string>
+    <string name="timeline_captions_end">End (s)</string>
+    <string name="timeline_captions_timing_bad">The end must come after the start. The change was not saved.</string>
+    <string name="timeline_captions_style">Style</string>
+    <string name="timeline_captions_style_size">Size</string>
+    <string name="timeline_captions_style_position_top">Top</string>
+    <string name="timeline_captions_style_position_middle">Center</string>
+    <string name="timeline_captions_style_position_bottom">Bottom</string>
+    <string name="timeline_captions_style_color">Color</string>
+    <string name="timeline_captions_style_color_white">White</string>
+    <string name="timeline_captions_style_color_yellow">Yellow</string>
+    <string name="timeline_captions_style_bg">Background</string>
+    <string name="timeline_captions_style_bg_off">Off</string>
+    <string name="timeline_captions_style_bg_low">Light</string>
+    <string name="timeline_captions_style_bg_mid">Medium</string>
+    <string name="timeline_captions_style_bg_high">Strong</string>
+    <string name="timeline_captions_remove_cue">Remove</string>
+    <string name="timeline_captions_import">Import SRT/VTT</string>
+    <string name="timeline_captions_import_summary">%1$d cues</string>
+    <string name="timeline_captions_import_issues">%1$d cues, %2$d issues</string>
+    <string name="timeline_captions_import_empty">No cues found in that file.</string>
+    <string name="timeline_captions_save">Save</string>
+    <string name="timeline_captions_cancel">Cancel</string>
+    <string name="timeline_captions_saved_hint">%1$d captions will be saved.</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
