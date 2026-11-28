@@ -27,9 +27,14 @@ class StabilizationGateTest {
     )
 
     @Test
-    fun shippedFlagIsOff() {
+    fun shippedGyroFlagIsOffImageFlagIsOn() {
+        // Gyro stays paused (owner decision 2026-11-23); the image engine
+        // ships ON by default (owner decision 2026-11-28,
+        // fix-stab-visibility) — the gyro-free stabilization is the
+        // Stabilize tab's visible content on both clip kinds.
         assertFalse(FeatureFlags.GYRO_STABILIZATION_ENABLED)
         assertFalse(StabilizationGate.gyroWorkAllowed())
+        assertTrue(FeatureFlags.IMAGE_STABILIZATION_ENABLED)
     }
 
     @Test

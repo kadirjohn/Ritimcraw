@@ -27,8 +27,27 @@ class WarpResolverTest {
     private val imageGrade = gyroGrade.copy(stabilizationEngine = 1)
 
     @Test
-    fun shippedFlagIsOff() {
-        assertFalse(com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED)
+    fun shippedFlagIsOn() {
+        // Owner decision 2026-11-28 (fix-stab-visibility): the image engine
+        // ships ON by default — the gyro-free stabilization is the Stabilize
+        // tab's visible content. The resolve rule keeps its shape: the
+        // property can only ever TURN ON, and only in debug.
+        assertTrue(com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED)
+        assertFalse(
+            com.ritim.ritimcraw.util.FeatureFlags.resolveImageStabEnabled(
+                default = false, isDebug = false,
+            ) { "1" },
+        )
+        assertTrue(
+            com.ritim.ritimcraw.util.FeatureFlags.resolveImageStabEnabled(
+                default = false, isDebug = true,
+            ) { "1" },
+        )
+        assertTrue(
+            com.ritim.ritimcraw.util.FeatureFlags.resolveImageStabEnabled(
+                default = true, isDebug = false,
+            ) { null },
+        )
     }
 
     // ---- StabilizationGate.engineFor: the whole table ----
