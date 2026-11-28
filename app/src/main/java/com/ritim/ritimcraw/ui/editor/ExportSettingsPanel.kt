@@ -181,6 +181,7 @@ internal fun ExportBody(
                 facts = facts,
                 tenBitAvailable = tenBitAvailable,
                 hlgGateOpen = hlgGateOpen,
+                hdr10GateOpen = hdr10GateOpen,
                 resolution = resolution,
                 onPickResolution = { onPickResolution(it); onPage(null) },
                 onCustomResolution = onCustomResolution,
