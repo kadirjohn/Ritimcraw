@@ -1010,13 +1010,23 @@ class EncodedYuvPassParityTest {
             // straight to the 8-bit quantize (~128) — NOT
             // linearToRec709(0.5) ≈ 0.73 (~187). A GPU arm that still
             // applies the OETF lands ~59 LSB away and this fails.
+            // The write is the fixture's own put() contract, MSB-aligned: a
+            // 10-bit code 512 is the 16-bit word 512 << 6 = 32768 (bytes
+            // 0, 128) — sampleAt reads the word back >> 6. The first draft
+            // of this leg wrote the RAW code as the word (bytes 0, 2), so
+            // sampleAt decoded 512 >> 6 = 8: yc ~ 0.008 and chroma
+            // (8 - 256)/1023 ~ -0.24 — a NEGATIVE R/B that the bypass
+            // passthrough keeps and toByte clamps to black (the observed
+            // "mid-grey 0"). The bypass tail was never broken; the fixture
+            // write was (found night 2026-11-28, device-confirmed red).
             val grey = 512
+            val greyWord = grey shl (16 - 10)
             val greyF = fixture(4, 2, 10, 0xB2B2)
             for (i in greyF.y.indices step 2) {
-                greyF.y[i] = (grey and 0xFF).toByte(); greyF.y[i + 1] = ((grey ushr 8) and 0xFF).toByte()
+                greyF.y[i] = (greyWord and 0xFF).toByte(); greyF.y[i + 1] = ((greyWord ushr 8) and 0xFF).toByte()
             }
             for (i in greyF.c.indices step 2) {
-                greyF.c[i] = (grey and 0xFF).toByte(); greyF.c[i + 1] = ((grey ushr 8) and 0xFF).toByte()
+                greyF.c[i] = (greyWord and 0xFF).toByte(); greyF.c[i + 1] = ((greyWord ushr 8) and 0xFF).toByte()
             }
             val greyFrame = YuvFrameK(greyF.w, greyF.h, true, greyF.y, greyF.c, ByteArray(0), greyF.stride, greyF.uvStride, 10)
             val greyCpu = NativeEncodedDeveloper.develop(greyFrame, bypassSpec, 0, GradeK(), null, null)!!
@@ -1029,6 +1039,13 @@ class EncodedYuvPassParityTest {
             // The GPU window door's own tail (uOetf=0 through
             // logBypassTail): the same mid-grey frame through
             // jniPreviewSessionRenderYuvParcel must land the same ~128.
+            // The window door REQUIRES an attached surface (renderFrame's
+            // presented contract — jni returns null without one), so this
+            // leg attaches an ImageReader's surface exactly like
+            // an_encoded_frame_presents_through_the_preview_window_door
+            // above: the 4x2 mid-grey frame letterboxes into the reader's
+            // window and the pack's pixel 0 (inside the letterbox rect,
+            // the crop-identity full frame) reads the bypass code.
             val previewSession = NativeSource.jniPreviewSessionOpen(
                 com.ritim.ritimcraw.engine.GlesShaderSources.FULLSCREEN_VERTEX,
                 com.ritim.ritimcraw.engine.GlesShaderSources.FULLSCREEN_VERTEX_310,
@@ -1047,14 +1064,26 @@ class EncodedYuvPassParityTest {
                 com.ritim.ritimcraw.engine.GlesShaderSources.WINDOW_FRAGMENT,
             )
             assertTrue("the preview session did not open", previewSession > 0)
+            val readerThread = android.os.HandlerThread("a2-bypass-window-reader").apply { start() }
+            val reader = android.media.ImageReader.newInstance(640, 360, android.graphics.PixelFormat.RGBA_8888, 3)
+            reader.setOnImageAvailableListener({ r -> r.acquireLatestImage()?.close() }, android.os.Handler(readerThread.looper))
             try {
+                assertTrue("the surface attach failed (${NativeSource.previewLastError()})",
+                    NativeSource.jniPreviewSessionSetSurface(previewSession, reader.surface))
                 val greyGpu = NativeSource.jniPreviewSessionRenderYuvParcel(
                     previewSession, greyF.y, greyF.c, greyF.w, greyF.h, greyF.stride, greyF.uvStride,
                     greyF.bits, true,
                     bypassSpec.nativeMatrix, bypassSpec.nativeTransfer, bypassSpec.nativePrimaries, 1,
                     GradeParcel.encode(GradeK()),
                     null, 0f, -1, -1, -1, -1, -1,
-                    0,
+                    // Sync (1), not Off: the window door's published pack is
+                    // the STATS pack — Off publishes the honest 1x1 black
+                    // placeholder by contract (GlesPreviewSession.cpp), so
+                    // an Off arm reads pixel 0 = 0 and says nothing about
+                    // the tail. Sync draws + reads the real downscaled frame
+                    // (the crop-identity full 4x2), whose pixel 0 IS the
+                    // bypass code straight through uOetf=0.
+                    1,
                     false, floatArrayOf(0f, 0f, 1f, 1f, 0f),
                     false, 253, 12, 0.78f,
                 )
@@ -1067,6 +1096,8 @@ class EncodedYuvPassParityTest {
                 )
             } finally {
                 NativeSource.jniPreviewSessionClose(previewSession)
+                reader.close()
+                readerThread.quitSafely()
             }
         } finally {
             NativeSource.jniDevelopSessionClose(session)
