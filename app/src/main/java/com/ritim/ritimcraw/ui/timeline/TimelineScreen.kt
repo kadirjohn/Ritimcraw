@@ -956,6 +956,7 @@ fun TimelineScreen(
                                                 track.id,
                                             ),
                                             pxPerFrame = pxPerFrame,
+                                            fps = displayProject.output.fps,
                                             selectedClipId = selectedClipId,
                                             sourceNames = sourceNames,
                                             onSelect = { id ->
@@ -1504,6 +1505,7 @@ private fun TrackHeader(kind: TrackKind) {
 private fun TimelineTrackLane(
     clips: List<TimelineClip>,
     pxPerFrame: Float,
+    fps: Int,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
     onSelect: (String) -> Unit,
@@ -1523,6 +1525,7 @@ private fun TimelineTrackLane(
             ClipBlock(
                 clip = clip,
                 pxPerFrame = pxPerFrame,
+                fps = fps,
                 selected = clip.id == selectedClipId,
                 // Known source → its display name; a source since
                 // removed from the Library → its raw id (honest);
@@ -1557,6 +1560,7 @@ private fun TimelineTrackLane(
 private fun ClipBlock(
     clip: TimelineClip,
     pxPerFrame: Float,
+    fps: Int,
     selected: Boolean,
     label: String,
     onSelect: (String) -> Unit,
@@ -1609,6 +1613,43 @@ private fun ClipBlock(
                 )
             },
     ) {
+        // (F4-1) The cue mini-strips: every cue the clip carries shows
+        // as a thin block at the top edge, positioned by the cue's OWN
+        // movie time (the µs -> frame -> px chain, the same axis the
+        // ruler draws), clipped to the clip block's span — the caption
+        // track's at-a-glance view (the plan §3.4 mini-block shape,
+        // drawn inside the clip the cues ride, the payload's own seat).
+        val cues = clip.subtitleCues
+        if (cues != null && cues.isNotEmpty()) {
+            cues.forEach { styled ->
+                val cueStartFrame =
+                    styled.cue.startUs * fps / 1_000_000.0
+                val cueEndFrame =
+                    styled.cue.endUs * fps / 1_000_000.0
+                // The strip's x range, in the BLOCK's own coordinates:
+                // movie-frame minus the clip's timeline start, in px.
+                val x0 = TimelineGeometry.frameToPx(
+                    cueStartFrame - clip.timelineRange.start, pxPerFrame,
+                )
+                val x1 = TimelineGeometry.frameToPx(
+                    cueEndFrame - clip.timelineRange.start, pxPerFrame,
+                )
+                val leftPx = x0.coerceAtLeast(0f)
+                val rightPx = x1.coerceAtMost(with(density) { widthDp.toPx() })
+                if (rightPx - leftPx > 1f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset(x = with(density) { leftPx.toDp() })
+                            .size(
+                                width = with(density) { (rightPx - leftPx).toDp() },
+                                height = 4.dp,
+                            )
+                            .background(MaterialTheme.colorScheme.tertiary),
+                    )
+                }
+            }
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
