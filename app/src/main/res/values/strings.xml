@@ -946,6 +946,7 @@
     <string name="proxy_action_delete">Delete proxy</string>
     <string name="proxy_menu_more">Proxy actions</string>
     <!-- Sources: saved import folders + health (04 storage) -->
+    <string name="settings_sources_hint">Import folders with their live status</string>
     <string name="sources_title">Sources</string>
     <string name="sources_add">Add source</string>
     <string name="sources_empty">No sources yet. Add a folder — a device folder or an external SSD — to import from it directly.</string>

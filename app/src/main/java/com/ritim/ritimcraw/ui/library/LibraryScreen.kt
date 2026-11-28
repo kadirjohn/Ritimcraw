@@ -273,6 +273,17 @@ fun LibraryScreen(
     // the URI — the user may re-grant the same folder).
     rememberedFolder: String? = null,
     onFolderPicked: (oldUri: String?, newUri: String) -> Unit = { _, _ -> },
+    // A source's folder, opened from the SOURCES list (brief 04
+    // storage, A3: "tek dokunuşla girer"): non-null routes this
+    // composition STRAIGHT into the FolderImportBrowser on that tree —
+    // the same takeover the toolbar's folder button renders, keyed by
+    // [folderUri]; the browser's own change-folder re-pick updates it.
+    // The caller (AppNav) hands the saved source's tree here and
+    // reports the open through [onFolderOpened] (the last-used bookkeeping);
+    // the value is consumed ONCE (null after the first effect run) so
+    // rotating the app does not re-trigger the open.
+    openFolderUri: String? = null,
+    onFolderOpened: (uri: String) -> Unit = {},
     // The toolbar's sort + view state (library toolbar redesign,
     // 2026-11-16): the caller (AppNav) owns the persistence; the screen
     // renders from these values only. Defaults keep every other caller
@@ -322,6 +333,8 @@ fun LibraryScreen(
             onGenerateFolderPreview = onGenerateFolderPreview,
             rememberedFolder = rememberedFolder,
             onFolderPicked = onFolderPicked,
+            openFolderUri = openFolderUri,
+            onFolderOpened = onFolderOpened,
             sortKey = sortKey,
             sortAscending = sortAscending,
             viewMode = viewMode,
@@ -359,6 +372,8 @@ private fun LibraryScreenContent(
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
     rememberedFolder: String?,
     onFolderPicked: (oldUri: String?, newUri: String) -> Unit,
+    openFolderUri: String?,
+    onFolderOpened: (uri: String) -> Unit,
     sortKey: LibrarySortKey?,
     sortAscending: Boolean,
     viewMode: LibraryViewMode,
@@ -567,6 +582,20 @@ private fun LibraryScreenContent(
         onFolderPicked(rememberedFolder, uri.toString())
         folderUri = uri.toString()
         folderListingGeneration++
+    }
+
+    // A source's folder, opened from the SOURCES list (A3): the
+    // openFolderUri lands ONCE — the effect routes the takeover's
+    // folderUri to it and reports the open up (AppNav's last-used
+    // bookkeeping); the guard (folderUri == null) keeps a re-composition
+    // from re-consuming the value, and back from the browser simply
+    // clears the takeover (the value is already consumed).
+    LaunchedEffect(openFolderUri) {
+        if (openFolderUri != null && folderUri == null) {
+            folderUri = openFolderUri
+            folderListingGeneration++
+            onFolderOpened(openFolderUri)
+        }
     }
 
     // The browser takes over the whole content area IN PLACE of the

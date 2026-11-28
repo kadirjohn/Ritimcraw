@@ -1,7 +1,10 @@
 package com.ritim.ritimcraw.ui
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -88,6 +91,12 @@ import com.ritim.ritimcraw.data.GyroMatcher
 import com.ritim.ritimcraw.data.GyroStore
 import com.ritim.ritimcraw.data.GyroTree
 import com.ritim.ritimcraw.data.ImportFolderStore
+import com.ritim.ritimcraw.data.SourceHealth
+import com.ritim.ritimcraw.data.SourceHealthProbe
+import com.ritim.ritimcraw.data.SourceKind2
+import com.ritim.ritimcraw.data.SourceRecord
+import com.ritim.ritimcraw.data.SourceStatus
+import com.ritim.ritimcraw.data.SourceStore
 import com.ritim.ritimcraw.data.LibraryPrefsStore
 import com.ritim.ritimcraw.data.ExportsDeletePrefsStore
 import com.ritim.ritimcraw.data.LutStore
@@ -319,6 +328,12 @@ fun AppNav(
             // destination; swapping or clearing either must never touch
             // the other (they are often the SAME tree on this device).
             importFolder = ImportFolderStore(project),
+            // The saved import SOURCES (brief 04 storage, A1/A2): the
+            // named list of import folders — device folders AND external
+            // SSDs — with the old importFolder scalar loading as its
+            // first entry (the store's lazy migration; the legacy scalar
+            // itself stays untouched for its own readers).
+            importSources = SourceStore(project),
             // Scrub frames (F2-C3 wiring): whether the editor's seek drag
             // serves the small cached frames — same shared project.json,
             // own top-level "scrubFrames" boolean scalar,
@@ -872,6 +887,79 @@ fun AppNav(
     // on the remembered tree (no picker), null routes a first-time user
     // to the tree picker.
     var importFolder by remember { mutableStateOf(stores.importFolder.get()) }
+    // The saved import sources (brief 04 storage, A1/B1): read once at
+    // composition and refreshed after every add/rename/remove/re-pick.
+    // The LIVE statuses are re-derived on every Sources open and on
+    // every storage-change broadcast (the B1 contract: never persisted,
+    // never stale); [sourcesHealthKick] re-runs the pass on demand
+    // (the re-scan button, the receiver below, a landed pick).
+    var savedSources by remember { mutableStateOf(stores.importSources.all()) }
+    var sourceStatuses by remember { mutableStateOf<Map<String, SourceStatus>>(emptyMap()) }
+    var sourcesHealthKick by remember { mutableStateOf(0) }
+    // The LAST-USED source (A3: "son kullanılan üstte"): the tree the
+    // folder browser last opened, remembered across restarts through
+    // the legacy importFolder scalar (the store the library folder
+    // button already reads — one remembered-folder truth, no new key).
+    var lastUsedSource by remember { mutableStateOf(stores.importFolder.get()) }
+    // The folder the Sources screen asked to OPEN (A3: tek dokunuşla
+    // girer): non-null routes the Library composition straight into
+    // the FolderImportBrowser on that tree, bypassing the toolbar
+    // button. Consumed by LibraryScreen's open effect; back from the
+    // browser clears it (rememberSaveable keeps the browser open
+    // across rotation like the library folder button's own flow).
+    var folderUriSource by rememberSaveable { mutableStateOf<String?>(null) }
+    // The health pass (B1): every saved source, one probe each, off the
+    // main dispatcher (the probe is a binder call + a provider query).
+    // NEVER crashes (SourceHealthProbe's own contract) and never blocks
+    // composition — the screen renders the previous statuses until the
+    // pass lands.
+    LaunchedEffect(savedSources, sourcesHealthKick) {
+        val fresh = withContext(Dispatchers.IO) {
+            SourceHealth.refreshAll(savedSources) { record ->
+                SourceHealthProbe.probe(context, record.uri)
+            }
+        }
+        sourceStatuses = fresh.associate { (record, status) -> record.uri to status }
+    }
+
+    // Storage attach/detach listening (B3): the system's MEDIA broadcast
+    // pair re-runs the health pass the moment a volume mounts or
+    // unmounts — an SSD re-plug flips its source's row to Bağlı without
+    // ANY user action (the self-healing story). API 34+ RESTRICTION
+    // (documented in docs/STORAGE_SOURCES.md): MEDIA_MOUNTED /
+    // MEDIA_EJECT broadcasts are NOT deliverable to apps through the
+    // MANIFEST on API 26+; a RUNTIME-registered receiver still receives
+    // them (they remain explicitly-sent protected broadcasts to
+    // registered receivers), so this effect registers on composition
+    // and unregisters on dispose. The ExternalStorageProvider itself
+    // re-scans on MEDIA_MOUNTED — the "SSD tanınmadı" case (the owner's
+    // 2026-11-27 provider break) needs no app-side volume enumeration:
+    // the re-probe lands after the provider's own refresh either way,
+    // and the Sources row's re-scan button covers the rest.
+    DisposableEffect(Unit) {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addDataScheme("file")
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                // The storage changed: re-probe every saved source. The
+                // sources' rows flip (Bağlı <-> Bağlı değil) with no
+                // crash on either direction — the pass is the B1
+                // crash-free one.
+                sourcesHealthKick += 1
+            }
+        }
+        runCatching {
+            context.registerReceiver(receiver, filter)
+        } // A refused registration (an exotic device policy) is non-fatal:
+        // the per-open pass and the manual re-scan carry the health then.
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
     // Scrub frames (F2-C3 wiring): the persisted toggle, read once at
     // composition and refreshed on every change — the previewQuality/
     // systemMonitor pattern. DEFAULT FALSE (ScrubFramesStore.DEFAULT): an
@@ -955,6 +1043,12 @@ fun AppNav(
     // bottom-bar gate below hides the NavigationBar while it is open.
     var deviceReportOpen by rememberSaveable { mutableStateOf(false) }
     var licensesOpen by rememberSaveable { mutableStateOf(false) }
+    // The Sources route (brief 04 storage, A1): the SAME full-screen
+    // pattern as the Device report — rememberSaveable Boolean (rotation
+    // keeps the screen open), the branch below sits FIRST in the chain,
+    // the screen owns its back handling, the nav gate below hides the
+    // bar while it is open.
+    var sourcesOpen by rememberSaveable { mutableStateOf(false) }
     // Settings' scroll position, hoisted HERE above the browse
     // Crossfade (spec device_report_screen: back from the report
     // RESTORES the Settings scroll). A rememberSaveable ScrollState
@@ -1279,6 +1373,62 @@ fun AppNav(
         }
         stores.gyroFolder.put(uri.toString())
         gyroFolder = uri.toString()
+    }
+
+    // The SOURCES tree picker (brief 04 storage, A2/B2): ONE launcher
+    // serves both the add-source flow and the re-select recovery — a
+    // landed pick is the same event either way. The grant is taken
+    // READ+WRITE first (A2: the write half keeps clip renames working
+    // through this folder; the folder-import picker's exact fallback to
+    // read-only when the provider refuses), then the pick routes
+    // through [SourceHealth.rebindTarget]: a re-select of a SAVED
+    // folder re-binds THAT record (B2: no copy, the name and type stay)
+    // while a NEW folder adds a record named by its folder segment.
+    // The kind question (Cihaz/Harici) rides the pick's own volume
+    // story: a tree on the primary volume is DEVICE, anything else
+    // (a USB SSD, an SD card) is EXTERNAL — [SourcePickRules.kindOf].
+    var sourcePickPendingKind by remember { mutableStateOf(SourceKind2.DEVICE) }
+    val sourceAddedText = stringResource(R.string.sources_added)
+    val sourceDuplicateText = stringResource(R.string.sources_duplicate)
+    val sourcePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult // user backed out
+        val picked = uri.toString()
+        // READ+WRITE with the read-only fallback (the folder-import
+        // picker's exact shape — A2 asks for both).
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: SecurityException) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (e2: SecurityException) {
+                // Non-fatal: the health pass will surface the honest
+                // NO_PERMISSION row (the re-select recovery exists).
+            }
+        }
+        val before = stores.importSources.all()
+        val rebind = SourceHealth.rebindTarget(picked, before) { it.uri }
+        if (rebind != null) {
+            // B2: the same folder re-granted — the record (name, kind)
+            // survives; the refresh below flips its status back.
+            Toast.makeText(context, sourceAddedText, Toast.LENGTH_SHORT).show()
+        } else {
+            val kind = com.ritim.ritimcraw.ui.settings.SourcePickRules.kindOf(picked)
+            val name = SourceStore.legacyName(picked)
+                .takeIf { it.isNotBlank() } ?: picked
+            stores.importSources.add(SourceRecord(uri = picked, name = name, kind = kind))
+            Toast.makeText(context, sourceAddedText, Toast.LENGTH_SHORT).show()
+        }
+        savedSources = stores.importSources.all()
+        sourcesHealthKick += 1 // re-probe the refreshed list now
     }
 
     /**
@@ -1822,10 +1972,11 @@ fun AppNav(
         }
     }
 
-    // Editors — the timeline — and the Device report — are full screen
-    // without nav; the browse destinations show it (bottom bar on phones,
-    // rail on wide windows).
-    val showNav = editorRoute == null && !timelineOpen && !deviceReportOpen && !licensesOpen
+    // Editors — the timeline — the Device report — and Sources — are full
+    // screen without nav; the browse destinations show it (bottom bar on
+    // phones, rail on wide windows).
+    val showNav = editorRoute == null && !timelineOpen && !deviceReportOpen &&
+        !licensesOpen && !sourcesOpen
     val wideNav = LocalConfiguration.current.screenWidthDp >= WIDE_NAV_MIN_WIDTH_DP
     // Status/navigation bar icon colors follow the APP's resolved theme, not
     // the system's (owner report 2026-11-23); the editor and timeline are
@@ -1914,6 +2065,73 @@ fun AppNav(
             // in its API).
             if (licensesOpen) {
                 LicensesScreen(onBack = { licensesOpen = false })
+            } else if (sourcesOpen) {
+                // The Sources screen (brief 04 storage, A1-A4): the saved
+                // import folders with their LIVE statuses. AppNav owns the
+                // wiring — the tree picker (add + re-select ride one
+                // launcher), the health pass, the stores — and the screen
+                // stays presentation-only (the Device report pattern).
+                // A source row's OPEN routes straight into the folder
+                // browser (A3: tek dokunuşla girer): the browse Crossfade
+                // below composes LibraryScreen with the folder pre-opened
+                // (folderUriSource), so closing the browser lands back on
+                // the Library (the natural next step after browsing a
+                // source's clips), and back-out of Sources returns here.
+                com.ritim.ritimcraw.ui.settings.SourcesScreen(
+                    sources = savedSources,
+                    statuses = sourceStatuses,
+                    lastUsedUri = lastUsedSource,
+                    onOpen = { uri ->
+                        sourcesOpen = false
+                        destination = Destination.LIBRARY
+                        folderUriSource = uri
+                    },
+                    onAdd = {
+                        // The kind hint rides the pick (the picker itself
+                        // re-derives the honest kind from the volume).
+                        sourcePickPendingKind = SourceKind2.DEVICE
+                        sourcePicker.launch(null)
+                    },
+                    onRename = { uri, name ->
+                        stores.importSources.rename(uri, name)
+                        savedSources = stores.importSources.all()
+                    },
+                    onRemove = { uri ->
+                        // The grant release rides the FolderFlow guard: the
+                        // removed tree may ALSO be the gyro folder (one
+                        // MotionCam folder holds videos AND .gcsv logs), so
+                        // releasing it blindly would kill the gyro
+                        // auto-match — the same load-bearing guard the
+                        // import-folder change uses.
+                        com.ritim.ritimcraw.ui.library.FolderFlow.grantToRelease(
+                            uri,
+                            uri,
+                            gyroFolder,
+                        )?.let { release ->
+                            runCatching {
+                                context.contentResolver
+                                    .releasePersistableUriPermission(
+                                        Uri.parse(release),
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                    )
+                            }
+                        }
+                        stores.importSources.remove(uri)
+                        savedSources = stores.importSources.all()
+                        sourcesHealthKick += 1
+                    },
+                    onReselect = { uri ->
+                        // B2: the re-select recovery — the SAME picker, the
+                        // landed re-pick re-binds the record (the picker's
+                        // rebindTarget branch). No new record, no copy.
+                        sourcePicker.launch(null)
+                    },
+                    onRescan = {
+                        sourcesHealthKick += 1
+                    },
+                    onBack = { sourcesOpen = false },
+                )
             } else if (deviceReportOpen) {
                 DeviceReportScreen(
                     reports = codecReports,
@@ -3614,6 +3832,20 @@ fun AppNav(
                                         }
                                     stores.importFolder.put(newUri)
                                     importFolder = newUri
+                                    // The pick is also a source USE: the
+                                    // last-used bookkeeping follows the
+                                    // folder the browser just keyed onto.
+                                    lastUsedSource = newUri
+                                },
+                                // The Sources screen's open (A3): the saved
+                                // source's tree routes the browser straight
+                                // in; the open report keeps the last-used
+                                // bookkeeping (no store write — the legacy
+                                // scalar is the last-used truth; a
+                                // source-open only touches the order).
+                                openFolderUri = folderUriSource,
+                                onFolderOpened = { uri ->
+                                    lastUsedSource = uri
                                 },
                             )
                             Destination.PROJECTS -> ProjectsScreen(
@@ -3693,6 +3925,7 @@ fun AppNav(
                                 // device_report_screen): the row navigates,
                                 // AppNav owns the route flag.
                                 onOpenDeviceReport = { deviceReportOpen = true },
+                                onOpenSources = { sourcesOpen = true },
                                 onOpenLicenses = { licensesOpen = true },
                                 onMeasure = if (BuildConfig.DEBUG) {
                                     {
@@ -4019,6 +4252,13 @@ private class Stores(
     // clearing one must never touch the other, even though both are
     // often the SAME tree on this device.
     val importFolder: ImportFolderStore,
+    // The saved import sources (brief 04 storage): the named list of
+    // import folders — device folders AND external SSDs. A SEPARATE
+    // store from importFolder (the scalar) on purpose: the scalar keeps
+    // the LEGACY single-folder flow alive (the library folder button and
+    // the gyro auto-match paths read it), while the list is the Sources
+    // UI's own truth; the two stores' writes preserve each other's keys.
+    val importSources: SourceStore,
     // The debug stats-readback A/B toggle (2026-11-14): the store +
     // native-apply seam (PreviewStatsToggle) over the same shared
     // project.json's "previewStats" boolean scalar.

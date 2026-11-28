@@ -937,6 +937,7 @@
     <string name="proxy_action_delete">Proxy sil</string>
     <string name="proxy_menu_more">Proxy işlemleri</string>
     <!-- Sources: saved import folders + health (04 storage) -->
+    <string name="settings_sources_hint">Canlı durumlarıyla içe aktarma klasörleri</string>
     <string name="sources_title">Kaynaklar</string>
     <string name="sources_add">Kaynak ekle</string>
     <string name="sources_empty">Henüz kaynak yok. Bir klasör ekleyin — cihaz klasörü veya harici SSD — ve doğrudan oradan içe aktarın.</string>
