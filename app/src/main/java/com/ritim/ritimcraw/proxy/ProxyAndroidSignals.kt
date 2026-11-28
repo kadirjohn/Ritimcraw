@@ -205,10 +205,14 @@ class ProxyRuntime(
 
     /** A direct enqueue for an existing signature. */
     fun enqueue(sig: ProxySignature, front: Boolean = false): Boolean {
+        val wasQueued = queue.state(sig.key()) == ProxyState.Queued
         val ok = queue.enqueue(sig.key(), front)
         ProxyLog.d("enqueue ${sig.sourceFingerprint.take(8)} front=$front accepted=$ok queue=${queue.queued().size}")
         if (ok) {
             onStatusChanged(sig.sourceFingerprint)
+            kick()
+        } else if (front && wasQueued) {
+            // Promoted to front lane while workLoop may be parked on WAIT_PLAYBACK / HOLD.
             kick()
         }
         return ok
@@ -443,6 +447,10 @@ class ProxyRuntime(
             delay(MONITOR_POLL_MS)
             if (!running) {
                 slowPace = false
+                if (playbackEnabled() && !ProxyTimeoutSignal.isSet && queue.hasQueued()) {
+                    val step = ProxyRunner(queue).step(power.state(), power.playing())
+                    if (step == ProxyRunnerStep.START) drive.trySend(Unit)
+                }
                 continue
             }
             // SERVICE TIMEOUT (brief 09): the dataSync budget expired under

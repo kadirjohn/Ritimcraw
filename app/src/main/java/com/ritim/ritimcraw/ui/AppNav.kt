@@ -2737,6 +2737,11 @@ fun AppNav(
                                 proxyRuntime.closePlaybackProxy(it.fingerprint)
                             }
                         },
+                        onPlaybackStateChanged = { playing ->
+                            if (!playing && com.ritim.ritimcraw.util.FeatureFlags.proxyEnabled) {
+                                proxyRuntime.kick()
+                            }
+                        },
                         accessLost = accessLost,
                         sourceWidth = sourceDims.first,
                         sourceHeight = sourceDims.second,

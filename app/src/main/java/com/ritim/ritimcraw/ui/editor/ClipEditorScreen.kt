@@ -1005,6 +1005,7 @@ fun ClipEditorScreen(
     // (the sameDisposableEffect that closes the session), so the runtime
     // releases the proxy's in-use protection ([ProxyPlaybackGate.close]).
     onProxySessionClose: () -> Unit = {},
+    onPlaybackStateChanged: (Boolean) -> Unit = {},
     accessLost: Boolean = false,
     // B4 (brief 04 storage): true when the app's saved import SOURCES
     // include a NOT_CONNECTED one (an unplugged SSD) — the editor's
@@ -4232,7 +4233,11 @@ fun ClipEditorScreen(
         // The image-stabilization analysis stands down while this plays (S4).
         DisposableEffect(isPlaying) {
             ImageStabActivity.playing = isPlaying
-            onDispose { ImageStabActivity.playing = false }
+            onPlaybackStateChanged(isPlaying)
+            onDispose {
+                ImageStabActivity.playing = false
+                onPlaybackStateChanged(false)
+            }
         }
         // P3 (2026-11-25): one "ritim-trace" summary line per playback run
         // (picked / shown / late / dropped, published-frame gap p50/p95).

@@ -133,6 +133,7 @@ class ProxyBuildEngine(
             is ProxyEncodeResult.Cancelled -> abortCancelled(key, handle)
             is ProxyEncodeResult.Failed -> {
                 handle.abort()
+                if (queue.state(key) == ProxyState.Queued) return ProxyState.Queued
                 queue.failed(key, result.reason)
                 onTerminal(key, ProxyState.Failed, framesWritten)
                 ProxyState.Failed
@@ -176,6 +177,11 @@ class ProxyBuildEngine(
         handle.abort()
         val reason = cancelRequested
         cancelRequested = null
+        if (reason == CancelReason.USER && queue.state(key) == ProxyState.Queued) {
+            // deleteProxy + createManual can reset and re-enqueue while this cancelled
+            // build is still unwinding; never clobber the new Queued entry.
+            return ProxyState.Queued
+        }
         return if (reason == CancelReason.USER) {
             queue.cancelled(key)
             onTerminal(key, ProxyState.Cancelled, 0L)

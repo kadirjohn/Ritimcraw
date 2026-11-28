@@ -368,4 +368,29 @@ class ProxyBuildEngineTest {
         assertFalse(w.queue.enqueue(w.sig.key()))
         assertEquals(2, w.queue.failureCount(w.sig.key()))
     }
+
+    @Test fun aCancelledBuildDoesNotClobberAReEnqueuedJobAfterDelete() {
+        val w = wire(frames = 100)
+        lateinit var engine: ProxyBuildEngine
+        val enc = object : ProxyEncoder {
+            override fun run(
+                spec: ProxyBuildSpec,
+                handle: ProxyWriteHandle,
+                onProgress: (Long, Long) -> Unit,
+                isCancelled: () -> Boolean,
+                pacer: () -> Unit,
+            ): ProxyEncodeResult {
+                engine.requestCancel(ProxyBuildEngine.CancelReason.USER)
+                // Simulate deleteProxy -> createManual while the old build is still unwinding.
+                w.queue.reset(w.sig.key())
+                assertTrue(w.queue.enqueue(w.sig.key(), front = true))
+                return ProxyEncodeResult.Cancelled
+            }
+        }
+        engine = ProxyBuildEngine(w.queue, w.cache, enc, { spec(w.sig, 100) })
+        assertTrue(w.queue.enqueue(w.sig.key()))
+        assertEquals(ProxyState.Queued, engine.drive(w.queue))
+        assertEquals(ProxyState.Queued, w.queue.state(w.sig.key()))
+        assertEquals(listOf(w.sig.key()), w.queue.queued())
+    }
 }
