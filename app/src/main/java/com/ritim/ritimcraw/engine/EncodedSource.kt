@@ -965,6 +965,19 @@ class EncodedSource(
     }
 
     /**
+     * BULGU 3: the null-shape twin [PreviewTiers.dragFrameTarget] consumes
+     * (the pure rule's honest-degradation contract: null = keep the exact
+     * frame). Any failure — an out-of-range ask, a source that never opened
+     * — degrades to null instead of throwing, so the render arm's caller
+     * keeps its own error surface.
+     */
+    private fun keyframeIndexAtOrBeforeSafe(frameIndex: Int): Int? = try {
+        keyframeIndexAtOrBefore(frameIndex)
+    } catch (t: Throwable) {
+        null
+    }
+
+    /**
      * Opens the clip at [fd] (a FRESH read-only descriptor, owned by the
      * source from here on) and starts the decoder. Returns the track
      * summary; throws IllegalStateException with a complete stage + cause +
@@ -1356,13 +1369,38 @@ class EncodedSource(
         decoder.recycle(planes)
     }
 
-    fun gpuInput(frameIndex: Int, grade: GradeK, chainWire: FloatArray?, maxDim: Int, upright: Boolean = true): EncodedGpuInput? {
+    /**
+     * BULGU 3 (12-parity review, night 2026-11-28): [renderClass] rides the
+     * door so a DRAG-class window render DEVELOPS the keyframe at-or-before
+     * the target — the SAME PreviewTiers.dragFrameTarget rule
+     * renderCached feeds — instead of the exact frame (the review finding:
+     * the GPU arm took no renderClass at all, so a GPU_EXPERIMENTAL device's
+     * drags never snapped to keyframes and B1 was CPU-only in practice).
+     * The default [PreviewTiers.RenderClass.SETTLE] keeps every existing
+     * call site bit-identical (the exact frame, like before).
+     */
+    fun gpuInput(
+        frameIndex: Int,
+        grade: GradeK,
+        chainWire: FloatArray?,
+        maxDim: Int,
+        upright: Boolean = true,
+        renderClass: PreviewTiers.RenderClass = PreviewTiers.RenderClass.SETTLE,
+    ): EncodedGpuInput? {
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
         if (maxDim < 0 || !upright || fmt.orientationDeg != 0) return null
+        // B1/BULGU 3: the shared DRAG-snap rule — SETTLE/PLAYBACK keep the
+        // exact index (the default's bit-identical shape), DRAG snaps to the
+        // keyframe the drag can afford to decode.
+        val target = PreviewTiers.dragFrameTarget(
+            frameIndex, pts.size, renderClass, ::keyframeIndexAtOrBeforeSafe,
+        )
         // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
         val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
-        val planes = if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex)
+        // BULGU 3: the DRAG snap develops [target] (the keyframe), never the
+        // exact index — the whole point of the rule.
+        val planes = if (readAhead) fetchAhead(target) else decodePlanes(target)
         val g = EncodedYuv.toGpuFrame(planes)
         if (g == null) {
             decoder.recycle(planes)

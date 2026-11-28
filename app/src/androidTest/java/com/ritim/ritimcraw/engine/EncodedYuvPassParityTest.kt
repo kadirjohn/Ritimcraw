@@ -1000,6 +1000,74 @@ class EncodedYuvPassParityTest {
             Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
                 "a2-bypass vs auto maxDiffLsb=%d (must be > 0 — the routes differ)", diff.maxDiffLsb))
             assertTrue("the bypass and the auto routes are aliases (maxDiffLsb=${diff.maxDiffLsb})", diff.maxDiffLsb > 0)
+
+            // BULGU 2 (12-parity review, night 2026-11-28): the bypass TAIL
+            // skips the output OETF — a flat mid-grey code frame proves it
+            // POSITIVELY (the parity checks above would also pass if BOTH
+            // arms double-gamma'd, so this leg pins the actual value). A
+            // 512/1023 luma frame (neutral chroma 512) develops through the
+            // passthrough decode to ~0.5; the tail must hand the ~0.5 CODE
+            // straight to the 8-bit quantize (~128) — NOT
+            // linearToRec709(0.5) ≈ 0.73 (~187). A GPU arm that still
+            // applies the OETF lands ~59 LSB away and this fails.
+            val grey = 512
+            val greyF = fixture(4, 2, 10, 0xB2B2)
+            for (i in greyF.y.indices step 2) {
+                greyF.y[i] = (grey and 0xFF).toByte(); greyF.y[i + 1] = ((grey ushr 8) and 0xFF).toByte()
+            }
+            for (i in greyF.c.indices step 2) {
+                greyF.c[i] = (grey and 0xFF).toByte(); greyF.c[i + 1] = ((grey ushr 8) and 0xFF).toByte()
+            }
+            val greyFrame = YuvFrameK(greyF.w, greyF.h, true, greyF.y, greyF.c, ByteArray(0), greyF.stride, greyF.uvStride, 10)
+            val greyCpu = NativeEncodedDeveloper.develop(greyFrame, bypassSpec, 0, GradeK(), null, null)!!
+            val grey8 = (greyCpu[2] shr 16) and 0xFF  // the R byte of pixel 0
+            Log.i("ritim-parity", "a2-bypass tail: mid-grey 512/1023 -> 8-bit $grey8 (bypass expects ~128, an OETF would read ~187)")
+            assertTrue(
+                "the bypass tail applied the OETF anyway (mid-grey $grey8, expected ~128)",
+                grey8 in 126..130,
+            )
+            // The GPU window door's own tail (uOetf=0 through
+            // logBypassTail): the same mid-grey frame through
+            // jniPreviewSessionRenderYuvParcel must land the same ~128.
+            val previewSession = NativeSource.jniPreviewSessionOpen(
+                com.ritim.ritimcraw.engine.GlesShaderSources.FULLSCREEN_VERTEX,
+                com.ritim.ritimcraw.engine.GlesShaderSources.FULLSCREEN_VERTEX_310,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DEVELOP_FRAGMENT_PRE,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DEVELOP_FRAGMENT_POST,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DEVELOP_FRAGMENT_TAIL,
+                com.ritim.ritimcraw.engine.GlesShaderSources.SHARPNESS_H,
+                com.ritim.ritimcraw.engine.GlesShaderSources.SHARPNESS_V,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DETAIL_H,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DETAIL_V,
+                com.ritim.ritimcraw.engine.GlesShaderSources.WARP,
+                com.ritim.ritimcraw.engine.GlesShaderSources.NR_CHROMA_H,
+                com.ritim.ritimcraw.engine.GlesShaderSources.NR_CHROMA_V,
+                com.ritim.ritimcraw.engine.GlesShaderSources.NR_LUMA,
+                com.ritim.ritimcraw.engine.GlesShaderSources.STORE_FRAGMENT,
+                com.ritim.ritimcraw.engine.GlesShaderSources.WINDOW_FRAGMENT,
+            )
+            assertTrue("the preview session did not open", previewSession > 0)
+            try {
+                val greyGpu = NativeSource.jniPreviewSessionRenderYuvParcel(
+                    previewSession, greyF.y, greyF.c, greyF.w, greyF.h, greyF.stride, greyF.uvStride,
+                    greyF.bits, true,
+                    bypassSpec.nativeMatrix, bypassSpec.nativeTransfer, bypassSpec.nativePrimaries, 1,
+                    GradeParcel.encode(GradeK()),
+                    null, 0f, -1, -1, -1, -1, -1,
+                    0,
+                    false, floatArrayOf(0f, 0f, 1f, 1f, 0f),
+                    false, 253, 12, 0.78f,
+                )
+                assertNotNull("the GPU window arm returned null (${NativeSource.previewLastError()})", greyGpu)
+                val g8 = (greyGpu!![2] shr 16) and 0xFF
+                Log.i("ritim-parity", "a2-bypass tail (gpu window): mid-grey -> 8-bit $g8")
+                assertTrue(
+                    "the GPU window's bypass tail applied the OETF anyway (mid-grey $g8, expected ~128)",
+                    g8 in 124..132,
+                )
+            } finally {
+                NativeSource.jniPreviewSessionClose(previewSession)
+            }
         } finally {
             NativeSource.jniDevelopSessionClose(session)
         }

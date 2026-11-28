@@ -2684,11 +2684,26 @@ fun ClipEditorScreen(
                 positionFrame = 0
                 // Opened on a proxy: the paused frame still comes from the
                 // ORIGINAL, so open its session beside the proxy's.
+                // BULGU 1 (12-parity review, night 2026-11-28): the
+                // originalSession open must carry the SAME input-transform
+                // override the play session carries. The original file is
+                // NOT a proxy — the fd resolves the source itself — so the
+                // factory's transferOverride is the INPUT PROFILE's own
+                // MiLogBypass (never a proxy transfer): without it, a
+                // pre-proxied MP4 clip under LOG_BYPASS played Bypass but
+                // PAUSED in Auto (the originalSession decoded the silent
+                // MiLog->Rec.709 leg and the paused frame flipped looks).
                 if (openedFromProxy) {
                     originalSession = PreviewSessions.open(
                         path = sourcePath,
                         fdProvider = sourceFdProvider,
                         engine = PreviewRenderer.previewEngine,
+                        newEncodedSource = {
+                            com.ritim.ritimcraw.engine.EncodedSource(
+                                readAhead = true,
+                                transferOverride = inputTransfer,
+                            )
+                        },
                     ).getOrNull()
                     if (originalSession != null) requestRender(0, grade, PreviewTiers.PAUSED_MAX_DIM)
                 }
@@ -3347,7 +3362,15 @@ fun ClipEditorScreen(
                             currentRenderBackend == RenderBackend.GPU_EXPERIMENTAL &&
                             ((currentManualRotationDeg % 360) + 360) % 360 == 0
                         ) {
-                            val encIn = s.gpuInput(req.frameIndex, req.grade, req.chainWire, req.maxDim)
+                            // BULGU 3: the DRAG class rides the window door —
+                            // the gpuInput arm feeds the SAME
+                            // PreviewTiers.dragFrameTarget keyframe snap the
+                            // CPU renderCached arm feeds (SETTLE/PLAYBACK
+                            // keep the exact frame, like before).
+                            val encIn = s.gpuInput(
+                                req.frameIndex, req.grade, req.chainWire, req.maxDim,
+                                renderClass = req.renderClass,
+                            )
                             if (encIn != null) {
                                 try {
                                     runCatching { NativeSource.jniPreviewSessionSetManualRotation(gpu.handle, 0) }

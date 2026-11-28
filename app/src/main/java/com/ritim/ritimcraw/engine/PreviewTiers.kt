@@ -54,6 +54,31 @@ object PreviewTiers {
     const val SOURCE_MAX_DIM = 0
 
     /**
+     * B1/BULGU 3 (12-parity, night 2026-11-28): the pure DRAG-snap rule —
+     * the frame an ENCODED drag render should DEVELOP. A DRAG-class render
+     * of [frameIndex] inside a clip of [frames] frames develops the
+     * keyframe at-or-before it when the caller can resolve one
+     * ([keyframeAtOrBefore] — EncodedSource.keyframeIndexAtOrBefore's own
+     * answer, or null when the source reports none: the honest degradation
+     * keeps the exact frame, like today); every other class (SETTLE,
+     * PLAYBACK) develops the exact [frameIndex] so full accuracy lands the
+     * moment the finger stops. Pure, JVM-testable, shared by BOTH render
+     * arms — EncodedPreviewSession.renderCached (the CPU/bitmap arm) and
+     * the screen's GPU window arm (EncodedSource.gpuInput) — so the two
+     * arms can never disagree about what a drag step develops.
+     */
+    fun dragFrameTarget(
+        frameIndex: Int,
+        frames: Int,
+        renderClass: RenderClass,
+        keyframeAtOrBefore: (Int) -> Int?,
+    ): Int {
+        if (renderClass != RenderClass.DRAG) return frameIndex
+        if (frameIndex !in 0 until frames) return frameIndex
+        return keyframeAtOrBefore(frameIndex) ?: frameIndex
+    }
+
+    /**
      * Temporal NR render-class policy (DN-08 graceful degradation, fixed
      * 2026-11-13 to gate on the render CLASS, not just the tier size): the
      * temporal merge runs on the FULL-RES CFA before the develop tail, so

@@ -230,6 +230,17 @@ struct DevelopFrameRequest {
     // other request keeps false and the TAIL stays byte-identical
     // (uOetf=1, today's shape).
     bool mcrawProxyEncode = false;
+    // BULGU 2 (12-parity review, night 2026-11-28): a MiLogBypass frame's
+    // pixels are LOG CODES (the YUV pass's transfer decode was skipped —
+    // the sample code IS the working-space value), so the TAIL's OETF
+    // would stack a SECOND gamma on a gamma-like code (mid-grey 0.453 ->
+    // 0.670). True = the TAIL passes the codes straight through
+    // (uOetf = 0, the linear endpoint the shader already supports — the
+    // bypass's honest shape: the flat log picture goes to the display as
+    // the user's own LUT/node CST expects to receive it). Only the
+    // developEncodedYuv/nativePreviewSessionRenderYuvParcel doors set it
+    // (transfer 5); every other request keeps false, byte-identical.
+    bool logBypassTail = false;
     // The A2 crop/straighten pair (owner request 2026-11-23, guide A2):
     // APPEND-ONLY after statsMode, never interleaved. cropParams is the
     // five-float parcel GpuCropMap.requestCrop built Kotlin-side —

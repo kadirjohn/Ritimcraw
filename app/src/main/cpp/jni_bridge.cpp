@@ -4516,6 +4516,9 @@ static jbyteArray developEncodedYuv(
 
         gles::DevelopFrameRequest req;
         req.yuv = &in;
+        // BULGU 2: the bypass tail — the log codes pass the TAIL unchanged
+        // (uOetf 0), never a second gamma.
+        req.logBypassTail = transfer == 5;
         req.meta = &kNoMeta;
         req.info.width = static_cast<uint32_t>((width + reduce - 1) / reduce);
         req.info.height = static_cast<uint32_t>((height + reduce - 1) / reduce);
@@ -5505,6 +5508,9 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderYuvParcel
             g.splitShadowHue = -1.0f; g.splitHighlightHue = -1.0f; g.splitBalance = 0.0f;
         }
         req.yuv = &in;
+        // BULGU 2: the bypass tail — the log codes pass the TAIL unchanged
+        // (uOetf 0), never a second gamma (see developEncodedYuv's comment).
+        req.logBypassTail = transfer == 5;
         req.meta = &kNoMeta;
         req.info.width = static_cast<uint32_t>((width + reduce - 1) / reduce);
         req.info.height = static_cast<uint32_t>((height + reduce - 1) / reduce);
@@ -7892,11 +7898,22 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
             return nullptr;
         }
 
+        // BULGU 2 (12-parity review, night 2026-11-28): a MiLogBypass frame's
+        // pixels are LOG CODES (the decode was skipped — the sample code IS
+        // the working-space value), so the tail's linearToRec709 would stack
+        // a SECOND gamma on a gamma-like code (mid-grey 0.453 -> 0.670). The
+        // bypass route hands the flat log picture straight to the 8-bit
+        // quantize — exactly like the drtOutput leg above, whose output is
+        // already display-coded (plan §3.4). Every other transfer (MiLog/
+        // Rec709/Srgb/Linear/McrawProxy) keeps the OETF verbatim.
+        const bool bypassTail = transfer == 5;
         // 2. linearToRec709 -> clamp -> 8-bit ARGB, rotated upright (the
         //    same rotation math as developToArgb, so an encoded clip and an
         //    MCRAW clip of the same scene show identical orientation).
         //    (F1-6: the OpenDRT output is display-CODED — the OETF is
-        //    skipped there, plan §3.4.)
+        //    skipped there, plan §3.4. BULGU 2: the MiLogBypass output is
+        //    log-CODED — the OETF is skipped there too, never a double
+        //    gamma on the flat log picture the user chose.)
         const jsize w = static_cast<jsize>(img.w);
         const jsize h = static_cast<jsize>(img.h);
         const int orient = ((orientationDeg % 360) + 360) % 360;
@@ -7920,11 +7937,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
                     case 270: si = x * w + (w - 1 - y); break;
                     default:  si = y * w + x; break;
                 }
-                const float r = drtOutput ? img.rgb[static_cast<size_t>(si) * 3 + 0]
+                const float r = (drtOutput || bypassTail) ? img.rgb[static_cast<size_t>(si) * 3 + 0]
                     : rawedit::linearToRec709(img.rgb[static_cast<size_t>(si) * 3 + 0]);
-                const float g = drtOutput ? img.rgb[static_cast<size_t>(si) * 3 + 1]
+                const float g = (drtOutput || bypassTail) ? img.rgb[static_cast<size_t>(si) * 3 + 1]
                     : rawedit::linearToRec709(img.rgb[static_cast<size_t>(si) * 3 + 1]);
-                const float b = drtOutput ? img.rgb[static_cast<size_t>(si) * 3 + 2]
+                const float b = (drtOutput || bypassTail) ? img.rgb[static_cast<size_t>(si) * 3 + 2]
                     : rawedit::linearToRec709(img.rgb[static_cast<size_t>(si) * 3 + 2]);
                 px[static_cast<size_t>(y) * outW + x] =
                     0xFF000000 |
@@ -8138,6 +8155,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
 
             // The tail for the EMITTED rows only (linearToRec709 -> clamp ->
             // round, the whole-frame path's exact per-pixel math).
+            // BULGU 2: a MiLogBypass frame's pixels are LOG CODES — the
+            // transfer decode was skipped — so the OETF is skipped here too
+            // (the whole-frame path's own bypassTail rule; never a double
+            // gamma on the flat log picture).
+            const bool bypassTail = transfer == 5;
             const uint32_t emitOff = y0 - inTop;
             const size_t outRows = y1 - y0;
             rgbRows.resize(static_cast<size_t>(width) * outRows * 3);
@@ -8146,11 +8168,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
                                             * static_cast<size_t>(width) * 3];
                 uint8_t* dst = &rgbRows[static_cast<size_t>(r) * static_cast<size_t>(width) * 3];
                 for (jsize x = 0; x < width; ++x) {
-                    const float r0 = drtOutput ? src[x * 3 + 0]
+                    const float r0 = (drtOutput || bypassTail) ? src[x * 3 + 0]
                         : rawedit::linearToRec709(src[x * 3 + 0]);
-                    const float g0 = drtOutput ? src[x * 3 + 1]
+                    const float g0 = (drtOutput || bypassTail) ? src[x * 3 + 1]
                         : rawedit::linearToRec709(src[x * 3 + 1]);
-                    const float b0 = drtOutput ? src[x * 3 + 2]
+                    const float b0 = (drtOutput || bypassTail) ? src[x * 3 + 2]
                         : rawedit::linearToRec709(src[x * 3 + 2]);
                     dst[x * 3 + 0] = toByte(r0);
                     dst[x * 3 + 1] = toByte(g0);
