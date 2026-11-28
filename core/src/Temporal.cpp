@@ -29,9 +29,7 @@ constexpr float kMaxNeighborWeight = 0.40f; // researched 0.35-0.5 band
 constexpr float kMeanLumaReject = 0.04f;    // 4% of normalized range
 constexpr float kHistTvReject = 0.30f;      // TV distance of 32-bin histograms
 constexpr float kMinBlockAcceptRate = 0.25f;
-constexpr float kResidualTaperZero = 3.0f;  // x sigma at which weight hits 0
-constexpr float kResidualTaperFull = 1.5f;  // x sigma with full weight
-constexpr float kPixelGuardSigma = 6.0f;    // per-pixel occlusion guard
+constexpr float kPixelGuardSigma = 6.0f;    // legacy per-pixel occlusion guard (temporalMergeRows)
 constexpr int kHistBins = 32;
 // Source-comparison research 2026-11-11 (FFmpeg/OpenCV/ginzburg study):
 constexpr float kZeroBias = 0.5f;        // tie-break band around min cost, x floor
@@ -48,6 +46,25 @@ constexpr float kMinConfidence = 0.1f;   // ginzburg threshold: below this a
 // reject > 10. The trend (memory) form uses the PREVIOUS pair's MAFD,
 // supplied by the caller (bridge-owned cache, negative = unknown).
 constexpr float kSceneCutMafd = 10.0f;
+
+// V2 Bayer proxy / soft-taper / 2-px refinement constants:
+constexpr float kSqrt2OverPi = 0.7978845608f; // E|N(0,1)|
+constexpr float kProxyTaperFull = 1.25f;      // proxy MAD / expected static MAD
+constexpr float kProxyTaperZero = 2.25f;
+constexpr float kSubWindowZThresh = 3.10f;    // max signed-Z in any 4x4 proxy sub-window
+constexpr float kSubWindowAdjZThresh = 2.25f; // adjacent 4x4 sub-windows same-sign Z
+constexpr float kLineProjZThresh = 2.65f;     // max signed-Z across a 16-px row/col strip
+constexpr float kPixelTaperFull = 1.55f;      // per-pixel residual plateau sigma
+constexpr float kPixelTaperZero = 3.85f;      // per-pixel residual smooth cutoff sigma
+constexpr float kPatchZTaperFull = 1.95f;     // 3x3 / 1x7 / 7x1 signed-Z plateau
+constexpr float kPatchZTaperZero = 3.45f;
+constexpr float kPatchQTaperFull = 1.45f;     // noise-subtracted Q excess RMS plateau
+constexpr float kPatchQTaperZero = 2.65f;
+constexpr float kPatchCellVarCap = 0.05f;     // max neighbor delta added to var estimate
+constexpr int kFineRadiusCfa = 4;             // +-4 CFA px around seed
+constexpr int kFineStepCfa = 2;               // even Bayer-preserving step
+constexpr int kMaxShiftCfa = kSearchRadius << kProxyShift; // 32 CFA px
+constexpr int kFbTolCfa = 2;                  // symmetric F/B check tolerance (CFA px)
 
 double nowMs() {
     return std::chrono::duration<double, std::milli>(
@@ -90,6 +107,35 @@ inline float varOf(const NoiseProfile* np, float signal, int slot) {
 inline float sigmaDiff(const NoiseProfile* a, const NoiseProfile* b,
                        float signal, int slot) {
     return std::sqrt(varOf(a, signal, slot) + varOf(b, signal, slot));
+}
+
+// Diff std of the 8-tap LumaProxy (two 2x2 Bayer cells = 2 samples per slot).
+// Averaging 8 samples scales variance by 2 / 64 = 1 / 32 across the 4 slots.
+inline float proxySigmaDiff(const NoiseProfile* a, const NoiseProfile* b,
+                            float signal) {
+    float sum = 0.0f;
+    for (int slot = 0; slot < 4; ++slot)
+        sum += varOf(a, signal, slot) + varOf(b, signal, slot);
+    return std::sqrt(sum * (1.0f / 32.0f));
+}
+
+// Mean single-sample diff sigma across the 4 Bayer slots.
+inline float meanSlotSigmaDiff(const NoiseProfile* a, const NoiseProfile* b,
+                               float signal) {
+    float sum = 0.0f;
+    for (int slot = 0; slot < 4; ++slot)
+        sum += varOf(a, signal, slot) + varOf(b, signal, slot);
+    return std::sqrt(sum * 0.25f);
+}
+
+// Smooth C1 Hermite plateau taper: 1 at/below a, 0 at/above b.
+inline float smoothPlateauTaper(float z, float a, float b) {
+    if (z <= a)
+        return 1.0f;
+    if (z >= b)
+        return 0.0f;
+    const float u = (z - a) / (b - a);
+    return 1.0f - u * u * (3.0f - 2.0f * u);
 }
 
 // D4 (night-e6b) merge-loop speed path: the same variance arithmetic
@@ -139,16 +185,6 @@ inline float sigmaDiffPrepared(const PreparedVarProfile& a,
                                float signal, int slot) {
     return std::sqrt(varOfPrepared(a, signal, slot)
                      + varOfPrepared(b, signal, slot));
-}
-
-// Weight taper on the block residual (in units of sigma): full at/below
-// kResidualTaperFull, zero at/above kResidualTaperZero, linear between.
-inline float residualTaper(float r) {
-    if (r <= kResidualTaperFull)
-        return 1.0f;
-    if (r >= kResidualTaperZero)
-        return 0.0f;
-    return (kResidualTaperZero - r) / (kResidualTaperZero - kResidualTaperFull);
 }
 
 // Temporal-distance decay of the weight cap (atadenoise get_weights): a
@@ -248,13 +284,16 @@ struct NeighborEval {
     float meanWeight = 0.0f;  // mean weight actually applied (post-merge)
     float noiseFloor = 0.0f;  // measured 25th-pct winner MAD (diagnostic)
     float mafd = 0.0f;        // this pair's scene-score (item #8, diagnostic)
+    float meanOffset = 0.0f;  // global proxy mean(center) - mean(neighbor)
     LumaProxy proxy;          // kept alive for the merge (warp reuse)
-    std::vector<MotionVector> fwd;  // center -> neighbor, per block
+    std::vector<MotionVector> fwd;  // center -> neighbor, per block (proxy px)
     // neighbor -> center: the F/B consistency anchor. NEVER seeded (item
     // #4) — inflating F/B agreement is the ghost direction. The PREV
     // side's copy is the collocated predictor for the next side's seeded
     // forward search (it is a full-search field by construction).
     std::vector<MotionVector> bwd;
+    std::vector<int> warpDxCfa;     // final per-block CFA-px x warp (always even)
+    std::vector<int> warpDyCfa;     // final per-block CFA-px y warp (always even)
     std::vector<float> blockWeight; // final per-block weight (0 = rejected)
     uint32_t bw = 0, bh = 0;        // block grid dims
 };
@@ -285,23 +324,32 @@ LumaProxy buildLumaProxy(const uint16_t* cfa, const FrameInfo& info,
     }
     p.v.assign(static_cast<size_t>(p.w) * p.h, 0.0f);
 
-    // Proxy pixel (px, py) = mean of the 4 stride-2 samples of its 8x8 CFA
-    // block: positions (0,0),(2,0),(0,2),(2,2) relative to the block
-    // origin — one sample of each 2x2 cell slot, so the average is
-    // CFA-pattern independent at 1/4 the read cost of the full block.
+    // Proxy pixel (px, py) = mean of two disjoint 2x2 Bayer cells inside the
+    // 8x8 tile: (0..1, 0..1) and (4..5, 4..5). Every 2x2 CFA slot contributes
+    // 2 samples (1/4 weight each), keeping RGGB/BGGR/GRBG/GBRG symmetric
+    // while capturing G, R and B motion proportionally without aliasing.
     for (uint32_t py = 0; py < p.h; ++py) {
         const uint32_t y0 = py << kProxyShift;
         for (uint32_t px = 0; px < p.w; ++px) {
             const uint32_t x0 = px << kProxyShift;
-            const float s0 = normSignal(cfa[static_cast<size_t>(y0) * w + x0],
-                                        meta, cellSlot(x0, y0));
-            const float s1 = normSignal(cfa[static_cast<size_t>(y0) * w + (x0 + 2)],
-                                        meta, cellSlot(x0 + 2, y0));
-            const float s2 = normSignal(cfa[static_cast<size_t>(y0 + 2) * w + x0],
-                                        meta, cellSlot(x0, y0 + 2));
-            const float s3 = normSignal(cfa[static_cast<size_t>(y0 + 2) * w + (x0 + 2)],
-                                        meta, cellSlot(x0 + 2, y0 + 2));
-            p.v[static_cast<size_t>(py) * p.w + px] = (s0 + s1 + s2 + s3) * 0.25f;
+            const int s00 = cellSlot(x0, y0);
+            const int s10 = cellSlot(x0 + 1, y0);
+            const int s01 = cellSlot(x0, y0 + 1);
+            const int s11 = cellSlot(x0 + 1, y0 + 1);
+            const size_t r0 = static_cast<size_t>(y0) * w + x0;
+            const size_t r1 = static_cast<size_t>(y0 + 1) * w + x0;
+            const size_t r4 = static_cast<size_t>(y0 + 4) * w + (x0 + 4);
+            const size_t r5 = static_cast<size_t>(y0 + 5) * w + (x0 + 4);
+            const float sum =
+                normSignal(cfa[r0], meta, s00)
+                + normSignal(cfa[r0 + 1], meta, s10)
+                + normSignal(cfa[r1], meta, s01)
+                + normSignal(cfa[r1 + 1], meta, s11)
+                + normSignal(cfa[r4], meta, s00)
+                + normSignal(cfa[r4 + 1], meta, s10)
+                + normSignal(cfa[r5], meta, s01)
+                + normSignal(cfa[r5 + 1], meta, s11);
+            p.v[static_cast<size_t>(py) * p.w + px] = sum * 0.125f;
         }
     }
     return p;
@@ -412,7 +460,10 @@ bool globalGatesPass(const LumaProxy& c, const LumaProxy& n,
     if (prevPairMafd >= 0.0f && std::fabs(mad - prevPairMafd) > kSceneCutMafd)
         return false;
 
-    // 32-bin histograms on [0, 1] (clamped), TV distance = 0.5*sum|a-b|.
+    // Align by global mean delta inside histogram comparison when the pair
+    // already passed the 4% mean-luma & MAFD gates, so uniform AE micro-flicker
+    // never trips histogram-TV scene cut even with tightly concentrated proxies.
+    const float aeShift = mc - mn;
     int hc[kHistBins] = {0};
     int hn[kHistBins] = {0};
     for (size_t i = 0; i < c.v.size(); ++i) {
@@ -421,7 +472,7 @@ bool globalGatesPass(const LumaProxy& c, const LumaProxy& n,
         ++hc[b];
     }
     for (size_t i = 0; i < n.v.size(); ++i) {
-        const int b = std::min(std::max(static_cast<int>(n.v[i] * kHistBins), 0),
+        const int b = std::min(std::max(static_cast<int>((n.v[i] + aeShift) * kHistBins), 0),
                                kHistBins - 1);
         ++hn[b];
     }
@@ -649,6 +700,290 @@ void refineForward(const LumaProxy& c, const LumaProxy& n, float floor,
             fwd[static_cast<size_t>(by) * bw + bx] = mv;
         }
     }
+}
+
+// 4x4 proxy sub-window + 16-tap row/column projection check inside a 16x16
+// proxy block. Detects narrow low-contrast moving edges whose whole-block MAD0
+// is diluted below the noise-floor / block-taper gate.
+bool blockSubWindowAnomaly(const LumaProxy& c, const LumaProxy& n,
+                           uint32_t ox, uint32_t oy, float meanOffset,
+                           float sigProxy) {
+    if (sigProxy <= 1e-9f)
+        return false;
+    // Both 4x4 sub-windows (16 samples) and 16-px row/col strips (16 samples)
+    // have signed-sum std = 4 * sigProxy.
+    const float invSubStd = 1.0f / (4.0f * sigProxy);
+    float colSum[16] = {};
+    float rowSum[16] = {};
+    float zGrid[4][4] = {};
+    for (int y = 0; y < 16; ++y) {
+        const size_t crow = static_cast<size_t>(oy + y) * c.w + ox;
+        const size_t nrow = static_cast<size_t>(oy + y) * n.w + ox;
+        const int wy = y >> 2;
+        float rSum = 0.0f;
+        for (int x = 0; x < 16; ++x) {
+            const float d = (c.v[crow + x] - n.v[nrow + x]) - meanOffset;
+            rSum += d;
+            colSum[x] += d;
+            zGrid[wy][x >> 2] += d;
+        }
+        rowSum[y] = rSum;
+        if (std::fabs(rSum * invSubStd) >= kLineProjZThresh)
+            return true;
+    }
+    for (int i = 0; i < 16; ++i) {
+        if (std::fabs(colSum[i] * invSubStd) >= kLineProjZThresh)
+            return true;
+    }
+    for (int wy = 0; wy < 4; ++wy) {
+        for (int wx = 0; wx < 4; ++wx) {
+            zGrid[wy][wx] *= invSubStd;
+            if (std::fabs(zGrid[wy][wx]) >= kSubWindowZThresh)
+                return true;
+        }
+    }
+    for (int wy = 0; wy < 4; ++wy) {
+        for (int wx = 0; wx < 4; ++wx) {
+            const float z = zGrid[wy][wx];
+            if (std::fabs(z) < kSubWindowAdjZThresh)
+                continue;
+            if (wx + 1 < 4 && std::fabs(zGrid[wy][wx + 1]) >= kSubWindowAdjZThresh
+                && (z * zGrid[wy][wx + 1] > 0.0f))
+                return true;
+            if (wy + 1 < 4 && std::fabs(zGrid[wy + 1][wx]) >= kSubWindowAdjZThresh
+                && (z * zGrid[wy + 1][wx] > 0.0f))
+                return true;
+        }
+    }
+    return false;
+}
+
+// 4-channel normalized Bayer cell SAD over a lattice of 2x2 cells inside a
+// 128x128 CFA block (step >= 4, origin aligned to even CFA coordinates).
+// Evaluates all 4 Bayer slots independently so pure-G or isoluminant chroma
+// edges cannot cancel out. Pre-caching source cells keeps neighbor search cheap.
+struct BlockCellLattice {
+    static constexpr int kStrideFine = 8; // 16x16 = 256 cells -> 1024 CFA samples
+    static constexpr int kDimFine = kBlockCfa / kStrideFine; // 16
+    static constexpr int kCountFine = kDimFine * kDimFine;   // 256
+    float src[kCountFine][4];
+    int sx[kCountFine];
+    int sy[kCountFine];
+};
+
+void buildBlockCellLattice(const uint16_t* img, uint32_t w, uint32_t h,
+                           const RawMeta& meta, int oxCfa, int oyCfa,
+                           BlockCellLattice& out) {
+    int idx = 0;
+    for (int j = 0; j < BlockCellLattice::kDimFine; ++j) {
+        const int y = std::min(std::max(oyCfa + 4 + j * BlockCellLattice::kStrideFine, 0),
+                               static_cast<int>(h) - 2) & ~1;
+        for (int i = 0; i < BlockCellLattice::kDimFine; ++i) {
+            const int x = std::min(std::max(oxCfa + 4 + i * BlockCellLattice::kStrideFine, 0),
+                                   static_cast<int>(w) - 2) & ~1;
+            out.sx[idx] = x;
+            out.sy[idx] = y;
+            const size_t r0 = static_cast<size_t>(y) * w + x;
+            const size_t r1 = static_cast<size_t>(y + 1) * w + x;
+            out.src[idx][0] = normSignal(img[r0], meta, 0);
+            out.src[idx][1] = normSignal(img[r0 + 1], meta, 1);
+            out.src[idx][2] = normSignal(img[r1], meta, 2);
+            out.src[idx][3] = normSignal(img[r1 + 1], meta, 3);
+            ++idx;
+        }
+    }
+}
+
+float scoreCellLattice(const BlockCellLattice& cLat, const uint16_t* dst,
+                       uint32_t w, uint32_t h, const RawMeta& meta,
+                       int dxCfa, int dyCfa, float meanOffset) {
+    float sad = 0.0f;
+    const int maxX = static_cast<int>(w) - 2;
+    const int maxY = static_cast<int>(h) - 2;
+    for (int i = 0; i < BlockCellLattice::kCountFine; ++i) {
+        const int nx = std::min(std::max(cLat.sx[i] + dxCfa, 0), maxX) & ~1;
+        const int ny = std::min(std::max(cLat.sy[i] + dyCfa, 0), maxY) & ~1;
+        const size_t r0 = static_cast<size_t>(ny) * w + nx;
+        const size_t r1 = static_cast<size_t>(ny + 1) * w + nx;
+        sad += std::fabs((cLat.src[i][0] - normSignal(dst[r0], meta, 0)) - meanOffset);
+        sad += std::fabs((cLat.src[i][1] - normSignal(dst[r0 + 1], meta, 1)) - meanOffset);
+        sad += std::fabs((cLat.src[i][2] - normSignal(dst[r1], meta, 2)) - meanOffset);
+        sad += std::fabs((cLat.src[i][3] - normSignal(dst[r1 + 1], meta, 3)) - meanOffset);
+    }
+    return sad / static_cast<float>(BlockCellLattice::kCountFine * 4);
+}
+
+// Dense (stride-4 -> 32x32 = 1024 cells -> 4096 CFA samples) verification
+// comparing candidate against zero motion, also returning sub-block peak gain
+// on 4x4=16 localized windows so narrow moving edges are never drowned out.
+void denseCellVerify(const uint16_t* center, const uint16_t* neighbor,
+                     uint32_t w, uint32_t h, const RawMeta& meta,
+                     int oxCfa, int oyCfa, int dxCfa, int dyCfa,
+                     float meanOffset, float sigSample,
+                     float& outMad0, float& outMadBest, float& outSubGain) {
+    constexpr int kStep = 4;
+    constexpr int kDim = kBlockCfa / kStep; // 32 cells per edge
+    constexpr int kWin = kDim / 4;          // 8 cells per sub-window (4x4 grid)
+    const int maxX = static_cast<int>(w) - 2;
+    const int maxY = static_cast<int>(h) - 2;
+    double sum0 = 0.0, sumBest = 0.0;
+    double sumWin0[16] = {}, sumWinBest[16] = {};
+    double signedWin0[16] = {};
+    for (int j = 0; j < kDim; ++j) {
+        const int y = std::min(std::max(oyCfa + 2 + j * kStep, 0), maxY) & ~1;
+        const int ny = std::min(std::max(y + dyCfa, 0), maxY) & ~1;
+        const int wy = j / kWin;
+        for (int i = 0; i < kDim; ++i) {
+            const int x = std::min(std::max(oxCfa + 2 + i * kStep, 0), maxX) & ~1;
+            const int nx = std::min(std::max(x + dxCfa, 0), maxX) & ~1;
+            const int wi = wy * 4 + (i / kWin);
+            const size_t cr0 = static_cast<size_t>(y) * w + x;
+            const size_t cr1 = static_cast<size_t>(y + 1) * w + x;
+            const size_t br0 = static_cast<size_t>(ny) * w + nx;
+            const size_t br1 = static_cast<size_t>(ny + 1) * w + nx;
+            const size_t cr[4] = {cr0, cr0 + 1, cr1, cr1 + 1};
+            const size_t br[4] = {br0, br0 + 1, br1, br1 + 1};
+            for (int s = 0; s < 4; ++s) {
+                const float cV = normSignal(center[cr[s]], meta, s);
+                const float zV = normSignal(neighbor[cr[s]], meta, s);
+                const float bV = normSignal(neighbor[br[s]], meta, s);
+                const float r0 = (cV - zV) - meanOffset;
+                const float rb = (cV - bV) - meanOffset;
+                const float a0 = std::fabs(r0);
+                const float ab = std::fabs(rb);
+                sum0 += a0;
+                sumBest += ab;
+                sumWin0[wi] += a0;
+                sumWinBest[wi] += ab;
+                signedWin0[wi] += r0;
+            }
+        }
+    }
+    constexpr double kInvN = 1.0 / (kDim * kDim * 4);
+    outMad0 = static_cast<float>(sum0 * kInvN);
+    outMadBest = static_cast<float>(sumBest * kInvN);
+
+    // Localized gain over sub-windows that actually changed at zero motion.
+    // 64 cells * 4 = 256 samples per sub-window -> std of signed sum = 16 * sigSample.
+    const float subStd = 16.0f * std::max(sigSample, 1e-6f);
+    double active0 = 0.0, activeBest = 0.0;
+    int activeCnt = 0;
+    for (int wi = 0; wi < 16; ++wi) {
+        if (std::fabs(static_cast<float>(signedWin0[wi])) / subStd >= 2.5f) {
+            active0 += sumWin0[wi];
+            activeBest += sumWinBest[wi];
+            ++activeCnt;
+        }
+    }
+    if (activeCnt > 0 && active0 > 1e-9) {
+        outSubGain = static_cast<float>((active0 - activeBest) / active0);
+    } else {
+        outSubGain = outMad0 > 1e-9f ? (outMad0 - outMadBest) / outMad0 : 0.0f;
+    }
+}
+
+struct FineMotionResult {
+    int dxCfa = 0;
+    int dyCfa = 0;
+    float mad0 = 0.0f;
+    float madBest = 0.0f;
+    float subGain = 0.0f;
+    bool fbConsistent = false;
+};
+
+FineMotionResult refineBlockMotionCfa(const uint16_t* center,
+                                      const uint16_t* neighbor,
+                                      uint32_t w, uint32_t h,
+                                      const RawMeta& meta,
+                                      int oxCfa, int oyCfa,
+                                      int coarseDxCfa, int coarseDyCfa,
+                                      int predDxCfa, int predDyCfa,
+                                      float meanOffset, float sigSample) {
+    FineMotionResult res;
+    BlockCellLattice cLat;
+    buildBlockCellLattice(center, w, h, meta, oxCfa, oyCfa, cLat);
+
+    // Deduplicate evaluated (dx, dy) pairs on [-32..+32] step 2 -> [-16..+16] index (33x33).
+    uint64_t visited[33] = {};
+    auto markAndCheck = [&](int dxCfa, int dyCfa) -> bool {
+        if (dxCfa < -kMaxShiftCfa || dxCfa > kMaxShiftCfa
+            || dyCfa < -kMaxShiftCfa || dyCfa > kMaxShiftCfa)
+            return false;
+        const int ix = (dxCfa >> 1) + 16;
+        const int iy = (dyCfa >> 1) + 16;
+        const uint64_t bit = 1ull << ix;
+        if (visited[iy] & bit)
+            return false;
+        visited[iy] |= bit;
+        return true;
+    };
+
+    const int seedX[3] = {0, coarseDxCfa, predDxCfa};
+    const int seedY[3] = {0, coarseDyCfa, predDyCfa};
+
+    int bestDx = 0, bestDy = 0;
+    float bestSad = scoreCellLattice(cLat, neighbor, w, h, meta, 0, 0, meanOffset);
+    markAndCheck(0, 0);
+
+    for (int s = 0; s < 3; ++s) {
+        const int sx = (seedX[s] & ~1);
+        const int sy = (seedY[s] & ~1);
+        for (int dy = -kFineRadiusCfa; dy <= kFineRadiusCfa; dy += kFineStepCfa) {
+            for (int dx = -kFineRadiusCfa; dx <= kFineRadiusCfa; dx += kFineStepCfa) {
+                const int cx = sx + dx;
+                const int cy = sy + dy;
+                if (!markAndCheck(cx, cy))
+                    continue;
+                const float sad = scoreCellLattice(cLat, neighbor, w, h, meta,
+                                                   cx, cy, meanOffset);
+                if (sad < bestSad) {
+                    bestSad = sad;
+                    bestDx = cx;
+                    bestDy = cy;
+                }
+            }
+        }
+    }
+
+    res.dxCfa = bestDx;
+    res.dyCfa = bestDy;
+    denseCellVerify(center, neighbor, w, h, meta, oxCfa, oyCfa, bestDx, bestDy,
+                    meanOffset, sigSample, res.mad0, res.madBest, res.subGain);
+    if (bestDx == 0 && bestDy == 0) {
+        res.fbConsistent = true;
+        return res;
+    }
+
+    // Target-location F/B check: anchor in neighbor at displaced origin,
+    // search +-4 CFA px around -best in 2-CFA-px steps back to center.
+    const int tx0 = std::min(std::max((oxCfa + bestDx) & ~1, 0),
+                             std::max(0, static_cast<int>(w) - kBlockCfa));
+    const int ty0 = std::min(std::max((oyCfa + bestDy) & ~1, 0),
+                             std::max(0, static_cast<int>(h) - kBlockCfa));
+    BlockCellLattice nLat;
+    buildBlockCellLattice(neighbor, w, h, meta, tx0, ty0, nLat);
+    int bBestDx = -bestDx;
+    int bBestDy = -bestDy;
+    float bBestSad = 1e9f;
+    for (int dy = -kFineRadiusCfa; dy <= kFineRadiusCfa; dy += kFineStepCfa) {
+        for (int dx = -kFineRadiusCfa; dx <= kFineRadiusCfa; dx += kFineStepCfa) {
+            const int cx = -bestDx + dx;
+            const int cy = -bestDy + dy;
+            if (cx < -kMaxShiftCfa || cx > kMaxShiftCfa
+                || cy < -kMaxShiftCfa || cy > kMaxShiftCfa)
+                continue;
+            const float sad = scoreCellLattice(nLat, center, w, h, meta,
+                                               cx, cy, -meanOffset);
+            if (sad < bBestSad) {
+                bBestSad = sad;
+                bBestDx = cx;
+                bBestDy = cy;
+            }
+        }
+    }
+    res.fbConsistent = std::abs(bestDx + bBestDx) <= kFbTolCfa
+                    && std::abs(bestDy + bBestDy) <= kFbTolCfa;
+    return res;
 }
 
 } // namespace
@@ -950,6 +1285,467 @@ void temporalMergeRowsReference(const uint16_t* center, const uint16_t* prev,
     });
 }
 
+namespace {
+
+struct SideWarpCand {
+    int dx = 0;
+    int dy = 0;
+    float w = 0.0f;
+};
+
+// Gather active OBMC candidates at (x, y) for one side, deduplicating candidates
+// that share the identical CFA warp offset (collapsing 2-4 OBMC lookups to 1
+// on static / uniformly panning frames). Order is deterministic row-major so
+// scalar oracle and fast path execute identical sums.
+inline int collectSideWarps(const TemporalSideField& field,
+                            uint32_t bx, uint32_t by,
+                            int ncx, const int offX[2], const float wX[2],
+                            int ncy, const int offY[2], const float wY[2],
+                            SideWarpCand cands[4]) {
+    int count = 0;
+    for (int iy = 0; iy < ncy; ++iy) {
+        const uint32_t byi = static_cast<uint32_t>(static_cast<int>(by) + offY[iy]);
+        for (int ix = 0; ix < ncx; ++ix) {
+            const uint32_t bxi = static_cast<uint32_t>(static_cast<int>(bx) + offX[ix]);
+            const size_t bi = static_cast<size_t>(byi) * field.bw + bxi;
+            const float bw_ = field.blockWeight[bi];
+            if (bw_ <= 0.0f)
+                continue;
+            const float wBase = bw_ * (wX[ix] * wY[iy]);
+            const int dx = field.warpDxCfa ? field.warpDxCfa[bi]
+                                           : proxyToCfa(field.fwd[bi].dx);
+            const int dy = field.warpDyCfa ? field.warpDyCfa[bi]
+                                           : proxyToCfa(field.fwd[bi].dy);
+            bool merged = false;
+            for (int c = 0; c < count; ++c) {
+                if (cands[c].dx == dx && cands[c].dy == dy) {
+                    cands[c].w += wBase;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged)
+                cands[count++] = SideWarpCand{dx, dy, wBase};
+        }
+    }
+    return count;
+}
+
+// Compute smooth per-pixel + same-CFA-slot 3x3 & 5-tap H/V patch multiplier.
+// Avoids divisions and sqrt on plateau/rejected pixels by checking squared
+// thresholds first while keeping identical results across fast & scalar paths.
+inline float softPatchWeight(const uint16_t* center, const uint16_t* neighbor,
+                             uint32_t w, uint32_t h, float invRange,
+                             uint32_t x, uint32_t y, int nx, int ny,
+                             float cSignal, float nSignal,
+                             float meanOffset, float varC, float varN) {
+    const float v = varC + varN;
+    if (v <= 1e-18f)
+        return 0.0f;
+    const float r0 = (nSignal - cSignal) + meanOffset;
+    const float r0Sq = r0 * r0;
+    constexpr float kPixFullSq = kPixelTaperFull * kPixelTaperFull;
+    constexpr float kPixZeroSq = kPixelTaperZero * kPixelTaperZero;
+    if (r0Sq >= kPixZeroSq * v)
+        return 0.0f;
+    float wPix = 1.0f;
+    if (r0Sq > kPixFullSq * v)
+        wPix = smoothPlateauTaper(std::sqrt(r0Sq / v), kPixelTaperFull, kPixelTaperZero);
+
+    float sumBox = 0.0f, sumSqBox = 0.0f;
+    float sumH5 = 0.0f, sumV5 = 0.0f;
+    int nBox = 0, nH = 0, nV = 0;
+
+    auto tapDiff = [&](int cx, int cy, int qx, int qy) -> float {
+        const int cv = static_cast<int>(center[static_cast<size_t>(cy) * w + cx]);
+        const int nv = static_cast<int>(neighbor[static_cast<size_t>(qy) * w + qx]);
+        return static_cast<float>(nv - cv) * invRange + meanOffset;
+    };
+
+    if (x >= 6u && x + 6u < w && y >= 6u && y + 6u < h
+        && nx >= 6 && nx + 6 < static_cast<int>(w)
+        && ny >= 6 && ny + 6 < static_cast<int>(h)) {
+        const size_t cm2 = static_cast<size_t>(y - 2u) * w + x;
+        const size_t c0  = static_cast<size_t>(y) * w + x;
+        const size_t cp2 = static_cast<size_t>(y + 2u) * w + x;
+        const size_t nm2 = static_cast<size_t>(ny - 2) * w + nx;
+        const size_t n0  = static_cast<size_t>(ny) * w + nx;
+        const size_t np2 = static_cast<size_t>(ny + 2) * w + nx;
+        auto diffAt = [&](size_t ci, size_t ni) -> float {
+            return static_cast<float>(static_cast<int>(neighbor[ni])
+                                      - static_cast<int>(center[ci])) * invRange
+                 + meanOffset;
+        };
+        const float r_m2_m2 = diffAt(cm2 - 2, nm2 - 2);
+        const float r_0_m2  = diffAt(cm2,     nm2);
+        const float r_p2_m2 = diffAt(cm2 + 2, nm2 + 2);
+        const float r_m2_0  = diffAt(c0 - 2,  n0 - 2);
+        const float r_0_0   = r0;
+        const float r_p2_0  = diffAt(c0 + 2,  n0 + 2);
+        const float r_m2_p2 = diffAt(cp2 - 2, np2 - 2);
+        const float r_0_p2  = diffAt(cp2,     np2);
+        const float r_p2_p2 = diffAt(cp2 + 2, np2 + 2);
+        sumBox = (r_m2_m2 + r_0_m2 + r_p2_m2)
+               + (r_m2_0  + r_0_0  + r_p2_0)
+               + (r_m2_p2 + r_0_p2 + r_p2_p2);
+        sumSqBox = (r_m2_m2 * r_m2_m2 + r_0_m2 * r_0_m2 + r_p2_m2 * r_p2_m2)
+                 + (r_m2_0  * r_m2_0  + r_0_0  * r_0_0  + r_p2_0  * r_p2_0)
+                 + (r_m2_p2 * r_m2_p2 + r_0_p2 * r_0_p2 + r_p2_p2 * r_p2_p2);
+        // Extend H and V to 7 same-slot taps (+-6 CFA px) to boost edge SNR
+        // without changing flat-noise Z calibration (Z remains unit normal).
+        sumH5 = diffAt(c0 - 6, n0 - 6) + diffAt(c0 - 4, n0 - 4)
+              + (r_m2_0 + r_0_0 + r_p2_0)
+              + diffAt(c0 + 4, n0 + 4) + diffAt(c0 + 6, n0 + 6);
+        sumV5 = diffAt(static_cast<size_t>(y - 6u) * w + x,
+                       static_cast<size_t>(ny - 6) * w + nx)
+              + diffAt(static_cast<size_t>(y - 4u) * w + x,
+                       static_cast<size_t>(ny - 4) * w + nx)
+              + (r_0_m2 + r_0_0 + r_0_p2)
+              + diffAt(static_cast<size_t>(y + 4u) * w + x,
+                       static_cast<size_t>(ny + 4) * w + nx)
+              + diffAt(static_cast<size_t>(y + 6u) * w + x,
+                       static_cast<size_t>(ny + 6) * w + nx);
+        nBox = 9;
+        nH = 7;
+        nV = 7;
+    } else {
+        const int iw = static_cast<int>(w);
+        const int ih = static_cast<int>(h);
+        for (int dy = -2; dy <= 2; dy += 2) {
+            const int cyi = static_cast<int>(y) + dy;
+            const int nyi = ny + dy;
+            if (cyi < 0 || cyi >= ih || nyi < 0 || nyi >= ih)
+                continue;
+            for (int dx = -2; dx <= 2; dx += 2) {
+                const int cxi = static_cast<int>(x) + dx;
+                const int nxi = nx + dx;
+                if (cxi < 0 || cxi >= iw || nxi < 0 || nxi >= iw)
+                    continue;
+                const float r = tapDiff(cxi, cyi, nxi, nyi);
+                sumBox += r;
+                sumSqBox += r * r;
+                ++nBox;
+                if (dy == 0) { sumH5 += r; ++nH; }
+                if (dx == 0) { sumV5 += r; ++nV; }
+            }
+        }
+        for (int d : {-6, -4, 4, 6}) {
+            const int cxi = static_cast<int>(x) + d;
+            const int nxi = nx + d;
+            if (cxi >= 0 && cxi < iw && nxi >= 0 && nxi < iw) {
+                sumH5 += tapDiff(cxi, static_cast<int>(y), nxi, ny);
+                ++nH;
+            }
+            const int cyi = static_cast<int>(y) + d;
+            const int nyi = ny + d;
+            if (cyi >= 0 && cyi < ih && nyi >= 0 && nyi < ih) {
+                sumV5 += tapDiff(static_cast<int>(x), cyi, nx, nyi);
+                ++nV;
+            }
+        }
+    }
+
+    constexpr float kZFullSq = kPatchZTaperFull * kPatchZTaperFull;
+    constexpr float kQFullThresh = 1.0f + kPatchQTaperFull * kPatchQTaperFull;
+    const float sBox2 = sumBox * sumBox;
+    const float sH2 = sumH5 * sumH5;
+    const float sV2 = sumV5 * sumV5;
+
+    // Fast path: 98%+ of flat/aligned pixels satisfy every threshold -> no sqrt/div!
+    const bool zExceeds =
+        (nBox > 0 && sBox2 > kZFullSq * static_cast<float>(nBox) * v)
+        || (nH > 0 && sH2 > kZFullSq * static_cast<float>(nH) * v)
+        || (nV > 0 && sV2 > kZFullSq * static_cast<float>(nV) * v);
+    const bool qExceeds =
+        nBox > 0 && sumSqBox > kQFullThresh * static_cast<float>(nBox) * v;
+    if (!zExceeds && !qExceeds)
+        return wPix;
+
+    float wPatch = 1.0f;
+    if (zExceeds) {
+        float zPatch = 0.0f;
+        if (nBox > 0 && sBox2 > kZFullSq * static_cast<float>(nBox) * v)
+            zPatch = std::max(zPatch, std::sqrt(sBox2 / (static_cast<float>(nBox) * v)));
+        if (nH > 0 && sH2 > kZFullSq * static_cast<float>(nH) * v)
+            zPatch = std::max(zPatch, std::sqrt(sH2 / (static_cast<float>(nH) * v)));
+        if (nV > 0 && sV2 > kZFullSq * static_cast<float>(nV) * v)
+            zPatch = std::max(zPatch, std::sqrt(sV2 / (static_cast<float>(nV) * v)));
+        wPatch = smoothPlateauTaper(zPatch, kPatchZTaperFull, kPatchZTaperZero);
+        if (wPatch <= 0.0f)
+            return 0.0f;
+    }
+    if (qExceeds) {
+        const float qNorm = sumSqBox / v;
+        const float ex = std::sqrt(std::max(0.0f, (qNorm - static_cast<float>(nBox))
+                                                / static_cast<float>(nBox)));
+        wPatch = std::min(wPatch, smoothPlateauTaper(ex, kPatchQTaperFull, kPatchQTaperZero));
+    }
+    return wPix * wPatch;
+}
+
+} // namespace
+
+void temporalMergeRowsSoft(const uint16_t* center, const uint16_t* prev,
+                           const uint16_t* next, const FrameInfo& info,
+                           const RawMeta& meta, const TemporalSettings& settings,
+                           const TemporalSideField& prevField,
+                           const TemporalSideField& nextField,
+                           uint16_t* out, double* rowWPrev, double* rowWNext) {
+    const uint32_t w = info.width;
+    const uint32_t h = info.height;
+    const bool anyPrev = prevField.on;
+    const bool anyNext = nextField.on;
+    if (!center || !out)
+        return;
+    if (anyPrev && (!prev || !prevField.blockWeight || (!prevField.fwd && !prevField.warpDxCfa)))
+        return;
+    if (anyNext && (!next || !nextField.blockWeight || (!nextField.fwd && !nextField.warpDxCfa)))
+        return;
+    if (!anyPrev && !anyNext) {
+        const size_t n = static_cast<size_t>(w) * h;
+        std::memcpy(out, center, n * sizeof(uint16_t));
+        return;
+    }
+
+    const uint32_t maxBy = std::max(prevField.on ? prevField.bh - 1 : 0,
+                                    nextField.on ? nextField.bh - 1 : 0);
+    const uint32_t maxBx = std::max(prevField.on ? prevField.bw - 1 : 0,
+                                    nextField.on ? nextField.bw - 1 : 0);
+    std::vector<ColumnCandidates> cols;
+    fillColumnCandidates(cols, w, maxBx);
+    const PreparedVarProfile varCenter = prepareVarProfile(settings.centerNoise);
+    const PreparedVarProfile varPrev = prepareVarProfile(settings.prevNoise);
+    const PreparedVarProfile varNext = prepareVarProfile(settings.nextNoise);
+    float invRangeSlot[4];
+    for (int s = 0; s < 4; ++s) {
+        const float black = static_cast<float>(meta.black[s]);
+        const float white = static_cast<float>(meta.white);
+        const float range = white > black ? white - black : 1.0f;
+        invRangeSlot[s] = 1.0f / range;
+    }
+
+    parallelForRows(h, [&](size_t rowBegin, size_t rowEnd) {
+    for (uint32_t y = static_cast<uint32_t>(rowBegin); y < static_cast<uint32_t>(rowEnd); ++y) {
+        double wSumPrev = 0.0;
+        double wSumNext = 0.0;
+        const size_t row = static_cast<size_t>(y) * w;
+        const uint32_t by = std::min(y >> kBlockCfaShift, maxBy);
+        const uint32_t uY = y & (kBlockCfa - 1);
+        int offY[2];
+        float wY[2];
+        const int ncy = axisCandidates(uY, by > 0, by + 1 < maxBy + 1, offY, wY);
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t bx = std::min(x >> kBlockCfaShift, maxBx);
+            const ColumnCandidates& cc = cols[x];
+            const int slot = cellSlot(x, y);
+            const float invR = invRangeSlot[slot];
+            const float cSignal = normSignal(center[row + x], meta, slot);
+            const float varC = varOfPrepared(varCenter, cSignal, slot);
+            float acc = cSignal;
+            float wsum = 1.0f;
+
+            if (anyPrev) {
+                SideWarpCand cands[4];
+                const int nCands = collectSideWarps(prevField, bx, by,
+                                                    cc.count, cc.offs, cc.wts,
+                                                    ncy, offY, wY, cands);
+                for (int c = 0; c < nCands; ++c) {
+                    const int nx = static_cast<int>(x) + cands[c].dx;
+                    const int ny = static_cast<int>(y) + cands[c].dy;
+                    if (nx < 0 || nx >= static_cast<int>(w)
+                        || ny < 0 || ny >= static_cast<int>(h))
+                        continue;
+                    const float nSignal =
+                        normSignal(prev[static_cast<size_t>(ny) * w + nx], meta, slot);
+                    const float nVarArg = std::min(std::max(nSignal, 0.0f),
+                                                   cSignal + kPatchCellVarCap);
+                    const float varN = varOfPrepared(varPrev, nVarArg, slot);
+                    const float taper = softPatchWeight(center, prev, w, h, invR,
+                                                        x, y, nx, ny,
+                                                        cSignal, nSignal,
+                                                        prevField.meanOffset,
+                                                        varC, varN);
+                    const float wEff = cands[c].w * taper;
+                    if (wEff > 0.0f) {
+                        acc += wEff * nSignal;
+                        wsum += wEff;
+                        wSumPrev += wEff;
+                    }
+                }
+            }
+            if (anyNext) {
+                SideWarpCand cands[4];
+                const int nCands = collectSideWarps(nextField, bx, by,
+                                                    cc.count, cc.offs, cc.wts,
+                                                    ncy, offY, wY, cands);
+                for (int c = 0; c < nCands; ++c) {
+                    const int nx = static_cast<int>(x) + cands[c].dx;
+                    const int ny = static_cast<int>(y) + cands[c].dy;
+                    if (nx < 0 || nx >= static_cast<int>(w)
+                        || ny < 0 || ny >= static_cast<int>(h))
+                        continue;
+                    const float nSignal =
+                        normSignal(next[static_cast<size_t>(ny) * w + nx], meta, slot);
+                    const float nVarArg = std::min(std::max(nSignal, 0.0f),
+                                                   cSignal + kPatchCellVarCap);
+                    const float varN = varOfPrepared(varNext, nVarArg, slot);
+                    const float taper = softPatchWeight(center, next, w, h, invR,
+                                                        x, y, nx, ny,
+                                                        cSignal, nSignal,
+                                                        nextField.meanOffset,
+                                                        varC, varN);
+                    const float wEff = cands[c].w * taper;
+                    if (wEff > 0.0f) {
+                        acc += wEff * nSignal;
+                        wsum += wEff;
+                        wSumNext += wEff;
+                    }
+                }
+            }
+
+            const float black = static_cast<float>(meta.black[slot]);
+            const float white = static_cast<float>(meta.white);
+            const float range = white > black ? white - black : 1.0f;
+            const float dn = acc / wsum * range + black;
+            const long v = std::lround(dn);
+            out[row + x] = static_cast<uint16_t>(
+                std::min(std::max(v, 0L), static_cast<long>(65535)));
+        }
+        rowWPrev[y] = wSumPrev;
+        rowWNext[y] = wSumNext;
+    }
+    });
+}
+
+void temporalMergeRowsSoftReference(const uint16_t* center, const uint16_t* prev,
+                                    const uint16_t* next, const FrameInfo& info,
+                                    const RawMeta& meta,
+                                    const TemporalSettings& settings,
+                                    const TemporalSideField& prevField,
+                                    const TemporalSideField& nextField,
+                                    uint16_t* out, double* rowWPrev,
+                                    double* rowWNext) {
+    const uint32_t w = info.width;
+    const uint32_t h = info.height;
+    const bool anyPrev = prevField.on;
+    const bool anyNext = nextField.on;
+    if (!center || !out)
+        return;
+    if (anyPrev && (!prev || !prevField.blockWeight || (!prevField.fwd && !prevField.warpDxCfa)))
+        return;
+    if (anyNext && (!next || !nextField.blockWeight || (!nextField.fwd && !nextField.warpDxCfa)))
+        return;
+    if (!anyPrev && !anyNext) {
+        const size_t n = static_cast<size_t>(w) * h;
+        std::memcpy(out, center, n * sizeof(uint16_t));
+        return;
+    }
+    const uint32_t maxBy = std::max(prevField.on ? prevField.bh - 1 : 0,
+                                    nextField.on ? nextField.bh - 1 : 0);
+    const uint32_t maxBx = std::max(prevField.on ? prevField.bw - 1 : 0,
+                                    nextField.on ? nextField.bw - 1 : 0);
+    float invRangeSlot[4];
+    for (int s = 0; s < 4; ++s) {
+        const float black = static_cast<float>(meta.black[s]);
+        const float white = static_cast<float>(meta.white);
+        const float range = white > black ? white - black : 1.0f;
+        invRangeSlot[s] = 1.0f / range;
+    }
+    parallelForRows(h, [&](size_t rowBegin, size_t rowEnd) {
+    for (uint32_t y = static_cast<uint32_t>(rowBegin); y < static_cast<uint32_t>(rowEnd); ++y) {
+        double wSumPrev = 0.0;
+        double wSumNext = 0.0;
+        const size_t row = static_cast<size_t>(y) * w;
+        const uint32_t by = std::min(y >> kBlockCfaShift, maxBy);
+        const uint32_t uY = y & (kBlockCfa - 1);
+        int offY[2];
+        float wY[2];
+        const int ncy = axisCandidates(uY, by > 0, by + 1 < maxBy + 1, offY, wY);
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t bx = std::min(x >> kBlockCfaShift, maxBx);
+            const uint32_t uX = x & (kBlockCfa - 1);
+            int offX[2];
+            float wX[2];
+            const int ncx = axisCandidates(uX, bx > 0, bx + 1 < maxBx + 1, offX, wX);
+            const int slot = cellSlot(x, y);
+            const float invR = invRangeSlot[slot];
+            const float cSignal = normSignal(center[row + x], meta, slot);
+            const float varC = varOf(settings.centerNoise, cSignal, slot);
+            float acc = cSignal;
+            float wsum = 1.0f;
+
+            if (anyPrev) {
+                SideWarpCand cands[4];
+                const int nCands = collectSideWarps(prevField, bx, by,
+                                                    ncx, offX, wX,
+                                                    ncy, offY, wY, cands);
+                for (int c = 0; c < nCands; ++c) {
+                    const int nx = static_cast<int>(x) + cands[c].dx;
+                    const int ny = static_cast<int>(y) + cands[c].dy;
+                    if (nx < 0 || nx >= static_cast<int>(w)
+                        || ny < 0 || ny >= static_cast<int>(h))
+                        continue;
+                    const float nSignal =
+                        normSignal(prev[static_cast<size_t>(ny) * w + nx], meta, slot);
+                    const float nVarArg = std::min(std::max(nSignal, 0.0f),
+                                                   cSignal + kPatchCellVarCap);
+                    const float varN = varOf(settings.prevNoise, nVarArg, slot);
+                    const float taper = softPatchWeight(center, prev, w, h, invR,
+                                                        x, y, nx, ny,
+                                                        cSignal, nSignal,
+                                                        prevField.meanOffset,
+                                                        varC, varN);
+                    const float wEff = cands[c].w * taper;
+                    if (wEff > 0.0f) {
+                        acc += wEff * nSignal;
+                        wsum += wEff;
+                        wSumPrev += wEff;
+                    }
+                }
+            }
+            if (anyNext) {
+                SideWarpCand cands[4];
+                const int nCands = collectSideWarps(nextField, bx, by,
+                                                    ncx, offX, wX,
+                                                    ncy, offY, wY, cands);
+                for (int c = 0; c < nCands; ++c) {
+                    const int nx = static_cast<int>(x) + cands[c].dx;
+                    const int ny = static_cast<int>(y) + cands[c].dy;
+                    if (nx < 0 || nx >= static_cast<int>(w)
+                        || ny < 0 || ny >= static_cast<int>(h))
+                        continue;
+                    const float nSignal =
+                        normSignal(next[static_cast<size_t>(ny) * w + nx], meta, slot);
+                    const float nVarArg = std::min(std::max(nSignal, 0.0f),
+                                                   cSignal + kPatchCellVarCap);
+                    const float varN = varOf(settings.nextNoise, nVarArg, slot);
+                    const float taper = softPatchWeight(center, next, w, h, invR,
+                                                        x, y, nx, ny,
+                                                        cSignal, nSignal,
+                                                        nextField.meanOffset,
+                                                        varC, varN);
+                    const float wEff = cands[c].w * taper;
+                    if (wEff > 0.0f) {
+                        acc += wEff * nSignal;
+                        wsum += wEff;
+                        wSumNext += wEff;
+                    }
+                }
+            }
+            const float black = static_cast<float>(meta.black[slot]);
+            const float white = static_cast<float>(meta.white);
+            const float range = white > black ? white - black : 1.0f;
+            const float dn = acc / wsum * range + black;
+            const long v = std::lround(dn);
+            out[row + x] = static_cast<uint16_t>(
+                std::min(std::max(v, 0L), static_cast<long>(65535)));
+        }
+        rowWPrev[y] = wSumPrev;
+        rowWNext[y] = wSumNext;
+    }
+    });
+}
+
 void temporalMergeCfa(const uint16_t* center, const FrameInfo& info,
                       const uint16_t* prev, const uint16_t* next,
                       const RawMeta& meta, const TemporalSettings& settings,
@@ -1007,7 +1803,8 @@ void temporalMergeCfa(const uint16_t* center, const FrameInfo& info,
         * distanceDecay(settings.prevDPtsUs, settings.frameDurationUs);
     const float capStaticNext = capStatic
         * distanceDecay(settings.nextDPtsUs, settings.frameDurationUs);
-    auto evaluate = [&](NeighborEval& e, const NoiseProfile* np, float capN,
+    auto evaluate = [&](NeighborEval& e, const uint16_t* neighborCfa,
+                        const NoiseProfile* np, float capN,
                         float staticCapN, float prevPairMafd,
                         const std::vector<MotionVector>* seed,
                         float seedAccept) {
@@ -1015,9 +1812,44 @@ void temporalMergeCfa(const uint16_t* center, const FrameInfo& info,
             return;
         if (e.proxy.w != cp.w || e.proxy.h != cp.h)
             return; // dimension mismatch: reject, never blend
-        float meanOffset = 0.0f;
-        if (!globalGatesPass(cp, e.proxy, &meanOffset, &e.mafd, prevPairMafd))
+        float globalMeanDiff = 0.0f;
+        if (!globalGatesPass(cp, e.proxy, &globalMeanDiff, &e.mafd, prevPairMafd))
             return; // exposure jump / scene cut (absolute or MAFD trend)
+        // Compute robust median of per-block mean(center) - mean(neighbor) so
+        // uniform AE micro-flicker cancels completely while localized moving
+        // objects (even if clipped at a frame edge) cannot poison static blocks.
+        float meanOffset = globalMeanDiff;
+        {
+            const uint32_t nbw = cp.w / kBlockSize;
+            const uint32_t nbh = cp.h / kBlockSize;
+            if (nbw > 0 && nbh > 0) {
+                std::vector<float> blkDiffs;
+                blkDiffs.reserve(static_cast<size_t>(nbw) * nbh);
+                for (uint32_t by = 0; by < nbh; ++by) {
+                    for (uint32_t bx = 0; bx < nbw; ++bx) {
+                        double s = 0.0;
+                        for (int y = 0; y < kBlockSize; ++y) {
+                            const size_t row = static_cast<size_t>(by * kBlockSize + y) * cp.w
+                                             + bx * kBlockSize;
+                            for (int x = 0; x < kBlockSize; ++x)
+                                s += cp.v[row + x] - e.proxy.v[row + x];
+                        }
+                        blkDiffs.push_back(static_cast<float>(s / (kBlockSize * kBlockSize)));
+                    }
+                }
+                const size_t mid = blkDiffs.size() / 2;
+                std::nth_element(blkDiffs.begin(),
+                                 blkDiffs.begin() + static_cast<long>(mid),
+                                 blkDiffs.end());
+                meanOffset = blkDiffs[mid];
+                if (blkDiffs.size() % 2 == 0 && mid > 0) {
+                    const float low = *std::max_element(blkDiffs.begin(),
+                                                        blkDiffs.begin() + static_cast<long>(mid));
+                    meanOffset = 0.5f * (meanOffset + low);
+                }
+            }
+        }
+        e.meanOffset = meanOffset;
 
         // Forward (center -> neighbor) and backward block matching. Winner
         // MADs are de-biased by the pair's global mean difference (#9):
@@ -1074,88 +1906,117 @@ void temporalMergeCfa(const uint16_t* center, const FrameInfo& info,
         refineForward(cp, e.proxy, e.noiseFloor, e.fwd, fwdW, fwdH, meanOffset);
 
         e.blockWeight.assign(static_cast<size_t>(fwdW) * fwdH, 0.0f);
+        e.warpDxCfa.assign(static_cast<size_t>(fwdW) * fwdH, 0);
+        e.warpDyCfa.assign(static_cast<size_t>(fwdW) * fwdH, 0);
         int accepted = 0;
+        const auto median3 = [](int a, int b, int m) {
+            return std::max(std::min(a, b), std::min(std::max(a, b), m));
+        };
         for (uint32_t by = 0; by < fwdH; ++by) {
             for (uint32_t bx = 0; bx < fwdW; ++bx) {
                 const size_t bi = static_cast<size_t>(by) * fwdW + bx;
                 const uint32_t ox = bx * kBlockSize;
                 const uint32_t oy = by * kBlockSize;
 
-                // Block mean signal drives the noise model (slot 1 green,
-                // the majority slot).
                 float mean = 0.0f;
                 for (int y = 0; y < kBlockSize; ++y)
                     for (int x = 0; x < kBlockSize; ++x)
                         mean += cp.v[static_cast<size_t>(oy + y) * cp.w + (ox + x)];
                 mean /= float(kBlockSize * kBlockSize);
-                const float sig = sigmaDiff(settings.centerNoise, np, mean, 1);
 
-                // STATIC-FIRST block decision. The zero-motion residual
-                // is measured first: when the block already agrees to
-                // within the noise model (flat wall, sky, locked shot)
-                // it merges AT ZERO MOTION with the sigma-taper
-                // confidence. Matching cannot improve on zero motion
-                // there — its noise-driven vectors are meaningless — so
-                // this both fixes the flat-content case the F/B gate
-                // alone used to reject and generalizes the earlier F/B
-                // "rescue". The hard floor gate bounds the static path
-                // too: a metadata sigma that is too generous cannot
-                // admit a block whose zero-motion residual far exceeds
-                // the MEASURED floor.
-                const float mad0 = blockMadFull(cp, e.proxy, ox, oy, 0, 0,
-                                                meanOffset);
+                // Calibrated 8-tap proxy diff sigma and single-sample diff sigma.
+                const float sigProxy = proxySigmaDiff(settings.centerNoise, np, mean);
+                const float expProxyMad = std::max(kSqrt2OverPi * sigProxy, 1e-9f);
+                const float sigSample = meanSlotSigmaDiff(settings.centerNoise, np, mean);
+                const float expSampleMad = std::max(kSqrt2OverPi * sigSample, 1e-9f);
+
+                const float mad0 = blockMadFull(cp, e.proxy, ox, oy, 0, 0, meanOffset);
                 const float gate = kFloorGate * e.noiseFloor;
                 MotionVector use{0, 0, mad0};
+                int useDxCfa = 0, useDyCfa = 0;
                 float conf = 0.0f;
-                // Round-2 boost eligibility: the static path taken AND the
-                // residual at/below the full-taper point (conf will be
-                // exactly 1.0) — the double-gated (sigma taper + measured
-                // floor) zero-motion agreement. Motion-path blocks never
-                // take the boosted cap, whatever their confidence.
                 bool staticFull = false;
-                const float r0 = sig > 1e-9f ? mad0 / sig : 1e9f;
-                if (r0 <= kResidualTaperZero && mad0 <= gate) {
-                    conf = residualTaper(r0);
-                    staticFull = r0 <= kResidualTaperFull;
+
+                const float r0 = mad0 / expProxyMad;
+                const bool subAnomaly = blockSubWindowAnomaly(cp, e.proxy, ox, oy,
+                                                              meanOffset, sigProxy);
+                if (!subAnomaly && r0 <= kProxyTaperZero && mad0 <= gate) {
+                    conf = smoothPlateauTaper(r0, kProxyTaperFull, kProxyTaperZero);
+                    staticFull = r0 <= kProxyTaperFull;
                 } else {
-                    // MOTION path: F/B consistency (UnFlow criterion,
-                    // 1.0 proxy-px per axis) + the hard floor gate on the
-                    // warped residual + gain-ratio confidence (ginzburg
-                    // _warp_confidence) MULTIPLIED BY the sigma taper on
-                    // the warped residual. The gain ratio alone is not a
-                    // safety gate: on decorrelated content the min over
-                    // 81 offsets of a noisy cost field is always below
-                    // the zero-motion cost, so "gain" is a property of
-                    // selection bias, not of alignment — the 15-px-shift
-                    // test proved it (best-of-81 garbage beat zero motion
-                    // by > 10% everywhere). The sigma taper restores the
-                    // absolute bound: the WARPED residual itself must sit
-                    // within the noise model (full confidence at
-                    // <= 1.5 sigma, zero at 3 sigma), and the gain ratio
-                    // then scales how much of the improvement we trust.
+                    // Fine 2-CFA-px search + target-location F/B check.
+                    int pvxCfa = 0, pvyCfa = 0;
+                    {
+                        int nc = 0;
+                        int pxC[3] = {}, pyC[3] = {};
+                        if (bx > 0) {
+                            const size_t li = static_cast<size_t>(by) * fwdW + (bx - 1);
+                            pxC[nc] = e.warpDxCfa[li];
+                            pyC[nc++] = e.warpDyCfa[li];
+                        }
+                        if (by > 0) {
+                            const size_t ti = static_cast<size_t>(by - 1) * fwdW + bx;
+                            pxC[nc] = e.warpDxCfa[ti];
+                            pyC[nc++] = e.warpDyCfa[ti];
+                        }
+                        if (by > 0 && bx + 1 < fwdW) {
+                            const size_t tri = static_cast<size_t>(by - 1) * fwdW + (bx + 1);
+                            pxC[nc] = e.warpDxCfa[tri];
+                            pyC[nc++] = e.warpDyCfa[tri];
+                        }
+                        if (nc == 1) {
+                            pvxCfa = pxC[0];
+                            pvyCfa = pyC[0];
+                        } else if (nc == 2) {
+                            pvxCfa = ((pxC[0] + pxC[1]) / 2) & ~1;
+                            pvyCfa = ((pyC[0] + pyC[1]) / 2) & ~1;
+                        } else if (nc == 3) {
+                            pvxCfa = median3(pxC[0], pxC[1], pxC[2]);
+                            pvyCfa = median3(pyC[0], pyC[1], pyC[2]);
+                        }
+                    }
+
                     const MotionVector& f = e.fwd[bi];
-                    const MotionVector& b = e.bwd[bi];
-                    if (std::abs(f.dx + b.dx) <= 1 && std::abs(f.dy + b.dy) <= 1
-                        && f.mad <= gate) {
-                        const float gain = (mad0 - f.mad)
-                            / std::max(mad0, e.noiseFloor + 1e-12f);
-                        const float gainC = std::min(std::max(gain, 0.0f), 1.0f);
-                        const float rw = sig > 1e-9f ? f.mad / sig : 1e9f;
-                        conf = residualTaper(rw) * gainC;
-                        use = f;
+                    const int oxCfa = static_cast<int>(bx * kBlockCfa);
+                    const int oyCfa = static_cast<int>(by * kBlockCfa);
+                    const FineMotionResult fm = refineBlockMotionCfa(
+                        center, neighborCfa, info.width, info.height, meta,
+                        oxCfa, oyCfa, proxyToCfa(f.dx), proxyToCfa(f.dy),
+                        pvxCfa, pvyCfa, meanOffset, sigSample);
+
+                    const float sampleFloorScale = expSampleMad / expProxyMad;
+                    const float cellGate = kFloorGate * (e.noiseFloor * sampleFloorScale);
+                    bool tookMotion = false;
+                    if (fm.dxCfa != 0 || fm.dyCfa != 0) {
+                        const float gainC = std::min(std::max(fm.subGain, 0.0f), 1.0f);
+                        const float rw = fm.madBest / expSampleMad;
+                        if (fm.fbConsistent && fm.madBest <= cellGate
+                            && gainC >= kMinConfidence) {
+                            conf = smoothPlateauTaper(rw, kProxyTaperFull, kProxyTaperZero) * gainC;
+                            if (conf >= kMinConfidence) {
+                                useDxCfa = fm.dxCfa;
+                                useDyCfa = fm.dyCfa;
+                                use = f;
+                                tookMotion = true;
+                            }
+                        }
+                    }
+                    if (!tookMotion) {
+                        // Either zero-motion won or fine motion lacked F/B agreement:
+                        // verify dense zero-motion against the noise model + floor.
+                        // Edge pixels remain guarded individually by softPatchWeight.
+                        const float rc0 = fm.mad0 / expSampleMad;
+                        if (rc0 <= kProxyTaperZero && fm.mad0 <= cellGate) {
+                            conf = smoothPlateauTaper(rc0, kProxyTaperFull, kProxyTaperZero);
+                            staticFull = rc0 <= kProxyTaperFull;
+                        }
                     }
                 }
-                // Confidence floor (ginzburg threshold): a "gain" below
-                // 0.1 is matching noise on content that did not really
-                // align — flat rejection is the conservative answer.
                 if (conf >= kMinConfidence) {
-                    e.fwd[bi] = use; // the merge warps by this vector
+                    e.fwd[bi] = use;
+                    e.warpDxCfa[bi] = useDxCfa;
+                    e.warpDyCfa[bi] = useDyCfa;
                     float w = capN * conf;
-                    // Round-2 flag (default == legacy cap -> identical
-                    // value): a full-confidence static block may take the
-                    // caller's higher static cap. The weight is the ONLY
-                    // thing that moves — every gate above already decided
-                    // the block independently of the cap.
                     if (staticFull && staticCapN > w)
                         w = staticCapN;
                     e.blockWeight[bi] = w;
@@ -1170,23 +2031,15 @@ void temporalMergeCfa(const uint16_t* center, const FrameInfo& info,
         if (!e.eligible)
             std::fill(e.blockWeight.begin(), e.blockWeight.end(), 0.0f);
     };
-    evaluate(ev, settings.prevNoise, capPrev, capStaticPrev,
+    evaluate(ev, prev, settings.prevNoise, capPrev, capStaticPrev,
              settings.prevPairMafd, nullptr, 0.0f);
-    // Item #4: the next side's forward search is seeded from the prev
-    // side's backward field, but ONLY when the prev side is ELIGIBLE
-    // (global gates AND local block gates passed, so the fields exist and
-    // the pair is measured-normal — the fixture case). A rejected prev
-    // side leaves no seed and the next side runs the plain full scan:
-    // the unmeasured configurations (motion storm, cut-adjacent) keep
-    // the status-quo cost and the status-quo gate inputs — the
-    // conservative choice under the owner's rule.
     const std::vector<MotionVector>* nextSeed =
         (ev.eligible
          && ev.bwd.size() == static_cast<size_t>(ev.bw) * ev.bh
          && ev.bw != 0 && ev.noiseFloor > 0.0f)
             ? &ev.bwd
             : nullptr;
-    evaluate(en, settings.nextNoise, capNext, capStaticNext,
+    evaluate(en, next, settings.nextNoise, capNext, capStaticNext,
              settings.nextPairMafd, nextSeed,
              ev.eligible ? ev.noiseFloor : 0.0f);
     const double t3 = nowMs();
@@ -1230,16 +2083,22 @@ void temporalMergeCfa(const uint16_t* center, const FrameInfo& info,
     prevField.on = anyPrev;
     prevField.blockWeight = anyPrev ? ev.blockWeight.data() : nullptr;
     prevField.fwd = anyPrev ? ev.fwd.data() : nullptr;
+    prevField.warpDxCfa = anyPrev ? ev.warpDxCfa.data() : nullptr;
+    prevField.warpDyCfa = anyPrev ? ev.warpDyCfa.data() : nullptr;
+    prevField.meanOffset = anyPrev ? ev.meanOffset : 0.0f;
     prevField.bw = ev.bw;
     prevField.bh = ev.bh;
     nextField.on = anyNext;
     nextField.blockWeight = anyNext ? en.blockWeight.data() : nullptr;
     nextField.fwd = anyNext ? en.fwd.data() : nullptr;
+    nextField.warpDxCfa = anyNext ? en.warpDxCfa.data() : nullptr;
+    nextField.warpDyCfa = anyNext ? en.warpDyCfa.data() : nullptr;
+    nextField.meanOffset = anyNext ? en.meanOffset : 0.0f;
     nextField.bw = en.bw;
     nextField.bh = en.bh;
-    temporalMergeRows(center, prev, next, info, meta, settings,
-                      prevField, nextField, out,
-                      rowWPrev.data(), rowWNext.data());
+    temporalMergeRowsSoft(center, prev, next, info, meta, settings,
+                          prevField, nextField, out,
+                          rowWPrev.data(), rowWNext.data());
     double wSumPrev = 0.0;
     double wSumNext = 0.0;
     for (uint32_t y = 0; y < h; ++y) {

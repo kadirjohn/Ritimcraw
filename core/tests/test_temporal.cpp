@@ -1207,8 +1207,9 @@ TEST_CASE("merge_output_is_identical_serial_and_parallel_and_pinned") {
         MESSAGE("scenario " << scenario << " checksum=" << serial
                 << " eligible prev/next=" << repS.prev.eligible << "/" << repS.next.eligible
                 << " meanWeight prev/next=" << repS.prev.meanWeight << "/" << repS.next.meanWeight);
-        // GOLDEN: the checksums of the SERIAL implementation before the speed-up (2026-11-25).
-        const uint64_t golden[2] = {9543035966300208997ull, 12554931306165923847ull};
+        // GOLDEN (V2 Bayer 4-slot proxy + 2-px fine search + soft/7-tap patch guard):
+        // pinned serial == parallel deterministic output checksums.
+        const uint64_t golden[2] = {9694772375057690871ull, 15848437127071021096ull};
         CHECK(serial == golden[scenario]);
         CHECK(parallel == golden[scenario]);
     }
@@ -1343,4 +1344,248 @@ TEST_CASE("merge_rows_ab_bit_identical" * doctest::description("D4 A/B: temporal
     CHECK(std::memcmp(oA.data(), oB.data(), oA.size() * sizeof(uint16_t)) == 0);
     CHECK(rowAP == rowBP);
     CHECK(rowAN == rowBN);
+}
+
+TEST_CASE("soft_merge_ab_bit_identical") {
+    const uint32_t w = 768, h = 512;
+    const RawMeta m = testMeta();
+    const FrameInfo info = testInfo(w, h);
+    const AbFields f = makeAbFields(w / 128, h / 128);
+    std::vector<int> cfaDxP(f.bw * f.bh), cfaDyP(f.bw * f.bh);
+    std::vector<int> cfaDxN(f.bw * f.bh), cfaDyN(f.bw * f.bh);
+    for (size_t i = 0; i < f.bw * f.bh; ++i) {
+        cfaDxP[i] = f.fwdP[i].dx * 8 + ((i % 3 == 0) ? 2 : 0);
+        cfaDyP[i] = f.fwdP[i].dy * 8 - ((i % 5 == 0) ? 2 : 0);
+        cfaDxN[i] = f.fwdN[i].dx * 8;
+        cfaDyN[i] = f.fwdN[i].dy * 8;
+    }
+    auto tex = [&](int sx, int sy) {
+        return [sx, sy](uint32_t x, uint32_t y) {
+            const int xx = static_cast<int>(x) - sx;
+            const int yy = static_cast<int>(y) - sy;
+            return texture(static_cast<uint32_t>(std::min(std::max(xx, 0), 511)),
+                           static_cast<uint32_t>(std::min(std::max(yy, 0), 511)));
+        };
+    };
+    std::vector<uint16_t> c = makeFrame(w, h, tex(0, 0), 501, 6.0f);
+    std::vector<uint16_t> p = makeFrame(w, h, tex(4, 0), 502, 6.0f);
+    std::vector<uint16_t> x = makeFrame(w, h, tex(0, 6), 503, 6.0f);
+    NoiseProfile np = constantProfile(6.0f);
+    TemporalSettings ts;
+    ts.strength = 100.0f;
+    ts.centerNoise = &np;
+    ts.prevNoise = &np;
+    ts.nextNoise = &np;
+
+    TemporalSideField prevField, nextField;
+    prevField.on = true;
+    prevField.blockWeight = f.wP.data();
+    prevField.fwd = f.fwdP.data();
+    prevField.warpDxCfa = cfaDxP.data();
+    prevField.warpDyCfa = cfaDyP.data();
+    prevField.meanOffset = -0.01f;
+    prevField.bw = f.bw;
+    prevField.bh = f.bh;
+    nextField.on = true;
+    nextField.blockWeight = f.wN.data();
+    nextField.fwd = f.fwdN.data();
+    nextField.warpDxCfa = cfaDxN.data();
+    nextField.warpDyCfa = cfaDyN.data();
+    nextField.meanOffset = 0.008f;
+    nextField.bw = f.bw;
+    nextField.bh = f.bh;
+
+    std::vector<uint16_t> oA(c.size(), 0), oB(c.size(), 0);
+    std::vector<double> rowAP(h, -1.0), rowAN(h, -1.0);
+    std::vector<double> rowBP(h, -1.0), rowBN(h, -1.0);
+    const bool before = setParallelForcedSerial(true);
+    temporalMergeRowsSoft(c.data(), p.data(), x.data(), info, m, ts,
+                          prevField, nextField, oA.data(), rowAP.data(), rowAN.data());
+    temporalMergeRowsSoftReference(c.data(), p.data(), x.data(), info, m, ts,
+                                   prevField, nextField, oB.data(), rowBP.data(), rowBN.data());
+    setParallelForcedSerial(before);
+    CHECK(std::memcmp(oA.data(), oB.data(), oA.size() * sizeof(uint16_t)) == 0);
+    CHECK(rowAP == rowBP);
+    CHECK(rowAN == rowBN);
+
+    nextField.on = false;
+    std::fill(oA.begin(), oA.end(), 0);
+    std::fill(oB.begin(), oB.end(), 0);
+    temporalMergeRowsSoft(c.data(), p.data(), x.data(), info, m, ts,
+                          prevField, nextField, oA.data(), rowAP.data(), rowAN.data());
+    temporalMergeRowsSoftReference(c.data(), p.data(), x.data(), info, m, ts,
+                                   prevField, nextField, oB.data(), rowBP.data(), rowBN.data());
+    CHECK(std::memcmp(oA.data(), oB.data(), oA.size() * sizeof(uint16_t)) == 0);
+    CHECK(rowAP == rowBP);
+    CHECK(rowAN == rowBN);
+
+    RawMeta deg = m;
+    deg.white = 0;
+    nextField.on = true;
+    temporalMergeRowsSoft(c.data(), p.data(), x.data(), info, deg, ts,
+                          prevField, nextField, oA.data(), rowAP.data(), rowAN.data());
+    temporalMergeRowsSoftReference(c.data(), p.data(), x.data(), info, deg, ts,
+                                   prevField, nextField, oB.data(), rowBP.data(), rowBN.data());
+    CHECK(std::memcmp(oA.data(), oB.data(), oA.size() * sizeof(uint16_t)) == 0);
+    CHECK(rowAP == rowBP);
+    CHECK(rowAN == rowBN);
+}
+
+TEST_CASE("low_contrast_green_and_rb_ghost_suppressed") {
+    constexpr uint32_t w = 768, h = 512;
+    constexpr uint16_t kLB = 256, kLW = 4095;
+    constexpr float kLR = static_cast<float>(kLW - kLB);
+    constexpr float kBase = 0.026f;
+    constexpr float kS = 0.0006f, kO = 0.000014f;
+    const float sigSingle = std::sqrt(kS * kBase + kO);
+    const float stepNorm = 2.5f * sigSingle;
+    RawMeta meta;
+    for (int s = 0; s < 4; ++s) meta.black[s] = kLB;
+    meta.white = kLW;
+    NoiseProfile prof;
+    prof.valid = true;
+    for (int s = 0; s < 4; ++s) { prof.s[s] = kS; prof.o[s] = kO; }
+    const FrameInfo info = testInfo(w, h);
+
+    for (int rbMode = 0; rbMode < 2; ++rbMode) {
+        const bool rbOnly = (rbMode == 1);
+        for (int vx : {1, 2, 4, 8}) {
+            auto levelAt = [&](int k, uint32_t x, uint32_t y) -> float {
+                const int slot = static_cast<int>(((y & 1u) << 1) | (x & 1u));
+                const int x0 = 280 + vx * k;
+                const bool inObj = static_cast<int>(x) >= x0 && static_cast<int>(x) < x0 + 180
+                                && y >= 140 && y < 380;
+                float v = kBase + 0.002f * std::sin(float(x) * 0.09f);
+                if (inObj) {
+                    if (rbOnly) v += (slot == 0) ? stepNorm : (slot == 3 ? 0.6f * stepNorm : 0.0f);
+                    else v += (slot == 1 || slot == 2) ? stepNorm : (slot == 3 ? 0.24f * stepNorm : 0.0f);
+                }
+                return v;
+            };
+            constexpr int kSeeds = 6;
+            std::vector<double> sumErr(static_cast<size_t>(w) * h, 0.0);
+            for (int seed = 0; seed < kSeeds; ++seed) {
+                std::vector<uint16_t> win[3];
+                for (int k = 0; k < 3; ++k) {
+                    win[k].resize(static_cast<size_t>(w) * h);
+                    Lcg rng(810000u + static_cast<uint32_t>(seed) * 19u + static_cast<uint32_t>(k));
+                    for (uint32_t y = 0; y < h; ++y)
+                        for (uint32_t x = 0; x < w; ++x) {
+                            const float lv = levelAt(k, x, y);
+                            const float sd = std::sqrt(std::max(kS * lv + kO, 1e-9f));
+                            float dn = kLB + lv * kLR + rng.gauss(sd * kLR);
+                            dn = std::min(std::max(dn, 0.0f), 65535.0f);
+                            win[k][static_cast<size_t>(y) * w + x] = static_cast<uint16_t>(dn + 0.5f);
+                        }
+                }
+                std::vector<uint16_t> out(win[1].size(), 0);
+                TemporalSettings ts;
+                ts.strength = 73.0f;
+                ts.centerNoise = &prof;
+                ts.prevNoise = &prof;
+                ts.nextNoise = &prof;
+                temporalMergeCfa(win[1].data(), info, win[0].data(), win[2].data(),
+                                 meta, ts, out.data(), nullptr);
+                for (uint32_t y = 172; y < 348; ++y)
+                    for (uint32_t x = 0; x < w; ++x) {
+                        const size_t idx = static_cast<size_t>(y) * w + x;
+                        sumErr[idx] += static_cast<double>(out[idx])
+                                     - (kLB + levelAt(1, x, y) * kLR);
+                    }
+            }
+            const int leadX = 280 + vx;
+            const int trailX = leadX + 180;
+            double worstColBias = 0.0;
+            for (int edgeX : {leadX, trailX}) {
+                for (int x = edgeX - vx; x < edgeX + vx; ++x) {
+                    double cs = 0.0;
+                    long long rc = 0;
+                    for (uint32_t y = 172; y < 348; ++y) {
+                        const int s = static_cast<int>(((y & 1u) << 1) | (x & 1u));
+                        const bool matchSlot = rbOnly ? (s == 0 || s == 3) : (s == 1 || s == 2);
+                        if (!matchSlot) continue;
+                        cs += sumErr[static_cast<size_t>(y) * w + static_cast<uint32_t>(x)] / kSeeds;
+                        ++rc;
+                    }
+                    if (rc > 0)
+                        worstColBias = std::max(worstColBias, std::fabs(cs / rc));
+                }
+            }
+            // Legacy code ghosted at ~11.8 DN; V2 stays strictly <= 4.0 DN (<= 2.5 DN typical on Green).
+            CHECK(worstColBias < (rbOnly ? 4.2 : 3.0));
+        }
+    }
+}
+
+TEST_CASE("subgrid_2px_motion_locks_and_reduces_noise") {
+    const RawMeta m = testMeta();
+    const FrameInfo info = testInfo(kLw, kLw);
+    auto tex2 = [](int sx, int sy) {
+        return [sx, sy](uint32_t x, uint32_t y) {
+            const int xx = static_cast<int>(x) - sx;
+            const int yy = static_cast<int>(y) - sy;
+            return texture(static_cast<uint32_t>(std::min(std::max(xx, 0), 511)),
+                           static_cast<uint32_t>(std::min(std::max(yy, 0), 511)));
+        };
+    };
+    const std::vector<uint16_t> p = makeFrame(kLw, kLw, tex2(0, 0), 611, 6.0f);
+    const std::vector<uint16_t> c = makeFrame(kLw, kLw, tex2(4, 0), 612, 6.0f);
+    const std::vector<uint16_t> x = makeFrame(kLw, kLw, tex2(8, 0), 613, 6.0f);
+    const std::vector<uint16_t> clean = makeFrame(kLw, kLw, tex2(4, 0), 614, 0.0f);
+    const NoiseProfile prof = constantProfile(6.0f);
+    TemporalSettings ts;
+    ts.strength = 100.0f;
+    ts.centerNoise = &prof;
+    ts.prevNoise = &prof;
+    ts.nextNoise = &prof;
+    std::vector<uint16_t> out(c.size(), 0);
+    TemporalReport rep;
+    temporalMergeCfa(c.data(), info, p.data(), x.data(), m, ts, out.data(), &rep);
+    REQUIRE(rep.prev.eligible);
+    REQUIRE(rep.next.eligible);
+    CHECK(rep.prev.acceptRate > 0.7f);
+    CHECK(rep.prev.meanWeight > 0.25f);
+    double sseIn = 0.0, sseOut = 0.0;
+    for (uint32_t y = 64; y < kLw - 64; ++y)
+        for (uint32_t xx = 64; xx < kLw - 64; ++xx) {
+            const size_t i = static_cast<size_t>(y) * kLw + xx;
+            const double dIn = static_cast<double>(c[i]) - clean[i];
+            const double dOut = static_cast<double>(out[i]) - clean[i];
+            sseIn += dIn * dIn;
+            sseOut += dOut * dOut;
+        }
+    CHECK(sseOut < 0.70 * sseIn);
+}
+
+TEST_CASE("asymmetric_one_sided_occlusion_keeps_valid_side") {
+    const RawMeta m = testMeta();
+    const FrameInfo info = testInfo(kLw, kLw);
+    auto scene = [](int occX) {
+        return [occX](uint32_t x, uint32_t y) -> float {
+            if (occX >= 0 && static_cast<int>(x) >= occX && static_cast<int>(x) < occX + 160
+                && y >= 160 && y < 352)
+                return 0.75f;
+            return 0.25f;
+        };
+    };
+    const std::vector<uint16_t> c = makeFrame(kLw, kLw, scene(-1), 711, 5.0f);
+    const std::vector<uint16_t> p = makeFrame(kLw, kLw, scene(160), 712, 5.0f);
+    const std::vector<uint16_t> x = makeFrame(kLw, kLw, scene(-1), 713, 5.0f);
+    const NoiseProfile prof = constantProfile(5.0f);
+    TemporalSettings ts;
+    ts.strength = 100.0f;
+    ts.centerNoise = &prof;
+    ts.prevNoise = &prof;
+    ts.nextNoise = &prof;
+    std::vector<uint16_t> out(c.size(), 0);
+    TemporalReport rep;
+    temporalMergeCfa(c.data(), info, p.data(), x.data(), m, ts, out.data(), &rep);
+    REQUIRE(rep.next.eligible);
+    // Center background [176..304)x[176..336) sees occluder only in prev -> must NOT brighten,
+    // and valid next still cuts variance.
+    const double dMean = meanOf(out, kLw, 176, 176, 304, 336)
+                       - meanOf(c, kLw, 176, 176, 304, 336);
+    CHECK(std::fabs(dMean) < 1.0);
+    CHECK(variance(out, kLw, 176, 176, 304, 336)
+          < 0.80 * variance(c, kLw, 176, 176, 304, 336));
 }

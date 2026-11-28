@@ -571,6 +571,220 @@ static int cmdGhost(float strength, float staticCap) {
     return 0;
 }
 
+// ---------------- lowcontrast command (dark green edge + EV/Shadows PQ) ----------------
+
+namespace {
+
+inline double pqTransfer(double lNits) {
+    constexpr double m1 = 2610.0 / 16384.0;
+    constexpr double m2 = 2523.0 / 32.0;
+    constexpr double c1 = 3424.0 / 4096.0;
+    constexpr double c2 = 2413.0 / 128.0;
+    constexpr double c3 = 2392.0 / 128.0;
+    const double y = std::min(std::max(lNits / 10000.0, 0.0), 1.0);
+    const double ym1 = std::pow(y, m1);
+    return std::pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), m2);
+}
+
+inline double darkPqCode(double normSig) {
+    // Mirrors Ritimcraw's +3.4 EV (2^3.4) + +49 Shadows dark-weight slope on a neutral scalar probe.
+    const double x = std::max(normSig, 0.0);
+    const double wDark = std::min(std::max(1.0 - x / 0.18, 0.0), 1.0);
+    const double l = 203.0 * x * std::pow(2.0, 3.4 + 0.49 * wDark);
+    return 64.0 + 876.0 * pqTransfer(l);
+}
+
+} // namespace
+
+static int cmdLowContrast(float strength, float stepSigma, bool rbOnly) {
+    constexpr uint32_t kW = 768, kH = 512;
+    constexpr uint16_t kLBlack = 256, kLWhite = 4095;
+    constexpr float kLRange = static_cast<float>(kLWhite - kLBlack);
+    constexpr float kBase = 0.026f;
+    constexpr float kNoiseS = 0.0006f;
+    constexpr float kNoiseO = 0.000014f;
+    constexpr int kSeeds = 12;
+
+    RawMeta meta;
+    for (int s = 0; s < 4; ++s) meta.black[s] = kLBlack;
+    meta.white = kLWhite;
+
+    NoiseProfile prof;
+    prof.valid = true;
+    for (int s = 0; s < 4; ++s) {
+        prof.s[s] = kNoiseS;
+        prof.o[s] = kNoiseO;
+    }
+
+    const float sigSingle = std::sqrt(kNoiseS * kBase + kNoiseO);
+    const float sigSingleDn = sigSingle * kLRange;
+    const float stepNorm = stepSigma * sigSingle;
+    const FrameInfo infoC = synthInfo(kW, kH, kFrameDurUs);
+
+    auto baseTex = [&](uint32_t x, uint32_t y) -> float {
+        const float wave = 0.002f * std::sin(static_cast<float>(x) * 0.09f)
+                         + 0.001f * std::cos(static_cast<float>(y) * 0.05f);
+        return kBase + wave;
+    };
+
+    auto levelAt = [&](int k, uint32_t x, uint32_t y, int vx) -> float {
+        const int slot = cellSlot(x, y);
+        const int x0 = 280 + vx * k;
+        const int x1 = x0 + 180;
+        const bool inObj = static_cast<int>(x) >= x0 && static_cast<int>(x) < x1
+                        && y >= 140 && y < 380;
+        float v = baseTex(x, y);
+        if (inObj) {
+            if (rbOnly) {
+                if (slot == 0) v += stepNorm;
+                else if (slot == 3) v += 0.60f * stepNorm;
+            } else {
+                if (slot == 1 || slot == 2) v += stepNorm;
+                else if (slot == 3) v += 0.24f * stepNorm;
+            }
+        }
+        return v;
+    };
+
+    const int speeds[] = {1, 2, 3, 4, 6, 8};
+    std::printf("== temporal_measure lowcontrast ==\n");
+    std::printf("scene: %ux%u RGGB base=%.3f step=%.2f*sig (%.2f DN) mode=%s strength=%g seeds=%d\n",
+                kW, kH, kBase, stepSigma, stepSigma * sigSingleDn,
+                rbOnly ? "R/B-only" : "Green-couch", strength, kSeeds);
+    std::printf("speed  leadOut/In(DN)  trailIn/Out(DN)  P99(|bias| DN)  PQ_diff(code)  platOut/In  ms/frame  accP  accN\n");
+
+    for (int vx : speeds) {
+        const int leadEdgeX = 280 + vx;
+        const int trailEdgeX = leadEdgeX + 180;
+        const uint32_t y0 = 172, y1 = 348;
+
+        auto targetSlot = [&](uint32_t x, uint32_t y) {
+            const int s = cellSlot(x, y);
+            return rbOnly ? (s == 0 || s == 3) : (s == 1 || s == 2);
+        };
+
+        // Clean reference (no noise) for center frame k=1
+        std::vector<float> cleanC(static_cast<size_t>(kW) * kH);
+        for (uint32_t y = 0; y < kH; ++y)
+            for (uint32_t x = 0; x < kW; ++x)
+                cleanC[static_cast<size_t>(y) * kW + x] = levelAt(1, x, y, vx);
+
+        // Paired seed accumulation per pixel in ROI
+        std::vector<double> sumErr(static_cast<size_t>(kW) * kH, 0.0);
+        double platVarOut = 0.0, platVarIn = 0.0;
+        long long platN = 0;
+        double sumMs = 0.0, sumAccP = 0.0, sumAccN = 0.0;
+
+        for (int seed = 0; seed < kSeeds; ++seed) {
+            std::vector<uint16_t> win[3];
+            for (int k = 0; k < 3; ++k) {
+                win[k].resize(static_cast<size_t>(kW) * kH);
+                Lcg rng(910000u + static_cast<uint32_t>(seed) * 17u + static_cast<uint32_t>(k));
+                for (uint32_t y = 0; y < kH; ++y) {
+                    for (uint32_t x = 0; x < kW; ++x) {
+                        const float lv = levelAt(k, x, y, vx);
+                        const float s = std::sqrt(std::max(kNoiseS * lv + kNoiseO, 1e-9f));
+                        float dn = kLBlack + lv * kLRange + rng.gauss(s * kLRange);
+                        dn = std::min(std::max(dn, 0.0f), 65535.0f);
+                        win[k][static_cast<size_t>(y) * kW + x] = static_cast<uint16_t>(dn + 0.5f);
+                    }
+                }
+            }
+            std::vector<uint16_t> out(win[1].size(), 0);
+            TemporalSettings ts;
+            ts.strength = strength;
+            ts.centerNoise = &prof;
+            ts.prevNoise = &prof;
+            ts.nextNoise = &prof;
+            ts.prevDPtsUs = -kFrameDurUs;
+            ts.nextDPtsUs = kFrameDurUs;
+            ts.frameDurationUs = kFrameDurUs;
+            TemporalReport rep;
+            const auto t0 = std::chrono::steady_clock::now();
+            temporalMergeCfa(win[1].data(), infoC, win[0].data(), win[2].data(),
+                             meta, ts, out.data(), &rep);
+            const auto t1 = std::chrono::steady_clock::now();
+            sumMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            sumAccP += rep.prev.acceptRate;
+            sumAccN += rep.next.acceptRate;
+
+            for (uint32_t y = y0; y < y1; ++y) {
+                for (uint32_t x = 0; x < kW; ++x) {
+                    const size_t idx = static_cast<size_t>(y) * kW + x;
+                    const double cCleanDn = kLBlack + cleanC[idx] * kLRange;
+                    sumErr[idx] += static_cast<double>(out[idx]) - cCleanDn;
+                }
+            }
+            // Static plateau far left [32, 160) x [32, 160)
+            for (uint32_t y = 32; y < 160; ++y) {
+                for (uint32_t x = 32; x < 160; ++x) {
+                    const size_t idx = static_cast<size_t>(y) * kW + x;
+                    const double cCleanDn = kLBlack + cleanC[idx] * kLRange;
+                    const double eo = static_cast<double>(out[idx]) - cCleanDn;
+                    const double ei = static_cast<double>(win[1][idx]) - cCleanDn;
+                    platVarOut += eo * eo;
+                    platVarIn += ei * ei;
+                    ++platN;
+                }
+            }
+        }
+
+        // Evaluate row-and-seed-averaged column bias profile (eliminates random noise -> pure systematic bias).
+        // Separate outside (dark/bg) vs inside (object) half-bands around each edge so opposite signs never cancel.
+        std::vector<double> colBias;
+        std::vector<double> colPqDiff;
+        auto halfBandMean = [&](int xStart, int xEnd) -> double {
+            double s = 0.0;
+            long long colCnt = 0;
+            for (int x = std::max(0, xStart); x < std::min(static_cast<int>(kW), xEnd); ++x) {
+                double cs = 0.0, ps = 0.0;
+                long long rc = 0;
+                for (uint32_t y = y0; y < y1; ++y) {
+                    if (!targetSlot(static_cast<uint32_t>(x), y)) continue;
+                    const size_t idx = static_cast<size_t>(y) * kW + static_cast<uint32_t>(x);
+                    const double biasDn = sumErr[idx] / kSeeds;
+                    const double cClean = cleanC[idx];
+                    cs += biasDn;
+                    ps += darkPqCode(cClean + biasDn / kLRange) - darkPqCode(cClean);
+                    ++rc;
+                }
+                if (rc > 0) {
+                    const double m = cs / static_cast<double>(rc);
+                    const double pm = std::fabs(ps / static_cast<double>(rc));
+                    colBias.push_back(std::fabs(m));
+                    colPqDiff.push_back(pm);
+                    s += m;
+                    ++colCnt;
+                }
+            }
+            return colCnt > 0 ? s / static_cast<double>(colCnt) : 0.0;
+        };
+
+        // Risk region around leading edge (dark side [lead-vx, lead), bright side [lead, lead+vx))
+        // and trailing edge (bright side [trail-vx, trail), dark side [trail, trail+vx)).
+        const double leadOut = halfBandMean(leadEdgeX - vx, leadEdgeX);
+        const double leadIn  = halfBandMean(leadEdgeX, leadEdgeX + vx);
+        const double trailIn = halfBandMean(trailEdgeX - vx, trailEdgeX);
+        const double trailOut = halfBandMean(trailEdgeX, trailEdgeX + vx);
+        // Worst signed excursion across the two smeared sides (lead/trail mean).
+        const double meanSmear = 0.5 * (std::fabs(leadOut) + std::fabs(leadIn));
+        const double trailSmear = 0.5 * (std::fabs(trailIn) + std::fabs(trailOut));
+        std::sort(colBias.begin(), colBias.end());
+        std::sort(colPqDiff.begin(), colPqDiff.end());
+        const double p99Abs = colBias.empty() ? 0.0
+            : colBias[std::min(colBias.size() - 1, (colBias.size() * 99) / 100)];
+        const double p99Pq = colPqDiff.empty() ? 0.0
+            : colPqDiff[std::min(colPqDiff.size() - 1, (colPqDiff.size() * 99) / 100)];
+        const double ratio = std::sqrt(platVarOut / std::max<long long>(platN, 1))
+                           / std::sqrt(platVarIn / std::max<long long>(platN, 1));
+
+        std::printf("%5d  %+6.2f/%+6.2f  %+6.2f/%+6.2f  %14.2f  %13.2f  %10.4f  %8.2f  %.2f  %.2f  (abs=%.2f/%.2f)\n",
+                    vx, leadOut, leadIn, trailIn, trailOut, p99Abs, p99Pq, ratio,
+                    sumMs / kSeeds, sumAccP / kSeeds, sumAccN / kSeeds, meanSmear, trailSmear);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "noise") == 0) {
         const float strength = argc >= 5 ? float(std::atof(argv[4])) : 100.0f;
@@ -583,9 +797,16 @@ int main(int argc, char** argv) {
         const float staticCap = argc >= 4 ? float(std::atof(argv[3])) : 0.40f;
         return cmdGhost(strength, staticCap);
     }
+    if (argc >= 2 && std::strcmp(argv[1], "lowcontrast") == 0) {
+        const float strength = argc >= 3 ? float(std::atof(argv[2])) : 73.0f;
+        const float stepSig = argc >= 4 ? float(std::atof(argv[3])) : 2.5f;
+        const bool rbOnly = argc >= 5 && std::strcmp(argv[4], "rb") == 0;
+        return cmdLowContrast(strength, stepSig, rbOnly);
+    }
     std::fprintf(stderr,
                  "usage: temporal_measure noise <clip.mcraw> <centerFrame> "
                  "[strength=100] [staticBlockCap=0.40]\n"
-                 "       temporal_measure ghost [strength=100] [staticBlockCap=0.40]\n");
+                 "       temporal_measure ghost [strength=100] [staticBlockCap=0.40]\n"
+                 "       temporal_measure lowcontrast [strength=73] [stepSigma=2.5] [green|rb]\n");
     return 2;
 }

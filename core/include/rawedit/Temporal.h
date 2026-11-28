@@ -300,8 +300,16 @@ struct TemporalReport {
 struct TemporalSideField {
     bool on = false;                    // side eligible: arrays valid
     const float* blockWeight = nullptr; // bw*bh, 0 = rejected block
-    const MotionVector* fwd = nullptr;  // bw*bh, center -> neighbor
+    const MotionVector* fwd = nullptr;  // bw*bh, center -> neighbor (proxy px)
     uint32_t bw = 0, bh = 0;            // block grid dims
+    // Optional CFA-pixel motion vectors (always even to preserve Bayer slots).
+    // When non-null, soft merge reads warpDxCfa/warpDyCfa directly instead of
+    // proxyToCfa(fwd[i]).
+    const int* warpDxCfa = nullptr;
+    const int* warpDyCfa = nullptr;
+    // Global proxy mean(center) - mean(neighbor) for flicker-safe residual
+    // and patch testing (keeps AE flicker damped without false-rejecting).
+    float meanOffset = 0.0f;
 };
 
 // The full-resolution merge loop (D4 night-e6b), split out of
@@ -336,6 +344,25 @@ void temporalMergeRowsReference(const uint16_t* center, const uint16_t* prev,
                                 const TemporalSideField& nextField,
                                 uint16_t* out, double* rowWPrev,
                                 double* rowWNext);
+
+// V2 merge loop (smooth pixel residual taper + same-CFA-slot local patch
+// consistency + optional 2-CFA-px warp vectors). Used by temporalMergeCfa.
+void temporalMergeRowsSoft(const uint16_t* center, const uint16_t* prev,
+                           const uint16_t* next, const FrameInfo& info,
+                           const RawMeta& meta, const TemporalSettings& settings,
+                           const TemporalSideField& prevField,
+                           const TemporalSideField& nextField,
+                           uint16_t* out, double* rowWPrev, double* rowWNext);
+
+// Plain scalar oracle for temporalMergeRowsSoft (A/B bit-identical twin).
+void temporalMergeRowsSoftReference(const uint16_t* center, const uint16_t* prev,
+                                    const uint16_t* next, const FrameInfo& info,
+                                    const RawMeta& meta,
+                                    const TemporalSettings& settings,
+                                    const TemporalSideField& prevField,
+                                    const TemporalSideField& nextField,
+                                    uint16_t* out, double* rowWPrev,
+                                    double* rowWNext);
 
 // Merges the temporal window into `out`. center/prev/next are full-res CFA
 // buffers (frameCount x w*h uint16, row-major); prev/next may be null

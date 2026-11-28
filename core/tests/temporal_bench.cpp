@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
     const NoiseProfile npn = src.noiseProfile(center + 1);
     const int64_t dPrev = src.frameInfo(center - 1).ptsUs - info.ptsUs;
     const int64_t dNext = src.frameInfo(center + 1).ptsUs - info.ptsUs;
-    const int64_t dur = (dPrev + dNext) / 2;
+    const int64_t dur = (dNext - dPrev) / 2;
 
     // Warm-up (allocator + pool spin-up) discarded from every number.
     {

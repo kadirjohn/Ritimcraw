@@ -254,3 +254,38 @@ build/desktop/temporal_measure ghost 100 0.50  # AFTER
 - The harness is a permanent evidence tool (`tools: temporal nr
   measurement harness`) — any future temporal change gets its numbers
   from the same commands.
+
+---
+
+## Round 3 (2026-11-28): Low-contrast ghosting fix & Bayer proxy repair
+
+Real-clip device testing on dark lifted shadows (`+3.4 EV`, `+49 Shadows`,
+`strength 73`) revealed ghosting trails on moving low-contrast green objects
+that passed the legacy `6σ` pixel guard and `431 DN` high-contrast test.
+
+### Root causes & implemented changes (`Temporal.h` / `Temporal.cpp`)
+1. **Bayer 4-slot proxy (`buildLumaProxy`)**: previous code sampled
+   `(0,0),(2,0),(0,2),(2,2)` (all slot 0 = Red in RGGB), blind to green-only
+   edges while calibrating variance on green slot 1. Updated to average two
+   disjoint 2x2 Bayer cells per 8x8 tile with exact 8-tap `proxySigmaDiff`.
+2. **Sub-window static check + 2-CFA-px fine search (`evaluate`, `refineBlockMotionCfa`)**:
+   prevents dilated `128x128` block MADs from overriding localized edge motion
+   with `(0,0)`, refines vectors on even 2-CFA-px Bayer grid (`+-4 px` around
+   coarse/zero/spatial seeds), and verifies symmetric target-location F/B
+   within `<= 2 CFA px`.
+3. **Smooth pixel taper + same-slot patch guard (`temporalMergeRowsSoft`)**:
+   replaces the hard `6σ` binary cutoff with a smooth C1 plateau taper
+   (`1.55 -> 3.85 σ_d`) and same-CFA-slot local consistency (`3x3` box,
+   `1x7`/`7x1` directional signed-Z `1.95 -> 3.45`, noise-subtracted excess Q)
+   using symmetric bounded variance (`center + neighbor_clamped`) and
+   per-side OBMC candidate deduplication. A/B pinned bit-identical to scalar
+   `temporalMergeRowsSoftReference`.
+
+### Verified measurements (`temporal_measure` & `temporal_bench`, 2026-11-28)
+- **`lowcontrast 73 2.5 green`** (768x512, 12 seeds, `base=0.026`, `2.5σ` green step, PQ evaluated at `+3.4 EV / +49 Shadows`):
+  - Before: `P99(|bias|) = 11.62–11.84 DN`, `PQ_diff = 9.45–9.76` codes, `platOut/In = 0.6492`
+  - After: `P99(|bias|) = 1.10–2.17 DN`, `PQ_diff = 0.84–1.55` codes across `vx = 1, 2, 3, 4, 6, 8 px/frame` (~88% reduction), `platOut/In = 0.6811`
+- **`ghost 73 0.50`** (431 DN): `accept = 0.983–1.000`, `G_bias = 0.010–0.122 DN`
+- **`cam72` (`261110_004208_VIDEO_24mm.mcraw` c36)**: `acc = 1.000`, `ratio out/in = 0.4873`, `decorr median = 3.536 DN`
+- **`temporal_bench` `cam72`**: 4K parallel `median 87.7 ms`, `1080p parallel 20.7 ms` (serial == parallel bit-identical)
+- New golden checksums (`test_temporal`): `9694772375057690871 / 15848437127071021096`.
