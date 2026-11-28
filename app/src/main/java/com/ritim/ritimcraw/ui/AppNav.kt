@@ -2331,17 +2331,29 @@ fun AppNav(
                             val rec = stores.sources.get(r.sourceId)
                             rec?.let { proxyRuntime.openPlaybackProxy(it.fingerprint) } ?: -1
                         },
-                        // G3/MCRAW (2026-11-28): an MCRAW clip's proxy carries
-                        // the neutral-develop proxy transfer (the signature's
-                        // own mcrawTransferVersion=1 — the container cannot
-                        // declare it); an ENCODED clip's proxy passes the
-                        // container's own tags through, so the transfer stays
-                        // null for it (the pre-MCRAW behavior, byte-identical).
+                        // G3/MCRAW + the play/pause color fix (2026-11-28):
+                        // an MCRAW clip's proxy carries the neutral-develop
+                        // proxy transfer (the signature's own
+                        // mcrawTransferVersion=1 — the container cannot
+                        // declare it); an ENCODED clip's proxy carries the
+                        // SOURCE's own transfer (the proxy's pixels ARE the
+                        // source's — Transformer's KEEP_HDR never tone-maps —
+                        // but the encoder writes its OWN container tags, and
+                        // a hardware HEVC encoder that got no color keys tags
+                        // its output SDR-video, which the playback would then
+                        // decode with the Rec.709 inverse: PLAY showed the
+                        // flat log look while PAUSE showed the graded frame,
+                        // the owner's 02:3x finding). The pin resolves the
+                        // SOURCE's measured transfer (null = the record
+                        // carries none — the container's tags then stand,
+                        // the honest fallback).
                         proxyMcrawTransfer =
                             if (sourceKind == com.ritim.ritimcraw.data.SourceKind.MCRAW) {
                                 com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy
                             } else {
-                                null
+                                com.ritim.ritimcraw.proxy.sourceTransferOf(
+                                    stores.metadata.get(r.sourceId)?.transfer?.value,
+                                )
                             },
                         // In-session switch: the tick bumps when a build for
                         // this clip lands; the screen reopens at the next

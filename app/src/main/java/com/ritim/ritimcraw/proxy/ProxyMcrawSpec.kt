@@ -124,6 +124,42 @@ object ProxyMcrawSpec {
 }
 
 /**
+ * The ENCODED proxy's TRANSFER pin (the 2026-11-28 play/pause color
+ * consistency fix): a proxy carries the SAME pixel codes the source did
+ * (Transformer's KEEP_HDR transcode never tone-maps), but the ENCODER
+ * writes its OWN container color tags — a hardware HEVC encoder that
+ * gets no color keys tags its output "SDR video" (COLOR_TRANSFER 3), and
+ * the playback's [EncodedColorSpec.fromMediaFormat] would then decode a
+ * Mi-Log proxy with the Rec.709 INVERSE: PLAY shows the flat un-graded
+ * log look while PAUSE (the original's session) shows the graded frame
+ * — the owner's 02:3x device finding, root-caused here.
+ *
+ * THE FIX (the source-truth rule): the proxy's pixels ARE the source's,
+ * so the proxy's TRANSFER is the source's own — resolved from the
+ * metadata record's measured transfer name (the import pass's own
+ * honest read), never from the proxy's container tags. "untagged"
+ * (the Mi-Log case: the container carried no tag, so the import wrote
+ * the honest unknown key) resolves to [SourceTransfer.MiLog] — the app's
+ * encoded default, the same resolution [EncodedColorSpec] applies to an
+ * untagged ORIGINAL. A null return (unknown transfer, e.g. a legacy
+ * record) keeps the container's own tags standing (the honest fallback:
+ * no invented tag).
+ */
+fun sourceTransferOf(metadataTransfer: String?): com.ritim.ritimcraw.data.color.SourceTransfer? = when (metadataTransfer) {
+    // MetadataFacts.colorTransferName's own vocabulary (the import pass's
+    // honest reads), mapped to the model's transfer enum.
+    "sdr-video" -> com.ritim.ritimcraw.data.color.SourceTransfer.Rec709OETF
+    "st2084" -> com.ritim.ritimcraw.data.color.SourceTransfer.Pq
+    "hlg" -> com.ritim.ritimcraw.data.color.SourceTransfer.Hlg
+    // The untagged clip's honest key (the transfer column falls back to
+    // "untagged" when the metadata record carries no transfer).
+    "untagged", null -> com.ritim.ritimcraw.data.color.SourceTransfer.MiLog
+    // An unrecognized value (a future container tag): the honest null —
+    // the proxy's container tags stand, never a guess.
+    else -> null
+}
+
+/**
  * The MCRAW proxy transfer curve, version 1 — the Kotlin twin of core's
  * linearToMcrawProxy / mcrawProxyToLinear (core/src/Transfer.cpp), pure
  * and JVM-testable. The ENCODE leg runs in the GPU develop tail (the

@@ -637,10 +637,10 @@ float linearToRec709(float lin) {
 }
 
 // The MCRAW neutral develop proxy's ENCODE curve, version 1 (core/src/
-// Transfer.cpp linearToMcrawProxy — the constants are the header's own):
+// Transfer.cpp linearToMcrawProxy; the constants are the header's own):
 // sqrt toe to code 0.5 at linear 1.0, log2 slope 0.5 above, linRef 15 so
 // linear 16.0 codes EXACTLY 1.0 (four stops of highlight above mid grey
-// reach full code; everything above keeps climbing). UNCLAMPED — the
+// reach full code; everything above keeps climbing). UNCLAMPED: the
 // ENCODER surface clamps to its code range; the decode side's exact
 // inverse never invents a cap.
 float linearToMcrawProxy(float lin) {

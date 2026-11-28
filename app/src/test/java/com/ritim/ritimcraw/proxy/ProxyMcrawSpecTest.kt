@@ -229,4 +229,54 @@ class ProxyMcrawSpecTest {
             root.deleteRecursively()
         }
     }
+
+    // ---- the play/pause color consistency fix (the 2026-11-28 finding) ----
+
+    @Test fun anUntaggedEncodedClipPinsItsProxyToMiLog() {
+        // THE ROOT CAUSE (the owner's 02:3x finding: "pause iken graded,
+        // play iken log gibi"): the ENCODED proxy carries the source's own
+        // pixel codes (Transformer's KEEP_HDR never tone-maps), but the
+        // ENCODER writes its OWN container color tags — a hardware HEVC
+        // encoder that got no color keys tags its output "SDR video"
+        // (COLOR_TRANSFER 3), and the playback's EncodedColorSpec.
+        // fromMediaFormat would then decode a Mi-Log proxy with the
+        // REC.709 INVERSE: PLAY showed the flat un-graded log look while
+        // PAUSE (the original's session) showed the graded frame.
+        // THE FIX: the proxy's transfer IS the source's own transfer —
+        // "untagged" (the Mi-Log clip's honest metadata key) pins to
+        // MiLog, the same resolution the untagged ORIGINAL gets.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog,
+            sourceTransferOf("untagged"),
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog,
+            sourceTransferOf(null),
+        )
+    }
+
+    @Test fun aTaggedEncodedClipPinsItsOwnDeclaredTransfer() {
+        // The import pass's own honest reads (MetadataFacts'
+        // colorTransferName vocabulary) map straight to the model's enum.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.Rec709OETF,
+            sourceTransferOf("sdr-video"),
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.Pq,
+            sourceTransferOf("st2084"),
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.Hlg,
+            sourceTransferOf("hlg"),
+        )
+    }
+
+    @Test fun anUnknownTransferKeepsTheContainerTagsStanding() {
+        // The honest fallback: a future/unrecognized container value returns
+        // null and the proxy's OWN container tags then govern the decode —
+        // never a guessed pin.
+        assertNull(sourceTransferOf("color-transfer-254"))
+        assertNull(sourceTransferOf("something-new"))
+    }
 }
