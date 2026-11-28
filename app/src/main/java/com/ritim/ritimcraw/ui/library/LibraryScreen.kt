@@ -270,6 +270,15 @@ fun LibraryScreen(
     // glyph placeholder stays).
     folderPreviewAt: (uri: String) -> String? = { null },
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit = { _, _ -> },
+    // Delete from disk (owner request 2026-11-28: "çöp kutusu doğrudan
+    // diskten .mcraw videoyu silebilmeli"): the browser's trash hands the
+    // pure FolderDelete plan here; AppNav runs SAF deleteDocument per
+    // document and, for a document the library holds, the SAME
+    // ClipDeletion composition the Library's own trash runs. Default
+    // keeps every other caller compiling (a failed outcome, honestly).
+    onDeleteFromDisk: (targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome = {
+        FolderDeleteOutcome(0, it.size, null)
+    },
     // The remembered folder (owner request 2026-11-16): the persisted
     // tree URI the toolbar's folder button reopens DIRECTLY — no
     // picker, no re-asking ("sürekli folder sormak mantıklı bir tasarım
@@ -346,6 +355,7 @@ fun LibraryScreen(
             onImportManyFromFolder = onImportManyFromFolder,
             folderPreviewAt = folderPreviewAt,
             onGenerateFolderPreview = onGenerateFolderPreview,
+            onDeleteFromDisk = onDeleteFromDisk,
             rememberedFolder = rememberedFolder,
             onFolderPicked = onFolderPicked,
             openFolderUri = openFolderUri,
@@ -386,6 +396,7 @@ private fun LibraryScreenContent(
     onImportManyFromFolder: (docs: List<VideoTree.VideoDocument>) -> BulkImportOutcome,
     folderPreviewAt: (uri: String) -> String?,
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
+    onDeleteFromDisk: (targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome,
     rememberedFolder: String?,
     onFolderPicked: (oldUri: String?, newUri: String) -> Unit,
     openFolderUri: String?,
@@ -639,6 +650,10 @@ private fun LibraryScreenContent(
             onImportMany = onImportManyFromFolder,
             folderPreviewAt = folderPreviewAt,
             onGenerateFolderPreview = onGenerateFolderPreview,
+            // The browser's trash (owner request 2026-11-28): the pure
+            // plan passes through — the caller owns the resolver, the
+            // stores and the list refresh.
+            onDeleteFromDisk = onDeleteFromDisk,
             // The change-folder affordance (owner request 2026-11-16):
             // "sonrasında folder menüsünde de değiştirmek isterse folder
             // değiştir butonu olmalı" — one button in the top bar, and

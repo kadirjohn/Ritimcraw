@@ -59,6 +59,14 @@
     <string name="library_folder_selection_import">Seçilenleri içe aktar</string>
     <string name="library_folder_import_summary">%1$d içe aktarıldı, %2$d başarısız</string>
     <string name="library_folder_import_summary_all_failed">İçe aktarma başarısız: %2$d videodan %1$d tanesi içe aktarılamadı (%3$s)</string>
+    <string name="library_folder_selection_delete">Videoları diskten sil</string>
+    <string name="library_folder_delete_title">Diskten silinsin mi?</string>
+    <string name="library_folder_delete_message">%1$d video diskten silinecek. Bu işlem geri alınamaz. Kitaplıkta olan videolar kitaplıktan da kaldırılır.</string>
+    <string name="library_folder_delete_confirm">Sil</string>
+    <string name="library_folder_delete_cancel">Vazgeç</string>
+    <string name="library_folder_delete_summary">%1$d silindi, %2$d başarısız</string>
+    <string name="library_folder_delete_summary_all_failed">Silme başarısız: %2$d videodan %1$d tanesi silinemedi (%3$s)</string>
+    <string name="library_folder_delete_no_permission">Silme başarısız: klasöre yazma izni yok (%1$s). Çözüm: klasör değiştir düğmesiyle klasörü yeniden seçin.</string>
 
     <!-- Kitaplık araç çubuğu (araç çubuğu yeniden tasarımı
          2026-11-16): filtre çipinin açılır menüsü, sıralama menüsünün
