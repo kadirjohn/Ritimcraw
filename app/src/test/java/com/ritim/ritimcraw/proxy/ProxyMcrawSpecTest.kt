@@ -22,21 +22,19 @@ class ProxyMcrawSpecTest {
 
     // ---- the transfer curve (the encode/decode parity contract) ----
 
-    @Test fun theTransferVersionIs2AndTheSignatureCarriesIt() {
-        // v2 = the curve v1 UNCHANGED + the reduction-carried encode
-        // geometry (the auditor's finding 1: the v1 builds blitted the
-        // FULL CFA onto a smaller encoder surface — clipped, never
-        // scaled; v2 reduces the CFA first). The bump is what makes every
-        // v1-built proxy stale.
-        assertEquals(2, ProxyMcrawSpec.MCRAW_TRANSFER_VERSION)
-        assertEquals(2, McrawProxyTransfer.VERSION)
+    @Test fun theTransferVersionIs3AndTheSignatureCarriesIt() {
+        // v3 = v2 geometry + explicit BT.709/Limited/SDR color metadata so
+        // HEVC Main10 does not default to BT.2020/ST2084 tags. The bump
+        // makes every v1/v2 MCRAW proxy stale.
+        assertEquals(3, ProxyMcrawSpec.MCRAW_TRANSFER_VERSION)
+        assertEquals(3, McrawProxyTransfer.VERSION)
         val sig = ProxySignature(
             sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
             colorSpecKey = ProxyMcrawSpec.colorSpecKey(), kind = ProxySourceKind.MCRAW,
             mcrawTransferVersion = ProxyMcrawSpec.MCRAW_TRANSFER_VERSION,
         )
         // the canonical text carries the version: a bump invalidates every old proxy
-        assertTrue(sig.canonical().contains("xfer=2"))
+        assertTrue(sig.canonical().contains("xfer=3"))
         // and the curve's own anchors are UNTOUCHED by the bump (the
         // geometry changed, the color math did not)
         assertEquals(0.5f, McrawProxyTransfer.encode(1.0f), 1e-6f)
@@ -44,22 +42,22 @@ class ProxyMcrawSpecTest {
     }
 
     @Test fun aTransferVersionBumpInvalidatesEveryOlderMcrawProxy() {
-        val v1 = ProxySignature(
+        val v2 = ProxySignature(
             sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
             colorSpecKey = ProxyMcrawSpec.colorSpecKey(), kind = ProxySourceKind.MCRAW,
-            mcrawTransferVersion = 1,
+            mcrawTransferVersion = 2,
         )
-        val v2 = v1.copy(mcrawTransferVersion = 2)
-        assertNotEquals(v1.key(), v2.key())
-        // the cache's full-signature overload refuses a v1 manifest for the v2 signature
+        val v3 = v2.copy(mcrawTransferVersion = 3)
+        assertNotEquals(v2.key(), v3.key())
+        // the cache's full-signature overload refuses a v2 manifest for the v3 signature
         val root = Files.createTempDirectory("proxymcrawxfer").toFile()
         val storage = DirProxyStorage(root)
         try {
             val cache = ProxyCache(storage)
-            val h = cache.begin(v1)
+            val h = cache.begin(v2)
             h.videoFile.writeBytes(ByteArray(50))
             h.commit(durationUs = 1_000_000, frameCount = 30)
-            assertNull(cache.playable(v2))
+            assertNull(cache.playable(v3))
         } finally {
             root.deleteRecursively()
         }
@@ -387,11 +385,24 @@ class ProxyMcrawSpecTest {
         )
     }
 
-    @Test fun anUnknownTransferKeepsTheContainerTagsStanding() {
-        // The honest fallback: a future/unrecognized container value returns
-        // null and the proxy's OWN container tags then govern the decode —
-        // never a guessed pin.
-        assertNull(sourceTransferOf("color-transfer-254"))
+    @Test fun anUnknownOrUnspecifiedMediaFormatTransferPinsToMiLog() {
+        // MetadataFacts.colorTransferName writes "color-transfer-<v>" for any
+        // MediaFormat COLOR_TRANSFER_* int other than 3/6/7 (e.g. 0 =
+        // COLOR_TRANSFER_UNSPECIFIED on Mi-Log MP4s, or 254/255). EncodedColorSpec
+        // .fromMediaFormat maps those to MiLog (and 1 to Linear), so
+        // sourceTransferOf must match 1-to-1; only non-MediaFormat strings stay null.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog,
+            sourceTransferOf("color-transfer-0"),
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog,
+            sourceTransferOf("color-transfer-254"),
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.Linear,
+            sourceTransferOf("color-transfer-1"),
+        )
         assertNull(sourceTransferOf("something-new"))
     }
 }

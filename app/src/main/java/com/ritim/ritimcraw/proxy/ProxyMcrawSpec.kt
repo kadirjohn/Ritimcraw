@@ -48,16 +48,14 @@ object ProxyMcrawSpec {
 
     /**
      * The proxy transfer's VERSION (the brief's ProxySignature.
-     * mcrawTransferVersion): 2 = the curve v1 UNCHANGED + the
-     * REDUCTION-CARRIED encode geometry (2026-11-28 audit finding 1: the
-     * v1 builds blitted the FULL CFA onto a smaller encoder surface —
-     * clipped, never scaled; v2 reduces the CFA first and configures the
-     * encode at the reduced dims, the same cell-aligned binning the
-     * preview rides). Every proxy written by the v1 geometry is stale.
-     * The curve itself is untouched: linear 1.0 -> code 0.5, linear 16.0
-     * -> code 1.0, exact inverse on both segments.
+     * mcrawTransferVersion):
+     *  - 2 = the curve v1 UNCHANGED + the reduction-carried encode geometry
+     *  - 3 = v2 + explicit BT.709 / Limited / SDR color metadata on the HEVC
+     *        Main10 Surface encoder so decoders do not tag Rec.709 Linear-developed
+     *        pixels as BT.2020 / SMPTE2084.
+     * Every v1/v2 MCRAW proxy is stale by signature.
      */
-    const val MCRAW_TRANSFER_VERSION = 2
+    const val MCRAW_TRANSFER_VERSION = 3
 
     /**
      * The colorSpecKey fragment the MCRAW signature carries: the neutral
@@ -211,17 +209,20 @@ object ProxyMcrawSpec {
  * record) keeps the container's own tags standing (the honest fallback:
  * no invented tag).
  */
-fun sourceTransferOf(metadataTransfer: String?): com.ritim.ritimcraw.data.color.SourceTransfer? = when (metadataTransfer) {
+fun sourceTransferOf(metadataTransfer: String?): com.ritim.ritimcraw.data.color.SourceTransfer? = when {
     // MetadataFacts.colorTransferName's own vocabulary (the import pass's
-    // honest reads), mapped to the model's transfer enum.
-    "sdr-video" -> com.ritim.ritimcraw.data.color.SourceTransfer.Rec709OETF
-    "st2084" -> com.ritim.ritimcraw.data.color.SourceTransfer.Pq
-    "hlg" -> com.ritim.ritimcraw.data.color.SourceTransfer.Hlg
-    // The untagged clip's honest key (the transfer column falls back to
-    // "untagged" when the metadata record carries no transfer).
-    "untagged", null -> com.ritim.ritimcraw.data.color.SourceTransfer.MiLog
-    // An unrecognized value (a future container tag): the honest null —
-    // the proxy's container tags stand, never a guess.
+    // honest reads), mapped to the model's transfer enum — matching
+    // EncodedColorSpec.fromMediaFormat 1-to-1 (e.g. color-transfer-0 for
+    // MediaFormat COLOR_TRANSFER_UNSPECIFIED on Mi-Log MP4s).
+    metadataTransfer == "sdr-video" -> com.ritim.ritimcraw.data.color.SourceTransfer.Rec709OETF
+    metadataTransfer == "st2084" -> com.ritim.ritimcraw.data.color.SourceTransfer.Pq
+    metadataTransfer == "hlg" -> com.ritim.ritimcraw.data.color.SourceTransfer.Hlg
+    metadataTransfer == "color-transfer-1" -> com.ritim.ritimcraw.data.color.SourceTransfer.Linear
+    metadataTransfer == null ||
+        metadataTransfer == "untagged" ||
+        metadataTransfer.startsWith("color-transfer-") ->
+        com.ritim.ritimcraw.data.color.SourceTransfer.MiLog
+    // An unrecognized value: the honest null — the proxy's container tags stand.
     else -> null
 }
 
