@@ -1433,25 +1433,21 @@ class GlesShaderValidatorTest {
         // so the region extends to the oCol write THROUGH it.
         val oetfBlock = "if (uOetf == 1) {\n" +
             "        c = vec3(linearToRec709(c.r), linearToRec709(c.g), linearToRec709(c.b));\n" +
-            "    }\n"
-        val proxyBlock = "    if (uOetf == 2) {\n" +
+            "    } else if (uOetf == 2) {\n" +
             "        c = vec3(linearToMcrawProxy(c.r), linearToMcrawProxy(c.g), linearToMcrawProxy(c.b));\n" +
+            "    } else if (uOetf == 3) {\n" +
+            "        c = linearRec709ToPqBt2020(c);\n" +
+            "    } else if (uOetf == 4) {\n" +
+            "        c = linearRec709ToHlgBt2020(c);\n" +
             "    }\n"
         val oetfEnd = src.indexOf("    oCol = vec4(c, 1.0);", oetfIdx)
-        val proxyIdx = src.indexOf(proxyBlock, oetfIdx)
-        assertTrue(
-            "mutation setup wrong: the MCRAW proxy block does not follow the OETF",
-            proxyIdx == oetfIdx + oetfBlock.length,
-        )
         assertTrue(
             "mutation setup wrong: the oCol write does not follow the OETF",
-            oetfEnd == proxyIdx + proxyBlock.length,
+            oetfEnd == oetfIdx + oetfBlock.length,
         )
-        // region = tonemap + stage 24 + OETF (+ the proxy block, which the
-        // swap carries with the OETF — byte-identical bodies, only the
-        // order changes); the swap moves the OETF + proxy pair in front of
-        // the tonemap + stage-24 text.
-        val tailPair = oetfBlock + proxyBlock
+        // region = tonemap + stage 24 + OETF; the swap moves the OETF
+        // block in front of the tonemap + stage-24 text.
+        val tailPair = oetfBlock
         val region = src.substring(tonemapIdx, oetfEnd)
         val tonemapAndLut = region.removeSuffix(tailPair)
         assertTrue(

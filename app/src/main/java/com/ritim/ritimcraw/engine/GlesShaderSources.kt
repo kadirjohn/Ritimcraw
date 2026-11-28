@@ -472,7 +472,7 @@ uniform float uSaturation;     // raw grade.saturation (stage 20); 0.0 = the CPU
      * own text, the 20/23 cut's other half.
      */
     private const val kDevelopTailUniforms: String = """uniform int uTonemap;           // grade.tonemap (stage 23): 0 off, 1 ACES, 2-5 AgX Punchy/Golden/Greyscale/Base
-uniform int uOetf;              // 1 = apply linearToRec709 (export shape); 2 = apply linearToMcrawProxy (the MCRAW neutral proxy's encode); 0 = linear endpoint (parity)
+uniform int uOetf;              // 1 = linearToRec709 (SDR export); 2 = linearToMcrawProxy; 3 = linear BT.709 -> BT.2020 PQ (HDR10); 4 = linear BT.709 -> BT.2020 HLG; 0 = linear endpoint (parity)
 uniform float uLutStrength;      // raw grade.lutStrength (stage 24), ALREADY [0,1] (GradeK percent / 100, mapped Kotlin-side); 0.0 = the CPU's own skip
 uniform highp sampler3D uLut;    // the parsed .cube as RGBA32F (texelFetch, trilinear by hand in lutSample); unit 5; a dummy 2x2x2 table when no LUT is bound
 uniform int uLutSize;            // the table's LUT_3D_SIZE N (2..128); 0 = no table uploaded (the strength gate keeps the sampler unread)
@@ -648,6 +648,53 @@ float linearToMcrawProxy(float lin) {
     if (lin <= 0.0) return 0.0;
     if (lin <= cutLin) return sqrt(lin / cutLin) * cutCode;
     return cutCode + logSlope * log2(1.0 + (lin - cutLin) / linRef);
+}
+
+// ITU-R BT.2087 linear BT.709 (D65) -> linear BT.2020 (D65), row-major.
+vec3 rec709ToRec2020(vec3 c) {
+    return vec3(
+        dot(vec3(0.62740390, 0.32928304, 0.04331307), c),
+        dot(vec3(0.06909729, 0.91954040, 0.01136232), c),
+        dot(vec3(0.01639144, 0.08801331, 0.89559525), c)
+    );
+}
+
+// Legacy HDR10 (uOetf == 3): linear BT.709 (1.0 = 203 nits BT.2408 diffuse white)
+// -> BT.2020 primaries -> SMPTE ST.2084 PQ inverse EOTF (10000-nit domain).
+vec3 linearRec709ToPqBt2020(vec3 c) {
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = 2523.0 / 32.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = 2413.0 / 128.0;
+    const float c3 = 2392.0 / 128.0;
+    vec3 y = clamp(max(rec709ToRec2020(max(c, vec3(0.0))), vec3(0.0)) * (203.0 / 10000.0), vec3(0.0), vec3(1.0));
+    vec3 outPq;
+    for (int i = 0; i < 3; ++i) {
+        if (y[i] <= 0.0) {
+            outPq[i] = 0.0;
+        } else {
+            float ym = pow(y[i], m1);
+            outPq[i] = pow((c1 + c2 * ym) / (1.0 + c3 * ym), m2);
+        }
+    }
+    return outPq;
+}
+
+// Legacy HLG (uOetf == 4): linear BT.709 (1.0 = 203 nits on 1000-nit reference
+// display -> 0.75 HLG diffuse white per BT.2408) -> BT.2020 -> inverse OOTF -> HLG OETF.
+vec3 linearRec709ToHlgBt2020(vec3 c) {
+    vec3 d = clamp(max(rec709ToRec2020(max(c, vec3(0.0))), vec3(0.0)) * (203.0 / 1000.0), vec3(0.0), vec3(1.0));
+    float yd = dot(vec3(0.2627, 0.6780, 0.0593), d);
+    float k = yd <= 0.0 ? 0.0 : pow(yd, (1.0 - 1.2) / 1.2);
+    vec3 s = clamp(d * k, vec3(0.0), vec3(1.0));
+    vec3 outHlg;
+    for (int i = 0; i < 3; ++i) {
+        float x = s[i];
+        outHlg[i] = x <= (1.0 / 12.0)
+            ? sqrt(3.0 * x)
+            : 0.17883277 * log(max(12.0 * x - 0.28466892, 1e-10)) + 0.55991073;
+    }
+    return outHlg;
 }
 """
 
@@ -1269,9 +1316,12 @@ vec3 lutManagedPixel(vec3 px) {
     }
     if (uOetf == 1) {
         c = vec3(linearToRec709(c.r), linearToRec709(c.g), linearToRec709(c.b));
-    }
-    if (uOetf == 2) {
+    } else if (uOetf == 2) {
         c = vec3(linearToMcrawProxy(c.r), linearToMcrawProxy(c.g), linearToMcrawProxy(c.b));
+    } else if (uOetf == 3) {
+        c = linearRec709ToPqBt2020(c);
+    } else if (uOetf == 4) {
+        c = linearRec709ToHlgBt2020(c);
     }
     oCol = vec4(c, 1.0);
 }

@@ -160,6 +160,7 @@ class NativeSourceDevelopSessionTest {
                 rotationDeg = 0,
                 mcrawProxy = false,
                 strideN = 1,
+                outputOetf = -1,
             )
             throw AssertionError("expected IllegalStateException")
         } catch (expected: IllegalStateException) {
@@ -269,7 +270,7 @@ class NativeSourceDevelopSessionTest {
         // ONLY encoder door, so this lock is re-counted DOWN from the
         // flat 43, then UP by the two appended flags.
         val renderToEncoder = method("jniDevelopSessionRenderFrameToEncoderParcel")
-        assertEquals(17, renderToEncoder.parameterCount)
+        assertEquals(18, renderToEncoder.parameterCount)
     }
 
     @Test

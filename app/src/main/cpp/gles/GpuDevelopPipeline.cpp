@@ -2514,7 +2514,10 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     // 0 = the LINEAR endpoint the parity harness already uses — the
     // MiLogBypass tail's own value (the pixels are log CODES; an OETF would
     // double-gamma them).
-    glUniform1i(oetfLoc, req.mcrawProxyEncode ? 2 : (req.logBypassTail ? 0 : 1));
+    const int resolvedOetf = req.mcrawProxyEncode ? 2
+        : (req.logBypassTail ? 0
+        : (req.outputOetf >= 0 ? req.outputOetf : 1));
+    glUniform1i(oetfLoc, resolvedOetf);
     // Stage 24 LUT (the LUT port): the raw strength ([0,1], Kotlin-mapped)
     // + the table's shape/binding uniforms. The neutral pins when no LUT
     // is active (strength 0, size 0, role 0) keep the TAIL draw

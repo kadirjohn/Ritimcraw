@@ -4697,7 +4697,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         jint lutRole, jint lutInGamut, jint lutInTransfer,
         jint lutOutGamut, jint lutOutTransfer,
         jboolean warpActive, jfloatArray warpM, jint rotationDeg,
-        jboolean mcrawProxy, jint strideN) {
+        jboolean mcrawProxy, jint strideN, jint outputOetf) {
     gles::DevelopGrade grade;
     std::string parcelError;
     if (!readGradeParcel(env, gradeParcel, &grade, &parcelError)) {
@@ -4815,7 +4815,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
             session->renderFrameToEncoder(req, effectiveGrade,
                                           static_cast<int64_t>(ptsUs),
                                           static_cast<int>(rotationDeg),
-                                          mcrawProxy == JNI_TRUE);
+                                          mcrawProxy == JNI_TRUE,
+                                          static_cast<int>(outputOetf));
         if (!res.ok) {
             setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
                      "develop session encoder render: " + res.detail +

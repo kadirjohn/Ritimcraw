@@ -318,7 +318,8 @@ public:
                                             const DevelopGrade& grade,
                                             int64_t ptsUs,
                                             int rotationDeg,
-                                            bool mcrawProxyEncode = false);
+                                            bool mcrawProxyEncode = false,
+                                            int outputOetf = -1);
 
     // ---- E0b-4b follow-up (2026-11-25): the color model v2 NODES chain on the develop session ----
     //

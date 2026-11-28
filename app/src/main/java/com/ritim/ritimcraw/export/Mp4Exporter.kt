@@ -571,6 +571,11 @@ interface GpuDevelop {
          * surface the caller configured at the SAME dims.
          */
         strideN: Int = 1,
+        /**
+         * Legacy / non-DRT HDR output OETF override (-1 = default Rec.709/proxy rule;
+         * 3 = BT.2020 ST.2084 PQ for HDR10; 4 = BT.2020 ARIB STD-B67 HLG).
+         */
+        outputOetf: Int = -1,
     ): Boolean
 
     /**
@@ -748,11 +753,12 @@ internal object NativeGpuDevelop : GpuDevelop {
         rotationDeg: Int,
         mcrawProxy: Boolean,
         strideN: Int,
+        outputOetf: Int,
     ): Boolean = NativeSource.jniDevelopSessionRenderFrameToEncoderParcel(
         sessionHandle, clipHandle, frameIndex, ptsUs, gradeParcel,
         lutPath, lutStrength, lutRole, lutInGamut, lutInTransfer,
         lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg,
-        mcrawProxy, strideN,
+        mcrawProxy, strideN, outputOetf,
     )
 
     override fun resolveWarp(
@@ -2075,6 +2081,8 @@ class ExportPipeline(
         var effectiveChainWire: FloatArray? = chainWire
         // E1d: true when the resolved plan is a 10-bit one (GPU encoder-surface only).
         var tenBit = false
+        var outputOetf = -1
+        var isHdr10Export = false
         try {
             val run = planRun
             if (run != null) {
@@ -2145,6 +2153,12 @@ class ExportPipeline(
                 // the last frame is displayed, never a short tail frame).
                 run.durationSec = (videoSamples.last().ptsUs / 1_000_000.0) + 1.0 / fps
                 tenBit = verified.bitDepth == 10
+                outputOetf = when (verified.effective.dynamicRange) {
+                    ExportDynamicRange.HDR10 -> 3
+                    ExportDynamicRange.HLG -> 4
+                    else -> -1
+                }
+                isHdr10Export = verified.effective.dynamicRange == ExportDynamicRange.HDR10
                 if (!verified.ok) throw IllegalStateException(verified.errorMessage())
                 // (G4/E2-b) The chain fold: when the verified plan IS HLG,
                 // the develop session's DRT must run at HLG 1000 (the
@@ -2351,6 +2365,9 @@ class ExportPipeline(
             // surface into the writer's own EGL (the CPU-RGB Surface mode); for a frame too large for any CPU path
             // the session's own refusal then reads as a short message, never an OOM.
             if (sessionDrawEligible) {
+                if (tenBit) {
+                    throw TenBitUnavailable("encoded source GPU surface does not support 10-bit HDR output")
+                }
                 val inputSurface = writer.encoderInputSurface()
                 val attached = inputSurface != null && try {
                     session.attachEncoderSurface(info.handle, inputSurface)
@@ -2527,6 +2544,7 @@ class ExportPipeline(
                                     grade.lutInterp?.output?.transfer?.value ?: -1,
                                     warpActive, warpM,
                                     effectiveDeg,
+                                    outputOetf = outputOetf,
                                 )
                             } catch (e: IllegalStateException) {
                                 false // no .so mid-export: latch below
@@ -2795,6 +2813,17 @@ class ExportPipeline(
                         "retry the export",
                     )
                 )
+            }
+            if (isHdr10Export) {
+                runCatching {
+                    val patched = Mp4Boxes.fixMdcvMinLuminance(
+                        File(outPath),
+                        com.ritim.ritimcraw.export.hevc.HdrStaticMetadata.MIN_LUMINANCE_INDUSTRY_CODE,
+                    )
+                    if (patched) {
+                        planRun?.note("mdcv: patched ROM 10000x minLuminance to ${com.ritim.ritimcraw.export.hevc.HdrStaticMetadata.MIN_LUMINANCE_INDUSTRY_CODE}")
+                    }
+                }
             }
             timing?.close(
                 sourceW = info.width,

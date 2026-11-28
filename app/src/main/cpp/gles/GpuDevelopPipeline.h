@@ -314,6 +314,10 @@ struct DevelopFrameRequest {
     // the DRT pass inert (an outputMode-1 request without a pack refuses
     // the frame honestly at the draw).
     const float* drtUniforms = nullptr;  // BORROWED, kDrtUniformSlots floats
+    // Legacy/nodes-without-DRT HDR output override (APPEND-ONLY):
+    // -1 = default rule (mcrawProxyEncode ? 2 : (logBypassTail ? 0 : 1)),
+    //  3 = HDR10 (BT.2020 ST.2084 PQ), 4 = HLG (BT.2020 ARIB STD-B67).
+    int outputOetf = -1;
 };
 
 class GpuDevelopPipeline {

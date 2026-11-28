@@ -2739,6 +2739,7 @@ class Mp4ExporterTest {
         // inactive + identity M); this fake only reports.
         private val warpArray: FloatArray? = null,
         private val failWarpResolveWithIllegalState: Boolean = false,
+        private val tenBitOk: Boolean = false,
     ) : GpuDevelop {
         var probeCalls = 0
         val parityFds = ArrayList<Int>()
@@ -2752,6 +2753,7 @@ class Mp4ExporterTest {
         var lastHighlightReconstruction = false
         var lastKeepVignetting = false
         var lastTonemap = -1
+        var lastEncoderOutputOetf = -99
 
         // The two spatial-NR stages' raw values the last READBACK render
         // carried — the stages-7/8 verbatim pass-through lock's snapshot
@@ -2857,6 +2859,14 @@ class Mp4ExporterTest {
             return openHandle
         }
 
+        override fun tenBitProbe(): Boolean = tenBitOk
+
+        override fun openSessionTenBit(): Long {
+            if (!tenBitOk) return 0L
+            openCalls++
+            return openHandle
+        }
+
         /**
          * GRADE PARCEL (commit a + b): the readback render door — the ONLY
          * readback entry since the flat 41-parameter door died with commit
@@ -2945,6 +2955,7 @@ class Mp4ExporterTest {
             rotationDeg: Int,
             mcrawProxy: Boolean,
             strideN: Int,
+            outputOetf: Int,
         ): Boolean {
             val g = GradeParcel.decode(gradeParcel)
             if (failEncoderRenderFrom >= 0 && frameIndex >= failEncoderRenderFrom) {
@@ -2955,6 +2966,7 @@ class Mp4ExporterTest {
             lastEncoderSessionHandle = sessionHandle
             lastEncoderRotationDeg = rotationDeg
             lastEncoderStrideN = strideN
+            lastEncoderOutputOetf = outputOetf
             lastEncoderNr = NrControls(g.chromaDenoise, g.noiseReduction)
             lastEncoderTemporal = TemporalControls(g.temporalNr, g.temporalStrength)
             lastEncoderSharpnessDetail = SharpnessDetailControls(g.sharpness, g.detail)
@@ -5013,5 +5025,42 @@ class Mp4ExporterTest {
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("used before start"))
         }
+    }
+
+    @Test
+    fun legacy_hdr10_and_hlg_plans_thread_pq_and_hlg_oetf_overrides_into_encoder_render() {
+        val surface = 0x7F000789
+        val p010 = 54
+        val facts = listOf(
+            EncoderFacts(
+                "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+                profiles = setOf(1, 2, 4096), colorFormats = setOf(surface, p010),
+                bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+                maxWidth = 8192, maxHeight = 8192,
+                features = setOf("hdr-editing", "hlg-editing"),
+                sizeRate = SizeRateProbe { _, _, _ -> true },
+            ),
+        )
+        fun runFor(range: ExportDynamicRange): Int {
+            val gpu = FakeGpuDevelop(tenBitOk = true)
+            val writer = SessionSurfaceWriter()
+            val run = ExportPlanRun(
+                ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10, dynamicRange = range),
+                { facts },
+                ExportContext(tenBitPathAvailable = true),
+            )
+            ExportPipeline(
+                FakeSession(frames = 2, width = 8, height = 4, audio = false),
+                writer,
+                renderBackend = RenderBackend.GPU_EXPERIMENTAL,
+                gpuDevelop = gpu,
+                planRun = run,
+                apiLevel = { 36 },
+            ).run(7, GradeK(), "/tmp/oetf-${range.name}.partial")
+            return gpu.lastEncoderOutputOetf
+        }
+        assertEquals(3, runFor(ExportDynamicRange.HDR10))
+        assertEquals(4, runFor(ExportDynamicRange.HLG))
+        assertEquals(-1, runFor(ExportDynamicRange.SDR))
     }
 }

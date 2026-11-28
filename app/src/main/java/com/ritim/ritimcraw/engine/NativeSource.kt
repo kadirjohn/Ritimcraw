@@ -1499,6 +1499,7 @@ class NativeSource private constructor(
             rotationDeg: Int,
             mcrawProxy: Boolean,
             strideN: Int,
+            outputOetf: Int,
         ): Boolean
 
         @JvmStatic private external fun nativeDevelopSessionClose(sessionHandle: Long)
@@ -2917,6 +2918,7 @@ class NativeSource private constructor(
             rotationDeg: Int,
             mcrawProxy: Boolean,
             strideN: Int,
+            outputOetf: Int,
         ): Boolean {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
@@ -2925,7 +2927,7 @@ class NativeSource private constructor(
                 sessionHandle, clipHandle, frameIndex, ptsUs, gradeParcel,
                 lutPath, lutStrength, lutRole, lutInGamut, lutInTransfer,
                 lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg,
-                mcrawProxy, strideN,
+                mcrawProxy, strideN, outputOetf,
             )
         }
 
