@@ -739,6 +739,14 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
                 else -> throw IllegalStateException("format key $k has an unsupported value type")
             }
         }
+        // (feat-hdr10-export) The byte channel: HDR10's hdr-static-info
+        // arrives as raw bytes and crosses as a LITTLE-ENDIAN ByteBuffer —
+        // the KEY's own contract (the 25-byte CTA-861.3 Type 1 block,
+        // HdrStaticInfoCta's model; the buffer is fresh per call so the
+        // codec can never see a consumed-position buffer).
+        for ((k, b) in spec.byteValues) {
+            f.setByteBuffer(k, java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN))
+        }
         return f
     }
 

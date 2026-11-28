@@ -18,7 +18,10 @@ data class ExportInput(
  * writer contract (BT709 / limited / SMPTE170m); [Hlg] carries
  * [HevcProfile.HLG]'s MediaFormat contract as plan DATA so the format
  * builder branches on a sealed fact, never on re-derived constants.
- * HDR10/DV are NOT here: only HLG crossed its gate (E2's scope).
+ * (feat-hdr10-export) [Pq] does the same for HDR10: BT2020 / limited /
+ * ST2084, and the plan ALSO carries the 25-byte CTA static metadata
+ * blob the writer sets through KEY_HDR_STATIC_INFO. DV is not here
+ * (out of this task's scope).
  */
 sealed class ExportColorTags(val colorStandard: Int, val colorRange: Int, val colorTransfer: Int) {
     /** Today's contract: BT709(1) / limited(2) / SMPTE170m(3). */
@@ -30,6 +33,13 @@ sealed class ExportColorTags(val colorStandard: Int, val colorRange: Int, val co
         HevcProfile.HLG.colorRange,
         HevcProfile.HLG.colorTransfer,
     )
+
+    /** HevcProfile.HDR10: BT2020(6) / limited(2) / ST2084(6, PQ). */
+    data object Pq : ExportColorTags(
+        HevcProfile.HDR10.colorStandard,
+        HevcProfile.HDR10.colorRange,
+        HevcProfile.HDR10.colorTransfer,
+    )
 }
 
 /**
@@ -38,12 +48,17 @@ sealed class ExportColorTags(val colorStandard: Int, val colorRange: Int, val co
  * verdict): with it the planner can let dynamicRange=HLG through;
  * without it the E1 wall stands and HLG resolves to SDR with
  * [ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE] — today's behavior, unchanged.
+ * (feat-hdr10-export) [hdr10Gate] is the same fold for PQ: HevcProbeSource
+ * fills it from the SAME probe (hdrEditingSupported is already a field),
+ * null = the wall stands and HDR10 resolves to SDR with the same issue.
  */
 data class ExportContext(
     /** True once a 10-bit render path exists and is usable for this job (package E1d). False in E1a-c. */
     val tenBitPathAvailable: Boolean = false,
     /** The HLG gate facts (package E2-a); null = HLG cannot be verified on this device. */
     val hlgGate: HevcPreflight.HevcProbeResult? = null,
+    /** (feat-hdr10-export) The HDR10 gate facts; null = HDR10 cannot be verified on this device. */
+    val hdr10Gate: HevcPreflight.HevcProbeResult? = null,
 )
 
 /**
@@ -88,6 +103,14 @@ data class ExportIssue(
 
         /** HLG/HDR10/DV wanted: not available yet, the file is SDR. */
         DYNAMIC_RANGE_UNAVAILABLE,
+
+        /**
+         * (feat-hdr10-export) HDR10 resolved but its FIRST real encode on
+         * this device has not been verified (the SM8750 probe is the
+         * coordinator's device leg): the export runs, and the report
+         * says the encoder is unverified — never a silent guess. INFO.
+         */
+        HDR10_UNVERIFIED,
 
         /**
          * HLG resolved through the API-34 fallback gate: supported, but
@@ -304,7 +327,9 @@ object ExportPlanner {
         // ONLY when its gate was probed and the preflight verdict is
         // Supported (E2-a: HevcProfile/preflight wired into the planner —
         // previously the E1 wall resolved every non-SDR range to SDR).
-        // HDR10/DV still hit the wall: nothing produces them yet.
+        // (feat-hdr10-export) HDR10 crosses through its OWN gate the same
+        // way: HevcProfile.HDR10's verdict from the hdr10Gate probe fold.
+        // DV still hits the wall: nothing produces it.
         if (eff.dynamicRange == ExportDynamicRange.HLG) {
             val gate = context.hlgGate
             val verdict = gate?.let { HevcPreflight.decide(HevcProfile.HLG, it) }
@@ -335,6 +360,32 @@ object ExportPlanner {
                 warn(ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE, fix, eff.dynamicRange.name)
                 eff = fix
             }
+        } else if (eff.dynamicRange == ExportDynamicRange.HDR10) {
+            // (feat-hdr10-export) The HDR10 branch — the HLG branch's own
+            // shape, gated on its own probe. HDR10's feature gate
+            // (FEATURE_HdrEditing, API 33) needs no fallback, so no trial
+            // flag: the plan ALWAYS carries HDR10_UNVERIFIED until the
+            // coordinator's device leg confirms the encoder (the brief's
+            // honest-stamp rule; the file is produced, the report says
+            // the encoder is unverified).
+            val verdict = context.hdr10Gate?.let { HevcPreflight.decide(HevcProfile.HDR10, it) }
+            if (verdict is HevcPreflight.HevcVerdict.Supported) {
+                eff = eff.copy(
+                    dynamicRange = ExportDynamicRange.HDR10,
+                    codec = ExportCodec.HEVC,
+                    bitDepth = 10,
+                    profile = HevcProfile.HDR10.profile,
+                )
+                colorTags = ExportColorTags.Pq
+                issues += ExportIssue(
+                    ExportIssue.Kind.HDR10_UNVERIFIED, ExportIssue.Severity.INFO,
+                    listOf(verdict.codecName),
+                )
+            } else {
+                val fix = eff.copy(dynamicRange = ExportDynamicRange.SDR)
+                warn(ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE, fix, eff.dynamicRange.name)
+                eff = fix
+            }
         } else if (eff.dynamicRange != ExportDynamicRange.SDR) {
             val fix = eff.copy(dynamicRange = ExportDynamicRange.SDR)
             warn(ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE, fix, eff.dynamicRange.name)
@@ -343,14 +394,15 @@ object ExportPlanner {
 
         // 2. Bit depth: 10 only with a 10-bit render path; anything but 8/10 is 8.
         if (eff.bitDepth != 10 && eff.bitDepth != 8) eff = eff.copy(bitDepth = 8)
-        // A gate-resolved HLG plan IS the 10-bit GPU path's Main10 job:
-        // the preflight verdict required the 10-bit-capable encoder and
-        // the tags below, so a 10-bit-less "HLG" would be a lie. Without
-        // a 10-bit render path HLG resolves to SDR at step 1 instead
-        // (the gate and tenBitPathAvailable are decided together by the
-        // integrator — ExportSheetModel.tenBitContext's shape, extended
-        // in E2-b when the HLG shader path lands).
-        if (!hlgResolved && eff.bitDepth == 10 && !context.tenBitPathAvailable) {
+        // A gate-resolved HLG/HDR10 plan IS the 10-bit GPU path's Main10
+        // job: the preflight verdict required the 10-bit-capable encoder
+        // and the tags below, so a 10-bit-less "HLG"/"HDR10" would be a
+        // lie. Without a 10-bit render path the range resolves to SDR at
+        // step 1 instead (the gate and tenBitPathAvailable are decided
+        // together by the integrator — ExportSheetModel.tenBitContext's
+        // shape, extended in E2-b when the HLG shader path lands).
+        val rangeResolved = hlgResolved || colorTags == ExportColorTags.Pq
+        if (!rangeResolved && eff.bitDepth == 10 && !context.tenBitPathAvailable) {
             val fix = eff.copy(bitDepth = 8)
             warn(ExportIssue.Kind.TEN_BIT_UNAVAILABLE, fix)
             eff = fix
@@ -427,6 +479,21 @@ object ExportPlanner {
                 eff = sdrFix
                 colorTags = ExportColorTags.SDR
                 hlgResolved = false
+                profile = ExportPlan.AVC_PROFILE_HIGH
+            } else if (colorTags == ExportColorTags.Pq) {
+                // (feat-hdr10-export) Main10HDR10 IS the HDR10 profile:
+                // an encoder that does not list 4096 cannot encode HDR10
+                // (the preflight already checked; this is the plan-side
+                // second lock), so the whole range degrades to SDR —
+                // never an unlisted "HDR10" file.
+                val sdrFix = eff.copy(
+                    dynamicRange = ExportDynamicRange.SDR,
+                    codec = ExportCodec.AVC, bitDepth = 8,
+                    profile = ExportPlan.AVC_PROFILE_HIGH,
+                )
+                warn(ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE, sdrFix, ExportDynamicRange.HDR10.name)
+                eff = sdrFix
+                colorTags = ExportColorTags.SDR
                 profile = ExportPlan.AVC_PROFILE_HIGH
             }
         }

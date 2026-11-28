@@ -1,0 +1,266 @@
+package com.ritim.ritimcraw.export
+
+import com.ritim.ritimcraw.export.hevc.HdrStaticMetadata
+
+/**
+ * THE source-independent MP4 box reader (BOARD 02, step 6) — the P0
+ * verifier the HDR10 brief mandates: "export bitince BAĞIMSIZ doğrulama
+ * ŞART: MP4 kutularını (mdcv/clli/colr) ham ayrıştırıcıyla oku". Pure
+ * Kotlin, no MediaExtractor, no MediaMuxer, no ffmpeg — a WALK of the
+ * ISO BMFF tree with its own bounds checks, so a ROM writer bug cannot
+ * hide behind a framework parser that shares it.
+ *
+ * WHAT IT READS (the HDR10-relevant boxes only, under the FIRST video
+ * track's sample entry):
+ *  - `hvc1`/`hev1` sample entry presence (the Apple/HLS preference
+ *    order; the entry name itself is data, never patched here).
+ *  - `colr` with the nclx colour type: primaries 9 (BT.2020),
+ *    transfer 16 (ST 2084) / 18 (ARIB STD-B67), matrix 9 (BT.2020nc).
+ *  - `mdcv` — 24 bytes: G,B,R,WP u16BE pairs, then max/min luminance
+ *    u32BE at 0.0001 cd/m² units (the CORRECTED unit — see
+ *    [HdrStaticMetadata]'s evidence; E4's original 24.8/18.14 split was
+ *    wrong and a reader that shared it would have masked the very bug
+ *    this class hunts).
+ *  - `clli` — 4 bytes: MaxCLL/MaxFALL u16BE, 1 cd/m².
+ *
+ * THE P0 REGRESSION (docs/HDR10_AUDIT.md §3, research §2.2): the AOSP
+ * MPEG4Writer candidate multiplies the CTA min code by 10000 once more
+ * — a 0.005-nit floor (CTA code 50) would appear in the mdcv box as
+ * 500000 (50 nits). [Mdcv.minLuminanceCode] is the field the device
+ * leg compares against the canonical 50; [mdcv] returns the parsed
+ * values and the CALLER decides (the honest refusal is the app's, this
+ * reader only reports what the file says).
+ *
+ * ERROR RULES: a truncated tree, a box size outside its parent, or a
+ * wrong-length payload is an IllegalArgumentException naming the box —
+ * never a guess, never a silent skip of the box the verifier came for.
+ * Unknown boxes are SKIPPED by size (the format's own rule) — the
+ * reader reads only what it understands and refuses to mis-read the
+ * rest.
+ */
+object Mp4Boxes {
+
+    /** The parsed HDR10-relevant boxes of one video sample entry. */
+    data class VideoSampleEntry(
+        /** The sample entry's fourcc ("hvc1"/"hev1"/"avc1"...). */
+        val fourcc: String,
+        /** The colr/nclx payload, or null when the box is absent. */
+        val color: ColorParameterBox?,
+        /** The mdcv payload, or null when the box is absent. */
+        val masteringDisplay: Mdcv?,
+        /** The clli payload, or null when the box is absent. */
+        val contentLight: Clli?,
+    )
+
+    /** colr/nclx: the colour primaries / transfer / matrix triplets + range. */
+    data class ColorParameterBox(
+        val primaries: Int,
+        val transfer: Int,
+        val matrix: Int,
+        /** 1 = full range, 0 = limited (the nclx layout's own flag). */
+        val fullRangeFlag: Int,
+    )
+
+    /** mdcv: the mastering display colour volume (G,B,R,WP order on the wire). */
+    data class Mdcv(
+        val greenX: Int, val greenY: Int,
+        val blueX: Int, val blueY: Int,
+        val redX: Int, val redY: Int,
+        val whiteX: Int, val whiteY: Int,
+        /** max luminance, 0.0001 cd/m² units (u32BE). */
+        val maxLuminanceCode: Int,
+        /** min luminance, 0.0001 cd/m² units (u32BE) — the P0 field. */
+        val minLuminanceCode: Int,
+    ) {
+        /** The mastering peak in cd/m² (corrected units). */
+        val maxLuminanceNits: Double get() = maxLuminanceCode / 10_000.0
+
+        /** The mastering floor in cd/m² (corrected units). */
+        val minLuminanceNits: Double get() = minLuminanceCode / 10_000.0
+
+        /**
+         * True when the min luminance carries the AOSP ×10000 bug's
+         * signature: a plausible-looking floor that is EXACTLY the CTA
+         * code scaled by 10000 (e.g. 50 → 500000). The device leg
+         * refuses/repairs on true; the canonical floor is compared
+         * FIRST (an honest 0.05 cd/m² floor is not the bug — the check
+         * only flags the 0.0001-nit-vs-nit unit error class).
+         */
+        fun looksLikeTenThousandFoldMinBug(canonicalCtaMinCode: Int): Boolean =
+            minLuminanceCode == canonicalCtaMinCode * 10_000
+    }
+
+    /** clli: MaxCLL / MaxFALL in 1 cd/m² (u16BE); 0 = unknown. */
+    data class Clli(val maxCll: Int, val maxFall: Int)
+
+    /**
+     * Reads the FIRST video track's sample entry boxes from an MP4's
+     * bytes. The walk: moov → trak (first with an hdlr/vide handler or
+     * an stsd video entry) → mdia/minf/stbl/stsd → the sample entry →
+     * its child boxes. Unknown containers are skipped by size; a
+     * missing stsd/video entry is an error (the caller asked for an
+     * MP4's video track, and honesty names the absence).
+     */
+    fun readVideoSampleEntry(bytes: ByteArray): VideoSampleEntry {
+        val top = walk(bytes, 0, bytes.size)
+        val moov = top.firstOrNull { it.type == "moov" }
+            ?: throw IllegalArgumentException("no moov box in the file")
+        val moovChildren = walk(bytes, moov.payloadStart, moov.end)
+        var videoEntry: VideoSampleEntry? = null
+        for (trak in moovChildren.filter { it.type == "trak" }) {
+            val entry = findVideoEntry(bytes, trak)
+            if (entry != null) {
+                videoEntry = entry
+                break
+            }
+        }
+        if (videoEntry == null) {
+            throw IllegalArgumentException("no video sample entry (stsd's hvc1/hev1/avc1) in the file")
+        }
+        return videoEntry
+    }
+
+    // ---- the tree walk (ISO BMFF: 4-byte BE size + 4-byte type) ----
+
+    /** One box: its type, the payload's start, the box's end. */
+    private class Entry(val type: String, val payloadStart: Int, val end: Int)
+
+    private fun walk(bytes: ByteArray, start: Int, end: Int): List<Entry> {
+        val out = ArrayList<Entry>()
+        var i = start
+        while (i + 8 <= end) {
+            val size = u32(bytes, i)
+            val type = String(bytes, i + 4, 4, Charsets.US_ASCII)
+            val boxEnd: Int
+            when {
+                size == 1L -> {
+                    // largesize form: 8 more bytes.
+                    if (i + 16 > end) throw IllegalArgumentException("box $type at $i claims largesize but is truncated")
+                    val large = u64(bytes, i + 8)
+                    if (large > Int.MAX_VALUE || i + large > end) {
+                        throw IllegalArgumentException("box $type at $i size $large escapes its parent (ends at $end)")
+                    }
+                    boxEnd = i + large.toInt()
+                }
+                size == 0L -> boxEnd = end // "this box extends to the end"
+                else -> {
+                    if (size < 8 || i + size > end) {
+                        throw IllegalArgumentException("box $type at $i size $size escapes its parent (ends at $end)")
+                    }
+                    boxEnd = i + size.toInt()
+                }
+            }
+            out += Entry(type, i + 8, boxEnd)
+            i = boxEnd
+        }
+        if (i != end && start + 8 <= end) {
+            // Trailing junk inside a container is a structural lie.
+            throw IllegalArgumentException("container at $start..$end has $i bytes of trailing junk")
+        }
+        return out
+    }
+
+    /** Finds the first trak's video sample entry, or null for a non-video trak. */
+    private fun findVideoEntry(bytes: ByteArray, trak: Entry): VideoSampleEntry? {
+        val trakChildren = walk(bytes, trak.payloadStart, trak.end)
+        val mdia = trakChildren.firstOrNull { it.type == "mdia" }
+            ?: throw IllegalArgumentException("trak without mdia")
+        val mdiaChildren = walk(bytes, mdia.payloadStart, mdia.end)
+        val hdlr = mdiaChildren.firstOrNull { it.type == "hdlr" }
+        if (hdlr != null) {
+            // hdlr: version(1) flags(3) pre_defined(4) handler_type(4)
+            val p = hdlr.payloadStart
+            if (p + 12 > hdlr.end || String(bytes, p + 8, 4, Charsets.US_ASCII) != "vide") {
+                return null // a non-video track — skip honestly
+            }
+        }
+        val minf = mdiaChildren.firstOrNull { it.type == "minf" }
+            ?: throw IllegalArgumentException("mdia without minf")
+        val minfChildren = walk(bytes, minf.payloadStart, minf.end)
+        val stbl = minfChildren.firstOrNull { it.type == "stbl" }
+            ?: throw IllegalArgumentException("minf without stbl")
+        val stblChildren = walk(bytes, stbl.payloadStart, stbl.end)
+        val stsd = stblChildren.firstOrNull { it.type == "stsd" }
+            ?: throw IllegalArgumentException("stbl without stsd")
+        // stsd: version(1) flags(3) entry_count(4), then the entries.
+        val entries = walk(bytes, stsd.payloadStart + 8, stsd.end)
+        val entry = entries.firstOrNull { it.type == "hvc1" || it.type == "hev1" || it.type == "avc1" || it.type == "av01" || it.type == "apv1" }
+            ?: return null
+        // A visual sample entry: the entry header (8) + 78 fixed bytes,
+        // then child boxes.
+        val childStart = entry.payloadStart + 78
+        if (childStart > entry.end) {
+            throw IllegalArgumentException("sample entry ${entry.type} is shorter than the visual sample entry header")
+        }
+        var color: ColorParameterBox? = null
+        var mdcv: Mdcv? = null
+        var clli: Clli? = null
+        for (child in walk(bytes, childStart, entry.end)) {
+            when (child.type) {
+                "colr" -> color = parseColr(bytes, child)
+                "mdcv" -> mdcv = parseMdcv(bytes, child)
+                "clli" -> clli = parseClli(bytes, child)
+                // Everything else is skipped by size (the walk's own rule).
+            }
+        }
+        return VideoSampleEntry(entry.type, color, mdcv, clli)
+    }
+
+    /** colr: 4-byte colour type + payload; only nclx (3 bytes + range byte) parses. */
+    private fun parseColr(bytes: ByteArray, box: Entry): ColorParameterBox? {
+        val size = box.end - box.payloadStart
+        if (size < 4) throw IllegalArgumentException("colr box is ${size} bytes, too short for its colour type")
+        val kind = String(bytes, box.payloadStart, 4, Charsets.US_ASCII)
+        if (kind != "nclx") return null // prof/ncli are ignored — never a guess
+        if (size < 10) throw IllegalArgumentException("colr/nclx is $size bytes, needs 10")
+        val p = box.payloadStart + 4
+        val primaries = u16(bytes, p)
+        val transfer = u16(bytes, p + 2)
+        val matrix = u16(bytes, p + 4)
+        val rangeByte = bytes[p + 6].toInt() and 0xFF
+        return ColorParameterBox(primaries, transfer, matrix, rangeByte and 0x80 shr 7)
+    }
+
+    /** mdcv: 24 bytes — G,B,R,WP u16BE pairs + max/min luminance u32BE (0.0001-nit units). */
+    private fun parseMdcv(bytes: ByteArray, box: Entry): Mdcv {
+        val size = box.end - box.payloadStart
+        if (size != 24) {
+            throw IllegalArgumentException("mdcv box payload is $size bytes, the standard fixes 24")
+        }
+        val p = box.payloadStart
+        fun u16(at: Int) = ((bytes[at].toInt() and 0xFF) shl 8) or (bytes[at + 1].toInt() and 0xFF)
+        fun u32(at: Int) = ((bytes[at].toInt() and 0xFF) shl 24) or ((bytes[at + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[at + 2].toInt() and 0xFF) shl 8) or (bytes[at + 3].toInt() and 0xFF)
+        return Mdcv(
+            greenX = u16(p), greenY = u16(p + 2),
+            blueX = u16(p + 4), blueY = u16(p + 6),
+            redX = u16(p + 8), redY = u16(p + 10),
+            whiteX = u16(p + 12), whiteY = u16(p + 14),
+            maxLuminanceCode = u32(p + 16),
+            minLuminanceCode = u32(p + 20),
+        )
+    }
+
+    /** clli: 4 bytes — MaxCLL/MaxFALL u16BE. */
+    private fun parseClli(bytes: ByteArray, box: Entry): Clli {
+        val size = box.end - box.payloadStart
+        if (size != 4) {
+            throw IllegalArgumentException("clli box payload is $size bytes, the standard fixes 4")
+        }
+        val p = box.payloadStart
+        fun u16(at: Int) = ((bytes[at].toInt() and 0xFF) shl 8) or (bytes[at + 1].toInt() and 0xFF)
+        return Clli(u16(p), u16(p + 2))
+    }
+
+    // ---- primitive readers (big-endian, the ISO BMFF byte order) ----
+
+    private fun u32(bytes: ByteArray, at: Int): Long =
+        ((bytes[at].toLong() and 0xFF) shl 24) or ((bytes[at + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[at + 2].toLong() and 0xFF) shl 8) or (bytes[at + 3].toLong() and 0xFF)
+
+    private fun u64(bytes: ByteArray, at: Int): Long =
+        (u32(bytes, at) shl 32) or (u32(bytes, at + 4) and 0xFFFF_FFFFL)
+
+    private fun u16(bytes: ByteArray, at: Int): Int =
+        ((bytes[at].toInt() and 0xFF) shl 8) or (bytes[at + 1].toInt() and 0xFF)
+}
