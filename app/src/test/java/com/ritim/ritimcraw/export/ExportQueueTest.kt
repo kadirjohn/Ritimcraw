@@ -1,6 +1,11 @@
 package com.ritim.ritimcraw.export
 
 import com.ritim.ritimcraw.data.GradeK
+import com.ritim.ritimcraw.data.timeline.FrameRange
+import com.ritim.ritimcraw.data.timeline.TimelineClip
+import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.TimelineTrack
+import com.ritim.ritimcraw.data.timeline.TrackKind
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -1600,5 +1605,127 @@ class ExportQueueTest {
         assertEquals(State.FAILED, row.state)
         assertTrue(row.detail!!.contains("no CinemaDNG exporter is wired"))
         assertTrue(log.isEmpty())
+    }
+
+    // ---- (F4-1) the caption SRT side-car of a DONE timeline export ----
+
+    @Test
+    fun timeline_done_writes_the_srt_sidecar_beside_the_movie() = runBlocking {
+        // A timeline job whose snapshot carries cue-bearing clips: on
+        // DONE, the queue writes the .srt beside the movie (the same
+        // flattened cue track the burn-in drew, the data layer's own
+        // formatter). A cueless timeline writes NO side-car.
+        val store = store()
+        val cues = listOf(
+            com.ritim.ritimcraw.data.text.StyledCue(
+                com.ritim.ritimcraw.data.text.TextCue(0, 1_000_000, "Hello there", "Hello there"),
+            ),
+        )
+        val project = TimelineProject(
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(
+                TimelineClip(
+                    "a", "v", "s1",
+                    FrameRange(0.0, 3.0),
+                    FrameRange(0.0, 3.0),
+                    subtitleCues = cues,
+                ),
+            ),
+        )
+        store.add(
+            job("j1", target = Target.MP4).copy(
+                outputName = "Trip.mp4",
+                timeline = TimelineRef.capture("My Timeline", project),
+            ),
+        )
+        val queue = ExportQueue(
+            store,
+            DngExporter(FakeDngRender(mutableListOf<String>()), freshEngine()),
+            Mp4Exporter(FakeMp4Session(mutableListOf<String>()), { FakeWriter() }, freshEngine()),
+            PhotoExporter(FakeMp4Session(mutableListOf<String>()), FakePngWriter(mutableListOf<String>()), freshEngine()),
+            RecordingIo(tmp),
+            timeline = TimelineMp4Exporter(
+                session = object : Mp4Session {
+                    override fun open(fd: Int): Mp4SessionInfo? =
+                        Mp4SessionInfo(fd.toLong(), 3, 4, 4, 0, 0)
+                    override fun renderFrame(
+                        handle: Long, frameIndex: Int, grade: GradeK,
+                        lutPath: String?, gyroPath: String?, chainWire: FloatArray?,
+                    ): ByteArray? = ByteArray(4 * 4 * 3)
+                    override fun framePts(handle: Long, frameIndex: Int): Long = frameIndex * 1_000_000L
+                    override fun audioInfo(handle: Long): IntArray? = null
+                    override fun readAudio(handle: Long): ShortArray? = null
+                    override fun close(handle: Long) {}
+                    override fun code(): Int = 0
+                    override fun stage(): Int = 0
+                    override fun detail(): String? = null
+                },
+                writerFactory = { FakeWriter() },
+                engine = freshEngine(),
+                sourceFdFor = { 5 },
+                sources = { mapOf("s1" to com.ritim.ritimcraw.data.MediaSource(
+                    id = "s1", uri = "content://x/s1", fingerprint = "f1",
+                    kind = com.ritim.ritimcraw.data.SourceKind.MCRAW,
+                    access = com.ritim.ritimcraw.data.Access.OK,
+                )) },
+                fpsMeasured = { 30.0 },
+                frameCount = { 3 },
+                gradeFor = { GradeK() },
+            ),
+        )
+        queue.runAll()
+        assertEquals(State.DONE, store.all().single().state)
+        val srt = File(tmp.root, "Trip.srt")
+        assertTrue("the side-car must exist beside the movie", srt.exists())
+        // The SRT's own shape: index, the µs -> SRT timecodes, the text.
+        val text = srt.readText(Charsets.UTF_8)
+        assertTrue(text.startsWith("1\n00:00:00,000 --> 00:00:01,000\nHello there"))
+        // And a cueless timeline writes NO side-car (its OWN store file —
+        // the queue reads its store's whole file).
+        val store2 = ExportStore(File(tmp.root, "project2.json"))
+        val cueless = project.copy(clips = project.clips.map { it.copy(subtitleCues = null) })
+        store2.add(
+            job("j2", target = Target.MP4).copy(
+                outputName = "Plain.mp4",
+                timeline = TimelineRef.capture("My Timeline", cueless),
+            ),
+        )
+        ExportQueue(
+            store2,
+            DngExporter(FakeDngRender(mutableListOf<String>()), freshEngine()),
+            Mp4Exporter(FakeMp4Session(mutableListOf<String>()), { FakeWriter() }, freshEngine()),
+            PhotoExporter(FakeMp4Session(mutableListOf<String>()), FakePngWriter(mutableListOf<String>()), freshEngine()),
+            RecordingIo(tmp),
+            timeline = TimelineMp4Exporter(
+                session = object : Mp4Session {
+                    override fun open(fd: Int): Mp4SessionInfo? =
+                        Mp4SessionInfo(fd.toLong(), 3, 4, 4, 0, 0)
+                    override fun renderFrame(
+                        handle: Long, frameIndex: Int, grade: GradeK,
+                        lutPath: String?, gyroPath: String?, chainWire: FloatArray?,
+                    ): ByteArray? = ByteArray(4 * 4 * 3)
+                    override fun framePts(handle: Long, frameIndex: Int): Long = frameIndex * 1_000_000L
+                    override fun audioInfo(handle: Long): IntArray? = null
+                    override fun readAudio(handle: Long): ShortArray? = null
+                    override fun close(handle: Long) {}
+                    override fun code(): Int = 0
+                    override fun stage(): Int = 0
+                    override fun detail(): String? = null
+                },
+                writerFactory = { FakeWriter() },
+                engine = freshEngine(),
+                sourceFdFor = { 5 },
+                sources = { mapOf("s1" to com.ritim.ritimcraw.data.MediaSource(
+                    id = "s1", uri = "content://x/s1", fingerprint = "f1",
+                    kind = com.ritim.ritimcraw.data.SourceKind.MCRAW,
+                    access = com.ritim.ritimcraw.data.Access.OK,
+                )) },
+                fpsMeasured = { 30.0 },
+                frameCount = { 3 },
+                gradeFor = { GradeK() },
+            ),
+        ).runAll()
+        assertEquals(State.DONE, store2.all().single().state)
+        assertTrue(!File(tmp.root, "Plain.srt").exists())
     }
 }

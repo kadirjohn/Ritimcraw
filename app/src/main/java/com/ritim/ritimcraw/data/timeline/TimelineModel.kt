@@ -1,5 +1,7 @@
 package com.ritim.ritimcraw.data.timeline
 
+import com.ritim.ritimcraw.data.text.StyledCue
+
 /**
  * The timeline EDITING model (Stage C, spec TL-01..TL-17) — the pure data
  * a timeline project is cut from. NOT the export PTS mapping: export/
@@ -125,6 +127,19 @@ data class FrameRange(val start: Double, val end: Double) {
  * edges by the same delta, split splits both at the same frame). For text
  * clips sourceRange is the full text duration domain (0..duration) and
  * timelineRange places it; text has no source media to interpret.
+ *
+ * CAPTIONS (F4-1): [subtitleCues] carries the clip's styled caption
+ * timeline — cues in µs (the data layer's timebase, TextCue's contract)
+ * rendered over whatever the video frames show. NULL = the clip has no
+ * captions and the pre-F4 behavior is BIT-IDENTICAL (project.json omits
+ * the field, every pre-captions file parses as null). The cues' µs are
+ * PROJECT-RELATIVE (frame 0 = the movie's frame 0): a clip MOVE does not
+ * shift them (the caption track is the movie's, not the clip's — moving
+ * a clip moves its video, the captions stay where the author put them
+ * on the movie's axis; trimming a clip's span never deletes a cue, the
+ * span only bounds WHERE the clip's video is). This one-way rule is
+ * stated because the alternative (clip-relative cues) would make a
+ * trim silently eat captions — never guessed, never hidden.
  */
 data class TimelineClip(
     val id: String,
@@ -139,6 +154,11 @@ data class TimelineClip(
     val colorDefinition: ClipColorDefinition = ClipColorDefinition(),
     /** Text content for TEXT clips (sourceId null); blank for media clips. */
     val text: String = "",
+    /**
+     * The clip's styled caption cues (F4-1), or null when it has none.
+     * µs times, PROJECT-RELATIVE (see the class KDoc, CAPTIONS).
+     */
+    val subtitleCues: List<StyledCue>? = null,
     /** Linked audio clip id when this video clip has attached audio (TL-05). */
     val linkedAudioId: String? = null,
 ) {

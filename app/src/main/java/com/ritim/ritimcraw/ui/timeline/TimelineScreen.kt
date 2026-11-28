@@ -287,6 +287,9 @@ fun TimelineScreen(
         // with no sheet (every action already saved; nothing is lost;
         // the saveable selection makes one tap reopen it).
         var showAudioSheet by remember { mutableStateOf(false) }
+        // (F4-1) The caption edit sheet: same session rule as the audio
+        // sheet — NOT saveable; the saveable selection reopens it.
+        var showCaptionSheet by remember { mutableStateOf(false) }
         // The CURRENT audio state, reloaded from the store after every
         // audio write so the sheet always renders the record on disk
         // (the sheet's honesty rule). One state write per action.
@@ -734,6 +737,18 @@ fun TimelineScreen(
 
         val canPlay = (plan?.totalFrames ?: 0) > 0
 
+        // ---- (F4-1) The caption track over the preview ----
+        // The movie's flattened cue list (every clip's cues, in timeline
+        // order — the same flatten the export's burn-in walks) and the
+        // output frame the playhead sits on: the overlay draws the SAME
+        // track the export burns in, through the SAME layout rules.
+        val movieCues = remember(project) {
+            project.clips
+                .sortedBy { it.timelineRange.start }
+                .flatMap { it.subtitleCues ?: emptyList() }
+        }
+        val captionFrame = plan?.outputFrameOf(playheadFrame) ?: 0
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
@@ -866,6 +881,23 @@ fun TimelineScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    // (F4-1) The caption overlay: the movie's cue track
+                    // at the playhead's frame, drawn OVER the preview in
+                    // the UI layer (the GPU preview chain untouched).
+                    // The fitted rect follows the preview frame's own
+                    // aspect — captions sit on the picture, never in a
+                    // letterbox bar. A frame with no visible cues
+                    // composes nothing.
+                    if (movieCues.isNotEmpty()) {
+                        CaptionPreviewOverlay(
+                            cues = movieCues,
+                            frame = captionFrame,
+                            fps = displayProject.output.fps,
+                            frameWidthPx = f?.width ?: 0,
+                            frameHeightPx = f?.height ?: 0,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
                 if (displayProject.clips.isEmpty()) {
                     Spacer(Modifier.height(16.dp))
@@ -924,6 +956,7 @@ fun TimelineScreen(
                                                 track.id,
                                             ),
                                             pxPerFrame = pxPerFrame,
+                                            fps = displayProject.output.fps,
                                             selectedClipId = selectedClipId,
                                             sourceNames = sourceNames,
                                             onSelect = { id ->
@@ -1002,6 +1035,22 @@ fun TimelineScreen(
                                 onClick = { showAudioSheet = true },
                             )
                         }
+                        // (F4-1) The caption edit entry: every selection
+                        // offers it (a caption track belongs to any
+                        // clip's span on the movie axis; the cue times
+                        // are movie-relative by the model's contract).
+                        OperationButton(
+                            label = stringResource(R.string.timeline_captions),
+                            icon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = null,
+                                )
+                            },
+                            enabled = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = { showCaptionSheet = true },
+                        )
                         OperationButton(
                             label = stringResource(R.string.timeline_split),
                             icon = {
@@ -1177,6 +1226,58 @@ fun TimelineScreen(
                     }
                 },
                 onDismiss = { showAudioSheet = false },
+            )
+        }
+        // (F4-1) The caption edit sheet: opens for any selection (the
+        // button's rule above); Save commits ONE SetClipCues transaction
+        // (one undo step per session), the SRT/VTT import runs the SAF
+        // picker and merges the parsed cues into the SAME working state.
+        if (showCaptionSheet && selected != null) {
+            val selectedClip = selected
+            // The SAF picker (the LibraryScreen import pattern):
+            // ACTION_OPEN_DOCUMENT with the text MIME types, the picked
+            // file read ONCE here, the import's pure rules applied, the
+            // merged cues committed through the SAME transaction the
+            // sheet's Save uses (one undo step either way).
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val srtPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val text = try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    } ?: return@rememberLauncherForActivityResult
+                } catch (e: Exception) {
+                    return@rememberLauncherForActivityResult
+                }
+                val outcome = com.ritim.ritimcraw.data.text.CaptionImport.import(text)
+                if (outcome.cues.isEmpty()) return@rememberLauncherForActivityResult
+                // The merge: the imported cues APPEND to whatever the
+                // clip already carries (the author's own cues are never
+                // replaced by an import — the merge is additive, stated).
+                val merged = (selectedClip.subtitleCues ?: emptyList()) + outcome.cues
+                applyEdit(TimelineEdit.SetClipCues(selectedClip.id, merged))
+            }
+            CaptionSheet(
+                initialCues = selectedClip.subtitleCues,
+                addAtSec = CaptionSheetState.playheadSec(
+                    playheadFrame,
+                    displayProject.output.fps,
+                ),
+                onImportSrt = {
+                    srtPicker.launch(
+                        arrayOf(
+                            "application/x-subrip", "text/vtt",
+                            "application/octet-stream", "text/plain",
+                        ),
+                    )
+                },
+                onSave = { cues ->
+                    applyEdit(TimelineEdit.SetClipCues(selectedClip.id, cues))
+                    showCaptionSheet = false
+                },
+                onDismiss = { showCaptionSheet = false },
             )
         }
     }
@@ -1404,6 +1505,7 @@ private fun TrackHeader(kind: TrackKind) {
 private fun TimelineTrackLane(
     clips: List<TimelineClip>,
     pxPerFrame: Float,
+    fps: Int,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
     onSelect: (String) -> Unit,
@@ -1423,6 +1525,7 @@ private fun TimelineTrackLane(
             ClipBlock(
                 clip = clip,
                 pxPerFrame = pxPerFrame,
+                fps = fps,
                 selected = clip.id == selectedClipId,
                 // Known source → its display name; a source since
                 // removed from the Library → its raw id (honest);
@@ -1457,6 +1560,7 @@ private fun TimelineTrackLane(
 private fun ClipBlock(
     clip: TimelineClip,
     pxPerFrame: Float,
+    fps: Int,
     selected: Boolean,
     label: String,
     onSelect: (String) -> Unit,
@@ -1509,6 +1613,43 @@ private fun ClipBlock(
                 )
             },
     ) {
+        // (F4-1) The cue mini-strips: every cue the clip carries shows
+        // as a thin block at the top edge, positioned by the cue's OWN
+        // movie time (the µs -> frame -> px chain, the same axis the
+        // ruler draws), clipped to the clip block's span — the caption
+        // track's at-a-glance view (the plan §3.4 mini-block shape,
+        // drawn inside the clip the cues ride, the payload's own seat).
+        val cues = clip.subtitleCues
+        if (cues != null && cues.isNotEmpty()) {
+            cues.forEach { styled ->
+                val cueStartFrame =
+                    styled.cue.startUs * fps / 1_000_000.0
+                val cueEndFrame =
+                    styled.cue.endUs * fps / 1_000_000.0
+                // The strip's x range, in the BLOCK's own coordinates:
+                // movie-frame minus the clip's timeline start, in px.
+                val x0 = TimelineGeometry.frameToPx(
+                    cueStartFrame - clip.timelineRange.start, pxPerFrame,
+                )
+                val x1 = TimelineGeometry.frameToPx(
+                    cueEndFrame - clip.timelineRange.start, pxPerFrame,
+                )
+                val leftPx = x0.coerceAtLeast(0f)
+                val rightPx = x1.coerceAtMost(with(density) { widthDp.toPx() })
+                if (rightPx - leftPx > 1f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset(x = with(density) { leftPx.toDp() })
+                            .size(
+                                width = with(density) { (rightPx - leftPx).toDp() },
+                                height = 4.dp,
+                            )
+                            .background(MaterialTheme.colorScheme.tertiary),
+                    )
+                }
+            }
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,

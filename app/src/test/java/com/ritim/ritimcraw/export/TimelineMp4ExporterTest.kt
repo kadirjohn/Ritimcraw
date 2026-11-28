@@ -212,6 +212,7 @@ class TimelineMp4ExporterTest {
         engine: ExecutorService = freshEngine(),
         converter: RgbToI420 = NativeRgbToI420,
         rotateScale: RgbRotateScale = NativeRgbRotateScale,
+        captionBurnIn: ((ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
     ): TimelineMp4Exporter {
         val fdOf = sources.keys.withIndex().associate { (i, id) -> id to 10 + i }
         return TimelineMp4Exporter(
@@ -226,6 +227,7 @@ class TimelineMp4ExporterTest {
             stageLog = stageLog,
             converter = converter,
             rotateScale = rotateScale,
+            captionBurnIn = captionBurnIn,
         )
     }
 
@@ -1154,5 +1156,143 @@ class TimelineMp4ExporterTest {
         for (p in 2 * 3 until 4 * 3) {
             assertEquals(0, out[p].toInt() and 0xFF)
         }
+    }
+
+    // ---------------------------------------------------------------
+    // F4-1: caption burn-in seam
+    // ---------------------------------------------------------------
+
+    /** A styled cue at movie-relative µs. */
+    private fun cue(text: String, startUs: Long, endUs: Long) =
+        com.ritim.ritimcraw.data.text.StyledCue(
+            com.ritim.ritimcraw.data.text.TextCue(startUs, endUs, text, text),
+        )
+
+    /** A recording fake burn-in: the (frame, cues) pairs the walk drew. */
+    private class RecordingBurnIn {
+        val calls = ArrayList<Pair<Int, List<String>>>()
+        val operator: (ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit =
+            { _, _, _, frame, _, cues -> calls.add(frame to cues.map { it.cue.cleanText }) }
+    }
+
+    @Test
+    fun burn_in_receives_the_cues_of_each_frame_in_movie_time() {
+        // One clip 0..3 (frames 0-2 at 30fps), cues at 0..1s (frames
+        // 0-29 -> clipped to the 8-frame movie: frames 0-2) and at
+        // 233334..300000us (frames 7-9 -> frames 7 and the tail). The
+        // gap frames 3-4 and clip-b frames 5-7 receive the SAME movie
+        // track — the caption track is the MOVIE's, not the clip's.
+        val project = twoClipProject().copy(
+            clips = twoClipProject().clips.mapIndexed { i, c ->
+                if (i == 0) c.copy(
+                    subtitleCues = listOf(
+                        cue("early", 0, 1_000_000),
+                        cue("late", 233_334, 300_000),
+                    ),
+                ) else c
+            },
+        )
+        val burn = RecordingBurnIn()
+        val e = exporter(FakeSession(), FakeWriter(), captionBurnIn = burn.operator)
+        val out = File(tmp.root, "timeline.mp4")
+        runBlocking { e.export(timelineJob(project), out) }
+
+        // The caption track rides EVERY output frame — clip frames AND
+        // gap frames (the movie's track, the same rule everywhere): 8
+        // calls for the 8-frame movie, frame indexes 0..7 in order.
+        assertEquals(8, burn.calls.size)
+        assertEquals((0..7).toList(), burn.calls.map { it.first })
+        // "early" (0..1s = frames 0..29) covers EVERY frame of the
+        // 8-frame movie; "late" (233334us..300000us = frames 7..9)
+        // covers output frame 7 only — the frame-nearest rule's answer,
+        // never a boundary drift.
+        burn.calls.forEach { (_, texts) ->
+            assertEquals(listOf("early"), texts.filter { it == "early" })
+        }
+        assertEquals(listOf("early", "late"), burn.calls.last().second)
+        assertEquals(7, burn.calls.last().first)
+    }
+
+    @Test
+    fun burn_in_skipped_entirely_without_cues_bit_identical_walk() {
+        // No cues: the seam is never called (the loop's own gate), the
+        // movie is the plain 8-frame walk, and the stage log carries no
+        // captions line.
+        val burn = RecordingBurnIn()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), FakeWriter(), captionBurnIn = burn.operator, stageLog = lines::add)
+        val out = File(tmp.root, "timeline.mp4")
+        runBlocking { e.export(timelineJob(twoClipProject()), out) }
+        assertEquals(0, burn.calls.size)
+        assertTrue(lines.none { it.contains("timeline captions") })
+    }
+
+    @Test
+    fun burn_in_null_seam_keeps_pre_captions_behavior() {
+        // A cue-bearing project with NO seam (a pre-captions build's
+        // construction): the export completes — the captions are simply
+        // not drawn, the frames are the plain walk's.
+        val project = twoClipProject().copy(
+            clips = twoClipProject().clips.mapIndexed { i, c ->
+                if (i == 0) c.copy(subtitleCues = listOf(cue("x", 0, 1_000_000))) else c
+            },
+        )
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer)
+        val out = File(tmp.root, "timeline.mp4")
+        val result = runBlocking { e.export(timelineJob(project), out) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(8, writer.videoFrames)
+    }
+
+    @Test
+    fun burn_in_called_after_compose_before_convert() {
+        // The ORDER rule: the burn-in paints the COMPOSED frame (after
+        // rotate/scale) and the conversion consumes the PAINTED bytes.
+        // The fake rotateScale renders solid RED, the fake burn-in
+        // paints the whole frame BLUE, the fake converter records the
+        // bytes it was handed: they must be BLUE (the burn-in's output
+        // reaches the conversion — the seat is between the two seams).
+        val project = TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(
+                // The clip carries a cue: the frame loop's burn-in gate
+                // (projectCues.isNotEmpty) must pass for the seat to run.
+                TimelineClip("a", "v", "s1", FrameRange(0.0, 1.0), FrameRange(0.0, 1.0))
+                    .copy(subtitleCues = listOf(cue("x", 0, 1_000_000))),
+            ),
+        )
+        val converted = ArrayList<ByteArray>()
+        val e = exporter(
+            FakeSession(), FakeWriter(),
+            rotateScale = { rgb, _, _, _, w, h ->
+                val red = ByteArray(w * h * 3)
+                for (i in red.indices step 3) {
+                    red[i] = 255.toByte(); red[i + 1] = 0; red[i + 2] = 0
+                }
+                RgbRotateScaleResult(red, fromNative = false)
+            },
+            converter = { rgb, w, h ->
+                converted.add(rgb.copyOf())
+                RgbToI420Result(ByteArray(w * h), fromNative = false)
+            },
+            captionBurnIn = { rgb, w, h, _, _, _ ->
+                for (i in 0 until w * h) {
+                    val p = i * 3
+                    rgb[p] = 0; rgb[p + 1] = 0; rgb[p + 2] = 255.toByte()
+                }
+            },
+        )
+        val out = File(tmp.root, "timeline.mp4")
+        runBlocking { e.export(timelineJob(project), out) }
+        assertEquals(1, converted.size)
+        // The bytes the converter saw are the burn-in's BLUE, not the
+        // rotate/scale RED: the seat is between the seams (locked). B is
+        // the LAST channel of the triple (0,0,255).
+        val frame = converted.single()
+        assertEquals(0, frame[0].toInt() and 0xFF) // R = 0
+        assertEquals(0, frame[1].toInt() and 0xFF) // G = 0
+        assertEquals(255, frame[2].toInt() and 0xFF) // B = 255
     }
 }

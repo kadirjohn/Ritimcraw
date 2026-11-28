@@ -632,6 +632,36 @@
          timeline's video track as an MP4 through the export queue. -->
     <string name="timeline_export">Zaman çizelgesini dışa aktar</string>
     <string name="timeline_export_name">Zaman çizelgesi</string>
+    <!-- Captions (F4-1): the per-clip caption editor sheet + import. -->
+    <string name="timeline_captions">Altyazılar</string>
+    <string name="timeline_captions_edit">Altyazıları düzenle</string>
+    <string name="timeline_captions_add">Altyazı ekle</string>
+    <string name="timeline_captions_none">Bu klibin henüz altyazısı yok. Bir tane ekleyin ya da bir SRT/VTT dosyası içe aktarın.</string>
+    <string name="timeline_captions_text">Metin</string>
+    <string name="timeline_captions_start">Başlangıç (sn)</string>
+    <string name="timeline_captions_end">Bitiş (sn)</string>
+    <string name="timeline_captions_timing_bad">Bitiş, başlangıçtan sonra olmalı. Değişiklik kaydedilmedi.</string>
+    <string name="timeline_captions_style">Stil</string>
+    <string name="timeline_captions_style_size">Boyut</string>
+    <string name="timeline_captions_style_position_top">Üst</string>
+    <string name="timeline_captions_style_position_middle">Orta</string>
+    <string name="timeline_captions_style_position_bottom">Alt</string>
+    <string name="timeline_captions_style_color">Renk</string>
+    <string name="timeline_captions_style_color_white">Beyaz</string>
+    <string name="timeline_captions_style_color_yellow">Sarı</string>
+    <string name="timeline_captions_style_bg">Arka plan</string>
+    <string name="timeline_captions_style_bg_off">Kapalı</string>
+    <string name="timeline_captions_style_bg_low">Açık</string>
+    <string name="timeline_captions_style_bg_mid">Orta</string>
+    <string name="timeline_captions_style_bg_high">Güçlü</string>
+    <string name="timeline_captions_remove_cue">Kaldır</string>
+    <string name="timeline_captions_import">SRT/VTT içe aktar</string>
+    <string name="timeline_captions_import_summary">%1$d altyazı</string>
+    <string name="timeline_captions_import_issues">%1$d altyazı, %2$d sorun</string>
+    <string name="timeline_captions_import_empty">O dosyada altyazı bulunamadı.</string>
+    <string name="timeline_captions_save">Kaydet</string>
+    <string name="timeline_captions_cancel">İptal</string>
+    <string name="timeline_captions_saved_hint">%1$d altyazı kaydedilecek.</string>
 
     <!-- Settings -->
     <string name="settings_title">Ayarlar</string>

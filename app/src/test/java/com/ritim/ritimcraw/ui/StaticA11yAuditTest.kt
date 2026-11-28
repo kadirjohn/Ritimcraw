@@ -690,6 +690,10 @@ class StaticA11yAuditTest {
         // (glitter-suppress integration, 2026-11-27) +1: the glitter toggle's icon
         // sits beside the button's own label Text and the button carries its own
         // semantics description/state — reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 54
+        // (F4-1 captions, 2026-11-28) +1: the operation row's Captions
+        // glyph sits beside OperationButton's own label Text (the
+        // button's content carries the accessible name) — the same
+        // Split/Duplicate/Remove pattern beside it; reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 55
     }
 }
