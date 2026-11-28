@@ -4,21 +4,21 @@
 
 <h1 align="center">Ritimcraw</h1>
 
-<p align="center">Edit MotionCam RAW video on Android.</p>
+<p align="center">MotionCam RAW editing, color grading, and 10-bit HDR export on Android.</p>
 
 <p align="center">
   <a href="https://github.com/kadirjohn/Ritimcraw/releases">Download for Android</a> ·
   <a href="https://github.com/kadirjohn/Ritimcraw/issues">Report an issue</a>
 </p>
 
-Ritimcraw brings color grading, timeline editing, and export together on your phone. Open a MotionCam `.mcraw` clip, shape its look, and render a video you can share or take into another editor. You can also work with compatible MP4 and MOV clips.
+## Highlights
 
-## What you can do
-
-- **Grade your footage.** Adjust exposure, white balance, highlights, and shadows. Fine-tune the look with curves, color wheels, and `.cube` LUTs.
-- **Clean up a shot.** Reduce noise in RAW clips, correct framing, and smooth camera movement with image-based stabilization.
-- **Build a timeline.** Arrange and trim clips, add captions, and use lighter previews to navigate demanding footage.
-- **Choose how to export.** Create shareable MP4s or export RAW frames and CinemaDNG sequences for further editing. HLG and HDR10 availability depends on your device.
+- **Native MotionCam RAW support.** Open `.mcraw` clips directly and adjust exposure, white balance, and highlight recovery from the original RAW footage. Compatible MP4 and MOV clips are supported too.
+- **RAW noise reduction.** Reduce grain and color noise with separate luma and chroma controls. Motion-aware temporal noise reduction uses neighboring frames to clean up dark footage.
+- **GPU-accelerated MP4 export.** Use the GPU to render individual clips on compatible devices and export settings.
+- **10-bit HDR.** Export HEVC video in **HLG** or **HDR10 (PQ)** on compatible devices, or choose SDR for easier sharing.
+- **Color grading and stabilization.** Build a grade with nodes, color wheels, curves, and `.cube` LUTs. Smooth handheld footage with image-based stabilization.
+- **Timeline, proxies, and RAW delivery.** Trim and arrange clips, add captions, and use lightweight proxy files for editing. Export single DNG frames or CinemaDNG sequences to continue working in another editor.
 
 ## Get started
 

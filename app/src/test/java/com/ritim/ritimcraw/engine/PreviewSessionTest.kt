@@ -59,10 +59,11 @@ class PreviewSessionTest {
     fun closed_session_render_fails_without_touching_the_handle() {
         // A session that is closed must fail cleanly with the closed-session
         // message rather than calling into the dead handle.
-        val engine = Executors.newSingleThreadExecutor()
+        val engine = CloseRecordingEngine()
         try {
             val session = newSession(handle = 1L, frames = 10, engine = engine)
             session.close()
+            assertTrue(engine.closeQueued)
             // The engine is never asked to run anything for the render: the
             // closed check precedes the submit.
             val result = runBlocking { session.render(0, GradeK(), 1280) }
@@ -75,10 +76,11 @@ class PreviewSessionTest {
 
     @Test
     fun close_is_idempotent() {
-        val engine = Executors.newSingleThreadExecutor()
+        val engine = CloseRecordingEngine()
         try {
             val session = newSession(handle = 1L, frames = 10, engine = engine)
             session.close()
+            assertTrue(engine.closeQueued)
             session.close() // second close must be a no-op, never a throw
         } finally {
             engine.shutdown()
@@ -118,6 +120,17 @@ class PreviewSessionTest {
             assertEquals(1023, session.rawWhiteLevel)
         } finally {
             engine.shutdown()
+        }
+    }
+
+    /** Records the close submission without passing the fake handle to JNI. */
+    private class CloseRecordingEngine : ExecutorService by Executors.newSingleThreadExecutor() {
+        var closeQueued = false
+            private set
+
+        override fun execute(command: Runnable) {
+            assertFalse("Only one native close should be submitted", closeQueued)
+            closeQueued = true
         }
     }
 
