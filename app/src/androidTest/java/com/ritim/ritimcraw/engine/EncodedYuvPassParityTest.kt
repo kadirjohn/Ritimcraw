@@ -830,5 +830,107 @@ class EncodedYuvPassParityTest {
         } finally {
             NativeSource.jniDevelopSessionClose(session)
         }
+    }    // ---- 12-parity (night 2026-11-28): McrawProxy Stage 9-20 on BOTH arms ----
+
+    /**
+     * The owner's parity finding, device-pinned: on a McrawProxy-tagged frame (an MCRAW clip's neutral
+     * develop proxy) the Stage 9-20 controls must act on BOTH arms — the CPU oracle (core developEncoded
+     * now runs applyToneColorStagesCpu for the tag) and the GPU chain (the jni door stops zeroing the
+     * tone fields, so the POST pass binds them). The same grade through the SAME samples tagged MiLog
+     * must NOT move the CPU oracle (the encoded band stays off there — the pre-parity behavior,
+     * byte-identical; the bridge leg is covered by the tone-bridge test above).
+     */
+    @Test
+    fun mcraw_proxy_stage920_band_matches_between_the_gpu_chain_and_the_cpu_oracle() {
+        val session = com.ritim.ritimcraw.export.NativeGpuDevelop.openSession()
+        assertTrue("the develop session did not open", session > 0)
+        try {
+            // The McrawProxy profile: BT.709 matrix/primaries (the proxy encode pins them), full range —
+            // the production open's override shape (EncodedSource.open pins all three).
+            val spec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT709, transfer = SourceTransfer.McrawProxy,
+                    matrix = SourceMatrix.BT709, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val f = fixture(320, 180, 10, 0xA5A5)
+            val reduce = 2
+            val fullRange = true
+            val small = reduceFrame(f, reduce)
+            val frame = YuvFrameK(small.w, small.h, true, small.y, small.c, ByteArray(0), small.stride, small.uvStride, 10)
+            val n = small.w * small.h
+            val lines = ArrayList<String>()
+            val failures = ArrayList<String>()
+            val bandGrades = listOf(
+                "shadows +60" to GradeK(shadows = 60f),
+                "contrast +40" to GradeK(contrast = 40f),
+                "saturation -50" to GradeK(saturation = -50f),
+                "highlights -100 (band, not the bridge)" to GradeK(highlights = -100f),
+                "black +20 / white -15" to GradeK(blackPoint = 20f, whitePoint = -15f),
+                "midtones +35" to GradeK(midtones = 35f),
+                "wheel shadows +X" to GradeK(wheelShadowX = 0.4f),
+                "split tone on" to GradeK(splitShadowHue = 30f, splitHighlightHue = 200f, splitBalance = 10f),
+                "all at once" to GradeK(
+                    shadows = 40f, highlights = -60f, contrast = 25f, saturation = 30f,
+                    blackPoint = 10f, whitePoint = -8f, midtones = -15f,
+                    wheelShadowX = 0.2f, wheelHighY = -0.3f,
+                ),
+            )
+            val neutralCpu = NativeEncodedDeveloper.develop(frame, spec, 0, GradeK(), null, null)!!
+            for ((name, grade) in bandGrades) {
+                // CPU arm: the oracle runs the band in core (the 12-parity change).
+                val cpu = NativeEncodedDeveloper.develop(frame, spec, 0, grade, null, null)
+                assertNotNull("$name: the CPU oracle returned null", cpu)
+                val moved = GradeParitySweep.compare(
+                    GradeParitySweep.argbBytes(cpu!!.copyOfRange(2, 2 + n)),
+                    GradeParitySweep.argbBytes(neutralCpu.copyOfRange(2, 2 + n)),
+                )
+                // GPU arm: the jni YUV door keeps the tone fields for the tag; the POST pass binds them.
+                val gpu = NativeSource.jniDevelopSessionRenderYuvParcel(
+                    session, f.y, f.c, f.w, f.h, f.stride, f.uvStride, f.bits, fullRange,
+                    spec.nativeMatrix, spec.nativeTransfer, spec.nativePrimaries, reduce,
+                    GradeParcel.encode(grade),
+                )
+                assertNotNull("$name: the GPU chain returned null (${NativeSource.previewLastError()})", gpu)
+                val par = GradeParitySweep.compare(gpu!!, GradeParitySweep.argbBytes(cpu.copyOfRange(2, 2 + n)))
+                val line = String.format(java.util.Locale.ROOT,
+                    "mcraw-band [%s]: moved maxDiffLsb=%d mismatch=%.2f%% | gpu-vs-cpu maxDiffLsb=%d mismatch=%.4f%%",
+                    name, moved.maxDiffLsb, moved.mismatchPct, par.maxDiffLsb, par.mismatchPct)
+                Log.i("ritim-parity", "e0b-mcraw-band $line")
+                lines += line
+                if (moved.maxDiffLsb == 0) failures += "[$name]: the band did not move the CPU oracle (core leg broken)"
+                if (par.maxDiffLsb > 1 || par.mismatchPct > STRICT_MISMATCH_BOUND_PCT) {
+                    failures += "[$name]: parity ${par.maxDiffLsb} LSB ${par.mismatchPct}%"
+                }
+            }
+            // The encoded kinds keep the band OFF: the SAME samples tagged MiLog develop
+            // bit-identically with and without a shadows grade (the CPU oracle's own lock,
+            // core-side — the GPU leg's zeroing is the jni contract below).
+            val miLogSpec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT709, transfer = SourceTransfer.MiLog,
+                    matrix = SourceMatrix.BT709, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val miNeutral = NativeEncodedDeveloper.develop(frame, miLogSpec, 0, GradeK(), null, null)!!
+            val miToned = NativeEncodedDeveloper.develop(frame, miLogSpec, 0, GradeK(shadows = 60f), null, null)!!
+            val miMoved = GradeParitySweep.compare(
+                GradeParitySweep.argbBytes(miToned.copyOfRange(2, 2 + n)),
+                GradeParitySweep.argbBytes(miNeutral.copyOfRange(2, 2 + n)),
+            )
+            Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
+                "mcraw-band [milog contrast]: moved maxDiffLsb=%d (must be 0 — the encoded band stays off)",
+                miMoved.maxDiffLsb))
+            if (miMoved.maxDiffLsb != 0) failures += "[milog contrast]: the band leaked into an encoded kind (${miMoved.maxDiffLsb} LSB)"
+            assertTrue("mcraw proxy band: $failures\n" + lines.joinToString("\n"), failures.isEmpty())
+        } finally {
+            NativeSource.jniDevelopSessionClose(session)
+        }
     }
 }

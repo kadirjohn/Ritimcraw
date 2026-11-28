@@ -6,6 +6,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -1496,6 +1497,70 @@ class EncodedSourceTest {
         }
     }
 
+    // ---- 12-parity (night 2026-11-28): the McrawProxy tone policy ----
+
+    @Test
+    fun a_mcraw_proxy_transfer_keeps_the_callers_chain_wire_and_a_normal_clip_takes_the_bridge() {
+        // The wire the develop receives follows the transfer: a McrawProxy-tagged
+        // frame (an MCRAW clip's neutral develop proxy) keeps the caller's own
+        // wire — its Stage 9-20 math now runs in core developEncoded and the jni
+        // doors, so a synthetic log-wheel node would double the sliders. A normal
+        // MiLog clip takes the bridge verbatim (the pre-parity behavior).
+        fun spec(transfer: com.ritim.ritimcraw.data.color.SourceTransfer): EncodedVideoFormat =
+            testFormat().copy(
+                color = EncodedColorSpec(
+                    profile = com.ritim.ritimcraw.data.color.SourceProfile(
+                        primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
+                        transfer = transfer,
+                        matrix = com.ritim.ritimcraw.data.color.SourceMatrix.BT709,
+                        range = com.ritim.ritimcraw.data.color.SourceRange.Limited,
+                        bitDepth = 8,
+                        primariesProvenance = null, transferProvenance = null,
+                        matrixProvenance = null, rangeProvenance = null, bitDepthProvenance = null,
+                    ),
+                    declaredBitDepth = 8,
+                ),
+            )
+
+        // McrawProxy: the source OVERRIDES the transfer at open (the production
+        // shape — the container cannot declare the proxy curve), and renderFrame
+        // then keeps the caller's wire.
+        val reader = FakeReader(samples(longArrayOf(0)), format = spec(com.ritim.ritimcraw.data.color.SourceTransfer.MiLog))
+        val decoder = FakeDecoder()
+        val developer = FakeDeveloper()
+        val source = EncodedSource(
+            reader, decoder, developer, gpuDeveloper = null,
+            transferOverride = com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy,
+        )
+        source.open(3)
+        val callerWire = com.ritim.ritimcraw.engine.NodeChainWire.encode(
+            com.ritim.ritimcraw.data.grade2.ClipGradeV2(),
+            listOf(com.ritim.ritimcraw.data.grade2.GradeNodeV2(sat = 1.2f)),
+        )
+        // The FakeDeveloper records the wire through its develop call: assert
+        // the SAME instance survived (no synthetic node appended).
+        source.renderFrame(0, GradeK(highlights = -100f, shadows = 60f), null, chainWire = callerWire)
+        // THE LOCK: the develop call received the caller's OWN wire instance —
+        // no synthetic log-wheel node was appended on the McrawProxy path
+        // (the bridge's node would DOUBLE the sliders, which now run in core).
+        assertSame(callerWire, developer.wires.single())
+        assertEquals(4, developer.colors.single().nativeTransfer) // McrawProxy reached the develop
+
+        // THE CONTRAST LEG: the SAME render through a normal MiLog clip takes
+        // the bridge verbatim (the pre-parity behavior, byte-identical) — the
+        // wire the develop received has ONE MORE node than the caller's.
+        val plainReader = FakeReader(samples(longArrayOf(0)), format = spec(com.ritim.ritimcraw.data.color.SourceTransfer.MiLog))
+        val plainDecoder = FakeDecoder()
+        val plainDeveloper = FakeDeveloper()
+        val plainSource = EncodedSource(plainReader, plainDecoder, plainDeveloper, gpuDeveloper = null)
+        plainSource.open(3)
+        plainSource.renderFrame(0, GradeK(highlights = -100f, shadows = 60f), null, chainWire = callerWire)
+        assertEquals(0, plainDeveloper.colors.single().nativeTransfer) // MiLog stays MiLog
+        val bridged = plainDeveloper.wires.single()!!
+        assertNotSame(callerWire, bridged)
+        assertEquals(callerWire[0] + 1f, bridged[0]) // one synthetic node appended
+    }
+
     /** The native develop boundary, recording everything it was handed. */
     private class FakeDeveloper(
         var result: IntArray? = intArrayOf(4, 4, Int.MIN_VALUE),
@@ -1509,6 +1574,8 @@ class EncodedSourceTest {
         val bt709Flags = ArrayList<Boolean>()
         val colors = ArrayList<EncodedColorSpec>()
         val orientations = ArrayList<Int>()
+        /** 12-parity: the wire each develop call received (the tone-policy lock). */
+        val wires = ArrayList<FloatArray?>()
 
         override fun develop(
             frame: YuvFrameK,
@@ -1523,6 +1590,7 @@ class EncodedSourceTest {
             bt709Flags.add(color.nativeMatrix != 0)
             colors.add(color)
             orientations.add(orientationDeg)
+            wires.add(chainWire)
             return result
         }
 

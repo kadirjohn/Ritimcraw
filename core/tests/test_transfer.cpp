@@ -577,3 +577,151 @@ TEST_CASE("mcraw_proxy_transfer_decodes_through_developEncoded") {
     CHECK(img.rgb[0] == doctest::Approx(miLogToLinear(code)).epsilon(1e-5));
     CHECK(mcrawProxyToLinear(code) != doctest::Approx(miLogToLinear(code)).epsilon(1e-3));
 }
+
+// ---- 12-parity (night 2026-11-28): the McrawProxy Stage 9-20 band -----------
+
+TEST_CASE("parity_encodedRunsToneBand_gates_on_the_tag_only") {
+    // The pure gate: ONLY the McrawProxy transfer runs the developCpu band;
+    // every encoded kind answers false (the pre-parity contract, bit-identical).
+    YuvFrame f;
+    f.width = 1; f.height = 1; f.y.assign(1, 128); f.u.assign(1, 128);
+    CHECK(encodedRunsToneBand(f) == false); // default transfer = MiLog
+    f.transfer = EncodedTransfer::Rec709;
+    CHECK(encodedRunsToneBand(f) == false);
+    f.transfer = EncodedTransfer::Srgb;
+    CHECK(encodedRunsToneBand(f) == false);
+    f.transfer = EncodedTransfer::Linear;
+    CHECK(encodedRunsToneBand(f) == false);
+    f.transfer = EncodedTransfer::MiLog;
+    CHECK(encodedRunsToneBand(f) == false);
+    f.transfer = EncodedTransfer::McrawProxy;
+    CHECK(encodedRunsToneBand(f) == true);
+}
+
+TEST_CASE("parity_mcraw_proxy_runs_the_tone_band_and_encoded_kinds_do_not") {
+    // The owner's parity finding, CPU-pinned: on a McrawProxy-tagged frame
+    // (an MCRAW clip's neutral develop proxy) the Stage 9-20 controls MOVE
+    // the developed pixels — the proxy's play path runs the SAME band the
+    // original's session runs (applyToneColorStagesCpu, shared). The SAME
+    // grade on the SAME samples tagged MiLog does NOTHING (the encoded
+    // band stays off; its grading rides the per-pixel loop + the node
+    // chain), which is the pre-parity behavior bit-identical.
+    auto frame = [](EncodedTransfer t) {
+        YuvFrame f;
+        f.width = 4; f.height = 4;
+        f.matrix = YuvMatrix::BT709;
+        f.transfer = t;
+        f.fullRange = true;
+        f.y.assign(16, 0);
+        f.u.assign(8, 128);
+        // A ramp through the SHADOWS band: the proxy's toe maps gray codes
+        // 12..59 to linear 0.009..0.21 (code 0.5 = linear 1.0 — the curve
+        // is steep), so smoothstepf(0.18, 0, mx) is non-zero for the first
+        // rows; codes 60+ are above the band (weight 0).
+        for (int i = 0; i < 16; ++i) f.y[static_cast<size_t>(i)] = static_cast<uint8_t>(12 + i * 3);
+        return f;
+    };
+
+    // shadows +40 lifts the dark pixels only (smoothstep-weighted gain);
+    // on the McrawProxy frame the dark samples must move.
+    Grade toned = e0::neutralGrade();
+    toned.shadows = 40.0f;
+
+    {
+        ImageF neutral = developEncoded(frame(EncodedTransfer::McrawProxy), e0::neutralGrade(), true);
+        ImageF lifted = developEncoded(frame(EncodedTransfer::McrawProxy), toned, true);
+        float moved = 0.0f;
+        for (size_t i = 0; i < neutral.rgb.size(); i += 3) {
+            const float d = std::fabs(lifted.rgb[i] - neutral.rgb[i]);
+            if (d > moved) moved = d;
+        }
+        CHECK(moved > 0.01f); // the shadows control acted on the proxy path
+    }
+    {
+        // The SAME grade on the SAME samples tagged MiLog: bit-identical
+        // (shadows rides the node chain for the encoded kinds, never here).
+        ImageF neutral = developEncoded(frame(EncodedTransfer::MiLog), e0::neutralGrade(), true);
+        ImageF same = developEncoded(frame(EncodedTransfer::MiLog), toned, true);
+        for (size_t i = 0; i < neutral.rgb.size(); ++i)
+            CHECK(same.rgb[i] == neutral.rgb[i]);
+    }
+}
+
+TEST_CASE("parity_mcraw_proxy_band_double_application_guard") {
+    // exposure/temp/tint are applied in developEncoded's per-pixel loop;
+    // the band call must NOT re-apply them (stages 14/16/17). Pinned here:
+    // a +1 EV exposure on the proxy path moves the pixels by exactly 2x
+    // (the loop's own gain), not 4x (2^1 * 2^1 — the double-application
+    // signature), and the band's stages 9-13/15/18-20 still ride on top.
+    YuvFrame f;
+    f.width = 4; f.height = 4;
+    f.matrix = YuvMatrix::BT709;
+    f.transfer = EncodedTransfer::McrawProxy;
+    f.fullRange = true;
+    f.y.assign(16, 0);
+    f.u.assign(8, 128);
+    for (int i = 0; i < 16; ++i) f.y[static_cast<size_t>(i)] = static_cast<uint8_t>(64 + i * 8);
+
+    ImageF neutral = developEncoded(f, e0::neutralGrade(), true);
+    Grade ev = e0::neutralGrade();
+    ev.exposureEv = 1.0f;
+    ImageF exposed = developEncoded(f, ev, true);
+    for (size_t i = 0; i < neutral.rgb.size(); ++i)
+        CHECK(exposed.rgb[i] == doctest::Approx(neutral.rgb[i] * 2.0f).epsilon(1e-3));
+
+    // asShot-pinned WB (the band copy's pin): a temp grade with asShot TRUE
+    // applies the loop's own gains (which are temp-derived); the band must
+    // add NOTHING on top. With asShot true the band's 16/17 are skipped by
+    // their own gate, so the loop's gains are the only WB: the value is the
+    // loop's formula, pinned exactly.
+    Grade warm = e0::neutralGrade();
+    warm.tempK = 8000.0f; // asShot stays true (neutralGrade's default)
+    ImageF warmed = developEncoded(f, warm, true);
+    const float t = 8000.0f - 5600.0f;
+    const float gainR = 1.0f + t * 0.002f;
+    const float gainG = 1.0f;
+    const float gainB = 1.0f - t * 0.002f;
+    for (size_t i = 0; i < neutral.rgb.size(); i += 3) {
+        CHECK(warmed.rgb[i + 0] == doctest::Approx(neutral.rgb[i + 0] * gainR).epsilon(1e-3));
+        CHECK(warmed.rgb[i + 1] == doctest::Approx(neutral.rgb[i + 1] * gainG).epsilon(1e-3));
+        CHECK(warmed.rgb[i + 2] == doctest::Approx(neutral.rgb[i + 2] * gainB).epsilon(1e-3));
+    }
+}
+
+TEST_CASE("parity_mcraw_proxy_full_band_matches_developCpus_stage_math") {
+    // The parity contract's core: a black-point + contrast + saturation
+    // grade on a McrawProxy frame applies the SAME per-pixel math
+    // applyToneColorStagesCpu runs for the ORIGINAL's session. The
+    // reference here is the function itself (the E7 reuse contract: the
+    // band is SHARED, never re-implemented), evaluated on the same
+    // decoded pixels developEncoded handed over.
+    YuvFrame f;
+    f.width = 4; f.height = 4;
+    f.matrix = YuvMatrix::BT709;
+    f.transfer = EncodedTransfer::McrawProxy;
+    f.fullRange = true;
+    f.y.assign(16, 0);
+    f.u.assign(8, 128);
+    for (int i = 0; i < 16; ++i) f.y[static_cast<size_t>(i)] = static_cast<uint8_t>(64 + i * 8);
+
+    Grade toned = e0::neutralGrade();
+    toned.blackPoint = 25.0f;
+    toned.contrast = 30.0f;
+    toned.saturation = 50.0f;
+
+    ImageF img = developEncoded(f, toned, true);
+
+    // The reference: neutral decode (the same per-pixel loop), then the
+    // shared band on the copy the develop itself uses (the band's own
+    // stage order, its own float ops — this is the same call the
+    // production path made, so the check is order-pinning, not a
+    // re-derivation).
+    ImageF ref = developEncoded(f, e0::neutralGrade(), true);
+    Grade bandGrade = toned;
+    bandGrade.exposureEv = 0.0f; // the same neutralization the develop applies
+    bandGrade.asShot = true;     // (stages 14/16/17 ride the loop, not the band)
+    applyToneColorStagesCpu(ref, bandGrade);
+
+    for (size_t i = 0; i < img.rgb.size(); ++i)
+        CHECK(img.rgb[i] == doctest::Approx(ref.rgb[i]).epsilon(1e-5));
+}

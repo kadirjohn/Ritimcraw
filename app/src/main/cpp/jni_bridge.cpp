@@ -4496,12 +4496,23 @@ static jbyteArray developEncodedYuv(
         in.params.tint = grade.tint;
         gles::DevelopGrade g = grade;
         g.exposureEv = 0.0f; g.tempK = 5600.0f; g.tint = 0.0f; g.asShot = true;
-        g.highlights = 0.0f; g.blackPoint = 0.0f; g.whitePoint = 0.0f; g.shadows = 0.0f;
-        g.midtones = 0.0f; g.contrast = 0.0f; g.saturation = 0.0f;
-        g.wheelShadowX = 0.0f; g.wheelShadowY = 0.0f; g.wheelMidX = 0.0f; g.wheelMidY = 0.0f;
-        g.wheelHighX = 0.0f; g.wheelHighY = 0.0f;
-        g.splitShadowHue = -1.0f; g.splitHighlightHue = -1.0f; g.splitBalance = 0.0f;
         g.temporalNr = false; g.temporalStrength = 0.0f;
+        // 12-parity (night 2026-11-28): the tone-band Stage 9-20 zeroing is the ENCODED
+        // paths' contract (the encoded develop's per-pixel WB/exposure loop covers their
+        // grading; EncodedToneBridge drives highlights/shadows through the node chain
+        // Kotlin-side) — but a McrawProxy-tagged frame (an MCRAW clip's neutral develop
+        // proxy, transfer 4) now runs the SAME Stage 9-20 math the original's own session
+        // runs: core developEncoded calls applyToneColorStagesCpu for that transfer, so
+        // the fields must arrive intact or the sliders vanish on proxy playback. Every
+        // other transfer keeps the zeroing verbatim (byte-identical to the pre-parity
+        // behavior, the EncodedYuvPassParityTest contract).
+        if (transfer != 4) {
+            g.highlights = 0.0f; g.blackPoint = 0.0f; g.whitePoint = 0.0f; g.shadows = 0.0f;
+            g.midtones = 0.0f; g.contrast = 0.0f; g.saturation = 0.0f;
+            g.wheelShadowX = 0.0f; g.wheelShadowY = 0.0f; g.wheelMidX = 0.0f; g.wheelMidY = 0.0f;
+            g.wheelHighX = 0.0f; g.wheelHighY = 0.0f;
+            g.splitShadowHue = -1.0f; g.splitHighlightHue = -1.0f; g.splitBalance = 0.0f;
+        }
 
         gles::DevelopFrameRequest req;
         req.yuv = &in;
@@ -5481,12 +5492,18 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderYuvParcel
         in.params.tint = grade.tint;
         gles::DevelopGrade g = grade;
         g.exposureEv = 0.0f; g.tempK = 5600.0f; g.tint = 0.0f; g.asShot = true;
-        g.highlights = 0.0f; g.blackPoint = 0.0f; g.whitePoint = 0.0f; g.shadows = 0.0f;
-        g.midtones = 0.0f; g.contrast = 0.0f; g.saturation = 0.0f;
-        g.wheelShadowX = 0.0f; g.wheelShadowY = 0.0f; g.wheelMidX = 0.0f; g.wheelMidY = 0.0f;
-        g.wheelHighX = 0.0f; g.wheelHighY = 0.0f;
-        g.splitShadowHue = -1.0f; g.splitHighlightHue = -1.0f; g.splitBalance = 0.0f;
         g.temporalNr = false; g.temporalStrength = 0.0f;
+        // 12-parity (night 2026-11-28): see developEncodedYuv's comment — a McrawProxy
+        // frame (transfer 4, an MCRAW clip's neutral develop proxy) keeps its Stage 9-20
+        // fields so the preview window door runs the same tone math the original's own
+        // session runs; every other transfer keeps the encoded zeroing verbatim.
+        if (transfer != 4) {
+            g.highlights = 0.0f; g.blackPoint = 0.0f; g.whitePoint = 0.0f; g.shadows = 0.0f;
+            g.midtones = 0.0f; g.contrast = 0.0f; g.saturation = 0.0f;
+            g.wheelShadowX = 0.0f; g.wheelShadowY = 0.0f; g.wheelMidX = 0.0f; g.wheelMidY = 0.0f;
+            g.wheelHighX = 0.0f; g.wheelHighY = 0.0f;
+            g.splitShadowHue = -1.0f; g.splitHighlightHue = -1.0f; g.splitBalance = 0.0f;
+        }
         req.yuv = &in;
         req.meta = &kNoMeta;
         req.info.width = static_cast<uint32_t>((width + reduce - 1) / reduce);

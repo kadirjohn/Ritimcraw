@@ -1073,8 +1073,13 @@ class EncodedSource(
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
         // Highlights/Shadows on an encoded clip drive the node chain's log wheels (EncodedToneBridge, owner decision
         // 2026-11-25); the same wire feeds the CPU oracle and the GPU door below, preview and export alike.
+        // 12-parity (night 2026-11-28): a McrawProxy-tagged frame (an MCRAW clip's neutral develop proxy) does NOT
+        // take the bridge — its play path now runs the same Stage 9-20 developCpu math the original session runs
+        // (core developEncoded + the jni doors), so a synthetic log-wheel node would double the sliders there.
         @Suppress("NAME_SHADOWING")
-        val chainWire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        val chainWire = EncodedToneBridge.applyFor(
+            fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire,
+        )
         val gpu = gpuDeveloper
         // The GPU door covers the preview's common shape, including a LUT (the develop session's own 3D LUT
         // texture, the same stage the MCRAW chain uses) and the v2 node chain (its NODES programs; a chain the GPU
@@ -1142,7 +1147,8 @@ class EncodedSource(
         val gpu = gpuDeveloper ?: return null
         if (!gpu.available()) return null
         if (fmt.width.toLong() * fmt.height * 3L > com.ritim.ritimcraw.export.EncodedExportPlanner.GPU_READBACK_MAX_RGB_BYTES) return null
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         if (wire != null && wire.size >= 2 && wire[1] == 1.0f) return null
         // Planes a refused encoder-surface frame already decoded are reused (never decode the same frame twice).
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
@@ -1184,8 +1190,9 @@ class EncodedSource(
     ): ByteArray? {
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
-        // Highlights/Shadows ride the same wire as every other develop door.
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // Highlights/Shadows ride the same wire as every other develop door (12-parity: a McrawProxy
+        // frame keeps its own wire — see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
             ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
         val color = fmt.color.withDecodedBitDepth(planes.bitDepth)
@@ -1237,7 +1244,8 @@ class EncodedSource(
 
     /** Whether the clip's grade chain can ride the GPU door at all (an OpenDRT output chain cannot, like the readback door). */
     fun chainOnGpu(grade: GradeK, chainWire: FloatArray?): Boolean {
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        val transfer = format?.color?.profile?.transfer
+        val wire = EncodedToneBridge.applyFor(transfer, grade.highlights, grade.shadows, chainWire)
         return !(wire != null && wire.size >= 2 && wire[1] == 1.0f)
     }
 
@@ -1257,7 +1265,8 @@ class EncodedSource(
         val gpu = gpuDeveloper ?: return false
         if (!gpu.available()) return false
         if (!chainOnGpu(grade, chainWire)) return false
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
             ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
         val g = EncodedYuv.toGpuFrame(planes)
@@ -1321,7 +1330,8 @@ class EncodedSource(
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
         if (maxDim < 0 || !upright || fmt.orientationDeg != 0) return null
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex)
         val g = EncodedYuv.toGpuFrame(planes)
         if (g == null) {

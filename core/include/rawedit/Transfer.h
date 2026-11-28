@@ -200,4 +200,12 @@ constexpr uint32_t kEncodedStripeMargin = 10;
 // below and keeps exactly the range's rows.
 std::vector<std::pair<uint32_t, uint32_t>> planEncodedStripes(uint32_t height, uint32_t stripeRows);
 
+// 12-parity (night 2026-11-28): true when this frame's developEncoded runs
+// the developCpu Stage 9-20 tone/color band (applyToneColorStagesCpu). Only
+// a McrawProxy-tagged frame (an MCRAW clip's neutral develop proxy) answers
+// true — the original's own session runs the band, so the proxy's play path
+// must too; every encoded kind (MiLog/Rec709/Srgb/Linear) keeps the band OFF
+// exactly as before, byte-identical. Pinned by test_transfer.
+bool encodedRunsToneBand(const YuvFrame& frame);
+
 } // namespace rawedit
