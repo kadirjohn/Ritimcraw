@@ -87,4 +87,37 @@ class ExportPlanRunHlgFixTest {
         assertTrue(run.fixToEightBit("first"))
         assertFalse(run.fixToEightBit("second"))
     }
+
+    @Test
+    fun an_hdr10_run_that_lost_the_ten_bit_path_replans_as_sdr_8_bit() {
+        val hdrFacts = listOf(
+            EncoderFacts(
+                "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+                profiles = setOf(1, 2, 4096), colorFormats = setOf(SURFACE, P010),
+                bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+                maxWidth = 8192, maxHeight = 8192, features = setOf("hdr-editing"),
+                sizeRate = SizeRateProbe { _, _, _ -> true },
+            ),
+            EncoderFacts(
+                "c2.qti.avc.encoder", "video/avc", hardware = true,
+                profiles = setOf(1, 2, 8), colorFormats = setOf(SURFACE),
+                bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..220_000_000,
+                maxWidth = 8192, maxHeight = 4320, sizeRate = SizeRateProbe { _, _, _ -> true },
+            ),
+        )
+        val hdrGate = HevcProbeSource.fromFacts(hdrFacts, 3840, 2160, 30.0, apiLevel = 37)
+        val run = ExportPlanRun(
+            ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10, dynamicRange = ExportDynamicRange.HDR10),
+            { hdrFacts },
+            ExportContext(tenBitPathAvailable = true, hdr10Gate = hdrGate),
+        )
+        assertTrue(run.fixToEightBit("no 10-bit surface"))
+        assertEquals(ExportDynamicRange.SDR, run.current.dynamicRange)
+        assertEquals(8, run.current.bitDepth)
+        val plan = run.planFor(3840, 2160, 30.0, ExportContext(tenBitPathAvailable = false, hdr10Gate = hdrGate))
+        assertEquals(ExportDynamicRange.SDR, plan.effective.dynamicRange)
+        assertEquals(8, plan.effective.bitDepth)
+        assertTrue(plan.ok)
+        assertTrue(plan.issues.any { it.kind == ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE && it.args.firstOrNull() == "HDR10" })
+    }
 }
