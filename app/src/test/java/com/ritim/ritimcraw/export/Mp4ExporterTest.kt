@@ -749,6 +749,32 @@ class Mp4ExporterTest {
     }
 
     /**
+     * The image-engine leg's fake (fix-stab-visibility 2026-11-28): the
+     * base FakeSession's default loadImageStab returns 1 (not loaded) —
+     * honest for every pre-S4 test, but with the image flag now shipping
+     * ON the pipeline CALLS the load for an image snapshot, so the
+     * image-engine tests need a session whose load succeeds. Records the
+     * analysis path it was handed.
+     */
+    private class ImageFakeSession(
+        frames: Int = 2,
+        audio: Boolean = false,
+    ) : FakeSession(frames = frames, audio = audio) {
+        val loadedStabPaths = ArrayList<String>()
+
+        override fun loadImageStab(
+            handle: Long,
+            analysisPath: String,
+            mode: Int,
+            strength: Float,
+            zoomLimit: Float,
+        ): Int {
+            loadedStabPaths.add(analysisPath)
+            return 0
+        }
+    }
+
+    /**
      * A fake writer that records what the pipeline feeds it and writes the
      * staged file.
      *
@@ -1769,28 +1795,52 @@ class Mp4ExporterTest {
     }
 
     @Test
-    fun the_image_pre_stage_seam_is_never_called_while_the_flag_is_off() {
-        // S4: imageAnalysisFor is the export's analysis pre-stage — but
-        // with IMAGE_STABILIZATION_ENABLED false (the shipped state) an
-        // image-engine snapshot NEVER reaches it: the export runs
-        // unstabilized, exactly as before, and the app's seam (which
-        // would suspend on the analysis service) is never invoked.
+    fun the_image_pre_stage_seam_is_called_once_for_an_image_snapshot() {
+        // S4 + fix-stab-visibility (2026-11-28): IMAGE_STABILIZATION_ENABLED
+        // ships ON, so an image-engine snapshot RESOLVES its analysis through
+        // the pre-stage seam exactly once before the engine runs, and the
+        // loaded analysis turns the render slot into the image argument.
         var seamCalls = 0
-        val session = FakeSession(frames = 2, audio = false)
+        val session = ImageFakeSession(frames = 2, audio = false)
         val exporter = Mp4Exporter(
             session = session,
             writerFactory = { FakeWriter() },
             engine = freshEngine(),
-            imageAnalysisFor = { seamCalls++; "/never/built.ristab" },
+            imageAnalysisFor = { seamCalls++; "/built.ristab" },
         )
         val imageJob = job().copy(
             snapshot = GradeK(stabilization = true, stabilizationEngine = 1),
         )
-        val out = File(tmp.root, "dark.mp4")
+        val out = File(tmp.root, "image-on.mp4")
         val result = runBlocking { exporter.export(imageJob, 7, out) }
         assertEquals(State.DONE, result.state)
-        assertEquals(0, seamCalls)
-        assertEquals(listOf<String?>(null, null), session.renderGyroPaths)
+        assertEquals(1, seamCalls)
+        assertEquals(listOf<String?>("ristab-image:0:-1", "ristab-image:0:-1"), session.renderGyroPaths)
+    }
+
+    @Test
+    fun an_image_snapshot_without_an_analysis_fails_loudly() {
+        // The "never a silently unstabilized export" rule, now on the
+        // default path: the flag is on, the snapshot selects the image
+        // engine, but the pre-stage has no analysis — the job FAILS with
+        // the honest reason instead of exporting unstabilized.
+        var seamCalls = 0
+        val session = ImageFakeSession(frames = 2, audio = false)
+        val exporter = Mp4Exporter(
+            session = session,
+            writerFactory = { FakeWriter() },
+            engine = freshEngine(),
+            imageAnalysisFor = { seamCalls++; null },
+        )
+        val imageJob = job().copy(
+            snapshot = GradeK(stabilization = true, stabilizationEngine = 1),
+        )
+        val out = File(tmp.root, "image-missing.mp4")
+        val result = runBlocking { exporter.export(imageJob, 7, out) }
+        assertEquals(State.FAILED, result.state)
+        assertEquals(1, seamCalls)
+        assertTrue(result.detail!!.contains("stabilization: the image analysis is not ready"))
+        assertFalse(out.exists())
     }
 
     @Test
@@ -3420,29 +3470,58 @@ class Mp4ExporterTest {
 
     @Test
     fun image_engine_grade_with_the_flag_off_exports_unstabilized_on_both_paths() {
-        // S4 A/B lock: IMAGE_STABILIZATION_ENABLED is false, so a grade that
-        // selects the image engine must behave exactly like an unstabilized
-        // one — no gyro resolve (even with a log attached: an image grade
-        // never falls back to gyro), no image resolve, the identity verdict
-        // on the GPU path, and a null stabilization slot on the CPU path.
+        // The DARK lock (kept: the resolve rule never turns the default
+        // off, but a future default flip back must keep this exact
+        // behavior): with imageEnabled=false an image-engine grade must
+        // behave exactly like an unstabilized one — no gyro resolve (even
+        // with a log attached: an image grade never falls back to gyro),
+        // no image resolve, the identity verdict on the GPU path, and a
+        // null stabilization slot on the CPU path. The run()'s
+        // stabPathFor reads the flag through the seam, so the pipeline
+        // test drives WarpResolver.stabPathArg's pure rule instead.
         val image = GradeK(stabilization = true, stabilizationEngine = 1)
-        val gpu = FakeGpuDevelop()
-        ExportPipeline(
-            FakeSession(frames = 2, audio = false), FakeWriter(), null,
-            renderBackend = RenderBackend.GPU_EXPERIMENTAL,
-            gpuDevelop = gpu,
-        ).run(7, image, "/tmp/out.partial", gyroPath = "/tmp/gyro.log")
-        assertTrue(gpu.warpResolved.isEmpty())
-        assertTrue(gpu.imageResolved.isEmpty())
+        // The flag-on pipeline site: stabPathArg folds the not-ready image
+        // engine to null (never the gyro log).
+        assertNull(
+            com.ritim.ritimcraw.engine.WarpResolver.stabPathArg(
+                image, "/tmp/gyro.log", imageAnalysisReady = true,
+                imageEnabled = false,
+            ),
+        )
+        // The flag-on pipeline's per-frame plan sees no image argument
+        // (null slot) and no gyro resolve for an image grade.
+        val plan = com.ritim.ritimcraw.engine.WarpResolver.plan(
+            image, null, imageEnabled = false,
+        )
+        assertTrue(plan is com.ritim.ritimcraw.engine.WarpResolver.Plan.None)
         val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-        assertEquals(WarpControls(false, identity), gpu.lastWarp)
+        assertEquals(
+            com.ritim.ritimcraw.engine.WarpResolver.Verdict(false, identity).m.toList(),
+            com.ritim.ritimcraw.engine.WarpResolver.verdict(null).m.toList(),
+        )
+    }
 
-        val cpu = FakeSession(frames = 2, audio = false)
-        ExportPipeline(cpu, FakeWriter(), null)
-            .run(7, image, "/tmp/out.partial", gyroPath = "/tmp/gyro.log")
-        assertEquals(listOf<String?>(null, null), cpu.renderGyroPaths)
-        // while dark the same grade exports fine (no hidden failure)
-        assertEquals(listOf(0, 1), cpu.rendered)
+    @Test
+    fun image_engine_grade_with_the_flag_on_threads_the_image_argument() {
+        // fix-stab-visibility (2026-11-28): with IMAGE_STABILIZATION_ENABLED
+        // on (the shipped default) an image-engine grade resolves the image
+        // argument when its analysis is loaded, and null when it is not —
+        // never the attached gyro log.
+        val image = GradeK(stabilization = true, stabilizationEngine = 1)
+        val imageArg = com.ritim.ritimcraw.engine.WarpResolver.stabPathArg(
+            image, "/tmp/gyro.log", imageAnalysisReady = true, imageEnabled = true,
+        )
+        assertTrue(imageArg != null && imageArg.startsWith("ristab-image:"))
+        assertNull(
+            com.ritim.ritimcraw.engine.WarpResolver.stabPathArg(
+                image, "/tmp/gyro.log", imageAnalysisReady = false, imageEnabled = true,
+            ),
+        )
+        // The plan for the image argument is the image engine's.
+        val plan = com.ritim.ritimcraw.engine.WarpResolver.plan(
+            image, imageArg, imageEnabled = true,
+        )
+        assertTrue(plan is com.ritim.ritimcraw.engine.WarpResolver.Plan.Image)
     }
 
     @Test
