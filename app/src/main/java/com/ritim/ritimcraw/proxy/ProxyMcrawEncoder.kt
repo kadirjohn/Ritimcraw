@@ -167,6 +167,17 @@ internal class ProxyMcrawEncoder(
         // 3. The codec: configured WITHOUT start, its input Surface created,
         // started LAST (the writer's own §10 order, executed inline — the
         // proxy has no audio and no writer of its own, just the muxer).
+        // (perf-encoder-prewarm) The build's OWN exact shape, recorded for
+        // the after-job refill — the next job of this shape takes it warm.
+        warmSpecForNext = com.ritim.ritimcraw.export.EncoderWarmupSpec(
+            mime = mime,
+            width = outW,
+            height = outH,
+            bitrateBps = bitrate,
+            frameRateHint = ProxyGpuSpec.frameRateHint(fps),
+            keyframeIntervalSec = settings.keyFrameIntervalSec,
+            tenBitMain10 = tenBitMain10(mime, tenBit),
+        )
         val codec: MediaCodec
         val inputSurface: Surface
         val muxer: MediaMuxer
@@ -344,8 +355,35 @@ internal class ProxyMcrawEncoder(
             runCatching { codec.release() }
             runCatching { muxer.release() }
             runCatching { NativeSource.jniCloseSource(clipHandle) }
+            // (perf-encoder-prewarm) The Rawr "refill after a stop" rule:
+            // the job's codec is RELEASED now, so warming the next job's
+            // identical shape holds one codec, never two competing for
+            // the platform's encoder resources (the 2026-11-27 MCRAW
+            // resource-death lesson). Background thread, best-effort:
+            // a refused warm is one trace line, nothing else.
+            if (warmSpecForNext != null) {
+                val warmSpec = warmSpecForNext!!
+                Thread({
+                    runCatching { com.ritim.ritimcraw.export.EncoderWarmupPool.refill(warmSpec) }
+                }, "proxy-prewarm-refill").apply { isDaemon = true }.start()
+            }
         }
     }
+
+    /**
+     * (perf-encoder-prewarm) This build's exact encode shape, set right
+     * before the codec bring-up and consumed by the finally's refill —
+     * null only when the build never reached the codec step (an honest
+     * early failure: nothing to warm).
+     */
+    private var warmSpecForNext: com.ritim.ritimcraw.export.EncoderWarmupSpec? = null
+
+    /**
+     * True when this build's encode asks for the HEVC Main10 profile —
+     * the createEncoder format's own branch (the encode-depth decision
+     * [ProxyGpuSpec.encodeTenBit] says 10-bit AND the mime is HEVC).
+     */
+    private fun tenBitMain10(mime: String, tenBit: Boolean): Boolean = mime == "video/hevc" && tenBit
 
     /** A cancel mid-loop: the honest Cancelled (the engine drops the .tmp). */
     private fun cancelResult(
@@ -375,6 +413,15 @@ internal class ProxyMcrawEncoder(
      * the bitrate/fps/keyframe from the pure spec. Throws IllegalStateException
      * with the honest reason when the device has no encoder for the mime or
      * the format is rejected.
+     *
+     * (perf-encoder-prewarm) The prewarm pool is consulted FIRST: a warm
+     * entry configured for EXACTLY this shape (mime, dims, bitrate, fps
+     * hint, GOP, Main10 — [EncoderWarmupPolicy]'s full-field identity) is
+     * handed over and this build skips its own create+configure; anything
+     * else is an honest miss and the bring-up below runs unchanged
+     * (byte-identical). The returned codec is configured, NOT started —
+     * the caller's createInputSurface + start sequence is the same either
+     * way (start stays OUT of the warm, the Rawr rule).
      */
     private fun createEncoder(
         mime: String,
@@ -384,6 +431,21 @@ internal class ProxyMcrawEncoder(
         fps: Double,
         settings: ProxySettings,
     ): MediaCodec {
+        // The prewarm take: only this build's OWN exact shape matches.
+        // (The run() gate guarantees a 10-bit HEVC build here — an 8-bit
+        // settings build never reaches the MCRAW encoder — so the Main10
+        // flag is exactly the format's own HEVC branch below.)
+        com.ritim.ritimcraw.export.EncoderWarmupPool.take(
+            com.ritim.ritimcraw.export.EncoderWarmupSpec(
+                mime = mime,
+                width = w,
+                height = h,
+                bitrateBps = bitrate,
+                frameRateHint = ProxyGpuSpec.frameRateHint(fps),
+                keyframeIntervalSec = settings.keyFrameIntervalSec,
+                tenBitMain10 = mime == "video/hevc",
+            ),
+        )?.let { return it }
         val f = MediaFormat.createVideoFormat(mime, w, h)
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)

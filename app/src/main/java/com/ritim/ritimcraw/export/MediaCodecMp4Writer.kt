@@ -235,10 +235,38 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
 
     override fun encoderIdentity(): EncoderDiagnostics? = identity
 
-    /** The codec the plan names (by name), or the MIME's default when the plan has no encoder facts. */
+    /**
+     * The codec the plan names (by name), or the MIME's default when the
+     * plan has no encoder facts.
+     *
+     * (perf-encoder-prewarm) The BY-MIME branch consults the prewarm pool
+     * FIRST: a warm entry configured for EXACTLY this job's shape (mime,
+     * dims, bitrate, fps hint, GOP, Main10 — [EncoderWarmupPolicy]'s
+     * full-field identity) is handed over and this job skips its own
+     * create+configure. A BY-NAME plan never touches the pool (the plan
+     * pinned a specific encoder instance choice; a warm entry is
+     * deliberately anonymous). Every miss falls through to the unchanged
+     * create — byte-identical, the honest fallback.
+     */
     private fun createVideoEncoder(p: ExportPlan): MediaCodec {
         val name = p.encoderName
-        return if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(p.mime)
+        if (name != null) return MediaCodec.createByCodecName(name)
+        if (p.mime == "video/hevc" && p.bitDepth == 10) {
+            // The warmable shape in this writer: a Surface-input 10-bit
+            // HEVC plan (both Surface modes; the CPU/YUV420Flexible
+            // 8-bit path honestly never matches a warm entry).
+            val spec = EncoderWarmupSpec(
+                mime = p.mime,
+                width = p.width,
+                height = p.height,
+                bitrateBps = p.bitrateBps,
+                frameRateHint = ExportFormats.frameRateValue(p.fps).toInt(),
+                keyframeIntervalSec = p.keyframeIntervalSec,
+                tenBitMain10 = true,
+            )
+            EncoderWarmupPool.take(spec)?.let { return it }
+        }
+        return MediaCodec.createEncoderByType(p.mime)
     }
 
     private fun videoMediaFormat(p: ExportPlan, surface: Boolean): MediaFormat =
@@ -1125,6 +1153,42 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         }
         muxer = null
         pending.clear()
+        // (perf-encoder-prewarm) The Rawr "refill after a stop" rule: the
+        // video codec is RELEASED by now, so warming the next job's
+        // identical shape holds one codec, never two competing for the
+        // platform's encoder resources (the 2026-11-27 MCRAW
+        // resource-death lesson). Background thread, best-effort — a
+        // refused warm is one trace line, nothing else. Only a by-MIME
+        // 10-bit HEVC Surface plan refills (the warmable shape, see
+        // createVideoEncoder); every other plan's jobs keep the normal
+        // path with no warm held for them.
+        refillWarmAfterRelease()
+    }
+
+    /**
+     * The after-job warm refill (perf-encoder-prewarm): posts ONE
+     * background prewarm for the shape this writer just encoded, so the
+     * NEXT job of the same shape takes a warm codec instead of paying
+     * the create+configure in its own "preparing" phase. The posted
+     * thread never blocks the export's release path.
+     */
+    private fun refillWarmAfterRelease() {
+        val p = plan ?: return
+        if (p.encoderName != null) return
+        if (p.mime != "video/hevc" || p.bitDepth != 10) return
+        if (!surfaceInputRequested && !sessionSurfaceMode) return
+        val spec = EncoderWarmupSpec(
+            mime = p.mime,
+            width = p.width,
+            height = p.height,
+            bitrateBps = p.bitrateBps,
+            frameRateHint = ExportFormats.frameRateValue(p.fps).toInt(),
+            keyframeIntervalSec = p.keyframeIntervalSec,
+            tenBitMain10 = true,
+        )
+        Thread({
+            runCatching { EncoderWarmupPool.refill(spec) }
+        }, "export-prewarm-refill").apply { isDaemon = true }.start()
     }
 
     // ---- internals ----

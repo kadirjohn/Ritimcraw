@@ -646,5 +646,19 @@ class ExportApp : Application() {
         super.onCreate()
         ExportForegroundHost.install(this)
         com.ritim.ritimcraw.proxy.ProxyForegroundHost.install(this)
+        // (perf-encoder-prewarm) The app-open encoder warm: ONE HEVC
+        // Main10 codec configured in the background while the user is
+        // still landing on the library, so the first proxy build / export
+        // that asks for that shape takes it instead of paying the
+        // create+configure bring-up inside its own "preparing" phase
+        // (Rawr's video-encoder-prewarm shape). Off the main thread, one
+        // dedicated thread (a codec open is ~70 ms of blocking work the
+        // UI must never pay), never-started, single slot, honest
+        // fallback on every refusal — see [EncoderWarmupPool].
+        Thread({
+            runCatching {
+                EncoderWarmupPool.prewarm(EncoderWarmupDefaults.mcrawProxyHevc())
+            }
+        }, "encoder-prewarm").apply { isDaemon = true }.start()
     }
 }
