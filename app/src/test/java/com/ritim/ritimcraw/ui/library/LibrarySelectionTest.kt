@@ -76,4 +76,35 @@ class LibrarySelectionTest {
         // The handler is disabled with no selection; the rule is total.
         assertTrue(LibrarySelection.onBack(emptySet()).isEmpty())
     }
+
+    // ---- topBarOf (owner request 2026-11-28: the title-under slot swap) ----
+
+    @Test
+    fun an_empty_selection_shows_the_toolbar() {
+        assertEquals(LibraryTopBar.TOOLBAR, LibrarySelection.topBarOf(emptySet()))
+    }
+
+    @Test
+    fun one_checked_row_shows_the_selection_bar() {
+        // The long-press that enters selection swaps the slot immediately.
+        assertEquals(LibraryTopBar.SELECTION_BAR, LibrarySelection.topBarOf(setOf("a")))
+    }
+
+    @Test
+    fun many_checked_rows_keep_the_selection_bar() {
+        assertEquals(LibraryTopBar.SELECTION_BAR, LibrarySelection.topBarOf(setOf("a", "b", "c")))
+    }
+
+    @Test
+    fun unchecking_the_last_row_returns_the_toolbar() {
+        // The mode exits (empty set): the slot swaps back — and the
+        // title itself never left (the 2026-11-28 rule: the title
+        // composes in BOTH modes; only this slot swaps).
+        val afterOne = LibrarySelection.toggle(setOf("a"), "b") // still selecting
+        assertEquals(LibraryTopBar.SELECTION_BAR, LibrarySelection.topBarOf(afterOne))
+        val afterLast = LibrarySelection.toggle(afterOne, "a") // b still checked
+        assertEquals(LibraryTopBar.SELECTION_BAR, LibrarySelection.topBarOf(afterLast))
+        val exited = LibrarySelection.toggle(afterLast, "b") // empty — toolbar again
+        assertEquals(LibraryTopBar.TOOLBAR, LibrarySelection.topBarOf(exited))
+    }
 }
