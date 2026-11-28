@@ -481,6 +481,16 @@ class NodeChainWireTest {
         assertEquals(1f, hlg[1], 0f) // hdr on
         assertEquals(0.1f, hlg[16], 0f) // tsDsc: HLG's own scale
         assertEquals(srgb[5], hlg[5], 0f) // the look's tn con unchanged
+        // (feat-hdr10-export) The PQ display: eotf 6, hdr on, the SAME
+        // 0.1 display scale — the HDR arms share the tone.
+        val pq = OpenDrtPacks.resolve(OpenDrtPacks.Spec(display = 3))
+        assertEquals(6f, pq[0], 0f) // eotf 6: PQ
+        assertEquals(1f, pq[1], 0f) // hdr on
+        assertEquals(0.1f, pq[16], 0f) // tsDsc: the shared HDR scale
+        assertEquals(srgb[5], pq[5], 0f) // the look's tn con unchanged
+        // And the PQ pack's tone constants equal the HLG pack's — the
+        // arms differ only in [0] (the eotf ordinal).
+        for (i in 2 until 77) assertEquals(hlg[i], pq[i], 0f)
         // Rec.1886: eotf 2.
         val tv = OpenDrtPacks.resolve(OpenDrtPacks.Spec(display = 1))
         assertEquals(2f, tv[0], 0f)

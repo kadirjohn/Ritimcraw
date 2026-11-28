@@ -472,6 +472,7 @@
     <string name="export_issue_ten_bit_unavailable">10-bit için özgün boyut, kırpma ve düzeltme olmaması, GPU yolunun desteklediği bir ayar ve 10-bit kodlayıcı gerekir. Burada kullanılamıyor, dosya 8-bit olacak.</string>
     <string name="export_issue_range_unavailable">%1$s henüz kullanılamıyor. Dosya SDR olacak.</string>
     <string name="export_issue_hlg_trial">HLG bu telefonun yedek denetimini geçti (%1$s), tam denetimi değil. Dışa aktarmadan önce kısa bir deneme kodlaması çalışacak.</string>
+    <string name="export_issue_hdr10_unverified">HDR10 bu telefonun yetenek denetimlerini geçti (%1$s). HDR10 kodlama bu cihazda henüz doğrulanmadı — dışa aktarılan dosya PQ ve statik metadata taşır; HDR ekranda kontrol edin.</string>
     <string name="export_issue_rate_mode">Kodlayıcı %1$s sunmuyor. Dışa aktarma %2$s kullanacak.</string>
     <string name="export_issue_above_ceiling">%1$s Mbps, kodlayıcının bildirdiği üst sınırın üstünde. %2$s Mbps\'ye düşürülür.</string>
     <string name="export_issue_uncapped">%1$s Mbps, kodlayıcının bildirdiği %2$s Mbps üst sınırının üstünde. Kodlayıcı reddedebilir veya düşürebilir.</string>
@@ -489,9 +490,11 @@
     <string name="export_ten_bit_needs">10-bit için özgün boyut, kırpma ve düzeltme olmaması, GPU yolunun desteklediği bir ayar ve 10-bit kodlayıcı gerekir. Yalnızca GPU yolunda üretilir.</string>
     <string name="export_help_bit_depth">10-bit (HEVC Main10) gökyüzü gibi yumuşak geçişleri bantlaşma olmadan korur. Özgün boyutta GPU yolunda üretilir. Oynatıcının 10-bit HEVC desteklemesi gerekir.</string>
     <string name="export_dynamic_range">Dinamik aralık</string>
-    <string name="export_help_dynamic_range">SDR her yerde oynar. HLG (Hibrit Log-Gamma) tüm parlaklık aralığını HDR ekranlar için korur; HEVC 10-bit kullanır ve bu telefonun yalnızca yedek denetimi varsa önce kısa bir deneme kodlaması çalışır.</string>
+    <string name="export_help_dynamic_range">SDR her yerde oynar. HLG (Hibrit Log-Gamma) tüm parlaklık aralığını HDR ekranlar için korur; HEVC 10-bit kullanır ve bu telefonun yalnızca yedek denetimi varsa önce kısa bir deneme kodlaması çalışır. HDR10 (PQ) mutlak parlaklığı statik metadata ile taşır; HDR10 kodlama bu telefonda henüz doğrulanmadı.</string>
     <string name="export_dynamic_range_sdr_hint">Her ekranda oynar</string>
     <string name="export_dynamic_range_hlg_hint">HDR ekranlar tüm aralığı gösterir; HEVC 10-bit</string>
+    <string name="export_dynamic_range_hdr10_hint">HDR10 (PQ · Rec.2100) · 1000 nit tepe, statik metadata; HEVC 10-bit</string>
+    <string name="export_dynamic_range_hdr10_warning">HDR10 uyumlu HDR ekran ve oynatıcı gerektirir. SDR ekrandaki önizleme ve bazı paylaşım uygulamalarındaki otomatik dönüşümler dışa aktarmanın gerçek parlaklığını ve renklerini tam temsil etmeyebilir. Geniş uyumluluk için SDR veya HLG seçin.</string>
     <string name="export_dynamic_range_unavailable">HLG bu telefonda kullanılamıyor. Dosya SDR olacak.</string>
     <string name="exports_report_ten_bit_dropped">10-bit istendi ama bu dışa aktarma için kullanılamadı. Dosya 8-bit.</string>
     <string name="exports_job_open">Aç</string>

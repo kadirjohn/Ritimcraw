@@ -74,8 +74,9 @@ constexpr int kNodeParcelMaxNodeLuts = 4;
 // (at kNodeParcelHeader + nodeCount * kNodeParcelStride) — the DRT presets
 // apply with an empty chain too:
 //   +0 look (0..6) +1 tonescale (0..13) +2 cwp (0..6) +3 cwpLimit
-//   +4 grey +5 eotf (0 = sRGB 2.2, 1 = Rec.1886 2.4, 2 = HLG 1000 — the
-//   OpenDrtDisplay ordinals; the legacy mode ignores the whole block)
+//   +4 grey +5 eotf (0 = sRGB 2.2, 1 = Rec.1886 2.4, 2 = HLG 1000,
+//   3 = PQ 1000 — the OpenDrtDisplay ordinals (3: feat-hdr10-export);
+//   the legacy mode ignores the whole block)
 constexpr int kNodeParcelStride = 36;
 constexpr int kNodeParcelHeader = 2;
 constexpr int kNodeParcelOutputHeader = 6;

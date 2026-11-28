@@ -2067,9 +2067,20 @@ class ExportPipeline(
                 } else {
                     null
                 }
+                // (feat-hdr10-export) The HDR10 gate's probed facts — the
+                // SAME fold (HevcProbeSource), consulted only when the
+                // request is HDR10 (the probe's hdrEditingSupported field
+                // is what HevcProfile.HDR10's gate reads). Null (no facts)
+                // keeps the E1 wall and the plan degrades honestly.
+                val hdr10Gate = if (run.current.dynamicRange == ExportDynamicRange.HDR10) {
+                    val facts = run.currentFacts()
+                    if (facts.isEmpty()) null else HevcProbeSource.fromFacts(facts, encodeDims.width, encodeDims.height, fps, apiLevel())
+                } else {
+                    null
+                }
                 val plan = run.planFor(
                     encodeDims.width, encodeDims.height, fps,
-                    ExportContext(tenBitPathAvailable = tenBitPath, hlgGate = hlgGate),
+                    ExportContext(tenBitPathAvailable = tenBitPath, hlgGate = hlgGate, hdr10Gate = hdr10Gate),
                 )
                 val verified = verifyHlgTrial(plan, run, encodeDims.width, encodeDims.height, fps)
                 // E1f-2: the output's own last pts — the source's for
@@ -2087,6 +2098,13 @@ class ExportPipeline(
                 // SAME instance (byte-identical, today's behavior).
                 effectiveChainWire = ExportChainFold.forHlg(
                     chainWire, forceHlg = verified.effective.dynamicRange == ExportDynamicRange.HLG,
+                )
+                // (feat-hdr10-export) The HDR10 fold: the SAME wire's
+                // display slot, ordinal 3 (Pq1000). The two folds are
+                // mutually exclusive on one plan (the range resolved to
+                // exactly one of SDR/HLG/HDR10); a null chain stays null.
+                effectiveChainWire = ExportChainFold.forPq(
+                    effectiveChainWire, forcePq = verified.effective.dynamicRange == ExportDynamicRange.HDR10,
                 )
                 writer.expectVideoConfig()
                 writer.configureVideo(verified)

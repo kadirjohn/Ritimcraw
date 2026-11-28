@@ -240,14 +240,20 @@ struct OpenDrt::Impl {
     P p;
     bool hdr;
     int eotf;
+    OpenDrtDisplay display = OpenDrtDisplay::SdrSrgb22;
     float tsS, tsM2, tsP, tsDsc, tsS1, lconM, lconW, lconSc, hconP, sLp100;
     float tnLp;
 
     explicit Impl(const OpenDrtSpec& spec) {
         p.preset(spec.look, spec.tonescale, spec.cwp, spec.cwpLimit);
-        hdr = spec.display == OpenDrtDisplay::Hlg1000;
-        // HLG / 2.4 Rec.1886 / 2.2 sRGB display
-        eotf = hdr ? 5 : (spec.display == OpenDrtDisplay::SdrRec1886 ? 2 : 1);
+        display = spec.display;
+        // The HDR arms share the tone: HLG and PQ both target a 1000-nit
+        // P3-limited Rec.2020 display (the HDR10 brief's decision 3).
+        hdr = spec.display == OpenDrtDisplay::Hlg1000 || spec.display == OpenDrtDisplay::Pq1000;
+        // HLG / 2.4 Rec.1886 / 2.2 sRGB display / PQ (feat-hdr10-export)
+        eotf = spec.display == OpenDrtDisplay::Hlg1000 ? 5
+             : spec.display == OpenDrtDisplay::Pq1000 ? 6
+             : (spec.display == OpenDrtDisplay::SdrRec1886 ? 2 : 1);
         const int tnSu = hdr ? 0 : (spec.display == OpenDrtDisplay::SdrRec1886 ? 1 : 2);
         tnLp = hdr ? 1000.0f : 100.0f;
         const float tnLg = spec.grey;
@@ -283,6 +289,30 @@ struct OpenDrt::Impl {
             const float x = rgb[i] * k;
             rgb[i] = x <= 1.0f / 12.0f ? std::sqrt(3.0f * x)
                                        : 0.17883277f * std::log(12.0f * x - 0.28466892f) + 0.55991073f;
+        }
+    }
+
+    // SMPTE ST 2084 inverse EOTF (the PQ encode, feat-hdr10-export): ABSOLUTE
+    // display light in nits -> PQ code values in 0..1. The BT.2100 constants
+    // (m1=2610/16384, m2=2523/32, c1=3424/4096, c2=2413/128, c3=2392/128);
+    // the input is the display-linear component light, 1.0 float = 10000 cd/m²
+    // (the PQ domain's own scale), so the DRT's 0..1 display-light output
+    // rides the SAME 0.1 display scale (tsDsc) the HLG arm uses and the
+    // 1000-nit target lands at L/10000 = 0.1.
+    static void pqInverseEotf(float rgb[3]) {
+        constexpr float kM1 = 2610.0f / 16384.0f;
+        constexpr float kM2 = 2523.0f / 32.0f;
+        constexpr float kC1 = 3424.0f / 4096.0f;
+        constexpr float kC2 = 2413.0f / 128.0f;
+        constexpr float kC3 = 2392.0f / 128.0f;
+        for (int i = 0; i < 3; ++i) {
+            // L in nits; Y = L / 10000 (the PQ domain). Negative light
+            // clamps to 0 (the caller already clamped; defensive only).
+            const float y = std::min(std::max(rgb[i], 0.0f), 1.0f);
+            const float ym = std::pow(y, kM1);
+            const float num = kC1 + kC2 * ym;
+            const float den = 1.0f + kC3 * ym;
+            rgb[i] = std::pow(num / den, kM2);
         }
     }
 
@@ -411,12 +441,24 @@ struct OpenDrt::Impl {
         tsn *= tsM2;
         tsn = compressToeQuadratic(tsn, p.tn_toe, false);
         tsn *= tsDsc;
-        if (hdr) {
+        if (display == OpenDrtDisplay::Hlg1000) {
             // Rec.2020 (P3 limited), clamped, then the inverse HLG EOTF
             for (int i = 0; i < 3; ++i) rgb[i] = std::max(0.0f, rgb[i] * tsn);
             mul(kP3_TO_REC2020, rgb);
             for (int i = 0; i < 3; ++i) rgb[i] = std::min(std::max(rgb[i], 0.0f), 1.0f);
             hlgInverseEotf(rgb);
+            return;
+        }
+        if (display == OpenDrtDisplay::Pq1000) {
+            // The PQ arm (feat-hdr10-export): the SAME 2020/P3-limited
+            // matrix + clamp, then the ST 2084 inverse EOTF — display
+            // light 1.0 = 10000 nits (the 0.1 display scale puts the
+            // 1000-nit target at Y=0.1). ONE transfer: the DRT's display
+            // light goes straight through PQ; no OOTF, no HLG curve.
+            for (int i = 0; i < 3; ++i) rgb[i] = std::max(0.0f, rgb[i] * tsn);
+            mul(kP3_TO_REC2020, rgb);
+            for (int i = 0; i < 3; ++i) rgb[i] = std::min(std::max(rgb[i], 0.0f), 1.0f);
+            pqInverseEotf(rgb);
             return;
         }
         const float ep = 2.0f + static_cast<float>(eotf) * 0.2f;

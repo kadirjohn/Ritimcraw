@@ -13,8 +13,18 @@
 // the two agree.
 //
 // Output: display-referred code values in 0..1 (the sRGB-2.2 / Rec.1886
-// encoding, or the HLG 1000 nit signal as float). 10-bit quantisation and
-// HLG signalling are E1d/E2's, not this file's. PQ is not ported (K7).
+// encoding, the HLG 1000 nit signal, or — since feat-hdr10-export — the
+// SMPTE ST 2084 PQ code values of a 1000-nit mastering target). 10-bit
+// quantisation and HLG/PQ signalling are E1d/E2's, not this file's.
+//
+// THE PQ ARM (feat-hdr10-export, the HDR10 brief's decisions): shares the
+// HLG arm's TONES — the same 1000-nit peak, the same 0.1 display scale
+// (tsDsc), the same P3-limited Rec.2020 output matrix and clamp — and
+// differs ONLY in the final encoding: display light in ABSOLUTE nits
+// (the 0..1 float scaled by 10000 cd/m²) through the ST 2084 inverse
+// EOTF, ONE transfer, never a second (an OOTF is NOT applied on top of
+// the DRT — the transform already rendered the display light; the brief
+// bans the leftover HLG OOTF and any double PQ conversion).
 //
 // Float arithmetic, mirroring the Kotlin/GLSL operation order so the GPU
 // pass (F1-5) can be held to the same numbers.
@@ -35,6 +45,7 @@ enum class OpenDrtDisplay {
     SdrSrgb22,  // phone/web: sRGB display, 2.2, 100 nit peak (Klipp display 0)
     SdrRec1886, // TV: Rec.1886, 2.4, 100 nit peak (Klipp display 1)
     Hlg1000,    // Rec.2100 HLG / Rec.2020 (P3 limited), 1000 nit peak
+    Pq1000,     // Rec.2100 PQ / Rec.2020 (P3 limited), 1000 nit peak (feat-hdr10-export)
 };
 
 struct OpenDrtSpec {

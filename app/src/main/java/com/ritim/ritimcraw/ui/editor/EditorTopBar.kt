@@ -484,7 +484,11 @@ private fun ExportSheet(
                 f, s.width, s.height, s.fps, android.os.Build.VERSION.SDK_INT,
             )
         }
-        ctx.copy(hlgGate = gate)
+        // (feat-hdr10-export) The HDR10 gate: the SAME probe fold —
+        // HevcProbeSource already carries hdrEditingSupported, and the
+        // probe is a pure function of the facts, so the HDR10 row and
+        // the HLG row share one probe pass (no extra device query).
+        ctx.copy(hlgGate = gate, hdr10Gate = gate)
     }
     val plan = subject?.let { ExportSheetModel.plan(settings, it, facts, exportContext) }
 
@@ -617,6 +621,7 @@ private fun ExportSheet(
                     rate = exportRate,
                     tenBitAvailable = exportContext.tenBitPathAvailable,
                     hlgGateOpen = ExportSheetState.hlgGateOpen(settings, summarySubject, facts, exportContext),
+                    hdr10GateOpen = ExportSheetState.hdr10GateOpen(settings, summarySubject, facts, exportContext),
                     resolution = resolutionUi,
                     onPickResolution = { kind ->
                         selectedKind = kind

@@ -79,7 +79,7 @@ struct NodeChainDecoded {
     // The OpenDRT output spec (raw only when outputMode == 1).
     int drtLook = 0, drtTonescale = 0, drtCwp = 0;
     float drtCwpLimit = 0.25f, drtGrey = 10.0f;
-    int drtDisplay = 0;  // OpenDrtDisplay ordinal (0 sRGB 2.2 / 1 Rec.1886 / 2 HLG)
+    int drtDisplay = 0;  // OpenDrtDisplay ordinal (0 sRGB 2.2 / 1 Rec.1886 / 2 HLG / 3 PQ — feat-hdr10-export)
     std::string error;   // non-empty = refused (decodeNodeChainWire)
 };
 

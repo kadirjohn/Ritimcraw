@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.export
 
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import com.ritim.ritimcraw.export.hevc.HdrStaticInfoCta
 
 /**
  * The encoder format of one export as plain data (plan 7.5, package E1b).
@@ -11,6 +12,12 @@ import android.media.MediaFormat
  * JVM test: MediaFormat itself cannot run off-device (framework stubs
  * throw), but the key names and MediaCodecInfo ints are compile-time
  * constants, so they inline and this file runs on the JVM.
+ *
+ * (feat-hdr10-export) [byteValues] is the BYTE channel the HDR10 contract
+ * needs: MediaFormat's KEY_HDR_STATIC_INFO takes a ByteBuffer, not a
+ * number, so the pure decision carries the 25-byte CTA-861.3 Type 1 blob
+ * as raw bytes and the writer wraps it (setByteBuffer). Empty for every
+ * SDR/HLG plan — those never set the key.
  */
 data class FormatSpec(
     val mime: String,
@@ -18,6 +25,8 @@ data class FormatSpec(
     val width: Int,
     val height: Int,
     val values: Map<String, Number>,
+    /** BYTE-valued keys (HDR10's hdr-static-info); the writer setByteBuffers them. */
+    val byteValues: Map<String, ByteArray> = emptyMap(),
 ) {
     fun int(key: String): Int? = values[key] as? Int
     fun float(key: String): Float? = values[key] as? Float
@@ -68,7 +77,23 @@ object ExportFormats {
         v[MediaFormat.KEY_COLOR_STANDARD] = tags.colorStandard
         v[MediaFormat.KEY_COLOR_RANGE] = tags.colorRange
         v[MediaFormat.KEY_COLOR_TRANSFER] = tags.colorTransfer
-        return FormatSpec(plan.mime, plan.width, plan.height, v)
+        // (feat-hdr10-export) The HDR10 contract's byte channel: the
+        // 25-byte CTA-861.3 Type 1 blob through KEY_HDR_STATIC_INFO. The
+        // MASTERING half is the canonical 1000-nit/0.005-nit target; the
+        // CONTENT half (MaxCLL/MaxFALL) stays UNKNOWN (0) until the
+        // measurement pass fills it — never a guessed number (the brief's
+        // decision 7 + the measurement's honesty rule). SDR/HLG plans
+        // carry an EMPTY channel and never set the key.
+        val bytes = if (tags is ExportColorTags.Pq) {
+            mapOf(
+                HdrStaticInfoCta.KEY_HDR_STATIC_INFO to HdrStaticInfoCta.P3_D65_1000NITS.blob(
+                    HdrStaticInfoCta.P3_D65,
+                ),
+            )
+        } else {
+            emptyMap()
+        }
+        return FormatSpec(plan.mime, plan.width, plan.height, v, bytes)
     }
 
     /** The AAC-LC format: the clip's own rate/channels, the bitrate from the setting. */

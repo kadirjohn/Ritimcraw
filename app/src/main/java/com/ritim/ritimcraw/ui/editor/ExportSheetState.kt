@@ -239,4 +239,31 @@ internal object ExportSheetState {
         plan != null &&
             plan.effective.dynamicRange == com.ritim.ritimcraw.export.ExportDynamicRange.HLG &&
             plan.issues.none { it.kind == com.ritim.ritimcraw.export.ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE }
+
+    // ---- dynamic range, HDR10 (feat-hdr10-export) ----
+
+    /**
+     * The HDR10 row's gate state — the HLG row's own shape for the HDR10
+     * REQUEST plan: the plan the settings with dynamicRange=HDR10 resolve
+     * to must BE HDR10 without the wall's issue (the request survives the
+     * hdr10Gate). [context] carries the probed hdr10Gate; without it the
+     * wall stands and the row shows its honest "not available" state.
+     */
+    fun hdr10GateOpen(
+        settings: com.ritim.ritimcraw.export.ExportSettings,
+        subject: com.ritim.ritimcraw.export.ExportSheetModel.Subject?,
+        facts: List<com.ritim.ritimcraw.export.EncoderFacts>,
+        context: com.ritim.ritimcraw.export.ExportContext,
+    ): Boolean =
+        subject != null && hdr10Selectable(
+            com.ritim.ritimcraw.export.ExportSheetModel.plan(
+                settings.copy(dynamicRange = com.ritim.ritimcraw.export.ExportDynamicRange.HDR10),
+                subject, facts, context,
+            ),
+        )
+
+    fun hdr10Selectable(plan: ExportPlan?): Boolean =
+        plan != null &&
+            plan.effective.dynamicRange == com.ritim.ritimcraw.export.ExportDynamicRange.HDR10 &&
+            plan.issues.none { it.kind == com.ritim.ritimcraw.export.ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE }
 }

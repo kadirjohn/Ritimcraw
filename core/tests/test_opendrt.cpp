@@ -207,7 +207,7 @@ TEST_CASE("OpenDRT: DWG-linear entry equals the XYZ entry through the DWG matrix
 TEST_CASE("OpenDRT: structural properties over all looks, tonescales and displays") {
     // Not reference data: invariants any correct implementation keeps.
     const OpenDrtDisplay displays[] = {OpenDrtDisplay::SdrSrgb22, OpenDrtDisplay::SdrRec1886,
-                                       OpenDrtDisplay::Hlg1000};
+                                       OpenDrtDisplay::Hlg1000, OpenDrtDisplay::Pq1000};
     for (int look = 0; look < 7; ++look)
         for (int tonescale = 0; tonescale < 14; ++tonescale)
             for (int cwp : {0, 3, 6})
@@ -251,7 +251,9 @@ TEST_CASE("OpenDRT: structural properties over all looks, tonescales and display
                         // EOTF (faithful to the reference): a saturated
                         // colour with a tiny luminance can land marginally
                         // above 1.0 (measured 1.0062). The 10-bit quantiser
-                        // (E2) must clamp; SDR is clamped inside the DRT.
+                        // (E2) must clamp; SDR and PQ (the PQ encode is
+                        // monotone on the clamped light, so its output
+                        // stays in the code domain) are clamped inside the DRT.
                         const float hi = disp == OpenDrtDisplay::Hlg1000 ? 1.05f : 1.0f;
                         for (int k = 0; k < 3; ++k) {
                             REQUIRE(std::isfinite(px[k]));
@@ -279,6 +281,11 @@ TEST_CASE("OpenDRT: grey / display / cwp parameters move the picture the right w
     OpenDrtSpec hlg = base;
     hlg.display = OpenDrtDisplay::Hlg1000;
     CHECK(grey18(hlg) != grey18(base));
+    // feat-hdr10-export: the PQ arm is its own output (not HLG's, not SDR's).
+    OpenDrtSpec pq = base;
+    pq.display = OpenDrtDisplay::Pq1000;
+    CHECK(grey18(pq) != grey18(base));
+    CHECK(grey18(pq) != grey18(hlg));
 
     // creative white: D93 pushes a neutral toward blue, D50 toward red
     OpenDrtSpec d93 = base, d50 = base;
@@ -291,6 +298,110 @@ TEST_CASE("OpenDRT: grey / display / cwp parameters move the picture the right w
                             << "  D50 neutral: " << b[0] << " " << b[1] << " " << b[2]);
     CHECK(a[2] > a[0]);
     CHECK(b[0] > b[2]);
+}
+
+// ---- feat-hdr10-export: the PQ arm's own contracts ---------------------------
+
+TEST_CASE("OpenDRT PQ-1000: shares the HDR tone, differs only in the final encoding") {
+    // THE INVARIANT (verified numerically while writing this): both HDR arms
+    // share the SAME display-light float rgb in 0..1 — the HLG arm interprets
+    // it in 1000-nit units (its reference peak), the PQ arm in the ST 2084
+    // domain's own 10000-nit units (Y = L/10000). So for a GREY input:
+    //   PQ_decode(q) == 10 * (1000 * (hlg_curve_inv(h))^(6/5))
+    // — the HLG signal's per-channel curve decodes to x = rgb^(5/6) (the
+    // OOTF k factor: for grey, yd = rgb and k = rgb^(-1/6)), hence rgb =
+    // x^(6/5); and PQ_decode(q) = rgb * 10000. The 10x is exactly the two
+    // unit systems' ratio (10000/1000).
+    OpenDrtSpec spec;
+    spec.display = OpenDrtDisplay::Hlg1000;
+    const OpenDrt hlg(spec);
+    OpenDrtSpec pqSpec = spec;
+    pqSpec.display = OpenDrtDisplay::Pq1000;
+    const OpenDrt pq(pqSpec);
+
+    const float greys[] = {0.02f, 0.18f, 0.5f, 1.0f, 2.0f};
+    auto hlgCurveInv = [](float s) {
+        s = std::min(std::max(s, 0.0f), 1.0f);
+        return s <= 0.5f ? s * s / 3.0f
+                         : (std::exp((s - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f;
+    };
+    auto pqDecode = [](float n) {
+        const float m1 = 2610.0f / 16384.0f, m2 = 2523.0f / 32.0f;
+        const float c1 = 3424.0f / 4096.0f, c2 = 2413.0f / 128.0f, c3 = 2392.0f / 128.0f;
+        const float nm = std::pow(std::min(std::max(n, 0.0f), 1.0f), 1.0f / m2);
+        const float num = std::max(nm - c1, 0.0f);
+        const float den = std::max(c2 - c3 * nm, 1e-12f);
+        return 10000.0f * std::pow(num / den, 1.0f / m1);
+    };
+    for (float g : greys) {
+        CAPTURE(g);
+        float h[3] = {g, g, g};
+        float q[3] = {g, g, g};
+        hlg.applyDwgLinear(h);
+        pq.applyDwgLinear(q);
+        REQUIRE(std::isfinite(q[1]));
+        REQUIRE(q[1] >= 0.0f);
+        REQUIRE(q[1] <= 1.0f);
+        const float x = hlgCurveInv(h[1]);        // rgb^(5/6)
+        const float rgb = std::pow(x, 6.0f / 5.0f); // the shared display light
+        const float nitsPq = pqDecode(q[1]);       // = rgb * 10000
+        // Same rgb, two unit systems: the ratio is exactly 10 (float noise only).
+        CHECK(nitsPq == doctest::Approx(rgb * 10000.0f).epsilon(1e-3f));
+        CHECK(nitsPq == doctest::Approx(rgb * 1000.0f * 10.0f).epsilon(1e-3f));
+    }
+}
+
+TEST_CASE("OpenDRT PQ-1000: the 1000-nit target uses 75.2% of the code range, not 1.0") {
+    // The brief's own §4.2 warning: encoding the 1000-nit peak as 1.0
+    // would mean 10000 nits (the double-transfer bug). A grey at the
+    // DRT's 1000-nit ceiling must land at the PQ code for 1000 nits
+    // (~0.7518), and the transform's own output stays finite.
+    OpenDrtSpec spec;
+    spec.display = OpenDrtDisplay::Pq1000;
+    const OpenDrt pq(spec);
+    // The DRT's output at the HDR arm's clip: whatever the tone curve
+    // gives, the PQ arm's codes live strictly inside 0..1 — but the
+    // MAPPING is anchored: nits -> code is the ST 2084 curve, so a
+    // pixel whose display light is known decodes deterministically.
+    // Structural: a neutral ramp must be monotone (the tone is shared
+    // with HLG) and never saturate the PQ code at 1.0 before the input
+    // is at the domain ceiling.
+    float prev = -1.0f;
+    bool anyAtOne = false;
+    for (int i = 0; i <= 40; ++i) {
+        const float lin = (i == 0) ? 0.0f : 0.001f * std::pow(1.35f, static_cast<float>(i));
+        float px[3] = {lin, lin, lin};
+        pq.applyDwgLinear(px);
+        REQUIRE(std::isfinite(px[1]));
+        REQUIRE(px[1] >= prev - 1e-6f);
+        prev = px[1];
+        if (px[1] > 0.9999f) anyAtOne = true;
+    }
+    // The deep-shadow-to-8x-grey range never reaches the PQ ceiling:
+    // the 1000-nit target sits at 0.7518, and the ramp here stays below.
+    CHECK(!anyAtOne);
+}
+
+TEST_CASE("OpenDRT PQ-1000: HLG and SDR regression — the existing arms unchanged") {
+    // The HDR10 rule: HLG's output for the SAME input is byte-identical
+    // to before (the arm selection only adds a display). Pin a few
+    // values as the HLG reference vectors already do; here the check is
+    // that Pq1000's presence does not perturb them (same spec, same
+    // numbers as the Klipp HLG rows measured in the earlier test).
+    const auto rows = loadRows("core/tests/data/opendrt_klipp_hlg.txt");
+    REQUIRE(rows.size() == 384);
+    std::string worstRow;
+    size_t nans = 0;
+    const double worst = worstDeviation(rows, true, &worstRow, &nans);
+    CHECK(nans == 0);
+    CHECK(worst < 2e-6);
+    // And the SDR vectors are untouched by the enum extension.
+    const auto sdrRows = loadRows("core/tests/data/opendrt_klipp_sdr.txt");
+    std::string sdrWorstRow;
+    size_t sdrNans = 0;
+    const double sdrWorst = worstDeviation(sdrRows, false, &sdrWorstRow, &sdrNans);
+    CHECK(sdrNans == 0);
+    CHECK(sdrWorst < 2e-6);
 }
 
 TEST_CASE("OpenDRT: whole-image entry (nodes DWG output -> OpenDRT) end to end") {

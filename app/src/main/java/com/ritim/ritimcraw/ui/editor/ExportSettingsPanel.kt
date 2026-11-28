@@ -112,6 +112,7 @@ internal fun ExportBody(
     rate: ExportSheetModel.Rate?,
     tenBitAvailable: Boolean,
     hlgGateOpen: Boolean = false,
+    hdr10GateOpen: Boolean = false,
     resolution: ResolutionUi?,
     onPickResolution: (ExportResolution.Kind) -> Unit,
     onCustomResolution: () -> Unit,
@@ -533,6 +534,7 @@ private fun issueText(i: ExportIssue): String {
         ExportIssue.Kind.TEN_BIT_UNAVAILABLE -> stringResource(R.string.export_issue_ten_bit_unavailable)
         ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE -> stringResource(R.string.export_issue_range_unavailable, arg(0))
         ExportIssue.Kind.HLG_TRIAL_REQUIRED -> stringResource(R.string.export_issue_hlg_trial, arg(0))
+        ExportIssue.Kind.HDR10_UNVERIFIED -> stringResource(R.string.export_issue_hdr10_unverified, arg(0))
         ExportIssue.Kind.RATE_MODE_UNSUPPORTED -> stringResource(R.string.export_issue_rate_mode, arg(0), arg(1))
         ExportIssue.Kind.BITRATE_ABOVE_CEILING -> stringResource(R.string.export_issue_above_ceiling, arg(0), arg(1))
         ExportIssue.Kind.BITRATE_UNCAPPED_RISK -> stringResource(R.string.export_issue_uncapped, arg(0), arg(1))
@@ -558,6 +560,7 @@ private fun SubPage(
     subject: ExportSheetModel.Subject?,
     facts: List<EncoderFacts>,
     hlgGateOpen: Boolean = false,
+    hdr10GateOpen: Boolean = false,
     tenBitAvailable: Boolean,
     resolution: ResolutionUi?,
     onPickResolution: (ExportResolution.Kind) -> Unit,
@@ -725,15 +728,21 @@ private fun SubPage(
             // The gate's honest state arrives resolved from the sheet (EditorTopBar), computed
             // from the HLG REQUEST plan with the probed gate in its context — planFor()
             // here has no hlgGate and the current settings are SDR, so neither can say.
-            for (range in listOf(ExportDynamicRange.SDR, ExportDynamicRange.HLG)) {
+            for (range in listOf(ExportDynamicRange.SDR, ExportDynamicRange.HLG, ExportDynamicRange.HDR10)) {
+                val gateOpen = when (range) {
+                    ExportDynamicRange.HLG -> hlgGateOpen
+                    ExportDynamicRange.HDR10 -> hdr10GateOpen
+                    else -> true
+                }
                 val hint = when {
                     range == ExportDynamicRange.SDR -> stringResource(R.string.export_dynamic_range_sdr_hint)
-                    hlgGateOpen -> stringResource(R.string.export_dynamic_range_hlg_hint)
+                    range == ExportDynamicRange.HLG && gateOpen -> stringResource(R.string.export_dynamic_range_hlg_hint)
+                    range == ExportDynamicRange.HDR10 && gateOpen -> stringResource(R.string.export_dynamic_range_hdr10_hint)
                     // The honest "not available" state: the wall text (the
                     // row shows WHY the choice is off, exactly as bit depth's).
                     else -> stringResource(R.string.export_dynamic_range_unavailable)
                 }
-                val enabled = range == ExportDynamicRange.SDR || hlgGateOpen || settings.dynamicRange == range
+                val enabled = range == ExportDynamicRange.SDR || gateOpen || settings.dynamicRange == range
                 OptionRow(
                     ExportText.dynamicRange(range),
                     hint,
@@ -742,11 +751,11 @@ private fun SubPage(
                 ) {
                     when (range) {
                         ExportDynamicRange.SDR -> apply(settings.copy(dynamicRange = range))
-                        // HLG IS a HEVC Main10 job: the pick moves the codec
-                        // and depth with it (the plan's own pinned fold) and
-                        // resets the profile — the CODEC/BIT_DEPTH rows above
-                        // re-render from the same settings, so the sheet never
-                        // disagrees with what the plan will resolve.
+                        // HLG and HDR10 ARE HEVC Main10 10-bit jobs: the pick moves the codec
+                        // and depth with it (the plan's own pinned fold) and resets the
+                        // profile — the CODEC/BIT_DEPTH rows above re-render from the same
+                        // settings, so the sheet never disagrees with what the plan will
+                        // resolve.
                         else -> apply(
                             settings.copy(
                                 dynamicRange = range,
@@ -757,6 +766,18 @@ private fun SubPage(
                         )
                     }
                 }
+            }
+            // (feat-hdr10-export) The HDR10 warning the brief's §7 text
+            // mandates: shown when the CURRENT selection is HDR10 — the
+            // user sees the compatibility trade-off before the export,
+            // never after.
+            if (settings.dynamicRange == ExportDynamicRange.HDR10) {
+                Text(
+                    stringResource(R.string.export_dynamic_range_hdr10_warning),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
             }
         }
         ExportPage.BITRATE -> PageFrame(stringResource(R.string.export_bitrate), stringResource(R.string.export_help_bitrate), onBack) {
