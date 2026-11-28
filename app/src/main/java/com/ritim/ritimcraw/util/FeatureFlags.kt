@@ -101,6 +101,18 @@ object FeatureFlags {
     fun resolveProxyEnabled(default: Boolean, isDebug: Boolean, prop: () -> String?): Boolean =
         default || (isDebug && prop() == "1")
 
+    /**
+     * (perf-encoder-prewarm) The encoder prewarm gate, the Rawr
+     * kill-switch shape: `debug.ritim.prewarm` read once per process,
+     * DEBUG builds only, and it can only ever TURN OFF — the default is
+     * ON because the prewarm is a pure latency win with an honest
+     * every-refusal fallback (a disabled pool is a set of null answers,
+     * nothing else changes). `adb shell setprop debug.ritim.prewarm 0`
+     * is the field kill switch; unsetting restores the default.
+     */
+    fun resolvePrewarmEnabled(isDebug: Boolean, prop: () -> String?): Boolean =
+        !(isDebug && prop() == "0")
+
     private fun readSystemProperty(name: String): String? = runCatching {
         // Debug-only path (isDebug gate above); loadClass, not Class.forName, so no R8 keep rule is needed:
         // release/staging never reach this line.

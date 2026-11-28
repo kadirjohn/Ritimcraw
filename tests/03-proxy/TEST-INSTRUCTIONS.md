@@ -193,3 +193,79 @@ KANITI DEĞİLDİR — Transformer cihazda hiç başlamadı (wrong-thread
 patlaması); o sayılar Mac üzerindeki MASAÜSTÜ REFERANS dönüşümüydü
 (ffmpeg, aynı hedef boyut/bitrate). Tek gerçek üretim kanıtı bu
 talimatın sabah cihaz koşusudur.
+
+---
+
+## BÖLÜM D — ENCODER PREWARM (perf-encoder-prewarm dalı, 2026-11-28 gece)
+
+Ne yapıldı: uygulama açılışında ARKA PLANDA bir HEVC Main10 encoder
+açılıp YAPILANDIRILIYOR (başlatılmıyor — start işin kendi adımı kalır,
+Rawr'ın kuralı). İlk proxy build'i / export'u tam AYNI şekli istediğinde
+codec'i hazır alır (create+configure ~70 ms kendi "preparing" fazından
+gider); farklı şekil → dürüst miss, normal yol BİREBİR aynı. İş bitince
+havuz aynı şekil için yeniden dolar (arka arkaya aynı şekil işlerde
+kazanç). Tek slot — aynı anda en fazla 1 iş codec'i + 1 sıcak codec;
+işin codec'i release olduktan SONRA doldurulur (2026-11-27 MCRAW codec
+kaynak ölümü dersi: "Failed to query component interface for required
+system resources: 6"). Kapı: `debug.ritim.prewarm 0` = kapat (yalnız
+debug derlemede okur; release hep açık).
+
+JVM tarafı: karar tablosu saf sınıfta (EncoderWarmupPolicy — hit/empty/
+mismatch/expired, TTL 120 s, 11-alanlı exact kimlik: mime, boyutlar,
+bitrate, fps, GOP, Main10 + RENK ETİKETLERİ (color-standard/range/
+transfer) + bitrate mode; bir HLG/HDR10/CBR şekli SDR etiketli sıcak
+girdiyi ASLA alamaz — dürüst mismatch + release, yanlış etiketli codec
+kimseye verilmez) + 20 yeni test; Android tarafı ince adaptör (MediaCodec
+yaşam döngüsü — cihaz ayağı).
+
+Süpervizör REJECT düzeltmeleri (2026-11-28/29 gece, iki cihaz-patlayan
+bulgu): (1) RENK KAYMASI — havuzun formatı artık 10-bit HEVC'te
+BT709/LIMITED/SDR_VIDEO etiketlerini VE device-probe'lanan Main10
+level'ını koyuyor (ProxyMcrawEncoder'ın kendi formatıyla alan-alan
+birebir; etiketsiz Main10 = c2.qti.hevc.encoder bt2020/smpte2084
+etiketler → oynatmada sahte BT.2020→Rec.709 matrisi, 9f95 cihaz dersi).
+(2) ÇİFT CONFIGURE ÇÖKÜŞÜ — havuzdan alınan codec ZATEN configure'lu
+gelir; export'un Surface modu ikinci configure'u artık ATLIYOR (MediaCodec
+kuralı: configure yalnız Initialized state'te; ikincisi
+IllegalStateException = surfaceInputUnavailable = temiz CPU restart,
+prewarm'un amacının tersi). Cihaz turlarında `take hit` sonrası
+`surfaceInputUnavailable` GÖRÜLMEMELİ — görülürse bu düzeltme geri
+düşmüş demektir.
+
+Sahip cihaz turu (ölçüm — bu bölümün ana amacı):
+1. APK kur, uygulamayı AÇ, 10 sn bekle (sıcak codec'in arkada açılması
+   için). `adb logcat -s ritim-prewarm` → `warm spec=hevc-1080x1920
+   br=8400000 fps=30 kfi=0.5 m10` satırını görmen lazım (~1-2 sn içinde).
+2. 30 fps bir MCRAW klip seç (yoksa 60p olur → miss beklenir), Create
+   proxy. Logda: `take hit spec=... ageMs=...` (İLK proxy açılışı
+   kısalır) YA DA `take miss reason=mismatch` (sonraki iş dolar, ikinci
+   build hit alır).
+3. Build bitince logda tekrar `warm spec=...` (refill) görünmeli.
+4. AYNI klip türünden İKİNCİ bir proxy üret: bu kez `take hit` + küçük
+   ageMs beklenir — ilk "preparing" fazı gözle görülür kısalmalı [~].
+5. Export (10-bit HEVC Surface planı): aynı log deseni.
+6. Kapı kapalı deneme: `adb shell setprop debug.ritim.prewarm 0` +
+   uygulamayı yeniden aç → log sessiz (warm yok), proxy/export normal
+   yoldan çalışır (hiçbir şey bozulmamalı).
+
+Beklenen log sözlüğü (`adb logcat -s ritim-prewarm`):
+- `warm spec=<şekil>` — arka planda codec açıldı+yapılandı
+- `warm failed reason=<neden>` — açılış reddedildi (dürüst: sessiz
+  düşüş, uygulama çalışmaya devam)
+- `take hit spec=<şekil> ageMs=<ms>` — iş hazır codec'i aldı
+- `take miss reason=empty|mismatch|expired spec=<şekil>` — dürüst miss
+- `release reason=mismatch|expired|refill|clear|gate-off` — slot
+  boşaltıldı (yanlış yapılandırılmış codec'i kimseye vermemek için)
+
+Bozuksa ne yazılacak: yukarıdaki satırlardan hangisi görünmüyorsa o
+adım çalışmıyor demektir; `take miss`'in reason'ı hangi eşleşme
+alanının ayrıştığını söyler (bitrate/fps farklı → mismatch normal,
+aynı klip türünde tekrar miss ise hata). Uygulama crash'iyse
+`adb logcat -s AndroidRuntime` çıktısıyla birlikte rapora.
+
+KOORDİNATÖR ölçümü: ilk proxy build'inin "preparing" süresi
+`ritim-proxy` ilerleme satırlarının ilk-zaman damgasından; A/B = aynı
+klipte prewarm açık (hit) vs kapalı (`setprop debug.ritim.prewarm 0`).
+Doğrulanmayanlar: cihazda gerçek ms kazancı [~] (gece ajanı cihaza
+dokunmaz); eşzamanlı codec limiti davranışı (refill, işin release'inden
+SONRA koştuğu için tasarımda güvence, cihaz kanıtı yok).

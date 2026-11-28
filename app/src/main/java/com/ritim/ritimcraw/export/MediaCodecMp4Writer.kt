@@ -72,6 +72,18 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     /** The real created video encoder's identity (set by [logEncoderIdentity]). */
     private var identity: EncoderDiagnostics? = null
 
+    /**
+     * (perf-encoder-prewarm) True when [createVideoEncoder] handed over a
+     * WARM codec from the pool — it arrives ALREADY configured (the pool's
+     * configure ran the same field set videoMediaFormat would build), so
+     * the Surface bring-ups skip their own configure: MediaCodec allows
+     * configure only in the Initialized state and a second one is an
+     * IllegalStateException — the pool hit would otherwise die at
+     * CODEC_CONFIG and dump the export into the CPU restart, the exact
+     * opposite of the prewarm's purpose.
+     */
+    private var videoCodecFromWarmup = false
+
     private var sampleRate = 0
     private var channels = 0
 
@@ -235,10 +247,63 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
 
     override fun encoderIdentity(): EncoderDiagnostics? = identity
 
-    /** The codec the plan names (by name), or the MIME's default when the plan has no encoder facts. */
+    /**
+     * The codec the plan names (by name), or the MIME's default when the
+     * plan has no encoder facts.
+     *
+     * (perf-encoder-prewarm) The BY-MIME branch consults the prewarm pool
+     * FIRST: a warm entry configured for EXACTLY this job's shape (mime,
+     * dims, bitrate, fps hint, GOP, Main10, the COLOR TAGS and the rate
+     * mode — [EncoderWarmupPolicy]'s full-field identity) is handed over
+     * and this job skips its own create+configure. A returned codec is
+     * ALREADY configured with the format [videoMediaFormat] would have
+     * built — the pool's configure is the SAME field set (the 9f95 color
+     * lesson: the tags and the Main10 level ride in the pool's format,
+     * so a warm Main10 codec is never handed over untagged) — so the
+     * Surface bring-ups skip their own configure (MediaCodec allows
+     * configure only in the Initialized state; a second configure on a
+     * Configured codec is an IllegalStateException). A BY-NAME plan never
+     * touches the pool (the plan pinned a specific encoder instance
+     * choice; a warm entry is deliberately anonymous). Every miss falls
+     * through to the unchanged create — byte-identical, the honest
+     * fallback.
+     */
     private fun createVideoEncoder(p: ExportPlan): MediaCodec {
         val name = p.encoderName
-        return if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(p.mime)
+        if (name != null) return MediaCodec.createByCodecName(name)
+        if (p.mime == "video/hevc" && p.bitDepth == 10) {
+            // The warmable shape in this writer: a Surface-input 10-bit
+            // HEVC plan (both Surface modes; the CPU/YUV420Flexible
+            // 8-bit path honestly never matches a warm entry). The spec
+            // carries the PLAN's own color tags and rate mode so an
+            // HLG/PQ/CBR ask never takes an SDR/VBR-tagged warm codec —
+            // it is an honest mismatch and the entry is released.
+            val spec = EncoderWarmupSpec(
+                mime = p.mime,
+                width = p.width,
+                height = p.height,
+                bitrateBps = p.bitrateBps,
+                frameRateHint = ExportFormats.frameRateValue(p.fps).toInt(),
+                keyframeIntervalSec = p.keyframeIntervalSec,
+                tenBitMain10 = true,
+                colorStandard = p.colorTags.colorStandard,
+                colorRange = p.colorTags.colorRange,
+                colorTransfer = p.colorTags.colorTransfer,
+                rateMode = if (p.isLegacy) {
+                    // A legacy job's format sets NO KEY_BITRATE_MODE (the
+                    // encoder default); the pool always sets one. The
+                    // shape is honestly different — never warmed.
+                    -1
+                } else {
+                    p.effective.rateMode.mediaCodecMode
+                },
+            )
+            EncoderWarmupPool.take(spec)?.let {
+                videoCodecFromWarmup = true
+                return it
+            }
+        }
+        return MediaCodec.createEncoderByType(p.mime)
     }
 
     private fun videoMediaFormat(p: ExportPlan, surface: Boolean): MediaFormat =
@@ -367,18 +432,29 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         }
         videoCodec = codec
         logEncoderIdentity(codec, p.mime, video = true)
-        try {
-            codec.configure(
-                videoMediaFormat(p, surface = true),
-                null,
-                null,
-                MediaCodec.CONFIGURE_FLAG_ENCODE,
-            )
-        } catch (e: Exception) {
-            throw surfaceInputUnavailable(
-                "${p.mime} rejected the ${w}x$h COLOR_FormatSurface format",
-                SurfaceInputStep.CODEC_CONFIG,
-            )
+        // (perf-encoder-prewarm) A WARM codec arrives configured — the
+        // pool's createConfigured sent the same field set
+        // videoMediaFormat(p, surface = true) builds (COLOR_FormatSurface,
+        // the plan's bitrate/mode/rate/GOP, Main10 + the color tags — the
+        // 9f95 lesson — and the level the device probe answered). A second
+        // configure would be the Configured-state IllegalStateException
+        // MediaCodec forbids, so it is SKIPPED: the warm hit goes straight
+        // to createInputSurface. A normal (pool-miss) codec configures
+        // here exactly as before.
+        if (!videoCodecFromWarmup) {
+            try {
+                codec.configure(
+                    videoMediaFormat(p, surface = true),
+                    null,
+                    null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE,
+                )
+            } catch (e: Exception) {
+                throw surfaceInputUnavailable(
+                    "${p.mime} rejected the ${w}x$h COLOR_FormatSurface format",
+                    SurfaceInputStep.CODEC_CONFIG,
+                )
+            }
         }
         val surface = try {
             codec.createInputSurface()
@@ -450,18 +526,25 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         }
         videoCodec = codec
         logEncoderIdentity(codec, p.mime, video = true)
-        try {
-            codec.configure(
-                videoMediaFormat(p, surface = true),
-                null,
-                null,
-                MediaCodec.CONFIGURE_FLAG_ENCODE,
-            )
-        } catch (e: Exception) {
-            throw surfaceInputUnavailable(
-                "${p.mime} rejected the ${w}x$h COLOR_FormatSurface format",
-                SurfaceInputStep.CODEC_CONFIG,
-            )
+        // (perf-encoder-prewarm) The SAME rule as
+        // [configureSurfaceVideoCodec]: a warm codec arrives configured
+        // (the pool's format is this mode's own field set) and a second
+        // configure is the Configured-state IllegalStateException — so it
+        // is skipped; a pool-miss codec configures here unchanged.
+        if (!videoCodecFromWarmup) {
+            try {
+                codec.configure(
+                    videoMediaFormat(p, surface = true),
+                    null,
+                    null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE,
+                )
+            } catch (e: Exception) {
+                throw surfaceInputUnavailable(
+                    "${p.mime} rejected the ${w}x$h COLOR_FormatSurface format",
+                    SurfaceInputStep.CODEC_CONFIG,
+                )
+            }
         }
         val surface = try {
             codec.createInputSurface()
@@ -670,8 +753,29 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
             )
         }
         logEncoderIdentity(codec, type, video = videoPlan != null)
+        // (perf-encoder-prewarm) A WARM video codec arrives configured —
+        // skip the second configure (MediaCodec allows configure only in
+        // the Initialized state), keep the start (start stays OUT of the
+        // warm by the Rawr rule). Audio is never warmed; a normal
+        // (pool-miss or by-name) video codec configures exactly as before.
+        if (videoPlan == null || !videoCodecFromWarmup) {
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e: Exception) {
+                codec.release()
+                throw rejected(
+                    videoPlan != null,
+                    Mp4ExportErrors.kotlinMessage(
+                        Mp4ExportErrors.STAGE_CONFIGURE,
+                        "$type rejected the ${format.getInteger(MediaFormat.KEY_WIDTH)}x" +
+                            "${format.getInteger(MediaFormat.KEY_HEIGHT)} format",
+                        "retry the export (the clip may exceed this device's encoder limits)",
+                        e.message,
+                    ),
+                )
+            }
+        }
         try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
         } catch (e: Exception) {
             codec.release()
@@ -679,11 +783,10 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
                 videoPlan != null,
                 Mp4ExportErrors.kotlinMessage(
                     Mp4ExportErrors.STAGE_CONFIGURE,
-                    "$type rejected the ${format.getInteger(MediaFormat.KEY_WIDTH)}x" +
-                        "${format.getInteger(MediaFormat.KEY_HEIGHT)} format",
-                    "retry the export (the clip may exceed this device's encoder limits)",
+                    "$type failed to start",
+                    "retry the export (free memory and close other apps first)",
                     e.message,
-                )
+                ),
             )
         }
         return codec
@@ -1099,6 +1202,7 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         surfaceInputRequested = false
         surfaceInputActive = false
         sessionSurfaceMode = false
+        videoCodecFromWarmup = false
 
         // ---- the CPU-path teardown, unchanged ----
         videoCodec?.let { c ->
@@ -1125,6 +1229,54 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         }
         muxer = null
         pending.clear()
+        // (perf-encoder-prewarm) The Rawr "refill after a stop" rule: the
+        // video codec is RELEASED by now, so warming the next job's
+        // identical shape holds one codec, never two competing for the
+        // platform's encoder resources (the 2026-11-27 MCRAW
+        // resource-death lesson). Background thread, best-effort — a
+        // refused warm is one trace line, nothing else. Only a by-MIME
+        // 10-bit HEVC Surface plan refills (the warmable shape, see
+        // createVideoEncoder); every other plan's jobs keep the normal
+        // path with no warm held for them.
+        refillWarmAfterRelease()
+    }
+
+    /**
+     * The after-job warm refill (perf-encoder-prewarm): posts ONE
+     * background prewarm for the shape this writer just encoded, so the
+     * NEXT job of the same shape takes a warm codec instead of paying
+     * the create+configure in its own "preparing" phase. The posted
+     * thread never blocks the export's release path.
+     */
+    private fun refillWarmAfterRelease() {
+        val p = plan ?: return
+        if (p.encoderName != null) return
+        if (p.mime != "video/hevc" || p.bitDepth != 10) return
+        if (!surfaceInputRequested && !sessionSurfaceMode) return
+        // The SAME spec shape createVideoEncoder matches against (the
+        // plan's own color tags + rate mode — the 9f95 lesson: a warm
+        // entry is configured with the tags the job's format carries, so
+        // the refill warms EXACTLY what the next same-shape job asks
+        // for; a different-range job honestly misses and the entry is
+        // released). Legacy plans never warm (their format sets no
+        // KEY_BITRATE_MODE — a different shape, see createVideoEncoder).
+        if (p.isLegacy) return
+        val spec = EncoderWarmupSpec(
+            mime = p.mime,
+            width = p.width,
+            height = p.height,
+            bitrateBps = p.bitrateBps,
+            frameRateHint = ExportFormats.frameRateValue(p.fps).toInt(),
+            keyframeIntervalSec = p.keyframeIntervalSec,
+            tenBitMain10 = true,
+            colorStandard = p.colorTags.colorStandard,
+            colorRange = p.colorTags.colorRange,
+            colorTransfer = p.colorTags.colorTransfer,
+            rateMode = p.effective.rateMode.mediaCodecMode,
+        )
+        Thread({
+            runCatching { EncoderWarmupPool.refill(spec) }
+        }, "export-prewarm-refill").apply { isDaemon = true }.start()
     }
 
     // ---- internals ----
