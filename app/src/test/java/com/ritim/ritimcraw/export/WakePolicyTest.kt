@@ -540,4 +540,69 @@ class WakePolicyTest {
         assertEquals(State.DONE, store.all().single().state)
         foreground.handle.strict.assertNoLeaks()
     }
+
+    // ---- The PRODUCTION sink over the strict fake (audit finding 2) ------
+
+    /**
+     * The 09-audit gap: the production [ExportNotificationSink]'s terminal
+     * wake-lock release (its own end() in onStopped, and the begin() in
+     * onProgress) never ran under ANY JVM test — the queue tests drive
+     * their own twin, so removing the sink's end() broke nothing (the
+     * sabotage finding). This case runs the REAL sink class end to end
+     * through the REAL controller: start -> progress (acquire) ->
+     * stop (release), with the strict fake as the lock edge and a
+     * recording edge as the framework side. The context argument is
+     * unused on the edge path (no framework touch happens) — a null
+     * Context is passed and the sink never dereferences it.
+     */
+    @Test
+    fun production_sink_releases_the_wake_lock_on_progress_then_stop() {
+        val handle = StrictWakeLockHandle()
+        val lock = ServiceWakeLock(handle)
+        val frameworkCalls = mutableListOf<String>()
+        val edge = object : ExportNotificationSink.FrameworkEdge {
+            override fun areNotificationsEnabled(): Boolean = true
+            override fun notify(id: Int) {
+                frameworkCalls.add("notify:$id")
+            }
+
+            override fun startForegroundService() {
+                frameworkCalls.add("startFgs")
+            }
+
+            override fun startService() {
+                frameworkCalls.add("startService")
+            }
+        }
+        val sink = ExportNotificationSink(
+            null, // the edge path never dereferences a context
+            edge = edge,
+            lockEdge = { lock },
+        )
+        // The controller drives the REAL sink through the same chain the
+        // queue rides: start -> progress (acquire) -> stop (release).
+        val controller = ExportForegroundController(sink)
+        controller.start("j1", "Export.mp4")
+        assertTrue(lock.held.not()) // start alone acquires nothing: no
+        // frame count yet (the policy: acquire rides the first report).
+        controller.progress("j1", 100, 1749)
+        assertTrue(lock.held) // the production sink's begin() fired
+        controller.stop("j1")
+        assertFalse(lock.held) // the production sink's terminal end()
+        // THE audit assertion: the production sink's own path released
+        // the lock — zero leaks, one acquire, one real release.
+        handle.strict.assertNoLeaks()
+        assertEquals(1, handle.strict.calls().count { it is StrictWakeLock.Event.Acquire })
+        assertEquals(1, handle.strict.calls().count { it is StrictWakeLock.Event.Release })
+        // The late duplicate stop never reaches the platform lock.
+        controller.stop("j1")
+        assertEquals(1, handle.strict.calls().count { it is StrictWakeLock.Event.Release })
+        handle.strict.assertNoLeaks()
+        // And the framework side heard the whole chain, in order.
+        assertEquals(
+            listOf("startFgs", "notify:1", "startService"),
+            frameworkCalls,
+        )
+    }
+
 }

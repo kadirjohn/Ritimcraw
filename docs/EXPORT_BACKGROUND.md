@@ -158,8 +158,10 @@ pinli (WakePolicyTest).
 
 ## 6. Sahibin cihaz turu (koordinatör kurulumu)
 
-TEST-INSTRUCTIONS.md (tests/09 klasörü): uzun klip export → %10'da Home +
-ekran kilidi 3–5 dk (şarjda VE şarjsız ayrı ayrı) → ilerleme devam etmeli;
-bitince dosya oynatılır. Koordinatör ölçümleri: `logcat -s ritim-export` +
-`adb shell dumpsys power | grep ritim` (wake lock listesinde
-`ritim:export` görülmeli — ekran kilitliyken `held=true`).
+TEST-INSTRUCTIONS.md (`/Users/kc4ca/Downloads/features to implement : bugs
+noticed/tests/09 wake lock : export background robustness/`): uzun klip
+export → %10'da Home + ekran kilidi 3–5 dk (şarjda VE şarjsız ayrı ayrı) →
+ilerleme devam etmeli; bitince dosya oynatılır. Koordinatör ölçümleri:
+`logcat -s ritim-export` + `adb shell dumpsys power | grep ritim` (wake
+lock listesinde `ritim:export` görülmeli — ekran kilitliyken `held=true`;
+export bitince listede OLMAMALI — release kanıtı).
