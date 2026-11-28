@@ -734,6 +734,18 @@ fun TimelineScreen(
 
         val canPlay = (plan?.totalFrames ?: 0) > 0
 
+        // ---- (F4-1) The caption track over the preview ----
+        // The movie's flattened cue list (every clip's cues, in timeline
+        // order — the same flatten the export's burn-in walks) and the
+        // output frame the playhead sits on: the overlay draws the SAME
+        // track the export burns in, through the SAME layout rules.
+        val movieCues = remember(project) {
+            project.clips
+                .sortedBy { it.timelineRange.start }
+                .flatMap { it.subtitleCues ?: emptyList() }
+        }
+        val captionFrame = plan?.outputFrameOf(playheadFrame) ?: 0
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
@@ -864,6 +876,23 @@ fun TimelineScreen(
                             stringResource(R.string.timeline_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // (F4-1) The caption overlay: the movie's cue track
+                    // at the playhead's frame, drawn OVER the preview in
+                    // the UI layer (the GPU preview chain untouched).
+                    // The fitted rect follows the preview frame's own
+                    // aspect — captions sit on the picture, never in a
+                    // letterbox bar. A frame with no visible cues
+                    // composes nothing.
+                    if (movieCues.isNotEmpty()) {
+                        CaptionPreviewOverlay(
+                            cues = movieCues,
+                            frame = captionFrame,
+                            fps = displayProject.output.fps,
+                            frameWidthPx = f?.width ?: 0,
+                            frameHeightPx = f?.height ?: 0,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
