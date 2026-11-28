@@ -4371,7 +4371,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameParc
         // Gyro warp: the caller-resolved (warpActive, warpM) pair; warpM
         // may be null when inactive.
         req.warpActive = warpActive == JNI_TRUE;
-        if (warpM != nullptr) {
+        if (warpM != nullptr && env->GetArrayLength(warpM) >= 9) {
             env->GetFloatArrayRegion(warpM, 0, 9, req.warpM);
         }
         const gles::DevelopFrameResult res = session->renderFrame(req, grade);
@@ -4794,7 +4794,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         req.lutOutGamut = lutOutGamut;
         req.lutOutTransfer = lutOutTransfer;
         req.warpActive = warpActive == JNI_TRUE;
-        if (warpM != nullptr) {
+        if (warpM != nullptr && env->GetArrayLength(warpM) >= 9) {
             env->GetFloatArrayRegion(warpM, 0, 9, req.warpM);
         }
         const gles::DevelopFrameResult res =
@@ -5294,7 +5294,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderFrameParc
         req.lutOutGamut = lutOutGamut;
         req.lutOutTransfer = lutOutTransfer;
         req.warpActive = warpActive == JNI_TRUE;
-        if (warpM != nullptr) {
+        if (warpM != nullptr && env->GetArrayLength(warpM) >= 9) {
             env->GetFloatArrayRegion(warpM, 0, 9, req.warpM);
         }
         // The stats-readback MODE (A1 async stats, 2026-11-23): the

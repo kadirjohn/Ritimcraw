@@ -233,8 +233,8 @@ internal class ProxyMcrawEncoder(
                         com.ritim.ritimcraw.engine.GradeParcel.encode(grade),
                         // No LUT on a neutral develop (the plan's rule).
                         null, 0f, -1, -1, -1, -1, -1,
-                        // No warp: the neutral develop never stabilizes.
-                        false, FloatArray(0),
+                        // No warp: the neutral develop never stabilizes, but the JNI seam always reads a 9-element matrix.
+                        false, IDENTITY_WARP_M,
                         // The blit's rotation fold: the container's own
                         // orientation (no manual rotation on a proxy build).
                         orientationDeg,
@@ -395,6 +395,13 @@ internal class ProxyMcrawEncoder(
             f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
             f.setInteger(MediaFormat.KEY_LEVEL, main10Level())
         }
+        // LinearRec709 pixels coded through linearToMcrawProxy are written onto an
+        // SDR Rec.709 Surface; without explicit BT.709 tags, Main10 encoders such as
+        // c2.qti.hevc.encoder tag the container as bt2020/smpte2084, triggering a
+        // spurious BT.2020 -> Rec.709 matrix and gamut shift on playback.
+        f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+        f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         val codec = try {
             MediaCodec.createEncoderByType(mime)
         } catch (e: Exception) {
@@ -440,6 +447,8 @@ internal class ProxyMcrawEncoder(
         const val EOS_POLL_US = 50_000L
         const val EOS_GUARD_POLLS = 400
         const val STUCK_POLLS = 128
+
+        val IDENTITY_WARP_M = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
     }
 }
 
