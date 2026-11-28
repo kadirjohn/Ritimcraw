@@ -79,6 +79,10 @@ fun SourcesScreen(
     onRemove: (uri: String) -> Unit,
     onReselect: (uri: String) -> Unit,
     onRescan: () -> Unit,
+    // Multi-source scan (A3): opens the folder browser over EVERY
+    // connected source at once — the caller routes it (AppNav builds
+    // the connected uri list and hands it to the Library route).
+    onScanAll: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -164,6 +168,29 @@ fun SourcesScreen(
                             end = 16.dp,
                             top = if (index == 0) 4.dp else 2.dp,
                             bottom = 2.dp,
+                        ),
+                    )
+                }
+                // Multi-source scan (A3): one action under the rows —
+                // every connected source's folder in a single browser
+                // pass. The hint carries what it does (the plain look
+                // the owner prefers: a TextButton, no border, no icon).
+                val hasConnected = ordered.any { statuses[it.uri] == SourceStatus.CONNECTED }
+                if (hasConnected) {
+                    TextButton(
+                        onClick = onScanAll,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.sources_scan_all))
+                    }
+                    Text(
+                        text = stringResource(R.string.sources_multi_scan_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(
+                            start = 16.dp, end = 16.dp, top = 2.dp,
                         ),
                     )
                 }

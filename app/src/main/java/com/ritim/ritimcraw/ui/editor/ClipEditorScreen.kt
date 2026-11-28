@@ -1006,6 +1006,14 @@ fun ClipEditorScreen(
     // releases the proxy's in-use protection ([ProxyPlaybackGate.close]).
     onProxySessionClose: () -> Unit = {},
     accessLost: Boolean = false,
+    // B4 (brief 04 storage): true when the app's saved import SOURCES
+    // include a NOT_CONNECTED one (an unplugged SSD) — the editor's
+    // access-lost notice then adds the source story ("its source
+    // storage may be unplugged") and the Sources shortcut. The caller
+    // (AppNav) computes it from SourceHealth; false keeps the notice
+    // exactly today's shape.
+    storageOffline: Boolean = false,
+    onOpenSources: (() -> Unit)? = null,
     // Persisted import stats (engine pass at import time); 0 when unknown.
     // Only the preview surface's placeholder shape reads them — the ratio
     // fallback chain lives in PreviewSurface.kt.
@@ -4605,6 +4613,20 @@ fun ClipEditorScreen(
                     state = previewState,
                     errorText = errorText,
                     accessLost = accessLost,
+                    // B4: the access-lost notice's source story + the
+                    // Sources shortcut — only while the storage story is
+                    // real (an offline saved source) and the action exists.
+                    accessLostBody = if (storageOffline) {
+                        stringResource(R.string.editor_access_lost_body)
+                    } else {
+                        null
+                    },
+                    onAccessLostAction = onOpenSources,
+                    accessLostActionLabel = if (onOpenSources != null) {
+                        stringResource(R.string.editor_access_lost_open_sources)
+                    } else {
+                        null
+                    },
                     sourceWidth = sourceWidth,
                     sourceHeight = sourceHeight,
                     containerOrientationDeg = containerOrientationDeg,

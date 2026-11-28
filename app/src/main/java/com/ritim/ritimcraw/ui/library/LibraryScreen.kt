@@ -283,6 +283,10 @@ fun LibraryScreen(
     // the value is consumed ONCE (null after the first effect run) so
     // rotating the app does not re-trigger the open.
     openFolderUri: String? = null,
+    // The multi-source scan's extra trees (A3): joined into the same
+    // browser grid as [openFolderUri]'s primary. Cleared together with
+    // the open request (one pass, one consumption).
+    openFolderExtras: List<String> = emptyList(),
     onFolderOpened: (uri: String) -> Unit = {},
     // The toolbar's sort + view state (library toolbar redesign,
     // 2026-11-16): the caller (AppNav) owns the persistence; the screen
@@ -334,6 +338,7 @@ fun LibraryScreen(
             rememberedFolder = rememberedFolder,
             onFolderPicked = onFolderPicked,
             openFolderUri = openFolderUri,
+            openFolderExtras = openFolderExtras,
             onFolderOpened = onFolderOpened,
             sortKey = sortKey,
             sortAscending = sortAscending,
@@ -373,6 +378,7 @@ private fun LibraryScreenContent(
     rememberedFolder: String?,
     onFolderPicked: (oldUri: String?, newUri: String) -> Unit,
     openFolderUri: String?,
+    openFolderExtras: List<String>,
     onFolderOpened: (uri: String) -> Unit,
     sortKey: LibrarySortKey?,
     sortAscending: Boolean,
@@ -589,10 +595,15 @@ private fun LibraryScreenContent(
     // folderUri to it and reports the open up (AppNav's last-used
     // bookkeeping); the guard (folderUri == null) keeps a re-composition
     // from re-consuming the value, and back from the browser simply
-    // clears the takeover (the value is already consumed).
+    // clears the takeover (the value is already consumed). The extras
+    // (the multi-source scan's other trees) ride the same one-shot
+    // hand-off, captured in remember state so a later recomposition
+    // (the list parameter re-reading) cannot re-key the enumeration.
+    var scanExtras by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(openFolderUri) {
         if (openFolderUri != null && folderUri == null) {
             folderUri = openFolderUri
+            scanExtras = openFolderExtras
             folderListingGeneration++
             onFolderOpened(openFolderUri)
         }
@@ -606,6 +617,11 @@ private fun LibraryScreenContent(
     if (folderUri != null) {
         FolderImportBrowser(
             treeUri = folderUri!!,
+            // The multi-source scan's extras (A3): the hand-off state,
+            // not the parameter — the browser re-keys only on a NEW
+            // open (folderListingGeneration), so a parameter identity
+            // change alone must not re-run the enumeration.
+            extraTreeUris = scanExtras,
             listingGeneration = folderListingGeneration,
             sources = sources,
             onImport = onImportFromFolder,

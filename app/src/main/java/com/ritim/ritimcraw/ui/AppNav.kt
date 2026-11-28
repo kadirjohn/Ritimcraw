@@ -908,6 +908,14 @@ fun AppNav(
     // browser clears it (rememberSaveable keeps the browser open
     // across rotation like the library folder button's own flow).
     var folderUriSource by rememberSaveable { mutableStateOf<String?>(null) }
+    // The multi-source scan request (A3): the CONNECTED sources' trees
+    // for one browser pass over all of them — the first entry is the
+    // primary tree (the browser's own treeUri), the rest are the
+    // extras. Set by the Sources screen's scan-all action; consumed
+    // the same open-once way through LibraryScreen.
+    var folderScanExtras by rememberSaveable {
+        mutableStateOf<List<String>>(emptyList())
+    }
     // The health pass (B1): every saved source, one probe each, off the
     // main dispatcher (the probe is a binder call + a provider query).
     // NEVER crashes (SourceHealthProbe's own contract) and never blocks
@@ -2130,6 +2138,26 @@ fun AppNav(
                     onRescan = {
                         sourcesHealthKick += 1
                     },
+                    onScanAll = {
+                        // A3: every CONNECTED source's tree in one browser
+                        // pass — the last-used source leads (its tree is
+                        // the browser's primary), the rest ride as extras.
+                        val connected = savedSources
+                            .filter { sourceStatuses[it.uri] == SourceStatus.CONNECTED }
+                            .map { it.uri }
+                        val lastUsed = lastUsedSource
+                        if (connected.isNotEmpty()) {
+                            val ordered = if (lastUsed != null && lastUsed in connected) {
+                                listOf(lastUsed) + connected.filterNot { it == lastUsed }
+                            } else {
+                                connected
+                            }
+                            sourcesOpen = false
+                            destination = Destination.LIBRARY
+                            folderUriSource = ordered.first()
+                            folderScanExtras = ordered.drop(1)
+                        }
+                    },
                     onBack = { sourcesOpen = false },
                 )
             } else if (deviceReportOpen) {
@@ -2439,6 +2467,16 @@ fun AppNav(
                     ClipEditorScreen(
                         sourceId = r.sourceId,
                         onBack = { editorSourceId = null },
+                        // B4 (brief 04 storage): the access-lost notice's
+                        // source story — true while any saved source is
+                        // NOT_CONNECTED (the unplugged SSD case), with the
+                        // shortcut routing to the Sources screen (the
+                        // re-plug story + the re-link path live there and
+                        // on the library's degraded rows).
+                        storageOffline = SourceHealth.anyStorageOffline(
+                            savedSources.map { sourceStatuses[it.uri] ?: SourceStatus.CONNECTED },
+                        ),
+                        onOpenSources = { sourcesOpen = true },
                         initialGrade = stores.grades.get(r.sourceId),
                         // F1-6: the clip's schema-2 record reader — the
                         // render sites read it per request so a NODES/DRT
@@ -3844,6 +3882,7 @@ fun AppNav(
                                 // scalar is the last-used truth; a
                                 // source-open only touches the order).
                                 openFolderUri = folderUriSource,
+                                openFolderExtras = folderScanExtras,
                                 onFolderOpened = { uri ->
                                     lastUsedSource = uri
                                 },
