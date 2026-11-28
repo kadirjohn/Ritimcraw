@@ -448,21 +448,59 @@ class ExportForegroundService : Service() {
  *    the stop action must never (re)start foreground.
  */
 internal class ExportNotificationSink(
-    private val context: Context,
+    /** The app context (unused when [edge] is injected — the JVM test
+     * path; nullable for exactly that reason, and never dereferenced
+     * before the production branch below uses it). */
+    private val context: Context?,
+    /**
+     * (09 audit, finding 2) The framework edge, injectable so the JVM test
+     * runs THIS class (its begin() in onProgress and its terminal end()
+     * in onStopped — the wake-lock release the audit found untested)
+     * against the strict fake. Null (production) keeps the direct
+     * framework calls exactly as before.
+     */
+    private val edge: FrameworkEdge? = null,
+    private val lockEdge: () -> ServiceWakeLock = { ExportForegroundHost.wakeLock() },
 ) : ExportForegroundController.Sink {
 
-    private val notifications = NotificationManagerCompat.from(context)
+    /**
+     * (09 audit) Every framework touch this sink makes outside its
+     * try/catch walls, behind one interface. Production answers null
+     * (the direct calls below — unchanged); the JVM test injects a
+     * recording double so the REAL sink code path runs without a
+     * framework.
+     */
+    interface FrameworkEdge {
+        /** True while notifications may show (NotificationManagerCompat). */
+        fun areNotificationsEnabled(): Boolean
+
+        /** NotificationManager.notify — the double records the call. */
+        fun notify(id: Int)
+
+        /** ContextCompat.startForegroundService — the double records it. */
+        fun startForegroundService()
+
+        /** Context.startService (the stop action's delivery). */
+        fun startService()
+    }
 
     init {
         // Before any notify() can race the service's own start path.
-        ExportForegroundService.ensureChannel(context)
+        // (A test edge skips it: no framework to talk to.)
+        if (edge == null) context?.let { ExportForegroundService.ensureChannel(it) }
     }
 
     override fun onStarted(jobId: String, title: String) {
+        val e = edge
+        if (e != null) {
+            e.startForegroundService()
+            return
+        }
+        val ctx = context ?: return
         try {
             ContextCompat.startForegroundService(
-                context,
-                Intent(context, ExportForegroundService::class.java)
+                ctx,
+                Intent(ctx, ExportForegroundService::class.java)
                     .setAction(ExportForegroundService.ACTION_START)
                     .putExtra(ExportForegroundService.EXTRA_JOB_ID, jobId)
                     .putExtra(ExportForegroundService.EXTRA_TITLE, title),
@@ -489,13 +527,19 @@ internal class ExportNotificationSink(
         // through the timeout policy's headroom + cap). Later reports are
         // no-ops (one lock per job; the controller's throttle means this
         // branch runs at most once per sink call anyway).
-        if (framesTotal > 0) ExportForegroundHost.wakeLock().begin(framesTotal.toLong())
-        if (!notifications.areNotificationsEnabled()) return
+        if (framesTotal > 0) lockEdge().begin(framesTotal.toLong())
+        val e = edge
+        if (e != null) {
+            if (e.areNotificationsEnabled()) e.notify(ExportForegroundService.NOTIFICATION_ID)
+            return
+        }
+        val nm = NotificationManagerCompat.from(context!!)
+        if (!nm.areNotificationsEnabled()) return
         try {
-            notifications.notify(
+            nm.notify(
                 ExportForegroundService.NOTIFICATION_ID,
                 ExportForegroundService.notification(
-                    context,
+                    context!!,
                     title,
                     framesDone,
                     framesTotal,
@@ -513,10 +557,12 @@ internal class ExportNotificationSink(
         // The job left RUNNING on ANY path (DONE/CANCELLED/FAILED/timeout):
         // the CPU priority goes with it — the brief's "her yolda release".
         // Idempotent (a late stop is the platform's own no-op path).
-        ExportForegroundHost.wakeLock().end()
+        lockEdge().end()
+        edge?.let { it.startService(); return }
+        val ctx = context ?: return
         try {
-            context.startService(
-                Intent(context, ExportForegroundService::class.java)
+            ctx.startService(
+                Intent(ctx, ExportForegroundService::class.java)
                     .setAction(ExportForegroundService.ACTION_STOP)
                     .putExtra(ExportForegroundService.EXTRA_JOB_ID, jobId),
             )
@@ -529,6 +575,7 @@ internal class ExportNotificationSink(
             // itself is DONE/CANCELLED/FAILED at this point regardless.
         }
     }
+
 }
 
 /**
@@ -583,10 +630,21 @@ private object NoWakeLock : WakeLockHandle {
  * foreground seam resolves to the real adapter without the UI layer
  * passing a Context around (the queue stays context-free, the way
  * MediaStorePublisher keeps the resolver out of the queue).
+ *
+ * (09 audit, 2026-11-28) The PROXY host gets the SAME install, right
+ * after: [com.ritim.ritimcraw.proxy.ProxyForegroundHost.resolve] is the
+ * verbatim twin of the export seam's resolve, and without this line it
+ * answered [com.ritim.ritimcraw.proxy.ProxyForeground.None] for the whole
+ * process — the proxy foreground service NEVER started (the G3
+ * notification, the brief-09 wake lock and onTimeout all unreachable on
+ * the proxy side; the gap has been there since G3 landed). Same order
+ * rule: BEFORE any ProxyRuntime is constructed (AppNav), same
+ * application-context, context-free-queue justification.
  */
 class ExportApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ExportForegroundHost.install(this)
+        com.ritim.ritimcraw.proxy.ProxyForegroundHost.install(this)
     }
 }

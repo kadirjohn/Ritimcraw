@@ -157,20 +157,6 @@ class ExportQueue(
     private val cancelRequests = mutableSetOf<String>()
 
     /**
-     * The drain's service-timeout check (brief 09): set by
-     * [ExportTimeoutSignal] when the dataSync foreground service's budget
-     * expired (Android 15+ onTimeout). The RUNNING job's exporter hears it
-     * at the very next frame boundary — the SAME cooperative shape as a
-     * user cancel (the engine thread is never interrupted) — and the job
-     * lands FAILED with the timeout's honest recovery wording instead of
-     * an eternal "Exporting…". The drain then STOPS: the service is gone,
-     * so new jobs would run without the process priority the system just
-     * revoked — they stay QUEUED for the next drain (a retry or a new
-     * enqueue kick).
-     */
-    internal fun checkServiceTimeout(): Boolean = ExportTimeoutSignal.isSet
-
-    /**
      * Serializes the drain's control decisions against [cancel]: the
      * pick-to-RUNNING transition in [runOne], the progress-boundary check
      * in the callback below, and the terminal write. [cancel] takes the

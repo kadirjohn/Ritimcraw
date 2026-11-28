@@ -138,6 +138,10 @@ class ProxyRuntime(
     private val filesDir: java.io.File = context.applicationContext.filesDir
     private val percentByFp = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var currentFp: String? = null
+
+    /** (09 audit) The running build's job id — the foreground seam's
+     * progress key, set by runWithForeground, cleared in its finally. */
+    @Volatile private var currentJobId: String? = null
     private val progressLog = ProxyProgressLogThrottle(10)
     private var lastNotifiedPercent = -1
 
@@ -260,6 +264,17 @@ class ProxyRuntime(
 
     private fun onBuildProgress(done: Long, total: Long) {
         val fp = currentFp ?: return
+        // (09 audit, 2026-11-28) The foreground seam's progress leg: the
+        // ExportQueue.onProgress -> ExportForegroundController.progress
+        // twin. Without this the sink never heard a frame count, so its
+        // wake lock never acquired (the acquire rides the FIRST real
+        // framesTotal) and the notification sat at "building" with an
+        // indeterminate bar — the G3 progress contract and the brief-09
+        // lock were both unreachable from the real build path. The job id
+        // is the one runWithForeground started with (the queue is serial
+        // — one build at a time; a late report after the stop is dropped
+        // by the controller's own startedId guard).
+        currentJobId?.let { foreground.progress(it, done, total) }
         val pct = ProxyStatusMapper.percent(done, total)
         percentByFp[fp] = pct
         if (pct != lastNotifiedPercent) {
@@ -393,6 +408,7 @@ class ProxyRuntime(
         slowPace = false
         foreground.start(jobId, job.key.fingerprint)
         currentFp = job.key.fingerprint
+        currentJobId = jobId
         lastNotifiedPercent = -1
         progressLog.reset()
         ProxyLog.d("build start ${job.key.fingerprint.take(8)} queueLeft=${queue.queued().size}")
@@ -401,6 +417,7 @@ class ProxyRuntime(
             engine.run(job)
         } finally {
             currentFp = null
+            currentJobId = null
             percentByFp.remove(job.key.fingerprint)
             // an interrupted (re-queued) build never reaches onTerminal: refresh its status here
             onStatusChanged(job.key.fingerprint)

@@ -322,8 +322,12 @@ internal class ProxyNotificationSink(private val context: Context) : ProxyForegr
     }
 }
 
-/** Process-wide holder for the app context (the ExportForegroundHost shape). */
-private object ProxyForegroundHost {
+/** Process-wide holder for the app context (the ExportForegroundHost
+ * shape). (09 audit) INTERNAL, not private: [com.ritim.ritimcraw.export.
+ * ExportApp] installs it at process start — the export host's own twin
+ * line, which this class was missing since G3 (the proxy foreground
+ * service never actually started). */
+internal object ProxyForegroundHost {
 
     @Volatile
     private var appContext: Context? = null
