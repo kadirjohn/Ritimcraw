@@ -199,6 +199,24 @@ object VideoTree {
         }
     }
 
+    /**
+     * Pure: the RECORDS bound to this document (the folder browser's
+     * delete-from-disk, owner request 2026-11-28) — every source whose
+     * uri is the same string or whose document id matches
+     * ([isImported]'s own pair, as a list). A tree-built enumeration uri
+     * and an earlier OpenDocument pick of the same file bind the SAME
+     * document id, so both spellings surface here; the delete's record
+     * removal takes all of them (an id set, in practice exactly one —
+     * the fingerprint id the import path derives from the file's bytes).
+     */
+    fun sourcesFor(documentUri: String, sources: List<MediaSource>): List<MediaSource> {
+        val documentId = documentIdOf(documentUri)
+        return sources.filter { s ->
+            s.uri == documentUri ||
+                (documentId != null && documentIdOf(s.uri) == documentId)
+        }
+    }
+
     /** Decodes %XX escapes; a malformed escape passes through as-is. */
     private fun percentDecode(s: String): String {
         if ('%' !in s) return s

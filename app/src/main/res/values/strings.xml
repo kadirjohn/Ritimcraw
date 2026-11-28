@@ -59,6 +59,14 @@
     <string name="library_folder_selection_import">Import selected</string>
     <string name="library_folder_import_summary">%1$d imported, %2$d failed</string>
     <string name="library_folder_import_summary_all_failed">Import failed: %1$d of %2$d videos could not be imported (%3$s)</string>
+    <string name="library_folder_selection_delete">Delete videos from disk</string>
+    <string name="library_folder_delete_title">Delete from disk?</string>
+    <string name="library_folder_delete_message">%1$d videos will be deleted from the disk. This cannot be undone. Videos already in the library will be removed from the library too.</string>
+    <string name="library_folder_delete_confirm">Delete</string>
+    <string name="library_folder_delete_cancel">Cancel</string>
+    <string name="library_folder_delete_summary">%1$d deleted, %2$d failed</string>
+    <string name="library_folder_delete_summary_all_failed">Delete failed: %1$d of %2$d videos could not be deleted (%3$s)</string>
+    <string name="library_folder_delete_no_permission">Delete failed: no write access to the folder (%1$s). Recovery: use the change-folder button to pick the folder again.</string>
 
     <!-- Library toolbar (toolbar redesign 2026-11-16): the filter chip's
          dropdown, the sort menu's two sections, and the view-mode

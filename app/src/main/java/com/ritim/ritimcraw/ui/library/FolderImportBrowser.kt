@@ -3,6 +3,15 @@ package com.ritim.ritimcraw.ui.library
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
@@ -57,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -153,6 +164,30 @@ private sealed interface FolderListing {
  * The pair is rememberSaveable (session-scoped: the owner asked for the
  * controls, not cross-session persistence — the LibraryPrefsStore seam
  * is where persistence would land if ever wanted).
+ *
+ * DELETE FROM DISK (owner request 2026-11-28: "çöp kutusu doğrudan
+ * diskten .mcraw videoyu silebilmeli"): the selection bar's trash runs
+ * [FolderDelete] through [onDeleteFromDisk] — the caller (AppNav)
+ * drives SAF's DocumentsContract.deleteDocument and, for a document
+ * the library holds, the SAME ClipDeletion composition the Library's
+ * trash runs. The pure plan/order rules (file first, records only
+ * after the file really left, per-target batch honesty) live in
+ * [FolderDelete] (JVM-tested); the dialog confirms before anything
+ * leaves the disk (irreversible, unlike the Library's record-only
+ * trash). A read-only tree grant's SecurityException surfaces as the
+ * honest "no write access — re-pick the folder" snackbar, never a
+ * bare "failed".
+ *
+ * SELECTION ANIMATIONS (owner request 2026-11-28, the Library's new
+ * pattern the owner liked — "yeni animasyonlara bayıldım"): the
+ * header's title-under slot swaps between the change-folder header row
+ * and the selection bar through AnimatedContent (220ms fade + a
+ * quarter-slide, the Library's own transition), so the TITLE itself
+ * never vanishes and the grid below never shifts; the CheckCircle pair
+ * on every cell/row CROSSES smoothly — a spring scale (0.6 -> 1) plus
+ * tint drift on the filled mark while the outlined pair fades — the
+ * filled/outlined glyph swap reads as one continuous check, not a
+ * blink.
  */
 @Composable
 fun FolderImportBrowser(
@@ -199,6 +234,19 @@ fun FolderImportBrowser(
     // all at once.
     folderPreviewAt: (uri: String) -> String?,
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
+    // Delete from disk (owner request 2026-11-28: "çöp kutusu doğrudan
+    // diskten .mcraw videoyu silebilmeli"): the caller runs the pure
+    // FolderDelete plan — SAF deleteDocument per document, and for a
+    // document the library holds (same uri or same document id), the
+    // SAME ClipDeletion composition the Library's trash runs in AppNav
+    // (record + grade + thumbnail + image-stab analysis). The callback
+    // is the caller's because it owns the resolver, the stores and the
+    // list refresh; the browser feeds it the plan and renders the
+    // verdict (the BulkImportOutcome message shape). Default keeps
+    // every other caller compiling (a failed outcome, honestly).
+    onDeleteFromDisk: (targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome = {
+        FolderDeleteOutcome(0, it.size, null)
+    },
     // Change folder (owner request 2026-11-16): "sonrasında folder
     // menüsünde de değiştirmek isterse folder değiştir butonu olmalı" —
     // the top bar's folder button opens the SAF tree picker again. The
@@ -287,6 +335,12 @@ fun FolderImportBrowser(
     if (selection != selectedUris) selectedUris = selection
     val selecting = selection.isNotEmpty()
 
+    // The delete-from-disk confirm (owner request 2026-11-28): armed by
+    // the selection bar's trash, confirmed through the dialog stating
+    // how many videos leave the disk — irreversible, unlike the
+    // Library's record-only trash, so the confirm is mandatory.
+    var confirmDeleteOpen by remember { mutableStateOf(false) }
+
     // The import dialog's target + the editable name draft. The target
     // is the document (not just a uri): the confirm needs the FILE's
     // name for the kind routing while the draft carries the user's edit.
@@ -354,74 +408,121 @@ fun FolderImportBrowser(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onChangeFolder) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_folder),
-                        contentDescription = stringResource(R.string.library_folder_browser_change),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
-            if (selecting) {
-                // The selection bar mirrors the library's (E2): close
-                // exits the mode, the count carries the state, and the
-                // action imports everything checked — no confirm dialog
-                // (import is not destructive; the original files never
-                // leave the folder).
-                val closeDescription = stringResource(R.string.library_folder_selection_close)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { selectedUris = emptySet() }) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = closeDescription,
-                        )
+            // The title-under slot (owner request 2026-11-28, the
+            // Library's pattern the owner liked: "title kalıyor, folder
+            // ikonu gidip yerine çöp kutusu geliyor"): the header's
+            // change-folder button while idle, the selection bar while
+            // rows are checked — swapped through AnimatedContent so the
+            // TITLE itself never leaves and the grid below never shifts.
+            // Both halves share the SAME geometry (one 48dp IconButton
+            // tall + the same 8dp bottom padding), so the swap animates
+            // content only, never the slot's height — the Library's own
+            // no-shift rule.
+            // Keyed on the pure topBarOf rule (LibrarySelection), the
+            // same JVM-tested swap the Library rides.
+            AnimatedContent(
+                targetState = LibrarySelection.topBarOf(selection),
+                transitionSpec = {
+                    // The Library's own transition verbatim (220ms fade +
+                    // a quarter-slide, togetherWith): the entering bar
+                    // fades in rising, the leaving one fades out sinking
+                    // — one continuous top area, never a jump.
+                    (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 4 }) togetherWith
+                        (fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 4 })
+                },
+                label = "folder-top-bar",
+            ) { bar ->
+                when (bar) {
+                    LibraryTopBar.TOOLBAR -> Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 0.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        // The idle half: the change-folder button in the
+                        // title row's end slot (the SAME ic_folder glyph
+                        // and 48dp target the old header row carried).
+                        IconButton(onClick = onChangeFolder) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_folder),
+                                contentDescription = stringResource(R.string.library_folder_browser_change),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    Text(
-                        text = stringResource(
-                            R.string.library_folder_selection_count,
-                            selection.size,
-                        ),
-                        style = MaterialTheme.typography.titleMedium.merge(Tnum),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 8.dp),
-                    )
-                    TextButton(
-                        onClick = {
-                            val batch = docs.filter { it.uri in selection }
-                            if (batch.isEmpty()) return@TextButton
-                            val outcome = onImportMany(batch)
-                            selectedUris = emptySet() // exit selection mode first
-                            val text = if (
-                                outcome.failed > 0 && outcome.imported == 0
-                            ) {
-                                // Nothing landed: name the first cause and
-                                // the recovery (the ImportErrors shape).
-                                val cause = outcome.firstError
-                                    ?.let { it.message ?: it.javaClass.simpleName }
-                                    .orEmpty()
-                                context.getString(
-                                    R.string.library_folder_import_summary_all_failed,
-                                    outcome.failed,
-                                    batch.size,
-                                    cause,
-                                )
-                            } else {
-                                context.getString(
-                                    R.string.library_folder_import_summary,
-                                    outcome.imported,
-                                    outcome.failed,
+                    LibraryTopBar.SELECTION_BAR -> {
+                        // The selection bar mirrors the library's (E2):
+                        // close exits the mode, the count carries the
+                        // state, IMPORT is the non-destructive action
+                        // (no confirm — the original files never leave
+                        // the folder), and the TRASH arms the
+                        // delete-from-disk confirm (destructive — the
+                        // dialog is the gate, the Library's own shape).
+                        val closeDescription = stringResource(R.string.library_folder_selection_close)
+                        val deleteDescription = stringResource(R.string.library_folder_selection_delete)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { selectedUris = emptySet() }) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = closeDescription,
                                 )
                             }
-                            scope.launch { snackbarHostState.showSnackbar(text) }
-                        },
-                    ) {
-                        Text(stringResource(R.string.library_folder_selection_import))
+                            Text(
+                                text = stringResource(
+                                    R.string.library_folder_selection_count,
+                                    selection.size,
+                                ),
+                                style = MaterialTheme.typography.titleMedium.merge(Tnum),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 8.dp),
+                            )
+                            IconButton(onClick = { confirmDeleteOpen = true }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = deleteDescription,
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    val batch = docs.filter { it.uri in selection }
+                                    if (batch.isEmpty()) return@TextButton
+                                    val outcome = onImportMany(batch)
+                                    selectedUris = emptySet() // exit selection mode first
+                                    val text = if (
+                                        outcome.failed > 0 && outcome.imported == 0
+                                    ) {
+                                        // Nothing landed: name the first cause and
+                                        // the recovery (the ImportErrors shape).
+                                        val cause = outcome.firstError
+                                            ?.let { it.message ?: it.javaClass.simpleName }
+                                            .orEmpty()
+                                        context.getString(
+                                            R.string.library_folder_import_summary_all_failed,
+                                            outcome.failed,
+                                            batch.size,
+                                            cause,
+                                        )
+                                    } else {
+                                        context.getString(
+                                            R.string.library_folder_import_summary,
+                                            outcome.imported,
+                                            outcome.failed,
+                                        )
+                                    }
+                                    scope.launch { snackbarHostState.showSnackbar(text) }
+                                },
+                            ) {
+                                Text(stringResource(R.string.library_folder_selection_import))
+                            }
+                        }
                     }
                 }
             }
@@ -591,6 +692,78 @@ fun FolderImportBrowser(
             },
         )
     }
+
+    // The delete-from-disk confirm (owner request 2026-11-28): states
+    // HOW MANY videos leave the DISK and that it cannot be undone —
+    // the Library's E2 dialog shape, sharpened for the one honest
+    // difference: the Library's trash keeps the files, this one does
+    // not. Confirm exits selection mode first (the dialog's rule) and
+    // hands the PLAN to the caller; the verdict comes back as the
+    // browser's ONE end-of-batch message (the import summary's shape).
+    // A permission denial (the read-only tree grant's
+    // SecurityException) gets its own recovery message: re-pick the
+    // folder, not "try again".
+    if (confirmDeleteOpen && selecting) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteOpen = false },
+            title = { Text(stringResource(R.string.library_folder_delete_title)) },
+            text = {
+                Text(stringResource(R.string.library_folder_delete_message, selection.size))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteOpen = false
+                        // The plan pairs every checked document with the
+                        // records bound to it — the PURE rule, so the
+                        // caller receives intent, not a re-derivation.
+                        val targets = FolderDelete.targets(
+                            docs.filter { it.uri in selection },
+                            sources,
+                        )
+                        selectedUris = emptySet() // exit selection mode first
+                        val outcome = onDeleteFromDisk(targets)
+                        val text = if (outcome.permissionDenied) {
+                            val cause = outcome.firstError
+                                ?.let { it.message ?: it.javaClass.simpleName }
+                                .orEmpty()
+                            context.getString(
+                                R.string.library_folder_delete_no_permission,
+                                cause,
+                            )
+                        } else if (outcome.failed > 0 && outcome.deleted == 0) {
+                            val cause = outcome.firstError
+                                ?.let { it.message ?: it.javaClass.simpleName }
+                                .orEmpty()
+                            context.getString(
+                                R.string.library_folder_delete_summary_all_failed,
+                                outcome.failed,
+                                targets.size,
+                                cause,
+                            )
+                        } else {
+                            context.getString(
+                                R.string.library_folder_delete_summary,
+                                outcome.deleted,
+                                outcome.failed,
+                            )
+                        }
+                        scope.launch { snackbarHostState.showSnackbar(text) }
+                    },
+                ) {
+                    Text(stringResource(R.string.library_folder_delete_confirm))
+                }
+            },
+            dismissButton = {
+                // Cancel keeps the selection (the browser's own rule:
+                // only delete, or the bar's close, exits the mode — the
+                // user may just have wanted to look).
+                TextButton(onClick = { confirmDeleteOpen = false }) {
+                    Text(stringResource(R.string.library_folder_delete_cancel))
+                }
+            },
+        )
+    }
 }
 
 /**
@@ -702,18 +875,8 @@ private fun FolderVideoCell(
                 )
             }
             if (selecting && !imported) {
-                Icon(
-                    imageVector = if (selected) {
-                        Icons.Filled.CheckCircle
-                    } else {
-                        Icons.Outlined.CheckCircle
-                    },
-                    contentDescription = null,
-                    tint = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                FolderCheckMark(
+                    selected = selected,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(4.dp),
@@ -738,6 +901,65 @@ private fun FolderVideoCell(
  * shape, minus the wire persistence the owner did not ask for).
  */
 private enum class FolderViewMode { GRID, LIST }
+
+/**
+ * The animated selection mark (owner request 2026-11-28: the Library's
+ * new animation style the owner liked, applied to the browser's OWN
+ * cells/rows — "CheckCircle'lar animasyonlu olmalı, outlined→filled
+ * yumuşak"): a Box with the OUTLINED glyph always underneath and the
+ * FILLED glyph layered on top — the checked spring (a 0.6 -> 1 scale,
+ * the stock `spring()` rhythm) drives the filled mark's pop while a
+ * 180ms tween fades it, so a check reads as one continuous draw-in
+ * and an uncheck as its reverse, never a glyph blink-swap.
+ *
+ * Stock Compose only (no new dependency): animateFloatAsState for the
+ * scale and the alpha, Box layering for the pair, the tint pair the
+ * old static mark carried (primary checked / onSurfaceVariant
+ * unchecked). Decorative, as the old mark was: the row/tile's own
+ * combinedClickable target carries the toggle semantics.
+ */
+@Composable
+private fun FolderCheckMark(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // The scale: 1 at rest, 0.6 the instant the mark flips checked —
+    // the spring then settles it back to 1, the "pop" of the check.
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0.6f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 800f),
+        label = "folder-check-scale",
+    )
+    // The filled mark's alpha: a short tween (faster than the spring's
+    // settle, so the fade finishes inside the pop).
+    val fillAlpha by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(180),
+        label = "folder-check-alpha",
+    )
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        // The outlined pair: always the bottom layer (unchecked state).
+        Icon(
+            imageVector = Icons.Outlined.CheckCircle,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // The filled pair: the top layer, faded + scaled by the check.
+        // The conditional keeps the zero-alpha glyph off the tree while
+        // unchecked (the pair re-subscribes on the flip, which is
+        // exactly the moment the animation starts).
+        if (fillAlpha > 0.01f) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .scale(scale)
+                    .alpha(fillAlpha),
+            )
+        }
+    }
+}
 
 /**
  * The thin control row (owner request 2026-11-28): the sort button with
@@ -1028,19 +1250,7 @@ private fun FolderVideoRow(
             }
         }
         if (selecting && !imported) {
-            Icon(
-                imageVector = if (selected) {
-                    Icons.Filled.CheckCircle
-                } else {
-                    Icons.Outlined.CheckCircle
-                },
-                contentDescription = null,
-                tint = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            FolderCheckMark(selected = selected)
         }
     }
 }

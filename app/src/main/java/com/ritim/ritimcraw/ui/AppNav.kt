@@ -3891,6 +3891,63 @@ fun AppNav(
                                 onFolderOpened = { uri ->
                                     lastUsedSource = uri
                                 },
+                                // The browser's delete-from-disk (owner
+                                // request 2026-11-28: "çöp kutusu doğrudan
+                                // diskten .mcraw videoyu silebilmeli"): the
+                                // pure FolderDelete plan drives the run —
+                                // SAF deleteDocument per document, and for
+                                // a document the library holds, the SAME
+                                // ClipDeletion composition the Library's
+                                // own trash runs below (record + grade +
+                                // thumbnail + image-stab analysis, never
+                                // export history). The tree grant needs no
+                                // release here (other files remain; the
+                                // ClipDeletion no-release rule), and the
+                                // per-document persistable grants self-prune
+                                // when the system drops dead entries.
+                                onDeleteFromDisk = { targets ->
+                                    com.ritim.ritimcraw.ui.library.FolderDelete.apply(
+                                        targets = targets,
+                                        remover = { uri ->
+                                            // SAF's own delete (the
+                                            // CinemaDngFolder.deleteChild
+                                            // call shape): throws
+                                            // SecurityException on a
+                                            // read-only grant (the
+                                            // browser's re-pick recovery
+                                            // message keys on it). A
+                                            // false return (a provider
+                                            // that refused without
+                                            // throwing) maps to an
+                                            // IOException so every
+                                            // failure is an exception
+                                            // for the batch counter.
+                                            val deleted = android.provider.DocumentsContract.deleteDocument(
+                                                context.contentResolver,
+                                                Uri.parse(uri),
+                                            )
+                                            if (!deleted) {
+                                                throw java.io.IOException("provider refused $uri")
+                                            }
+                                        },
+                                        removeRecords = { ids ->
+                                            com.ritim.ritimcraw.data.ClipDeletion.delete(
+                                                ids = ids,
+                                                sources = stores.sources,
+                                                grades = stores.grades,
+                                                thumbnails = thumbnailStore,
+                                                imageStab = imageStabService,
+                                            )
+                                            sources = stores.sources.all()
+                                        },
+                                        // The document-keyed pre-import
+                                        // preview dies with the file (a
+                                        // no-op when none was persisted).
+                                        cleanupPreview = { uri ->
+                                            thumbnailStore.removeFolder(uri)
+                                        },
+                                    )
+                                },
                             )
                             Destination.PROJECTS -> ProjectsScreen(
                                 onOpenTimeline = { timelineOpen = true },
