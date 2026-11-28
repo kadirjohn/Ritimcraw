@@ -20,19 +20,23 @@ object FeatureFlags {
     const val GYRO_STABILIZATION_ENABLED = false
 
     /**
-     * Image-based (gyro-free) stabilization, docs/IMAGE_STAB_PLAN.md. The
-     * engine, analysis service and resolver ship dark: the flag turns true
-     * only after the S5 UI and the S12 on-device acceptance (owner decision
-     * 2026-11-23, plan section 6 item 10). While false, `engineFor` never
-     * returns IMAGE, so every preview/export path is byte-for-byte the
-     * pre-S4 behavior; a stored `stabilizationEngine = 1` is kept untouched.
+     * Image-based (gyro-free) stabilization, docs/IMAGE_STAB_PLAN.md.
+     * Ships ON by default (owner decision 2026-11-28, fix-stab-visibility):
+     * the owner asked for the gyro stabilization control's place in the
+     * editor to show the gyro-free image stabilization instead — so the
+     * image engine's body IS the Stabilize tab's content on BOTH clip
+     * kinds, visible with no debug property. The gyro engine stays paused
+     * ([GYRO_STABILIZATION_ENABLED]); the flag never rewrites the stored
+     * grade: a stored gyro-engine grade (stabilizationEngine 0/absent)
+     * keeps rendering unstabilized through
+     * [com.ritim.ritimcraw.engine.StabilizationGate.engineFor] until the
+     * user flips the toggle, whose ON arm selects the image engine.
      *
-     * Debug override (the proxy flag's rule, brif 2026-11-27):
-     * `adb shell setprop debug.ritim.imagestab 1` lifts the flag ON in a
-     * DEBUG build only (read once per process; staging/release never read
-     * the property). This is how the owner flips the engine on for the
-     * on-device acceptance run without a rebuild. NOT a const: the read
-     * happens once per process, at first use.
+     * Debug override (unchanged rule, brif 2026-11-27): the property can
+     * only ever TURN ON, and only in a DEBUG build (read once per process;
+     * staging/release never read it) — a no-op with the default on, kept
+     * so the resolve rule and its JVM lock stay honest. NOT a const: the
+     * read happens once per process, at first use.
      */
     val IMAGE_STABILIZATION_ENABLED: Boolean
         get() = imageStabEnabled
@@ -43,7 +47,7 @@ object FeatureFlags {
 
     private val imageStabEnabled: Boolean by lazy {
         resolveImageStabEnabled(
-            false,
+            true,
             com.ritim.ritimcraw.BuildConfig.DEBUG,
         ) { readSystemProperty("debug.ritim.imagestab") }
     }
