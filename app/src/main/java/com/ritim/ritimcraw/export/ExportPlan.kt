@@ -409,6 +409,16 @@ object ExportPlanner {
         }
 
         // 3. Encoder: requested codec, then progressively relaxed. Every relaxation is an issue.
+        // (fix-hdr10-gate-pick) The encoder pick stays the planner's own
+        // GENERAL-only select, UNCHANGED by this fix: the device leg PROVED
+        // the general encoder accepts and writes the full HDR10 contract
+        // (hdr-static-info in the output format, ST2084/BT2020 accepted —
+        // the 2026-11-28 run on the owner's phone) even without the
+        // hdr-editing feature flag, so a gate-opened HDR10 plan really does
+        // encode on its chosen encoder; the .hdr variant stays what it
+        // always was (never a plan pick — its name marks a different
+        // encoder, and the honesty rule reads the FLAG, never infers an
+        // encoder from a name).
         var pick = select(encoders, eff.codec, eff.bitDepth, eff.rateMode, input)
         if (pick.encoder == null && eff.bitDepth == 10) {
             val p8 = select(encoders, eff.codec, 8, eff.rateMode, input)

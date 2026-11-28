@@ -38,6 +38,24 @@ import com.ritim.ritimcraw.export.hevc.HevcProfile
  * string query, the android-34 jar carries no constant). The bridge maps
  * the chosen HEVC encoder's feature SET booleans; an unknown feature name
  * is false in the probe result (HevcProbeResult's own rule).
+ *
+ * (fix-hdr10-gate-pick) The TWO picks answer two DIFFERENT questions, so
+ * they may name two DIFFERENT encoders — never one fold of the other:
+ * [pickHevc] keeps the planner's own GENERAL pick (the HLG gate's answer,
+ * "which encoder will the plan RUN"); [pickHdrCapable] answers the HDR10
+ * gate's OWN question — "does ANY encoder on this device carry
+ * hdr-editing" — over BOTH the GENERAL encoder and the .hdr variant, with
+ * the same shape checks (10-bit input, Main10/HDR10 profile listing) and
+ * the same ordering, so the flag is never inferred from a NAME (the 15
+ * Ultra's c2.qti.hevc.encoder.hdr carries the feature while the general
+ * c2.qti.hevc.encoder carries only hlg-editing — the gate read the GENERAL
+ * pick alone and closed itself on a phone whose HDR10 encode path works,
+ * the supervisor's device measurement 2026-11-28). The fold stays HONEST:
+ * hdrEditingSupported is the feature of the hdr-capable pick, and the
+ * probe's other facts (the named encoder, the profiles, size/rate) stay
+ * the GENERAL pick's — HevcPreflight decides HDR10 against a profile the
+ * plan's own encoder must also list (its plan-side second lock, ExportPlan
+ * step 4), so a flag that outran the plan's encoder cannot pass silently.
  */
 object HevcProbeSource {
 
@@ -64,8 +82,16 @@ object HevcProbeSource {
     ): HevcPreflight.HevcProbeResult {
         val hevc = pickHevc(facts, width, height, fps)
         val avc = pickAvc(facts, width, height, fps)
+        // (fix-hdr10-gate-pick) The HDR10 gate reads the HDR-CAPABLE pick,
+        // not the GENERAL one: a device whose only hdr-editing encoder is
+        // the .hdr variant still HAS an HDR10 encode path, and the gate
+        // must not close on the general pick's feature list (the gate's
+        // question is the DEVICE's capability; the preflight's other
+        // stages and the planner's own profile lock still name the
+        // general pick).
+        val hdrCapable = pickHdrCapable(facts, width, height, fps)
         val hlgSupported = hevc?.features?.contains("hlg-editing") == true
-        val hdrSupported = hevc?.features?.contains(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing) == true
+        val hdrSupported = hdrCapable?.features?.contains(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing) == true
         return HevcPreflight.HevcProbeResult(
             hevcEncoderName = hevc?.name,
             listedProfiles = hevc?.profiles?.toList() ?: emptyList(),
@@ -96,6 +122,34 @@ object HevcProbeSource {
             // The planner's own order, expressed as a comparator key:
             // unverified size ranks last, then software, then OMX, then
             // the lower ceiling, then the name (stable).
+            listOf(
+                if (e.sizeSupport(width, height, fps) == Support.YES) 0 else 1,
+                if (e.hardware) 0 else 1,
+                if (e.isCodec2) 0 else 1,
+                -(e.bitrateRangeBps?.last ?: 0),
+            ).joinToString("|") { it.toString().padStart(12) } + "|" + e.name
+        }
+
+    /**
+     * (fix-hdr10-gate-pick) The HDR10 gate's own pick: the same best-first
+     * order and the same 10-bit shape checks as [pickHevc], but the role
+     * filter also admits the .hdr VARIANT (Role.HDR_VARIANT — an encoder
+     * VENDORS create FOR HDR work; its name is a fact the EncoderFacts
+     * role derivation reads, never support inferred from it) and the
+     * candidate set is cut to encoders that PROBE the hdr-editing feature.
+     * Null (no such encoder) keeps hdrEditingSupported false — the honest
+     * FEATURE_QUERY refusal, never a flag inferred from a name. The CQ
+     * thumbnail encoder stays out (its own role).
+     */
+    private fun pickHdrCapable(facts: List<EncoderFacts>, width: Int, height: Int, fps: Double): EncoderFacts? =
+        facts.filter {
+            it.mime == ExportCodec.HEVC.mime &&
+                (it.role == EncoderFacts.Role.GENERAL || it.role == EncoderFacts.Role.HDR_VARIANT) &&
+                it.acceptsTenBitInput() && it.supportsTenBitProfile(it.mime) &&
+                it.features.contains(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing)
+        }.minByOrNull { e ->
+            // The same comparator key as pickHevc: verified size first,
+            // hardware, Codec2, the ceiling, then the name (stable).
             listOf(
                 if (e.sizeSupport(width, height, fps) == Support.YES) 0 else 1,
                 if (e.hardware) 0 else 1,

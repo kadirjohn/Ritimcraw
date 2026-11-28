@@ -64,19 +64,26 @@ class Hdr10PqSyntheticExportTest {
         Log.i(tag, "facts: " + facts.filter { it.mime == ExportCodec.HEVC.mime }.map { it.name + " profiles=" + it.profiles + " features=" + it.features })
 
         // The plan the planner makes for an HDR10-shaped request with
-        // the device's REAL facts (the HDR10 gate folds in E2's step 4;
-        // until then this test configures the contract directly — the
-        // writer's format is exactly what the plan would emit).
+        // the device's REAL facts. (fix-hdr10-gate-pick) The gate folds
+        // from the SAME facts here — HevcProbeSource's hdr-capable pick —
+        // so on this device (general encoder hlg-editing only + .hdr
+        // variant hdr-editing) the verdict is Supported and the plan
+        // resolves HDR10 itself; the run below still configures the
+        // contract directly (the writer's format is what the plan emits).
+        val gate = HevcProbeSource.fromFacts(facts, w, h, fps.toDouble(), android.os.Build.VERSION.SDK_INT)
+        Log.i(
+            tag,
+            "gate: hdrEditingSupported=" + gate.hdrEditingSupported +
+                " hlgEditingSupported=" + gate.hlgEditingSupported +
+                " hevc=" + gate.hevcEncoderName + " sizeRateAccepted=" + gate.sizeRateAccepted,
+        )
         val plan = ExportPlanner.resolve(
             ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10, dynamicRange = ExportDynamicRange.HDR10),
             ExportInput(w, h, fps.toDouble()), facts,
-            ExportContext(tenBitPathAvailable = true),
+            ExportContext(tenBitPathAvailable = true, hlgGate = gate, hdr10Gate = gate),
         )
         Log.i(tag, "plan: " + EncoderDiagnostics.planLine("device", plan))
         plan.issues.forEach { Log.i(tag, EncoderDiagnostics.issueLine(it)) }
-        // The planner today resolves HDR10 to SDR (the E1 wall — the
-        // gate lands in step 4); the honest log line above shows it.
-        // The FORMAT below is the HDR10 contract itself.
 
         val out = File(ctx.cacheDir, "hdr10_pq_synth_2s.mp4")
         out.delete()
