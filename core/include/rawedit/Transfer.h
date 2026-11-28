@@ -94,6 +94,14 @@ enum class EncodedTransfer : int {
     // decode (developEncoded) and the GPU YUV pass (EncodedYuvPass) both
     // carry the ordinal; version-bumped in the proxy signature.
     McrawProxy = 4,
+    // A2 (12-parity, night 2026-11-28): the user's Raw Log / Bypass INPUT
+    // choice — the decoded sample codes pass STRAIGHT into the working
+    // space (no transfer decode, no gamut fold on this leg): the flat log
+    // picture the user grades with their own LUT / node CST. Never a
+    // container-declared curve (the container has no such tag) — only the
+    // clip's Kotlin-side input profile resolves it; matrix/range/primaries
+    // stay the container's own.
+    MiLogBypass = 5,
 };
 
 enum class EncodedPrimaries : int {

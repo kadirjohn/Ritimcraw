@@ -701,6 +701,8 @@ class StaticA11yAuditTest {
         // CheckCircle pair icons (the row/tile target toggles; the icons
         // are state marks, the cell already carried this shape for the
         // grid) — reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 60
+        // A2 (12-parity): +1 the input-transform row's decorative light icon
+        // (the row's own text carries the meaning — the pinned-inventory rule).
+        const val DECORATIVE_NULL_COUNT = 61
     }
 }

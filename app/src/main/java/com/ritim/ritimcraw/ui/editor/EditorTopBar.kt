@@ -1176,6 +1176,53 @@ private fun ClipInfoSheet(
                 unknown
             },
         )
+        // ---- A2 (12-parity): the INPUT TRANSFORM choice row -----------------
+        // The owner's "Mi-Log'da sessiz otomatik dönüşüm yerine AÇIK Input
+        // Transform seçimi": Auto (the container's tags — an untagged
+        // transfer resolves to Mi-Log and the decode runs the full
+        // conversion) or Raw Log / Bypass (the flat log picture, no transfer
+        // decode, no gamut fold — the user grades with their own LUT/node
+        // CST). ENCODED clips only (the caller wires the choice; MCRAW hides
+        // the row). A change REOPENS the session (the screen's open keys on
+        // the profile), so the two rows carry the tap.
+        if (info.inputProfile != null) {
+            val current = info.inputProfile
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.editor_input_transform)) },
+                supportingContent = {
+                    Text(
+                        if (current == com.ritim.ritimcraw.data.ClipInputProfile.AUTO) {
+                            stringResource(R.string.editor_input_transform_auto)
+                        } else {
+                            stringResource(R.string.editor_input_transform_bypass)
+                        },
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        painterResource(R.drawable.ic_editor_nav_light),
+                        contentDescription = null,
+                        modifier = Modifier.heightIn(max = 24.dp),
+                    )
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        enabled = info.onInputProfileChange != null,
+                    ) {
+                        // The tap cycles the two choices (a two-value picker;
+                        // the row's own supporting text is the indicator).
+                        info.onInputProfileChange?.invoke(
+                            if (current == com.ritim.ritimcraw.data.ClipInputProfile.AUTO) {
+                                com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS
+                            } else {
+                                com.ritim.ritimcraw.data.ClipInputProfile.AUTO
+                            },
+                        )
+                    },
+            )
+        }
         // RAW source rows (owner request 2026-11-11 section 2): what the
         // source actually is — the sample format and the RAW white level —
         // kept SEPARATE from the DNG write format (16-bit CFA, the export
@@ -1377,6 +1424,18 @@ data class ClipInfo(
     val name: String,
     /** The import-time file name; blank = unknown (the row hides). */
     val originalName: String = "",
+    /**
+     * A2 (12-parity): the clip's INPUT TRANSFORM choice (Auto / Raw Log
+     * Bypass) — [null] hides the row entirely (MCRAW clips and any caller
+     * that did not wire the choice; the default keeps every existing call
+     * site byte-identical).
+     */
+    val inputProfile: com.ritim.ritimcraw.data.ClipInputProfile? = null,
+    /**
+     * A2: the write of a new choice (the row is a picker); null keeps the
+     * row read-only — the choice only changes when a caller can persist it.
+     */
+    val onInputProfileChange: ((com.ritim.ritimcraw.data.ClipInputProfile) -> Unit)? = null,
     val width: Int,
     val height: Int,
     val totalUs: Long,

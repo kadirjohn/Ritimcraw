@@ -31,9 +31,12 @@ internal object ProjectJson {
      * follows the same additive precedent, appended after "timeline".
      * "metadata" (the per-source metadata records, MetadataStore — IN-13
      * Stage A) follows the same additive precedent, appended last.
+     * "inputProfiles" (the encoded clip's input transform choice, A2
+     * 12-parity) follows the same additive precedent, appended after
+     * "metadata".
      */
     private val SECTION_ORDER =
-        listOf("grades", "sources", "exports", "luts", "timeline", "audio", "metadata")
+        listOf("grades", "sources", "exports", "luts", "timeline", "audio", "metadata", "inputProfiles")
 
     /**
      * Renders the whole project.json with [section] set to [renderedSection],
@@ -75,6 +78,34 @@ internal object ProjectJson {
         for (name in ordered) {
             sb.append(',').append(quote(name)).append(':')
             renderRawTo(sections[name], sb)
+        }
+        sb.append('}')
+        return sb.toString()
+    }
+
+    /**
+     * Renders the whole project.json with [section] REMOVED — every other
+     * section preserved raw. A store whose every record normalized to its
+     * default (omit-when-default at the SECTION level: an untouched file
+     * stays byte-identical, never growing an empty section stub).
+     */
+    fun withoutSection(existingText: String?, section: String): String {
+        val root = existingText?.let {
+            runCatching { JsonParser(it).parseValue() as? Map<*, *> }.getOrNull()
+        }
+        val sections = LinkedHashMap<String, String>()
+        root?.forEach { (k, v) ->
+            val name = k.toString()
+            if (name != "version" && name != section && v != null) {
+                sections[name] = renderRaw(v)
+            }
+        }
+        val ordered = SECTION_ORDER.filter { it in sections } +
+            sections.keys.filterNot { it in SECTION_ORDER }
+        val sb = StringBuilder()
+        sb.append("{\"version\":").append(stampFor(root))
+        for (name in ordered) {
+            sb.append(',').append(quote(name)).append(':').append(sections[name])
         }
         sb.append('}')
         return sb.toString()

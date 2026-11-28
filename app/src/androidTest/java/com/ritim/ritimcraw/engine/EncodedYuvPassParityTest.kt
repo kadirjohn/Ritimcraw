@@ -932,5 +932,79 @@ class EncodedYuvPassParityTest {
         } finally {
             NativeSource.jniDevelopSessionClose(session)
         }
-    }
+    }    // ---- A2 (12-parity): the Raw Log / Bypass input choice, both arms ----
+
+    /**
+     * The A2 contract on the device: a LOG_BYPASS-tagged frame (the user's Raw Log
+     * input choice) develops with the sample codes AS the working space — the CPU
+     * oracle (core MiLogBypass = passthrough) and the GPU chain (the YUV pass's
+     * uTransfer 5 = the same passthrough) must agree, and the SAME samples tagged
+     * MiLog must differ (the two routes are never aliases — the AUTO leg's look).
+     */
+    @Test
+    fun a2_log_bypass_matches_between_the_gpu_chain_and_the_cpu_oracle() {
+        val session = com.ritim.ritimcraw.export.NativeGpuDevelop.openSession()
+        assertTrue("the develop session did not open", session > 0)
+        try {
+            val bypassSpec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT709, transfer = SourceTransfer.MiLogBypass,
+                    matrix = SourceMatrix.BT2020, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val f = fixture(320, 180, 10, 0xB2B2)
+            val reduce = 2
+            val fullRange = true
+            val small = reduceFrame(f, reduce)
+            val frame = YuvFrameK(small.w, small.h, true, small.y, small.c, ByteArray(0), small.stride, small.uvStride, 10)
+            val n = small.w * small.h
+
+            // CPU arm: the bypass is the passthrough.
+            val cpu = NativeEncodedDeveloper.develop(frame, bypassSpec, 0, GradeK(), null, null)
+            assertNotNull("the CPU oracle returned null", cpu)
+            // GPU arm: the chain's YUV pass + the rest.
+            val gpu = NativeSource.jniDevelopSessionRenderYuvParcel(
+                session, f.y, f.c, f.w, f.h, f.stride, f.uvStride, f.bits, fullRange,
+                bypassSpec.nativeMatrix, bypassSpec.nativeTransfer, bypassSpec.nativePrimaries, reduce,
+                GradeParcel.encode(GradeK()),
+            )
+            assertNotNull("the GPU chain returned null (${NativeSource.previewLastError()})", gpu)
+            val stats = GradeParitySweep.compare(gpu!!, GradeParitySweep.argbBytes(cpu!!.copyOfRange(2, 2 + n)))
+            Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
+                "a2-bypass gpu-vs-cpu maxDiffLsb=%d mismatch=%.4f%%", stats.maxDiffLsb, stats.mismatchPct))
+            assertTrue(
+                "a2 bypass parity: maxDiffLsb=${stats.maxDiffLsb} mismatch=${stats.mismatchPct}%",
+                stats.maxDiffLsb <= 1 && stats.mismatchPct <= STRICT_MISMATCH_BOUND_PCT,
+            )
+
+            // The AUTO leg's look differs: the SAME samples tagged MiLog (the
+            // container's untagged default) decode through miLogToLinear —
+            // the two input routes are never aliases.
+            val miLogSpec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT2020, transfer = SourceTransfer.MiLog,
+                    matrix = SourceMatrix.BT2020, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val auto = NativeEncodedDeveloper.develop(frame, miLogSpec, 0, GradeK(), null, null)!!
+            val diff = GradeParitySweep.compare(
+                GradeParitySweep.argbBytes(auto.copyOfRange(2, 2 + n)),
+                GradeParitySweep.argbBytes(cpu.copyOfRange(2, 2 + n)),
+            )
+            Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
+                "a2-bypass vs auto maxDiffLsb=%d (must be > 0 — the routes differ)", diff.maxDiffLsb))
+            assertTrue("the bypass and the auto routes are aliases (maxDiffLsb=${diff.maxDiffLsb})", diff.maxDiffLsb > 0)
+        } finally {
+            NativeSource.jniDevelopSessionClose(session)
+        }
+
+}
+
+
 }

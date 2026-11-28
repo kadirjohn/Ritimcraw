@@ -7809,6 +7809,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
                    : transfer == 2 ? rawedit::EncodedTransfer::Srgb
                    : transfer == 3 ? rawedit::EncodedTransfer::Linear
                    : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
+                   : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
                    : rawedit::EncodedTransfer::MiLog;
     frame.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                                      : rawedit::EncodedPrimaries::BT709;
@@ -8085,6 +8086,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
                    : transfer == 2 ? rawedit::EncodedTransfer::Srgb
                    : transfer == 3 ? rawedit::EncodedTransfer::Linear
                    : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
+                   : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
                    : rawedit::EncodedTransfer::MiLog;
     view.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                                    : rawedit::EncodedPrimaries::BT709;

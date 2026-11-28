@@ -120,6 +120,10 @@ float decodeEncodedTransfer(float x, EncodedTransfer t) {
         case EncodedTransfer::Srgb:   return decodeTransfer(x, TransferId::Srgb);
         case EncodedTransfer::Linear: return x;
         case EncodedTransfer::McrawProxy: return mcrawProxyToLinear(x);
+        // A2 (12-parity): the Raw Log / Bypass input choice — the sample code
+        // IS the working-space value; every later stage (the grade, the user's
+        // own LUT/node CST, the tail) sees the flat log picture.
+        case EncodedTransfer::MiLogBypass: return x;
     }
     return miLogToLinear(x);
 }

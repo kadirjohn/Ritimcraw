@@ -914,7 +914,12 @@ class EncodedSource(
      * container would resolve to MiLog, the wrong decode). Null (the
      * default) = the container's own tags stand, byte-identical for every
      * existing caller. The override replaces ONLY the transfer; matrix,
-     * range, primaries and bit depth stay the container's own.
+     * range, primaries and bit depth stay the container's own — with the
+     * two carve-outs the open applies: McrawProxy pins BT.709 matrix +
+     * primaries (the proxy IS LinearRec709 coded), and A2's MiLogBypass
+     * (12-parity: the clip's Raw Log / Bypass INPUT choice) pins PRIMARIES
+     * to BT.709 (the gamut fold after the skipped decode would invent
+     * colors from log codes) with the UserOverride provenance.
      */
     private val transferOverride: com.ritim.ritimcraw.data.color.SourceTransfer? = null,
 ) : AutoCloseable {
@@ -997,18 +1002,30 @@ class EncodedSource(
                 val baseProfile = opened.format.color.profile
                 // An MCRAW neutral proxy is always developed in LinearRec709 before
                 // linearToMcrawProxy; pin BT.709 matrix and primaries alongside transfer.
-                val nextProfile = if (transferOverride == com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy) {
-                    baseProfile.copy(
-                        matrix = com.ritim.ritimcraw.data.color.SourceMatrix.BT709,
-                        primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
-                        transfer = transferOverride,
-                        transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
-                    )
-                } else {
-                    baseProfile.copy(
-                        transfer = transferOverride,
-                        transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
-                    )
+                // A2 (12-parity): LOG_BYPASS pins PRIMARIES to BT.709 the same way —
+                // the bypass skips the transfer decode, so the BT.2020 gamut fold that
+                // rode AFTER it would receive log codes and invent colors (the truth
+                // rule: bypass means the codes ARE the working space; the container's
+                // matrix/range/bit stay its own).
+                val nextProfile = when (transferOverride) {
+                    com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy ->
+                        baseProfile.copy(
+                            matrix = com.ritim.ritimcraw.data.color.SourceMatrix.BT709,
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                        )
+                    com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass ->
+                        baseProfile.copy(
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+                        )
+                    else ->
+                        baseProfile.copy(
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                        )
                 }
                 opened.format.copy(
                     color = opened.format.color.copy(profile = nextProfile),

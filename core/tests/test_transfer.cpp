@@ -725,3 +725,51 @@ TEST_CASE("parity_mcraw_proxy_full_band_matches_developCpus_stage_math") {
     for (size_t i = 0; i < img.rgb.size(); ++i)
         CHECK(img.rgb[i] == doctest::Approx(ref.rgb[i]).epsilon(1e-5));
 }
+
+// ---- A2 (12-parity): the Raw Log / Bypass input choice ---------------------
+
+TEST_CASE("a2_miLogBypass_passes_sample_codes_straight_through") {
+    // The bypass contract: a MiLogBypass-tagged frame's transfer decode is a
+    // NO-OP — the sample code IS the working-space value (the flat log
+    // picture the user grades with their own LUT / node CST). The SAME
+    // samples tagged MiLog decode through miLogToLinear (the two are never
+    // aliases); tagged Linear they are the bypass's exact twin.
+    YuvFrame f;
+    f.width = 2; f.height = 2; f.y.assign(4, 128); f.u.assign(2, 128);
+    f.matrix = YuvMatrix::BT709;
+    f.fullRange = true;
+    const float code = 128.0f / 255.0f; // full-range neutral gray's expanded code
+    f.transfer = EncodedTransfer::MiLogBypass;
+    ImageF bypassed = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(bypassed.rgb[0] == doctest::Approx(code).epsilon(1e-5)); // no curve, no clamp
+    // The Linear tag is the bypass's exact twin (both are passthroughs).
+    f.transfer = EncodedTransfer::Linear;
+    ImageF linear = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(linear.rgb[0] == doctest::Approx(bypassed.rgb[0]).epsilon(1e-6));
+    // The MiLog tag decodes differently (the curves are never aliases).
+    f.transfer = EncodedTransfer::MiLog;
+    ImageF milog = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(milog.rgb[0] == doctest::Approx(miLogToLinear(code)).epsilon(1e-5));
+    CHECK(milog.rgb[0] != doctest::Approx(bypassed.rgb[0]).epsilon(1e-3));
+}
+
+TEST_CASE("a2_miLogBypass_keeps_the_tone_band_off") {
+    // The bypass is an ENCODED-kind input choice, not an MCRAW proxy: the
+    // Stage 9-20 band stays OFF exactly like every other encoded kind (the
+    // pre-parity contract; the band is the McrawProxy path's own).
+    YuvFrame f;
+    f.width = 4; f.height = 4;
+    f.matrix = YuvMatrix::BT709;
+    f.transfer = EncodedTransfer::MiLogBypass;
+    f.fullRange = true;
+    f.y.assign(16, 0);
+    f.u.assign(8, 128);
+    for (int i = 0; i < 16; ++i) f.y[static_cast<size_t>(i)] = static_cast<uint8_t>(12 + i * 3);
+    CHECK(encodedRunsToneBand(f) == false);
+    Grade toned = e0::neutralGrade();
+    toned.shadows = 40.0f;
+    ImageF neutral = developEncoded(f, e0::neutralGrade(), true);
+    ImageF lifted = developEncoded(f, toned, true);
+    for (size_t i = 0; i < neutral.rgb.size(); ++i)
+        CHECK(lifted.rgb[i] == neutral.rgb[i]); // the band never ran
+}

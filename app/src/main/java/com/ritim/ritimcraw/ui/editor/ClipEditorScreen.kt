@@ -982,6 +982,21 @@ fun ClipEditorScreen(
      * through unchanged, exactly as before).
      */
     proxyMcrawTransfer: com.ritim.ritimcraw.data.color.SourceTransfer? = null,
+    /**
+     * A2 (12-parity): the clip's INPUT TRANSFORM choice — the ENCODED
+     * kind's explicit answer to "how do this clip's samples enter the
+     * working space". AUTO (the default) keeps the container's own tags
+     * (untagged -> Mi-Log, today's behavior byte-identical);
+     * LOG_BYPASS routes the open's transfer override to
+     * [SourceTransfer.MiLogBypass] (the decode's transfer leg + the gamut
+     * fold are skipped — the flat log picture for the user's own
+     * LUT/node CST). The ORIGINAL session, the proxy session and every
+     * export read the SAME value (one store, one answer — the brief's
+     * parity rule for A2).
+     */
+    inputProfile: com.ritim.ritimcraw.data.ClipInputProfile = com.ritim.ritimcraw.data.ClipInputProfile.AUTO,
+    /** A2: writes the clip's input profile choice (persists; the session reopens on the new profile). */
+    onInputProfileChange: (com.ritim.ritimcraw.data.ClipInputProfile) -> Unit = {},
     // Proxy status line (None = nothing) + the info sheet's manual Create/Delete proxy
     // items (hidden while the proxy mode is Off).
     proxyStatus: com.ritim.ritimcraw.proxy.ProxyStatus = com.ritim.ritimcraw.proxy.ProxyStatus.None,
@@ -2580,7 +2595,7 @@ fun ClipEditorScreen(
         // screen's. Both keep the decoder open for the whole editor
         // lifetime; when the open fails, sessionRender stays false and the
         // per-render fallback (MCRAW-only, below) takes over.
-        LaunchedEffect(sourceFd, nativeAvailable, sourcePath) {
+        LaunchedEffect(sourceFd, nativeAvailable, sourcePath, inputProfile) {
             if (!canRender) return@LaunchedEffect
             // G3 (additive): a wired proxy runtime resolves the clip's
             // playable proxy FIRST ([ProxyPlaybackGate.open] — the never-half
@@ -2605,6 +2620,22 @@ fun ClipEditorScreen(
             // factory evaluates AFTER `val fd = fdProvider()` (the
             // facts-after-fd contract, PreviewSessions.open).
             var openedFromProxy = false
+            // A2 (12-parity): the clip's input transform choice rides the
+            // encoded source FACTORY as a transfer override — LOG_BYPASS
+            // replaces the decode's transfer leg (the flat log picture),
+            // AUTO (null) keeps the container's own tags exactly as before.
+            // The ORIGINAL leg only (a proxy open keeps its own transfer:
+            // the proxy carries the source's own codes, the same codes the
+            // bypass means — an ENCODED proxy under LOG_BYPASS therefore
+            // ALSO bypasses; an MCRAW proxy keeps its McrawProxy curve).
+            val inputTransfer: com.ritim.ritimcraw.data.color.SourceTransfer? =
+                if (inputProfile == com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS &&
+                    sourcePath == SourcePath.ENCODED
+                ) {
+                    com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
+                } else {
+                    null
+                }
             val opened = PreviewSessions.open(
                 path = sourcePath,
                 fdProvider = {
@@ -2617,6 +2648,16 @@ fun ClipEditorScreen(
                     }
                 },
                 engine = PreviewRenderer.previewEngine,
+                newEncodedSource = { proxyTransfer ->
+                    com.ritim.ritimcraw.engine.EncodedSource(
+                        readAhead = true,
+                        // The two overrides never collide: the proxy leg's
+                        // transfer (McrawProxy for an MCRAW proxy) wins when
+                        // a proxy opened; the input profile's bypass rides
+                        // the ORIGINAL leg only.
+                        transferOverride = proxyTransfer ?: inputTransfer,
+                    )
+                },
                 audioFacts = { if (openedFromProxy) proxyAudioFacts else null },
                 // G3/MCRAW (2026-11-28): a proxy is ALWAYS an encoded file,
                 // so the open routes to the ENCODED engine whatever the
@@ -2662,7 +2703,7 @@ fun ClipEditorScreen(
         // the proxy at the NEXT seek or play — never while playing. The
         // current (original) session is kept as [originalSession] for the
         // paused frame, the new proxy session takes playback/scrub.
-        LaunchedEffect(sourceId, proxyLandedTick) {
+        LaunchedEffect(sourceId, proxyLandedTick, inputProfile) {
             if (proxyLandedTick <= 0) return@LaunchedEffect
             var prevPlaying = isPlaying
             var prevFrame = positionFrame
@@ -2687,8 +2728,25 @@ fun ClipEditorScreen(
                     // The switch target is the clip's PROXY: the ENCODED
                     // engine carries it (an MCRAW clip's proxy included),
                     // with the MCRAW transfer tag when the clip is MCRAW.
+                    // A2: an ENCODED proxy under LOG_BYPASS bypasses too
+                    // (the proxy carries the source's own codes — the same
+                    // codes the bypass means); null proxy transfer falls
+                    // through to the input profile's override.
                     openedFromProxy = { true },
                     proxyTransfer = { proxyMcrawTransfer },
+                    newEncodedSource = { proxyTransfer ->
+                        com.ritim.ritimcraw.engine.EncodedSource(
+                            readAhead = true,
+                            transferOverride = proxyTransfer
+                                ?: if (inputProfile == com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS &&
+                                    sourcePath == SourcePath.ENCODED
+                                ) {
+                                    com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
+                                } else {
+                                    null
+                                },
+                        )
+                    },
                 )
                 val ns = opened.getOrNull()
                 if (ns != null) {
@@ -4370,6 +4428,14 @@ fun ClipEditorScreen(
             // stay 0 on both counts).
             rawSampleFormat = if (sourcePath == SourcePath.MCRAW) "raw16" else null,
             rawWhiteLevel = session?.rawWhiteLevel ?: 0,
+            // A2 (12-parity): the INPUT TRANSFORM choice — ENCODED clips only
+            // (MCRAW has no container transfer to bypass; the row hides there).
+            inputProfile = if (sourcePath == SourcePath.ENCODED) inputProfile else null,
+            onInputProfileChange = if (sourcePath == SourcePath.ENCODED) {
+                { p -> onInputProfileChange(p) }
+            } else {
+                null
+            },
             // (E5-B, night G1) The clip's own audio description for the
             // export sheet's Source row — display fact only (the exporter
             // reads the real one from the native session at run time).

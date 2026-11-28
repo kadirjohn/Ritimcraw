@@ -342,6 +342,10 @@ fun AppNav(
             exportsDeletePrefs = ExportsDeletePrefsStore(project),
             // Proxy mode (Settings): top-level "proxyMode" string scalar, omitted at the default (Off).
             proxyMode = com.ritim.ritimcraw.data.ProxyModeStore(project),
+            // A2 (12-parity): the ENCODED clip's input transform choice
+            // (Auto / Raw Log Bypass) — own "inputProfiles" section keyed
+            // by sourceId, AUTO absent (old files round-trip untouched).
+            inputProfiles = com.ritim.ritimcraw.data.ClipInputProfileStore(project),
         )
     }
     // Image-based stabilization analysis service (S4, ships dark behind
@@ -463,8 +467,12 @@ fun AppNav(
                 // (the parameters travel per-open through loadImageStab;
                 // these seams are the pure native dispatches). The MCRAW
                 // leg warps inside its own develop and needs none of this.
-                encodedSessionFactory = {
+                encodedSessionFactory = { inputTransfer ->
                     com.ritim.ritimcraw.export.EncodedMp4Session(
+                        newSource = {
+                            if (inputTransfer == null) com.ritim.ritimcraw.engine.EncodedSource()
+                            else com.ritim.ritimcraw.engine.EncodedSource(transferOverride = inputTransfer)
+                        },
                         stabWarpFor = { analysisPath, mode, strength, zoomLimit, frameIndex, w, h ->
                             if (!com.ritim.ritimcraw.engine.NativeSource.nativeAvailable) null
                             else com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpResolveFile(
@@ -476,6 +484,18 @@ fun AppNav(
                                 ?: argb
                         },
                     )
+                },
+                // A2 (12-parity): the encoded job's input-profile override —
+                // LOG_BYPASS resolves MiLogBypass (the export develops the
+                // same flat log picture the preview showed), AUTO stays null.
+                encodedInputTransfer = { sourceId ->
+                    if (stores.inputProfiles.get(sourceId) ==
+                        com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS
+                    ) {
+                        com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
+                    } else {
+                        null
+                    }
                 },
 
                 // Export stage timing (owner request 2026-11-13): one
@@ -2707,6 +2727,14 @@ fun AppNav(
                                     stores.metadata.get(r.sourceId)?.transfer?.value,
                                 )
                             },
+                        // A2 (12-parity): the clip's INPUT TRANSFORM choice
+                        // (Auto / Raw Log Bypass) from the shared store — one
+                        // value, read by the preview session open, the proxy
+                        // switch and the exports below (the parity rule).
+                        inputProfile = stores.inputProfiles.get(r.sourceId),
+                        onInputProfileChange = { p ->
+                            stores.inputProfiles.put(r.sourceId, p)
+                        },
                         // In-session switch: the tick bumps when a build for
                         // this clip lands; the screen reopens at the next
                         // seek/play through the runtime's gate (maybeSwitch).
@@ -4394,4 +4422,6 @@ private class Stores(
     val exportsDeletePrefs: ExportsDeletePrefsStore,
     // The proxy mode choice (Off / Ask after import / Automatic), default Off.
     val proxyMode: com.ritim.ritimcraw.data.ProxyModeStore,
+    // A2 (12-parity): the ENCODED clip's input transform choice, per sourceId.
+    val inputProfiles: com.ritim.ritimcraw.data.ClipInputProfileStore,
 )

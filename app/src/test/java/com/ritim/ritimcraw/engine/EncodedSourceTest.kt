@@ -1561,6 +1561,45 @@ class EncodedSourceTest {
         assertEquals(callerWire[0] + 1f, bridged[0]) // one synthetic node appended
     }
 
+    // ---- A2 (12-parity): the Raw Log / Bypass input choice ----
+
+    @Test
+    fun a_bypass_override_pins_the_transfer_and_primaries_at_open() {
+        // LOG_BYPASS rides the SAME transferOverride seam the MCRAW proxy
+        // uses: the open replaces the transfer with MiLogBypass (native
+        // ordinal 5), pins PRIMARIES to BT.709 (the gamut fold after a
+        // skipped decode would invent colors from log codes — the truth
+        // rule), and stamps the USER-OVERRIDE provenance (a choice, never
+        // a probe). The container's matrix/range/bit stay its own.
+        val miLogBt2020 = EncodedColorSpec.fromMediaFormat(
+            "video/hevc", EncodedColorSpec.COLOR_STANDARD_BT2020,
+            EncodedColorSpec.COLOR_RANGE_FULL, null, 2,
+        )
+        val reader = FakeReader(samples(longArrayOf(0)), format = testFormat().copy(color = miLogBt2020))
+        val developer = FakeDeveloper()
+        val source = EncodedSource(
+            reader, FakeDecoder(), developer, gpuDeveloper = null,
+            transferOverride = com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass,
+        )
+        source.open(3)
+        source.renderFrame(0, GradeK())
+        val spec = developer.colors.single()
+        assertEquals(5, spec.nativeTransfer) // core EncodedTransfer::MiLogBypass
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass,
+            spec.profile.transfer,
+        )
+        // The gamut fold is pinned OFF (primaries BT.709 = the working space).
+        assertEquals(0, spec.nativePrimaries)
+        assertEquals(
+            com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+            spec.profile.transferProvenance,
+        )
+        // The container's own matrix/range survive the override.
+        assertEquals(2, spec.nativeMatrix)
+        assertTrue(spec.fullRange)
+    }
+
     /** The native develop boundary, recording everything it was handed. */
     private class FakeDeveloper(
         var result: IntArray? = intArrayOf(4, 4, Int.MIN_VALUE),
