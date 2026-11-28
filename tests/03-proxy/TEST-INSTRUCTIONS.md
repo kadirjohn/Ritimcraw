@@ -1,6 +1,11 @@
 # TEST-INSTRUCTIONS — GPU proxy (Transformer path), 2026-11-28 device fix
 
-Sahibin sabah cihaz testi için talimat. Bu daldaki düzeltmeler (altı bulgu):
+Sahibin sabah cihaz testi için talimat. Bu daldaki düzeltmeler (en yeni
+önce): MCRAW proxy GEOMETRİ düzeltmesi v2 (Bölüm B — denetçi RED'in
+bulgusu: v1 kırpıyordu), MCRAW nötr develop proxy (Bölüm B), play/pause
+renk (Bölüm C), önceki 6 GPU-proxy bulgusu (Bölüm A).
+
+## BÖLÜM A — MP4 GPU proxy (önceki 6 bulgu, sabah testi BEKLEMEDE)
 
 1. **Wrong thread**: `Transformer.start/cancel/getProgress/removeAllListeners` Media3
    1.5.1'de looper doğrulamasından geçiyor (`verifyApplicationThread`,
@@ -57,17 +62,93 @@ Adımlar (sahip, cihazda):
 6. İptal testi: build sırasında iptal et — temiz şekilde vazgeçmeli
    (3 sn kilit yok).
 
+## BÖLÜM B — MCRAW nötr develop proxy (2026-11-28 gece, bu iş; GEOMETRİ DÜZELTMESİ v2)
+
+**Ne değişti:** `.mcraw` klibinde `Create proxy` artık ÇALIŞIR (önce
+MediaExtractor'a giren .mcraw OPEN_IO hatası veriyordu). Yeni yol:
+CFA azaltma (hücre-hizalı binning, önizlemenin kendi yolu) → nötr GPU
+develop (demosaic + as-shot WB, grade YOK) → sabit log-benzeri proxy
+transferi (eğri v1 DEĞİŞMEDİ: linear 1.0 → code 0.5, linear 16.0 →
+code 1.0) → 10-bit HEVC Main10 encoder Surface. Kare PTS'leri kaynakla
+birebir.
+
+**GEOMETRİ DÜZELTMESİ (denetçi RED, bu dalın 3. commit'i):** v1 build
+TAM CFA'yı (örn. 4080x3060) küçük encoder yüzeyine 1:1 blit ediyordu —
+oturumun blit'i "never resampled" tasarımı olduğundan kare KÖŞEDEN
+KIRPILIYORDU (ölçeklenmiyordu). v2: azaltma develop'dan ÖNCE köprüde
+yapılır (reduceCfaBinned, önizleme kuyruğunun kendi hücre-hizalı
+matematiği — 2x2 Bayer deseni korunur) ve encoder yüzeyi AYNI
+azaltılmış boyutta yapılandırılır; blit 1:1 kopya kalır. Eğri aynı,
+sürüm alanı 2'ye çıktı → eski v1 proxyliler imza ile STALE (yeniden
+üretilir).
+
+Adımlar (sahip, cihazda):
+1. Bir MCRAW klip aç, `Create proxy`'ye dokun. Build **Ready** olmalı.
+   (Cihazda önceden v1 proxy üretildiyse imza değiştiğinden otomatik
+   yeniden üretilir — eski dosya oynatılmaz.)
+2. Oynat: akıcı olmalı; renk NÖTR bir develop görünümü (grade yok —
+   pozlama slider'ı 0'da bırakılırsa orijinal pause karesine yakın).
+3. **Kırpmama testi (yeni, kritik):** karenin KÖŞELERİ tam olmalı —
+   vizörde görünen çerçeve kenarları (bir köşeye yakın bir nesneyle
+   çekilmiş klip en iyisi) proxy oynatımında da EKSİKSİZ görünmeli.
+   v1'de sağ/alt kenar kesik görünürdü.
+4. **Grade canlılığı testi (kritik):** OYNATIRKEN pozlama slider'ını
+   çekin — kare AYDINLANMALI/KARARMALI (proxy üzerinde grade canlı;
+   oynatma sırasında sabit log görünümü KALMAMALI). Sonra DURAKLATIN:
+   tam çözünürlüklü orijinal kare yine grade'li görünmeli (pause karesi
+   orijinalden — sahip kuralı, değişmedi).
+5. Duraklatıp bırakınca play/pause RENK TUTARLILIĞI (Bölüm C) aynı
+   klipte de aranır.
+
+Beklenen (ffprobe):
+```
+codec_name=hevc, pix_fmt=yuv420p10le, kısa kenar 1080'YE EŞİT VEYA
+BİRAZ ALTINDA (binning hücre adımları: 3840x2160 → 1920x1080 TAM;
+4080x3060 → 1360x1020 — hücre hizası 1080'yi biraz aşabilir altında
+kalır, asla ÜSTÜNE çıkmaz; azaltma hiçbir zaman up-scale değil),
+nb_read_packets = kaynağın kare sayısı
+```
+Portre (rotation 90): kayıt eksenlerinde 3840x2160 → azaltılmış sensör
+ızgarası 1920x1080 → DİK çıktı 1080x1920 (kısa kenar 1080).
+
+## BÖLÜM C — PLAY/PAUSE RENK TUTARSIZLIĞI (sahibin 02:3x bulgusu)
+
+**Belirti:** MP4 Log klip PLAY'de LOG (graded değil), PAUSE'de graded.
+**Kök neden (kod düzeyinde kanıtlandı):** ENCODED proxy'nin pikselleri
+kaynağınkiler (Transformer KEEP_HDR tone-map yapmaz), AMA donanım
+encoder kendi container color tag'lerini YAZAR — color anahtarı
+verilmeyen HEVC encoder çıktıyı "SDR video" (COLOR_TRANSFER 3) olarak
+etiketler. Oynatma `EncodedColorSpec.fromMediaFormat` bu tag'i
+Rec.709OETF diye çözer → Mi-Log verisi YANLIŞ ters eğriyle "lineer"
+yapılır → PLAY düz/graded-olmayan görünüm. PAUSE karesi orijinalin
+session'ından geldiği için (ProxyPlaybackPolicy.sourceFor SETTLE →
+ORIGINAL) doğru graded görünür → tutarsızlık.
+**Düzeltme:** proxy'nin transferi ARTIK KAYNAĞIN kendi transferi
+(proxy'nin pikselleri kaynağın — kod düzeyinde kök kural): oynatma
+session'ı kaynağın ölçülmüş metadata transfer'ı ile açılıyor
+("untagged" → MiLog pin'i; sdr-video → Rec709; st2084/hlg → kendi).
+Pause-orijinal kuralı AYNEN kaldı (sahip kararı) — yalnız PLAY'deki
+yanlış decode giderildi.
+
+Adımlar (sahip, cihazda):
+1. Mi-Log 4K60 klibi AÇIN (proxy'si hazır olsun; yoksa önce üretin).
+2. OYNATIN: kare graded görünmeli — slider'ları oynatmadan once bile
+   (grade nötrse bile log-DEĞİL, düz SDR-yumuşak görünüm; grade varsa
+   grade'in görünümü).
+3. DURAKLATIN: tam çözünürlüklü kare — PLAY'dekiyle AYNI grade görünümü
+   (fark yalnız çözünürlük/netlikte olmalı, RENKTE değil).
+4. POZLAMA slider'ını değiştirip tekrar oynatın-duraklatın: her iki durum
+   da aynı anda aydınlanmalı/kararmalı; play'de "log gibi düz" geri
+   dönmemeli.
+
 Başarısızsa ne yazılacak (logcat):
-- Yine `Transformer is accessed on the wrong thread` → 1. düzeltme
-  yetersiz; tam logcat satırı + hangi adımda.
-- Yine `EACCES` / `ERROR_CODE_IO_NO_PERMISSION` → 4. düzeltme yetersiz;
-  tam istisna satırı (hangi /proc/self/fd numarası, hangi DataSource).
-- "short build" / "the encode ended after X of Y frames" → 2. düzeltme
-  yetersiz; X ve Y değerleriyle birlikte.
-- Çıktı boyutu yanlış (ffprobe) → 3./5. düzeltme; ffprobe çıktısını
-  aynen (rotasyonlu klipse rotation bilgisini de).
-- Başka bir `ritim-proxy: failed reason=...` satırı → reason metni aynen
-  (h264-fallback adayı işaretliyse onunla birlikte).
+- `ritim-proxy: failed ...` satırı → reason metni aynen.
+- PLAY'de hâlâ log görünümü → Bölüm C düzeltmesi yetersiz;
+  `ritim-trace`'te `encoded open: ... raw[standard=.. range=.. transfer=..]
+  -> spec[matrix=.. transfer=..]` satırını alın (proxy açılışının kendi
+  çözümlemesi) + hangi klip (Mi-Log mu, SDR-etiketli mi).
+- MCRAW proxy build başarısız → `ritim-proxy: failed reason=...` aynen
+  (h264-fallback adayı işaretliyse onunla).
 
 ffprobe komutları (proxy dosyasını bilgisayara çekip):
 ```
@@ -79,10 +160,18 @@ ffprobe -v error -select_streams v:0 -show_entries \
   -of default=noprint_wrappers=1 <proxy.mp4>
 ffprobe -v error -count_packets -select_streams v:0 \
   -show_entries stream=nb_read_packets -of csv=p=0 <proxy.mp4>
+ffprobe -v error -select_streams v:0 -show_entries \
+  stream=color_transfer,color_range,color_primaries \
+  -of default=noprint_wrappers=1 <proxy.mp4>
 ```
 Beklenen: `codec_name=hevc`, `pix_fmt=yuv420p10le` (10-bit kaynakta),
-`width/height` = CPU yolu geometrisi (portrede 1080x1920),
-`nb_read_packets` = kaynağın kare sayısı.
+`width/height` = azaltma planının DİK boyutları (portrede 1080x1920;
+MCRAW kısa kenar 1080'ye eşit ya da binning hücresi kadar altında —
+asla üstünde, Bölüm B), `nb_read_packets` = kaynağın kare sayısı.
+`color_transfer` alanı
+DEĞİŞEBİLİR (encoder'ın kendi yazdığı) — oynatma artık container
+etiketine DEĞİL kaynağın ölçülmüş transfer'ine güveniyor (Bölüm C);
+etiket yanlışsa bile görünüm doğru olmalı, etiket sadece bilgi.
 
 DÜRÜST NOT — H.264 FALLBACK BU SÜRÜMDE KABLOSUZ: başarısız bir 10-bit
 HEVC build'i kuyruk kaydına "h264-fallback candidate" işaretini taşır ama
@@ -91,6 +180,13 @@ bu işareti okuyup kuyruğa yeni bir build atan taraf HENÜZ KODLU DEĞİL
 olmayan bir durum görürse: proxy Failed olarak görünür (bildirimde neden
 metniyle birlikte) ve bu beklenen bir davranıştır — 8-bit H.264'e otomatik
 düşüş bu sürümde yok; manuel yeniden deneme aynı ayarları tekrar dener.
+
+DÜRÜST NOT — GÖRSEL DOĞRULAMA: bu gece ajanı görüntü/video KÖR (kural:
+ekran görüntüsü yok, piksel yargısı yok). Yukarıdaki renk adımlarının
+hepsi sahibin sabah cihaz turunun görsel onayına muhtaç; kod yalnız
+sayısal parite (transfer ters eğrisi, exact inverse, JVM testleri)
+kanıtı taşır. MCRAW proxy'nin cihaz hızı + ısı + Main10 varlığı da
+"doğrulanmadı" — ölçüm listesi Bölüm B'de.
 
 NOT (denetçi maddesi b): gece raporundaki ffprobe ölçümleri ÜRETİM
 KANITI DEĞİLDİR — Transformer cihazda hiç başlamadı (wrong-thread

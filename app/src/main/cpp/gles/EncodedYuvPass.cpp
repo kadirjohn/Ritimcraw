@@ -38,7 +38,7 @@ uniform ivec2 uSrcSize;    // luma plane size
 uniform ivec2 uChromaSize; // chroma plane size (ceil(w/2), ceil(h/2))
 uniform vec4 uRange;       // offY, rangeY, offC, rangeC (code units)
 uniform vec4 uCoef;        // rV, gU, gV, bU
-uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear
+uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve)
 uniform int uGamut;        // 1 = BT.2020 -> Rec.709 matrix
 uniform mat3 uGm;          // row-major (uploaded with transpose)
 uniform vec3 uGain;        // WB/temp/tint gains
@@ -60,6 +60,23 @@ float miLogToLinear(float x) {
     return sqrt(x / kC) + kR0;
 }
 
+// The MCRAW neutral develop proxy's curve, version 1 (core/src/Transfer.cpp
+// mcrawProxyToLinear — the constants are the header's own): toe below code
+// 0.5, log2 segment above, exact inverse on both sides. The anchors are
+// EXACT: code 0.5 -> linear 1.0, code 1.0 -> linear 16.0 (linRef 15: the log
+// segment spans one octave). A code above 1.0 decodes above linear 16
+// (the encoder clamped; the decode never invents a cap).
+float mcrawProxyToLinear(float code) {
+    const float cutLin = 1.0, cutCode = 0.5, linRef = 15.0, logSlope = 0.5;
+    if (code <= 0.0) return 0.0;
+    if (code <= cutCode) {
+        float t = code / cutCode;
+        return t * t * cutLin;
+    }
+    float s = (code - cutCode) / logSlope;
+    return cutLin + linRef * (pow(2.0, s) - 1.0);
+}
+
 float spowf(float x, float e) {
     return x < 0.0 ? -pow(-x, e) : pow(x, e);
 }
@@ -68,6 +85,7 @@ float decodeOne(float x) {
     if (uTransfer == 0) return miLogToLinear(x);
     if (uTransfer == 1) return x <= 0.081 ? x / 4.5 : spowf((x + 0.099) / 1.099, 1.0 / 0.45);
     if (uTransfer == 2) return x <= 0.040449936 ? x / 12.92 : spowf((x + 0.055) / 1.055, 2.4);
+    if (uTransfer == 4) return mcrawProxyToLinear(x);
     return x;
 }
 

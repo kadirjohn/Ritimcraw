@@ -1082,10 +1082,13 @@ bool DevelopSession::setEncoderSurface(ANativeWindow* window,
 // with commit (b).
 DevelopFrameResult DevelopSession::renderFrameToEncoder(
         const DevelopFrameRequest& req, const DevelopGrade& grade,
-        int64_t ptsUs, int rotationDeg) {
+        int64_t ptsUs, int rotationDeg, bool mcrawProxyEncode) {
     DevelopFrameRequest folded = req;
     applyGradeToRequest(grade, &folded);
     folded.rawLevels = rawLevelsFromGrade<rawedit::RawLevelsOverride>(grade);
+    // The MCRAW proxy transfer flag rides the folded copy (APPEND-ONLY,
+    // default false: every existing render stays byte-identical).
+    folded.mcrawProxyEncode = mcrawProxyEncode;
     if (impl_ != nullptr) {
         std::lock_guard<std::mutex> stateLock(impl_->mutex);
         if (impl_->colorNodesActive) {

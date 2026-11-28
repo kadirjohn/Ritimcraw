@@ -31,6 +31,45 @@ float miLogToLinear(float x);
 // clamped; callers clamp to [0,1] for display.
 float linearToRec709(float lin);
 
+// ---- MCRAW neutral develop proxy transfer (docs/PROXY_PLAN.md section 2.2) ----
+//
+// The MCRAW proxy is a NEUTRAL develop (demosaic + as-shot WB + the
+// LinearRec709 working space, no grade) coded through a FIXED log-like
+// transfer the app owns — so one proxy serves every grade and the decode
+// back to the linear working space never clips highlights the way a
+// Rec.709 OETF would (the OETF saturates at 1.0; a raw highlight above
+// 1.0 would be irrecoverable and the exposure slider would desync proxy
+// and original).
+//
+// The curve (version 1, "mcrawProxyTransferVersion=1" in ProxySignature):
+// a two-segment LOG-LIKE map of SCENE LINEAR to the code domain [0,1]:
+//   lin <= cut : sqrt(lin / kCutLin) * kCutCode           (sqrt toe, exact inverse)
+//   lin >  cut : kCutCode + kLogSlope * log2(1 + lin/kLinRef)
+// with the segments' VALUES AND SLOPES matched at the cut so the curve is
+// C1-continuous, and the knee placed so the whole sensor highlight range
+// (linear > 1.0 included) codes monotonically without ever saturating:
+//   kLinRef  = 15.0    the log segment's reference span: linear 16.0 ->
+//   kCutLin  = 1.0     the toe covers the [0, 1] linear range exactly
+//   kCutCode = 0.5     the toe's top: mid-code, half the code range left
+//                      for the log segment (linear 1.0 -> 0.5)
+//   kLogSlope = 0.5    per log2 step (linear 1.0 -> 0.5; 16.0 -> 1.0)
+// Slope at the cut: the toe's slope there is kCutCode / (2*kCutLin) =
+// 0.25; the log's is kLogSlope/(ln2*(kCutLin + kLinRef)) = 0.0462.
+// The slopes do NOT match — the curve is C0-continuous with a slope
+// BREAK at the cut, mirroring Mi-Log's own toe/segment break (kPt). A
+// slope break is honest for an encode: it costs no bits and the decode
+// is exact on both sides. Documented, not hidden.
+//
+// Domain and range: lin < 0 codes to 0 (the mirror of miLogToLinear's
+// kR0 clamp); lin = 0 codes to 0; lin = kCutLin codes to kCutCode; the
+// log segment is UNBOUNDED above (linear 16.0 codes EXACTLY 1.0, linear
+// 32 codes ~1.054 — the ENCODER clamps to the code range, the DECODE never does:
+// decodeEncodedTransfer returns the exact inverse on both segments, so
+// the quantization is the only loss).
+float mcrawProxyTransferVersion();
+float linearToMcrawProxy(float lin);
+float mcrawProxyToLinear(float code);
+
 // How an encoded clip's YCbCr samples are to be read (E0). The container
 // (MediaFormat KEY_COLOR_STANDARD / RANGE / TRANSFER + the track profile)
 // declares these; the Kotlin side maps them to this vocabulary ONCE
@@ -49,6 +88,12 @@ enum class EncodedTransfer : int {
     Rec709 = 1,   // BT.709 / BT.601 / BT.2020 SDR OETF (Color.h Rec709OETF)
     Srgb = 2,
     Linear = 3,
+    // The MCRAW neutral develop proxy's own curve (see
+    // linearToMcrawProxy): an ENCODED clip whose samples are the neutral
+    // develop of a RAW clip coded through the proxy transfer. The CPU
+    // decode (developEncoded) and the GPU YUV pass (EncodedYuvPass) both
+    // carry the ordinal; version-bumped in the proxy signature.
+    McrawProxy = 4,
 };
 
 enum class EncodedPrimaries : int {

@@ -191,6 +191,8 @@ interface Mp4Session {
     fun renderFrameToEncoder(
         handle: Long, frameIndex: Int, ptsUs: Long, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
         rotationDeg: Int,
+        /** The MCRAW neutral proxy build: true = the TAIL applies the proxy transfer, not the Rec.709 OETF. */
+        mcrawProxy: Boolean = false,
     ): Boolean = false
 
     /** ptsUs of frame [frameIndex] (-1 on a bad handle). */
@@ -524,6 +526,17 @@ interface GpuDevelop {
      * thread). 0 is the byte-identical upright copy. False names the
      * step in [lastDetail].
      *
+     * GEOMETRY (2026-11-28 audit finding 1, the MCRAW proxy): the session's
+     * blit is 1:1-PIXELS ONLY, so a frame whose dims differ from the encode
+     * surface's is CLIPPED, never scaled. The Mp4Exporter export guards
+     * this with its encoderDrawEligible gate (encodeDims == outDims); the
+     * MCRAW proxy build instead REDUCES the CFA to the target inside the
+     * bridge: [strideN] is the reduction plan's binning stride (1 = the
+     * identity, the export's own value, byte-identical), > 1 = the bridge
+     * decimates the frame's CFA with the preview's own cell-aligned binning
+     * (rawedit::reduceCfaBinned) before the develop — the develop renders
+     * the reduced mosaic and the blit stays a plain copy.
+     *
      * GRADE PARCEL (commit b): the 30 scalar grade fields cross as ONE
      * flat FloatArray — GradeParcel.encode(grade), the GENERATED slot
      * layout (tools/gen-grade-parcel.py is the single source of truth for
@@ -547,6 +560,16 @@ interface GpuDevelop {
         warpActive: Boolean,
         warpM: FloatArray,
         rotationDeg: Int,
+        /** The MCRAW neutral proxy build: true = the TAIL applies the proxy transfer, not the Rec.709 OETF. */
+        mcrawProxy: Boolean = false,
+        /**
+         * The CFA reduction stride (the MCRAW proxy's geometry fix): 1 = the
+         * identity (the export's own value, byte-identical); > 1 = the bridge
+         * decimates the CFA with the preview's cell-aligned binning before the
+         * develop, so the 1:1-pixels blit lands the reduced frame onto the
+         * surface the caller configured at the SAME dims.
+         */
+        strideN: Int = 1,
     ): Boolean
 
     /**
@@ -722,10 +745,13 @@ internal object NativeGpuDevelop : GpuDevelop {
         warpActive: Boolean,
         warpM: FloatArray,
         rotationDeg: Int,
+        mcrawProxy: Boolean,
+        strideN: Int,
     ): Boolean = NativeSource.jniDevelopSessionRenderFrameToEncoderParcel(
         sessionHandle, clipHandle, frameIndex, ptsUs, gradeParcel,
         lutPath, lutStrength, lutRole, lutInGamut, lutInTransfer,
         lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg,
+        mcrawProxy, strideN,
     )
 
     override fun resolveWarp(

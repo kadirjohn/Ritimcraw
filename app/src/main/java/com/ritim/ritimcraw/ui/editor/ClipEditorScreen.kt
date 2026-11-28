@@ -971,6 +971,17 @@ fun ClipEditorScreen(
     // the file). Null (the default) = the flag-off path, byte-identical to
     // the pre-G3 open: every existing caller keeps sourceFdProvider.
     proxyOpenFd: () -> Int = { -1 },
+    /**
+     * G3/MCRAW (2026-11-28): the TRANSFER the clip's MCRAW proxy carries
+     * (the neutral develop coded through the proxy curve — the container
+     * cannot declare it, the truth rule). Non-null ONLY for an MCRAW clip
+     * with a playable proxy: the session that opens the PROXY names the
+     * tag here and the develop decodes it exactly like a declared curve
+     * (SourceTransfer.McrawProxy). Null (the default) = no MCRAW proxy
+     * transfer (the ENCODED kind's proxy passes the container's own tags
+     * through unchanged, exactly as before).
+     */
+    proxyMcrawTransfer: com.ritim.ritimcraw.data.color.SourceTransfer? = null,
     // Proxy status line (None = nothing) + the info sheet's manual Create/Delete proxy
     // items (hidden while the proxy mode is Off).
     proxyStatus: com.ritim.ritimcraw.proxy.ProxyStatus = com.ritim.ritimcraw.proxy.ProxyStatus.None,
@@ -2598,6 +2609,16 @@ fun ClipEditorScreen(
                 },
                 engine = PreviewRenderer.previewEngine,
                 audioFacts = { if (openedFromProxy) proxyAudioFacts else null },
+                // G3/MCRAW (2026-11-28): a proxy is ALWAYS an encoded file,
+                // so the open routes to the ENCODED engine whatever the
+                // clip's own kind is (an MCRAW clip's neutral-develop proxy
+                // plays through EncodedPreviewSession + the McrawProxy
+                // transfer tag; the original MCRAW session stays open beside
+                // it for the paused full-res frame).
+                openedFromProxy = { openedFromProxy },
+                // The MCRAW proxy's transfer (null = the container's own tags
+                // stand, the ENCODED kind's pass-through proxy).
+                proxyTransfer = { if (openedFromProxy) proxyMcrawTransfer else null },
             )
             val s = opened.getOrNull()
             if (s != null) {
@@ -2654,6 +2675,11 @@ fun ClipEditorScreen(
                     fdProvider = { fd },
                     engine = PreviewRenderer.previewEngine,
                     audioFacts = { proxyAudioFacts },
+                    // The switch target is the clip's PROXY: the ENCODED
+                    // engine carries it (an MCRAW clip's proxy included),
+                    // with the MCRAW transfer tag when the clip is MCRAW.
+                    openedFromProxy = { true },
+                    proxyTransfer = { proxyMcrawTransfer },
                 )
                 val ns = opened.getOrNull()
                 if (ns != null) {

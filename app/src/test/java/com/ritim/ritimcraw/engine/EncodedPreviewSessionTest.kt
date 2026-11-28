@@ -561,6 +561,8 @@ class EncodedPreviewSessionTest {
 
         val frames = ArrayList<YuvFrameK>()
         val grades = ArrayList<GradeK>()
+        /** The color spec each develop was handed (the transfer-override lock reads it). */
+        val colors = ArrayList<EncodedColorSpec>()
 
         override fun develop(
             frame: YuvFrameK,
@@ -572,6 +574,7 @@ class EncodedPreviewSessionTest {
         ): IntArray? {
             frames.add(frame)
             grades.add(grade)
+            colors.add(color)
             return result
         }
 
@@ -627,25 +630,105 @@ class EncodedPreviewSessionTest {
     ): List<EncodedSample> = ptsUs.mapIndexed { i, pts ->
         EncodedSample(ByteArray(4) { it.toByte() }, pts, i in syncAt)
     }
-}
 
-/** Shared clip format for the fakes (nested classes reach file-private decls). */
-private fun testFormat(): EncodedVideoFormat = EncodedVideoFormat(
-    mime = "video/avc",
-    width = 4,
-    height = 4,
-    orientationDeg = 0,
-    color = EncodedColorSpec.legacy8bit(),
-    codecConfig = listOf(byteArrayOf(1, 2)),
-)
+    // ---- G3/MCRAW (2026-11-28): the proxy routing + the transfer override ----
 
-/** A ClipAudioSource stand-in for the openAudio seam tests (nothing runs). */
-private class FakeClipAudioSource : ClipAudioSource {
-    override val sampleRate = 44_100
-    override val channels = 1
-    override fun seekTo(frameOffset: Long) {}
-    override fun readChunk(maxFrames: Int): ShortArray? = null
-    override fun release() {}
+    @Test
+    fun factory_routes_an_mcraw_clips_proxy_to_the_encoded_engine() = runBlocking {
+        // The 2026-11-28 MCRAW brief's playback architecture: a proxy is
+        // ALWAYS an encoded file (an MP4 the proxy build wrote), so the
+        // session that opens it runs the ENCODED engine whatever the CLIP's
+        // own kind is — an MCRAW clip's neutral-develop proxy plays through
+        // EncodedPreviewSession; the native preview session stays open
+        // beside it for the paused full-res frame (the screen's own wiring).
+        val developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() })
+        val fake = fakeSource(pts = longArrayOf(0, 33_333), developer = developer)
+        val outcome = PreviewSessions.open(
+            path = SourcePath.MCRAW, // the CLIP's kind — the PROXY is what opened
+            fdProvider = { 7 },
+            engine = engine,
+            newEncodedSource = { fake },
+            openedFromProxy = { true },
+            // The MCRAW proxy's transfer: the container cannot declare it.
+            proxyTransfer = { com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy },
+        )
+        // The ENCODED session opened (not the native one, which would have
+        // failed without the .so): the routing worked.
+        val session = outcome.getOrThrow()
+        assertEquals(2, session.frames)
+        session.close()
+    }
+
+    @Test
+    fun factory_threads_the_proxy_transfer_into_the_source_the_open_resolves() = runBlocking {
+        // The transfer override reaches the EncodedSource the factory built
+        // AND survives the source's own open into the color spec the frames
+        // develop through (the auditor's K-2 lock: a sabotage that drops
+        // the override anywhere on the path — the factory's argument, the
+        // source's construction, or the open's application — fails HERE,
+        // not silently).
+        var sourceTransferArg: com.ritim.ritimcraw.data.color.SourceTransfer? = null
+        val developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() })
+        val fakeSourceFactory = { transfer: com.ritim.ritimcraw.data.color.SourceTransfer? ->
+            sourceTransferArg = transfer
+            // A source carrying the override (the production shape the
+            // default factory builds; the test mirrors it explicitly so
+            // the color the develop sees is the overridden one).
+            com.ritim.ritimcraw.engine.EncodedSource(
+                reader = FakeReader(samples(longArrayOf(0, 33_333))),
+                decoder = FakeDecoder(),
+                developer = developer,
+                transferOverride = transfer,
+            )
+        }
+        val outcome = PreviewSessions.open(
+            path = SourcePath.MCRAW,
+            fdProvider = { 7 },
+            engine = engine,
+            newEncodedSource = fakeSourceFactory,
+            openedFromProxy = { true },
+            proxyTransfer = { com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy },
+        )
+        val session = outcome.getOrThrow()
+        // 1. The factory RECEIVED the override (the facts-after-fd contract:
+        //    the transfer lambda ran inside the open, not at the call site).
+        assertEquals(com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy, sourceTransferArg)
+        // 2. The OPEN APPLIED it: the develop the session's render hands the
+        //    frame to sees the McrawProxy decode — nativeTransfer 4 (core's
+        //    EncodedTransfer::McrawProxy), the profile's own transfer field,
+        //    and the CALLER-declared provenance (Probed, never Container —
+        //    the container cannot declare this curve; a stripped override
+        //    leaves the untagged MiLog default here and this fails).
+        session.render(0, com.ritim.ritimcraw.data.GradeK(), maxDim = 256, lutPath = null,
+            gyroPath = null, renderClass = PreviewTiers.RenderClass.SETTLE, chainWire = null)
+        val spec = developer.colors.single()
+        assertEquals(4, spec.nativeTransfer)
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy,
+            spec.profile.transfer,
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+            spec.profile.transferProvenance,
+        )
+        session.close()
+    }
+
+    @Test
+    fun factory_keeps_the_original_path_routing_without_a_proxy() = runBlocking {
+        // openedFromProxy false (the default): the CLIP's own path routes —
+        // an MCRAW clip opens the NATIVE session (which fails cleanly on the
+        // JVM without the .so, the pre-G3 behavior byte-identical), never the
+        // encoded engine.
+        val outcome = PreviewSessions.open(
+            path = SourcePath.MCRAW,
+            fdProvider = { 7 },
+            engine = engine,
+            openedFromProxy = { false },
+        )
+        assertTrue(outcome.isFailure)
+        assertEquals(NativeSource.nativeUnavailableMessage, outcome.exceptionOrNull()?.message)
+    }
 }
 
 /**
@@ -718,4 +801,23 @@ class ArgbScaleTest {
         }
         assertTrue(threw)
     }
+}
+
+/** Shared clip format for the fakes (nested classes reach file-private decls). */
+private fun testFormat(): EncodedVideoFormat = EncodedVideoFormat(
+    mime = "video/avc",
+    width = 4,
+    height = 4,
+    orientationDeg = 0,
+    color = EncodedColorSpec.legacy8bit(),
+    codecConfig = listOf(byteArrayOf(1, 2)),
+)
+
+/** A ClipAudioSource stand-in for the openAudio seam tests (nothing runs). */
+private class FakeClipAudioSource : ClipAudioSource {
+    override val sampleRate = 44_100
+    override val channels = 1
+    override fun seekTo(frameOffset: Long) {}
+    override fun readChunk(maxFrames: Int): ShortArray? = null
+    override fun release() {}
 }

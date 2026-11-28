@@ -472,7 +472,7 @@ uniform float uSaturation;     // raw grade.saturation (stage 20); 0.0 = the CPU
      * own text, the 20/23 cut's other half.
      */
     private const val kDevelopTailUniforms: String = """uniform int uTonemap;           // grade.tonemap (stage 23): 0 off, 1 ACES, 2-5 AgX Punchy/Golden/Greyscale/Base
-uniform int uOetf;              // 1 = apply linearToRec709 (export shape); 0 = linear endpoint (parity)
+uniform int uOetf;              // 1 = apply linearToRec709 (export shape); 2 = apply linearToMcrawProxy (the MCRAW neutral proxy's encode); 0 = linear endpoint (parity)
 uniform float uLutStrength;      // raw grade.lutStrength (stage 24), ALREADY [0,1] (GradeK percent / 100, mapped Kotlin-side); 0.0 = the CPU's own skip
 uniform highp sampler3D uLut;    // the parsed .cube as RGBA32F (texelFetch, trilinear by hand in lutSample); unit 5; a dummy 2x2x2 table when no LUT is bound
 uniform int uLutSize;            // the table's LUT_3D_SIZE N (2..128); 0 = no table uploaded (the strength gate keeps the sampler unread)
@@ -634,6 +634,20 @@ const int kDy[8] = int[8](0, 0, -1, 1, -1, 1, -1, 1);
 float linearToRec709(float lin) {
     if (lin < 0.018) return 4.5 * lin;
     return 1.099 * pow(lin, 0.45) - 0.099;
+}
+
+// The MCRAW neutral develop proxy's ENCODE curve, version 1 (core/src/
+// Transfer.cpp linearToMcrawProxy; the constants are the header's own):
+// sqrt toe to code 0.5 at linear 1.0, log2 slope 0.5 above, linRef 15 so
+// linear 16.0 codes EXACTLY 1.0 (four stops of highlight above mid grey
+// reach full code; everything above keeps climbing). UNCLAMPED: the
+// ENCODER surface clamps to its code range; the decode side's exact
+// inverse never invents a cap.
+float linearToMcrawProxy(float lin) {
+    const float cutLin = 1.0, cutCode = 0.5, logSlope = 0.5, linRef = 15.0;
+    if (lin <= 0.0) return 0.0;
+    if (lin <= cutLin) return sqrt(lin / cutLin) * cutCode;
+    return cutCode + logSlope * log2(1.0 + (lin - cutLin) / linRef);
 }
 """
 
@@ -1255,6 +1269,9 @@ vec3 lutManagedPixel(vec3 px) {
     }
     if (uOetf == 1) {
         c = vec3(linearToRec709(c.r), linearToRec709(c.g), linearToRec709(c.b));
+    }
+    if (uOetf == 2) {
+        c = vec3(linearToMcrawProxy(c.r), linearToMcrawProxy(c.g), linearToMcrawProxy(c.b));
     }
     oCol = vec4(c, 1.0);
 }
