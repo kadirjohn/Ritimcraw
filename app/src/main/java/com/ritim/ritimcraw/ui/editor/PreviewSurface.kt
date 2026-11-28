@@ -17,6 +17,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -284,6 +285,17 @@ fun PreviewSurface(
     state: PreviewState,
     errorText: String?,
     accessLost: Boolean,
+    // B4 (brief 04 storage): the access-lost notice's SUPPORT body and
+    // action. Null action keeps the notice exactly today's two lines
+    // (title + "Access lost"); a non-null action renders the body line
+    // ("the source storage may be unplugged…") and a text button under
+    // the notice — the editor's shortcut to the Sources screen, where
+    // the re-plug story and the re-link flow live. The body string is
+    // a plain parameter (not a resource read) so this composable stays
+    // resource-free and its existing tests keep working.
+    accessLostBody: String? = null,
+    onAccessLostAction: (() -> Unit)? = null,
+    accessLostActionLabel: String? = null,
     sourceWidth: Int,
     sourceHeight: Int,
     // Container orientation (0/90/180/270 CW) from the open preview session so
@@ -680,6 +692,23 @@ fun PreviewSurface(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
+                    // B4 (brief 04 storage): the support body names the
+                    // likely cause (an unplugged source) and the action
+                    // routes to Sources — where the storage story lives.
+                    // Both render only when the caller provides them.
+                    if (accessLostBody != null) {
+                        Text(
+                            accessLostBody,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (onAccessLostAction != null && accessLostActionLabel != null) {
+                        TextButton(onClick = onAccessLostAction) {
+                            Text(accessLostActionLabel)
+                        }
+                    }
                 }
                 // FAILED only happens with no frame on screen (stateOf), so
                 // the error text owns the surface alone — the placeholder

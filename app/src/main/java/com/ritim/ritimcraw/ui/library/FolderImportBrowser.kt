@@ -128,6 +128,15 @@ private sealed interface FolderListing {
 @Composable
 fun FolderImportBrowser(
     treeUri: String,
+    // Multi-source scan (brief 04 storage, A3: "Birden fazla kaynak
+    // seçip tek seferde taratabilsin"): additional tree URIs whose
+    // children join the SAME grid — the "scan all sources" entry hands
+    // every CONNECTED saved source's tree here. A tree whose query
+    // fails (a source that dropped between the open and the scan) is
+    // SKIPPED, never a failed browser: the multi scan is a best-effort
+    // union, and the FIRST tree (treeUri) keeps its honest Failed
+    // state when IT alone fails (the single-source contract).
+    extraTreeUris: List<String> = emptyList(),
     // Re-enumeration nonce (owner request 2026-11-16): a same-tree
     // re-pick — the dead-grant recovery, the user re-granting the SAME
     // folder through the change-folder button — leaves [treeUri]
@@ -177,13 +186,41 @@ fun FolderImportBrowser(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    // The enumeration (device-gated): one child query, off the UI thread
-    // (the FileListRow thumbnail-decode precedent). produceState cancels
-    // when the tree changes or the browser leaves composition.
-    val listing by produceState<FolderListing?>(initialValue = null, treeUri, listingGeneration) {
+    // The enumeration (device-gated): one child query per tree, off the
+    // UI thread (the FileListRow thumbnail-decode precedent).
+    // produceState cancels when the tree set changes or the browser
+    // leaves composition. The multi-source union dedupes by document
+    // uri (the same file through two grants lists once) and skips a
+    // failing EXTRA tree (the KDoc contract): only the FIRST tree's
+    // failure fails the browser.
+    val listing by produceState<FolderListing?>(
+        initialValue = null,
+        treeUri,
+        extraTreeUris,
+        listingGeneration,
+    ) {
         value = withContext(Dispatchers.IO) {
             try {
-                FolderListing.Ready(VideoTree.listVideos(context, treeUri))
+                val primary = VideoTree.listVideos(context, treeUri)
+                val union = if (extraTreeUris.isEmpty()) primary else {
+                    val seen = primary.map { it.uri }.toHashSet()
+                    val out = primary.toMutableList()
+                    for (tree in extraTreeUris) {
+                        if (tree == treeUri) continue // a duplicate hand-off
+                        val docs = try {
+                            VideoTree.listVideos(context, tree)
+                        } catch (e: Exception) {
+                            continue // a dropped source never fails the scan
+                        }
+                        for (doc in docs) {
+                            if (doc.uri in seen) continue
+                            seen.add(doc.uri)
+                            out.add(doc)
+                        }
+                    }
+                    out
+                }
+                FolderListing.Ready(union)
             } catch (e: Exception) {
                 FolderListing.Failed(e)
             }

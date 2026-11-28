@@ -135,6 +135,10 @@ fun SettingsScreen(
     onOpenDeviceReport: () -> Unit = {},
     // Opens the dependency-free Licenses page.
     onOpenLicenses: () -> Unit = {},
+    // Opens the Sources page (brief 04 storage, A1): the saved import
+    // folders list. AppNav owns the route flag (the device-report
+    // pattern) and the whole wiring — stores, probes, launchers.
+    onOpenSources: () -> Unit = {},
     onMeasure: (() -> Unit)? = null,
     // Debug-only GPU-vs-CPU per-control parity sweep (2026-11-23, owner
     // report: GPU preview shows no change on slider moves); null in release.
@@ -391,6 +395,18 @@ fun SettingsScreen(
                 // ---- Storage & device ----
         SettingsSectionLabel(text = stringResource(R.string.settings_section_storage_device))
         SettingsGroup {
+            // Sources (brief 04 storage, A1): the saved import folders
+            // list — device folders and external SSDs, remembered SAF
+            // grants with live status. First row of the section (the
+            // storage story starts at the import sources).
+            SettingRowNavigation(
+                icon = Folder,
+                title = stringResource(R.string.sources_title),
+                hint = stringResource(R.string.settings_sources_hint),
+                onClick = onOpenSources,
+                index = 0,
+                count = 4,
+            )
             SettingRowNavigation(
                 icon = Folder,
                 title = stringResource(R.string.settings_gyro_folder),
@@ -400,15 +416,15 @@ fun SettingsScreen(
                 hint = gyroFolderLabel
                     ?: stringResource(R.string.settings_gyro_folder_not_set),
                 onClick = onPickGyroFolder,
-                index = 0,
-                count = 3,
+                index = 1,
+                count = 4,
             )
             if (reports.isEmpty()) {
                 // The probe's empty placeholder keeps its designed
                 // wording and no false affordance (the pre-probe
                 // contract): no chevron, no click — the report
                 // screen would have nothing to show.
-                SettingsGroupItem(index = 1, count = 3) {
+                SettingsGroupItem(index = 2, count = 4) {
                     SettingRowBase(
                         icon = Report,
                         title = stringResource(R.string.settings_device_report),
@@ -428,8 +444,8 @@ fun SettingsScreen(
                         reports.size,
                     ),
                     onClick = onOpenDeviceReport,
-                    index = 1,
-                    count = 3,
+                    index = 2,
+                    count = 4,
                 )
             }
             SettingRowNavigation(
@@ -437,8 +453,8 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_licenses),
                 hint = stringResource(R.string.settings_licenses_hint),
                 onClick = onOpenLicenses,
-                index = 2,
-                count = 3,
+                index = 3,
+                count = 4,
             )
         }
         // ---- Proxy storage (G3, plan section 6 / P4) ----

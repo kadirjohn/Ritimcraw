@@ -273,6 +273,21 @@ fun LibraryScreen(
     // the URI — the user may re-grant the same folder).
     rememberedFolder: String? = null,
     onFolderPicked: (oldUri: String?, newUri: String) -> Unit = { _, _ -> },
+    // A source's folder, opened from the SOURCES list (brief 04
+    // storage, A3: "tek dokunuşla girer"): non-null routes this
+    // composition STRAIGHT into the FolderImportBrowser on that tree —
+    // the same takeover the toolbar's folder button renders, keyed by
+    // [folderUri]; the browser's own change-folder re-pick updates it.
+    // The caller (AppNav) hands the saved source's tree here and
+    // reports the open through [onFolderOpened] (the last-used bookkeeping);
+    // the value is consumed ONCE (null after the first effect run) so
+    // rotating the app does not re-trigger the open.
+    openFolderUri: String? = null,
+    // The multi-source scan's extra trees (A3): joined into the same
+    // browser grid as [openFolderUri]'s primary. Cleared together with
+    // the open request (one pass, one consumption).
+    openFolderExtras: List<String> = emptyList(),
+    onFolderOpened: (uri: String) -> Unit = {},
     // The toolbar's sort + view state (library toolbar redesign,
     // 2026-11-16): the caller (AppNav) owns the persistence; the screen
     // renders from these values only. Defaults keep every other caller
@@ -322,6 +337,9 @@ fun LibraryScreen(
             onGenerateFolderPreview = onGenerateFolderPreview,
             rememberedFolder = rememberedFolder,
             onFolderPicked = onFolderPicked,
+            openFolderUri = openFolderUri,
+            openFolderExtras = openFolderExtras,
+            onFolderOpened = onFolderOpened,
             sortKey = sortKey,
             sortAscending = sortAscending,
             viewMode = viewMode,
@@ -359,6 +377,9 @@ private fun LibraryScreenContent(
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
     rememberedFolder: String?,
     onFolderPicked: (oldUri: String?, newUri: String) -> Unit,
+    openFolderUri: String?,
+    openFolderExtras: List<String>,
+    onFolderOpened: (uri: String) -> Unit,
     sortKey: LibrarySortKey?,
     sortAscending: Boolean,
     viewMode: LibraryViewMode,
@@ -569,6 +590,25 @@ private fun LibraryScreenContent(
         folderListingGeneration++
     }
 
+    // A source's folder, opened from the SOURCES list (A3): the
+    // openFolderUri lands ONCE — the effect routes the takeover's
+    // folderUri to it and reports the open up (AppNav's last-used
+    // bookkeeping); the guard (folderUri == null) keeps a re-composition
+    // from re-consuming the value, and back from the browser simply
+    // clears the takeover (the value is already consumed). The extras
+    // (the multi-source scan's other trees) ride the same one-shot
+    // hand-off, captured in remember state so a later recomposition
+    // (the list parameter re-reading) cannot re-key the enumeration.
+    var scanExtras by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(openFolderUri) {
+        if (openFolderUri != null && folderUri == null) {
+            folderUri = openFolderUri
+            scanExtras = openFolderExtras
+            folderListingGeneration++
+            onFolderOpened(openFolderUri)
+        }
+    }
+
     // The browser takes over the whole content area IN PLACE of the
     // library list (the brief's full-screen takeover — never a sheet).
     // The library's OWN selection state stays separate: the browser
@@ -577,6 +617,11 @@ private fun LibraryScreenContent(
     if (folderUri != null) {
         FolderImportBrowser(
             treeUri = folderUri!!,
+            // The multi-source scan's extras (A3): the hand-off state,
+            // not the parameter — the browser re-keys only on a NEW
+            // open (folderListingGeneration), so a parameter identity
+            // change alone must not re-run the enumeration.
+            extraTreeUris = scanExtras,
             listingGeneration = folderListingGeneration,
             sources = sources,
             onImport = onImportFromFolder,
