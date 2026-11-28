@@ -61,3 +61,73 @@ class EncodedToneBridgeTest {
         assertEquals(0.4f, EncodedToneBridge.wheelMaster(40f), 1e-6f)
     }
 }
+
+// ---- 12-parity (night 2026-11-28): the McrawProxy exemption ------------------
+
+class EncodedTonePolicyTest {
+
+    // The appliesTo gate: only the McrawProxy transfer (an MCRAW clip's
+    // neutral develop proxy) is exempt; every encoded kind keeps the
+    // bridge (the pre-parity behavior, byte-identical).
+    @Test
+    fun only_the_mcraw_proxy_transfer_is_exempt() {
+        for (t in com.ritim.ritimcraw.data.color.SourceTransfer.entries) {
+            assertEquals(
+                "transfer $t",
+                t != com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy,
+                EncodedToneBridge.appliesTo(t),
+            )
+        }
+    }
+
+    // applyFor on an exempt transfer returns the caller's wire VERBATIM —
+    // the same instance, no synthetic node: the proxy path's Stage 9-20
+    // math now lives in core (developEncoded) and the jni doors, so a
+    // bridge node would double the sliders.
+    @Test
+    fun an_mcraw_proxy_frame_keeps_its_own_wire() {
+        val w = NodeChainWire.encode(ClipGradeV2(), listOf(GradeNodeV2(sat = 1.2f)))
+        val out = EncodedToneBridge.applyFor(
+            com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy,
+            -100f, 60f, w,
+        )
+        assertSame(w, out)
+        // And a chainless request stays chainless (null passthrough):
+        assertNull(
+            EncodedToneBridge.applyFor(
+                com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy,
+                -100f, 60f, null,
+            ),
+        )
+    }
+
+    // applyFor with a bridged transfer (and the legacy null shape) keeps
+    // the bridge verbatim — the pre-parity call, byte-identical.
+    @Test
+    fun every_encoded_transfer_and_null_take_the_bridge_verbatim() {
+        val mcrawWire = EncodedToneBridge.applyFor(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog,
+            -50f, 25f, null,
+        )
+        val legacyWire = EncodedToneBridge.apply(-50f, 25f, null)
+        val nullShape = EncodedToneBridge.applyFor(null, -50f, 25f, null)
+        for (w in listOf(mcrawWire, legacyWire, nullShape)) {
+            assertEquals(1f, w!![0])
+            assertEquals(-0.5f, wheelMasterSlotPublic(w, 0, NodeChainWire.SLOT_LOG_HI), 1e-6f)
+            assertEquals(0.25f, wheelMasterSlotPublic(w, 0, NodeChainWire.SLOT_LOG_SHADOW), 1e-6f)
+        }
+        // Every encoded kind answers the same (the gate is the only knob).
+        for (t in listOf(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog,
+            com.ritim.ritimcraw.data.color.SourceTransfer.Rec709OETF,
+            com.ritim.ritimcraw.data.color.SourceTransfer.Srgb,
+            com.ritim.ritimcraw.data.color.SourceTransfer.Linear,
+        )) {
+            val w = EncodedToneBridge.applyFor(t, -50f, 25f, null)
+            assertEquals(1f, w!![0])
+        }
+    }
+
+    private fun wheelMasterSlotPublic(wire: FloatArray, node: Int, slot: Int): Float =
+        wire[NodeChainWire.HEADER + node * NodeChainWire.STRIDE + slot + 2]
+}

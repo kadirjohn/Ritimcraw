@@ -324,6 +324,11 @@
     <string name="editor_clip_info_fps">Kare hızı</string>
     <string name="editor_clip_info_raw_format">RAW örnek biçimi</string>
     <string name="editor_clip_info_raw_white_level">RAW beyaz seviyesi</string>
+    <!-- A2 (12-parity): girdi dönüşümü seçimi — Auto (konteyner etiketleri) veya
+         Ham Log / Bypass (kullanıcının kendi LUT/CST'si için düz log görüntü). -->
+    <string name="editor_input_transform">Girdi dönüşümü</string>
+    <string name="editor_input_transform_auto">Otomatik · konteyner etiketleri (Mi-Log &#8594; Rec.709)</string>
+    <string name="editor_input_transform_bypass">Ham Log / Bypass · dönüşümsüz düz log</string>
     <string name="editor_clip_info_unknown">Bilinmiyor</string>
     <string name="editor_rotate_left">90° sola döndür</string>
     <string name="editor_rotate_right">90° sağa döndür</string>

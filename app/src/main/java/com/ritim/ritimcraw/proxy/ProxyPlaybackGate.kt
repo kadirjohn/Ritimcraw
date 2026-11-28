@@ -17,7 +17,7 @@ package com.ritim.ritimcraw.proxy
  *  2. [maybeSwitch] whenever a build the session cares about lands terminal
  *     (the runtime's kick): the E2 rule decides — not playing: switch NOW
  *     (the session reopens); playing: only at the proxy's own GOP boundary
- *     ([ProxySettings.keyFrameIntervalSec]); mid-GOP: stay on the original.
+ *     ([ProxySettings.keyFrameIntervalSec], 0.5 s — B2); mid-GOP: stay on the original.
  *  3. [close] at session close: release the in-use protection.
  *
  * PURE over its inputs (the cache, the switch rule, the in-use set): the
@@ -103,7 +103,7 @@ class ProxyPlaybackGate(
         val sig = signature ?: return null
         val entry = cache.playable(sig) ?: return null
         if (entry.key == openedEntry?.key) return null // already on it
-        val interval = sig.settings.keyFrameIntervalSec
+        val interval = sig.settings.keyFrameIntervalSec // B2: a float (0.5 s GOPs)
         return when (ProxySwitch.decide(
             ProxySwitchRequest(entry, interval, playing, lastPresentedPtsUs),
         )) {

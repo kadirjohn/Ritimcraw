@@ -377,7 +377,7 @@ class ProxySwitchTest {
         val h = c.begin(s)
         h.videoFile.writeBytes(ByteArray(30))
         val decision = ProxySwitch.decide(
-            ProxySwitchRequest(c.peekPlayable(s.key()), 1, playing = false, lastPresentedPtsUs = 0),
+            ProxySwitchRequest(c.peekPlayable(s.key()), 1.0f, playing = false, lastPresentedPtsUs = 0),
         )
         assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, decision)
         h.abort()
@@ -385,7 +385,7 @@ class ProxySwitchTest {
         storage.write("${s.key().baseName}.mp4", ByteArray(30)) // a video without a manifest
         assertEquals(
             ProxySwitchDecision.STAY_ON_ORIGINAL,
-            ProxySwitch.decide(ProxySwitchRequest(c.peekPlayable(s.key()), 1, playing = false, lastPresentedPtsUs = 0)),
+            ProxySwitch.decide(ProxySwitchRequest(c.peekPlayable(s.key()), 1.0f, playing = false, lastPresentedPtsUs = 0)),
         )
     }
 
@@ -395,7 +395,7 @@ class ProxySwitchTest {
         val e = fullProxy(c, s)
         assertEquals(
             ProxySwitchDecision.SWITCH_NOW,
-            ProxySwitch.decide(ProxySwitchRequest(c.playable(s.key()), 1, playing = false, lastPresentedPtsUs = 0)),
+            ProxySwitch.decide(ProxySwitchRequest(c.playable(s.key()), 1.0f, playing = false, lastPresentedPtsUs = 0)),
         )
         // the entry that decided is the one playable returned (complete + post-rename + size-verified)
         assertEquals(50L, e.bytes)
@@ -406,7 +406,7 @@ class ProxySwitchTest {
         val s = sig()
         fullProxy(c, s)
         val entry = c.playable(s.key())!!
-        fun d(pts: Long) = ProxySwitch.decide(ProxySwitchRequest(entry, 1, playing = true, lastPresentedPtsUs = pts))
+        fun d(pts: Long) = ProxySwitch.decide(ProxySwitchRequest(entry, 1.0f, playing = true, lastPresentedPtsUs = pts))
         // mid-GOP: stay on the original (Klipp's lesson: no live source swap mid-play)
         assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, d(33_367))
         assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, d(999_999))
@@ -418,24 +418,45 @@ class ProxySwitchTest {
 
     @Test fun boundaryGridFollowsTheConfiguredKeyFrameInterval() {
         val c = ProxyCache(storage)
-        val s = sig().copy(settings = ProxySettings(keyFrameIntervalSec = 2))
+        val s = sig().copy(settings = ProxySettings(keyFrameIntervalSec = 2f))
         fullProxy(c, s)
         val entry = c.playable(s.key())!!
-        fun d(pts: Long) = ProxySwitch.decide(ProxySwitchRequest(entry, 2, playing = true, lastPresentedPtsUs = pts))
+        fun d(pts: Long) = ProxySwitch.decide(ProxySwitchRequest(entry, 2.0f, playing = true, lastPresentedPtsUs = pts))
         assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, d(1_000_000))   // 1 s: not on a 2 s grid
         assertEquals(ProxySwitchDecision.SWITCH_AT_BOUNDARY, d(2_000_000))
         assertEquals(ProxySwitchDecision.SWITCH_AT_BOUNDARY, d(4_000_000))
         // no frame presented yet while playing: stay (the first boundary will come)
-        assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, ProxySwitch.decide(ProxySwitchRequest(entry, 1, playing = true, lastPresentedPtsUs = -1)))
+        assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, ProxySwitch.decide(ProxySwitchRequest(entry, 1.0f, playing = true, lastPresentedPtsUs = -1)))
     }
 
     @Test fun nextBoundaryAfterIsTheDistanceToTheNextGridPoint() {
-        assertEquals(1_000_000L, ProxySwitch.nextBoundaryAfter(0, 1))
-        assertEquals(666_633L, ProxySwitch.nextBoundaryAfter(333_367, 1))
-        assertEquals(1_000_000L, ProxySwitch.nextBoundaryAfter(1_000_000, 1)) // at a boundary: the NEXT one
-        assertEquals(2_000_000L, ProxySwitch.nextBoundaryAfter(2_000_000, 2))
-        assertEquals(1_000_000L, ProxySwitch.nextBoundaryAfter(3_000_000, 2))
-        assertEquals(0L, ProxySwitch.nextBoundaryAfter(-5, 1))
+        assertEquals(1_000_000L, ProxySwitch.nextBoundaryAfter(0, 1.0f))
+        assertEquals(666_633L, ProxySwitch.nextBoundaryAfter(333_367, 1.0f))
+        assertEquals(1_000_000L, ProxySwitch.nextBoundaryAfter(1_000_000, 1.0f)) // at a boundary: the NEXT one
+        assertEquals(2_000_000L, ProxySwitch.nextBoundaryAfter(2_000_000, 2.0f))
+        assertEquals(1_000_000L, ProxySwitch.nextBoundaryAfter(3_000_000, 2.0f))
+        assertEquals(0L, ProxySwitch.nextBoundaryAfter(-5, 1.0f))
+        // B2 (12-parity): the 0.5 s grid — the dense-GOP boundary math a
+        // half-second proxy actually switches on (30 fps streams land every
+        // 500_000 us on the grid).
+        assertEquals(500_000L, ProxySwitch.nextBoundaryAfter(0, 0.5f))
+        assertEquals(333_367L, ProxySwitch.nextBoundaryAfter(166_633, 0.5f))
+        assertEquals(500_000L, ProxySwitch.nextBoundaryAfter(500_000, 0.5f))
+    }
+
+    @Test fun b2_halfSecondGridSwitchesAtHalfSecondPts() {
+        // The decide leg of the same grid: a 0.5 s-GOP proxy switches exactly
+        // on the half-second pts stream, never at the old 1 s points.
+        val c = ProxyCache(storage)
+        val s = sig().copy(settings = ProxySettings(keyFrameIntervalSec = 0.5f))
+        fullProxy(c, s)
+        val entry = c.playable(s.key())!!
+        fun d(pts: Long) = ProxySwitch.decide(ProxySwitchRequest(entry, 0.5f, playing = true, lastPresentedPtsUs = pts))
+        assertEquals(ProxySwitchDecision.SWITCH_AT_BOUNDARY, d(0))
+        assertEquals(ProxySwitchDecision.SWITCH_AT_BOUNDARY, d(500_000))
+        assertEquals(ProxySwitchDecision.SWITCH_AT_BOUNDARY, d(1_000_000))
+        assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, d(250_000)) // mid-GOP
+        assertEquals(ProxySwitchDecision.STAY_ON_ORIGINAL, d(999_999)) // just off the grid
     }
 
     @Test fun switchNeverHappensWhilePlayableIsNullEvenMidPlay() {
@@ -444,11 +465,11 @@ class ProxySwitchTest {
         // no proxy at all
         assertEquals(
             ProxySwitchDecision.STAY_ON_ORIGINAL,
-            ProxySwitch.decide(ProxySwitchRequest(null, 1, playing = true, lastPresentedPtsUs = 1_000_000)),
+            ProxySwitch.decide(ProxySwitchRequest(null, 1.0f, playing = true, lastPresentedPtsUs = 1_000_000)),
         )
         assertEquals(
             ProxySwitchDecision.STAY_ON_ORIGINAL,
-            ProxySwitch.decide(ProxySwitchRequest(null, 1, playing = false, lastPresentedPtsUs = 0)),
+            ProxySwitch.decide(ProxySwitchRequest(null, 1.0f, playing = false, lastPresentedPtsUs = 0)),
         )
     }
 }

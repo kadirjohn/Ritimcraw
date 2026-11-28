@@ -31,7 +31,7 @@ import com.ritim.ritimcraw.export.imageInputSize
  *    silently swaps its codec: this build either runs HEVC or fails with the
  *    reason the queue records; the AVC fallback is the NEXT build's settings,
  *    never this one's);
- *  - KEY_I_FRAME_INTERVAL = the settings' own 1 s; B-frames: MediaFormat has
+ *  - KEY_I_FRAME_INTERVAL = the settings' own interval (B2: 0.5 s); B-frames: MediaFormat has
  *    no key for them (the C2 HEVC encoders default to none — the plan's
  *    "B-kare kapalı"); the real GOP the device emits is a device question
  *    ("doğrulanmadı");
@@ -252,7 +252,7 @@ internal class ProxyMediaCodecEncoder(
         } else {
             f.setFloat(MediaFormat.KEY_FRAME_RATE, fps.toFloat())
         }
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, spec.settings.keyFrameIntervalSec)
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, spec.settings.keyFrameIntervalSec)
         // the SOURCE's own color tags, unchanged (the truth rule): the reader
         // keeps the container's raw COLOR_* keys; a clip without tags writes none
         source.rawColor?.let { raw ->

@@ -465,7 +465,40 @@ class EncodedPreviewSession private constructor(
         gyroPath: String?,
         renderClass: PreviewTiers.RenderClass,
         chainWire: FloatArray?,
-    ): Result<PreviewFrame> = renderOnEngine(frameIndex, grade, maxDim, lutPath, chainWire = chainWire)
+    ): Result<PreviewFrame> {
+        // B1 (12-parity, night 2026-11-28): the keyframe-first DRAG fast path.
+        // A drag render asks for frame N but DEVELOPS the keyframe at-or-before
+        // N — only that frame decodes (never the delta frames in between), so a
+        // long drag's each step costs one keyframe decode instead of a whole
+        // GOP catch-up. The drag-end settle (SETTLE, below) renders the exact
+        // parked frame through the unchanged pipeline, so full accuracy lands
+        // the moment the finger stops — Klipp's RealMode scrubbing shape (the
+        // still during the drag, the exact frame on settle). Same-GOP small
+        // forward steps keep their no-flush rule (syncIndexAtOrBefore's own
+        // comparison; the pump's reposition decision is untouched).
+        //
+        // BULGU 3: the rule is the SHARED pure function (PreviewTiers
+        // .dragFrameTarget) — the GPU window arm (gpuInput below) feeds the
+        // SAME function, so the CPU and the GPU arms can never disagree about
+        // what a drag step develops (the review finding: the snap lived only
+        // here, so a GPU_EXPERIMENTAL device never snapped at all).
+        val dragTarget = PreviewTiers.dragFrameTarget(
+            frameIndex, frames, renderClass, ::keyframeForDrag,
+        )
+        return renderOnEngine(dragTarget, grade, maxDim, lutPath, chainWire = chainWire)
+    }
+
+    /**
+     * B1: the drag render's target — the keyframe at-or-before [frameIndex]
+     * (read on the engine thread; the sync index is immutable after open).
+     * Falls back to the exact index when the source reports none (the
+     * honest degradation: the drag renders the exact frame, like today).
+     */
+    private fun keyframeForDrag(frameIndex: Int): Int? = try {
+        source.keyframeIndexAtOrBefore(frameIndex)
+    } catch (t: Throwable) {
+        null
+    }
 
     private suspend fun renderOnEngine(
         frameIndex: Int,
@@ -520,15 +553,28 @@ class EncodedPreviewSession private constructor(
     /**
      * E0b-4b follow-up: the decoded frame for the GPU window door ([EncodedSource.gpuInput]) on the engine thread;
      * null = take the bitmap path. The caller returns it through [releaseGpuInput] after the render.
+     *
+     * BULGU 3 (12-parity review, night 2026-11-28): [renderClass] rides the
+     * door so a DRAG-class window render feeds the SAME
+     * PreviewTiers.dragFrameTarget snap the CPU arm (renderCached) feeds —
+     * the review finding: the GPU arm took no renderClass, so a
+     * GPU_EXPERIMENTAL device's drags never snapped to keyframes. The
+     * default SETTLE keeps every existing call site bit-identical.
      */
-    suspend fun gpuInput(frameIndex: Int, grade: GradeK, chainWire: FloatArray?, maxDim: Int): EncodedSource.EncodedGpuInput? {
+    suspend fun gpuInput(
+        frameIndex: Int,
+        grade: GradeK,
+        chainWire: FloatArray?,
+        maxDim: Int,
+        renderClass: PreviewTiers.RenderClass = PreviewTiers.RenderClass.SETTLE,
+    ): EncodedSource.EncodedGpuInput? {
         if (closed.get() || frameIndex !in 0 until frames) return null
         return suspendCoroutine { cont ->
             try {
                 engine.execute {
                     cont.resume(
                         try {
-                            if (closed.get()) null else source.gpuInput(frameIndex, grade, chainWire, maxDim)
+                            if (closed.get()) null else source.gpuInput(frameIndex, grade, chainWire, maxDim, renderClass = renderClass)
                         } catch (t: Throwable) {
                             null
                         },

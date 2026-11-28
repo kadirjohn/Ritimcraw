@@ -60,7 +60,7 @@ data class EncodedColorSpec(
             SourceMatrix.BT2020 -> 2
         }
 
-    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy. */
+    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass. */
     val nativeTransfer: Int
         get() = when (profile.transfer) {
             SourceTransfer.MiLog -> 0
@@ -68,6 +68,9 @@ data class EncodedColorSpec(
             SourceTransfer.Srgb -> 2
             SourceTransfer.Linear -> 3
             SourceTransfer.McrawProxy -> 4
+            // A2 (12-parity): the user's Raw Log / Bypass choice — the sample
+            // codes pass through to the working space (core ordinal 5).
+            SourceTransfer.MiLogBypass -> 5
             // HDR curves: approximated (see [approximations]).
             SourceTransfer.Hlg, SourceTransfer.Pq -> 1
         }

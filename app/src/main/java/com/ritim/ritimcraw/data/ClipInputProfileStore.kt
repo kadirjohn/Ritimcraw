@@ -1,0 +1,152 @@
+package com.ritim.ritimcraw.data
+
+import java.io.File
+import java.nio.charset.StandardCharsets
+
+/**
+ * A2 (12-parity, night 2026-11-28): the ENCODED clip's INPUT TRANSFORM
+ * choice — the owner's "Mi-Log'da sessiz otomatik dönüşüm yerine AÇIK
+ * Input Transform seçimi". Stored per sourceId in the shared
+ * files/project.json's own "inputProfiles" section (the AudioStore
+ * pattern: every save re-renders only this section and preserves every
+ * other section untouched through [ProjectJson.withSection]).
+ *
+ * SECTION SHAPE (schema v1; an OBJECT keyed by sourceId):
+ *
+ *   { "version": 1,
+ *     "inputProfiles": { "src-x": "LOG_BYPASS" } }
+ *
+ * BACK-COMPAT (the brief's hard rule): AUTO is the ABSENT-record default —
+ * a project.json this build never touched loads every clip as AUTO, and an
+ * explicit AUTO record NORMALIZES to absent on write (omit-when-default,
+ * the ScrubFramesStore rule). Old files round-trip byte-identically.
+ *
+ * WHAT THE CHOICE MEANS (one decision, every path reads the same store):
+ *  - AUTO — the container's own tags stand: an untagged transfer resolves
+ *    to Mi-Log and the decode runs miLogToLinear + the BT.2020->709 gamut
+ *    fold + the Rec.709 OETF tail. EXACTLY today's behavior, byte-identical.
+ *  - LOG_BYPASS — the Raw Log / Flat Log route: the decode's transfer leg
+ *    is SKIPPED (the sample codes pass straight into the working space) and
+ *    the gamut fold is skipped with them (the caller pins primaries to
+ *    BT.709, the truth rule — the container's matrix/range/bit stay its
+ *    own). The user grades the flat log picture with their own LUT / node
+ *    CST; the tail's Rec.709 OETF still applies (the display side never
+ *    changes — "gereksiz OETF atlanır" means no EXTRA OETF beyond the
+ *    display one, never a linear-to-screen picture).
+ *
+ * WHO READS IT: the editor's session open (the preview's transfer override
+ * + the clip-info indicator), the proxy playback path (the same override
+ * the proxy open threads), the CubeExport bake's input-mode line and the
+ * MP4 export's session factory — one store, one value, every path.
+ */
+class ClipInputProfileStore(private val file: File) {
+
+    private val lock = Any()
+
+    /** The profile of [sourceId]; AUTO when no record is persisted. */
+    fun get(sourceId: String): ClipInputProfile = synchronized(lock) {
+        loadOrNull()?.get(sourceId) ?: ClipInputProfile.AUTO
+    }
+
+    /** Persists one clip's choice immediately; AUTO REMOVES the record. */
+    fun put(sourceId: String, profile: ClipInputProfile) {
+        synchronized(lock) {
+            val text = file.takeIf { it.exists() }?.readText(StandardCharsets.UTF_8)
+            val merged = mergeInto(text, sourceId, profile)
+            file.parentFile?.mkdirs()
+            ProjectFile.writeTextIfWritable(file, merged)
+        }
+    }
+
+    private fun loadOrNull(): Map<String, ClipInputProfile>? {
+        if (!file.exists()) return null
+        return try {
+            val root = JsonParser(file.readText(StandardCharsets.UTF_8))
+                .parseValue() as? Map<*, *> ?: return null
+            @Suppress("UNCHECKED_CAST")
+            val section = root[WIRE_NAME] as? Map<String, Any> ?: return emptyMap()
+            val out = HashMap<String, ClipInputProfile>()
+            for ((k, v) in section) {
+                val name = v as? String ?: continue
+                val p = ClipInputProfile.fromName(name) ?: continue // row-tolerant: a bad row never takes the project down
+                out[k] = p
+            }
+            out
+        } catch (e: IllegalArgumentException) {
+            // Corrupt store: keep the app usable; every clip reads AUTO
+            // (the raw text survives on disk untouched).
+            null
+        }
+    }
+
+    companion object {
+        const val WIRE_NAME = "inputProfiles"
+
+        /**
+         * Renders project.json with [sourceId]'s profile set to [profile] —
+         * or the record ABSENT at AUTO (omit-when-default) — preserving every
+         * other section raw. The single wire-format definition; pure and
+         * JVM-testable.
+         */
+        internal fun mergeInto(
+            existingText: String?,
+            sourceId: String,
+            profile: ClipInputProfile,
+        ): String {
+            val root = existingText?.let {
+                runCatching { JsonParser(it).parseValue() as? Map<*, *> }.getOrNull()
+            }
+            // Parse the existing section so a sibling clip's record survives.
+            val records = LinkedHashMap<String, String>()
+            (root?.get(WIRE_NAME) as? Map<*, *>)?.forEach { (k, v) ->
+                val name = k.toString()
+                val value = v as? String
+                if (value != null && ClipInputProfile.fromName(value) != null) {
+                    records[name] = value
+                }
+            }
+            if (profile == ClipInputProfile.AUTO) {
+                records.remove(sourceId)
+            } else {
+                records[sourceId] = profile.wireName
+            }
+            // AUTO with no sibling records leaves NO section at all (the
+            // omit-when-default rule taken to the section level: a file this
+            // store never meaningfully touched stays byte-identical — withSection
+            // would render an empty {"version":1} stub). A non-empty record set
+            // renders the section; the whole root re-renders through withSection
+            // so every sibling section survives raw.
+            if (records.isEmpty()) {
+                return ProjectJson.withoutSection(existingText, WIRE_NAME)
+            }
+            val renderedSection = buildString {
+                append("{\"version\":1")
+                for ((k, v) in records) {
+                    append(',')
+                    append(ProjectJson.quote(k))
+                    append(':')
+                    append(ProjectJson.quote(v))
+                }
+                append('}')
+            }
+            return ProjectJson.withSection(
+                existingText, WIRE_NAME, renderedSection,
+                version = (root?.get("version") as? Double)?.toInt() ?: 1,
+            )
+        }
+    }
+}
+
+/** The clip's input transform choice (A2). AUTO = today's behavior, byte-identical. */
+enum class ClipInputProfile(val wireName: String) {
+    /** The container's own tags: untagged -> Mi-Log -> miLogToLinear + gamut + OETF (today). */
+    AUTO("AUTO"),
+    /** Raw Log / Flat Log: the transfer decode is skipped; the user's own LUT/CST grades the log codes. */
+    LOG_BYPASS("LOG_BYPASS");
+
+    companion object {
+        /** The wire name back, or null for an unknown value (row-tolerant parse). */
+        fun fromName(name: String): ClipInputProfile? =
+            entries.firstOrNull { it.wireName == name }
+    }
+}

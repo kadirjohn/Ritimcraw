@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.engine
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -132,6 +133,77 @@ class PreviewTiersTest {
             PreviewTiers.temporalNrAppliesAt(
                 PreviewTiers.SOURCE_MAX_DIM, PreviewTiers.RenderClass.SETTLE,
             )
+        )
+    }
+
+    // ---- dragFrameTarget (B1/BULGU 3, 12-parity: the shared DRAG-snap rule) ----
+
+    /**
+     * BULGU 3's lock: the pure rule BOTH render arms feed. A DRAG render
+     * snaps to the keyframe at-or-before it (the caller resolves one); the
+     * SETTLE and PLAYBACK classes keep the exact frame; a null keyframe
+     * (the honest degradation — a source that reports none) keeps the exact
+     * frame; an out-of-range DRAG ask keeps the exact frame too (the caller
+     * keeps its own error surface).
+     */
+    @Test
+    fun drag_snaps_to_the_keyframe_only_for_the_drag_class() {
+        // 0.5 s GOP at 30 fps: keyframes 0, 15, 30; a drag asking for 20
+        // develops 15.
+        val keyframes = intArrayOf(0, 15, 30)
+        fun kf(i: Int): Int? = keyframes.lastOrNull { it <= i }
+        assertEquals(
+            15,
+            PreviewTiers.dragFrameTarget(20, 31, PreviewTiers.RenderClass.DRAG, ::kf),
+        )
+        // SETTLE and PLAYBACK develop the EXACT frame.
+        assertEquals(
+            20,
+            PreviewTiers.dragFrameTarget(20, 31, PreviewTiers.RenderClass.SETTLE, ::kf),
+        )
+        assertEquals(
+            20,
+            PreviewTiers.dragFrameTarget(20, 31, PreviewTiers.RenderClass.PLAYBACK, ::kf),
+        )
+        // A keyframe ask stays itself (15 -> 15, the identity at the grid).
+        assertEquals(
+            15,
+            PreviewTiers.dragFrameTarget(15, 31, PreviewTiers.RenderClass.DRAG, ::kf),
+        )
+        // Frame 0 snaps to 0 (the grid's floor; a clip starting mid-GOP
+        // cannot snap below zero).
+        assertEquals(
+            0,
+            PreviewTiers.dragFrameTarget(7, 31, PreviewTiers.RenderClass.DRAG, ::kf),
+        )
+    }
+
+    @Test
+    fun drag_without_a_keyframe_keeps_the_exact_frame() {
+        // The honest degradation: a source that reports no keyframe (null)
+        // develops the exact frame, like today — the rule never invents a
+        // target.
+        assertEquals(
+            20,
+            PreviewTiers.dragFrameTarget(20, 31, PreviewTiers.RenderClass.DRAG, { null }),
+        )
+    }
+
+    @Test
+    fun drag_out_of_range_keeps_the_exact_frame() {
+        // The rule never asks the keyframe resolver for an index outside
+        // the clip: an out-of-range ask falls to the exact frame and the
+        // CALLER's own error surface handles it (the renderOnEngine range
+        // check, gpuInput's require).
+        var asked = 0
+        assertEquals(
+            40,
+            PreviewTiers.dragFrameTarget(40, 31, PreviewTiers.RenderClass.DRAG, { i -> asked++; 0 }),
+        )
+        assertEquals(0, asked) // the resolver was never called
+        assertEquals(
+            -1,
+            PreviewTiers.dragFrameTarget(-1, 31, PreviewTiers.RenderClass.DRAG, { 0 }),
         )
     }
 

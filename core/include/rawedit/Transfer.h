@@ -94,6 +94,14 @@ enum class EncodedTransfer : int {
     // decode (developEncoded) and the GPU YUV pass (EncodedYuvPass) both
     // carry the ordinal; version-bumped in the proxy signature.
     McrawProxy = 4,
+    // A2 (12-parity, night 2026-11-28): the user's Raw Log / Bypass INPUT
+    // choice — the decoded sample codes pass STRAIGHT into the working
+    // space (no transfer decode, no gamut fold on this leg): the flat log
+    // picture the user grades with their own LUT / node CST. Never a
+    // container-declared curve (the container has no such tag) — only the
+    // clip's Kotlin-side input profile resolves it; matrix/range/primaries
+    // stay the container's own.
+    MiLogBypass = 5,
 };
 
 enum class EncodedPrimaries : int {
@@ -199,5 +207,13 @@ constexpr uint32_t kEncodedStripeMargin = 10;
 // develops each range with kEncodedStripeMargin rows of context above and
 // below and keeps exactly the range's rows.
 std::vector<std::pair<uint32_t, uint32_t>> planEncodedStripes(uint32_t height, uint32_t stripeRows);
+
+// 12-parity (night 2026-11-28): true when this frame's developEncoded runs
+// the developCpu Stage 9-20 tone/color band (applyToneColorStagesCpu). Only
+// a McrawProxy-tagged frame (an MCRAW clip's neutral develop proxy) answers
+// true — the original's own session runs the band, so the proxy's play path
+// must too; every encoded kind (MiLog/Rec709/Srgb/Linear) keeps the band OFF
+// exactly as before, byte-identical. Pinned by test_transfer.
+bool encodedRunsToneBand(const YuvFrame& frame);
 
 } // namespace rawedit

@@ -2508,10 +2508,13 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
     glUniform2i(tailSizeLoc, static_cast<GLint>(w), static_cast<GLint>(h));
     glUniform1i(tonemapLoc, req.tonemap);
-    glUniform1i(oetfLoc, req.mcrawProxyEncode ? 2 : 1);  // 2 = linearToMcrawProxy (the MCRAW neutral proxy's encode — the >1.0 highlight range survives); 1 = linearToRec709 (the shared shape:
-                              // the export's toByte readback and the
-                              // preview's window both want the OETF applied
-                              // exactly once, here)
+    // BULGU 2: 2 = linearToMcrawProxy (the MCRAW neutral proxy's encode); 1
+    // = linearToRec709 (the shared shape: the export's toByte readback and
+    // the preview's window both want the OETF applied exactly once, here);
+    // 0 = the LINEAR endpoint the parity harness already uses — the
+    // MiLogBypass tail's own value (the pixels are log CODES; an OETF would
+    // double-gamma them).
+    glUniform1i(oetfLoc, req.mcrawProxyEncode ? 2 : (req.logBypassTail ? 0 : 1));
     // Stage 24 LUT (the LUT port): the raw strength ([0,1], Kotlin-mapped)
     // + the table's shape/binding uniforms. The neutral pins when no LUT
     // is active (strength 0, size 0, role 0) keep the TAIL draw

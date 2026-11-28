@@ -830,5 +830,249 @@ class EncodedYuvPassParityTest {
         } finally {
             NativeSource.jniDevelopSessionClose(session)
         }
-    }
+    }    // ---- 12-parity (night 2026-11-28): McrawProxy Stage 9-20 on BOTH arms ----
+
+    /**
+     * The owner's parity finding, device-pinned: on a McrawProxy-tagged frame (an MCRAW clip's neutral
+     * develop proxy) the Stage 9-20 controls must act on BOTH arms — the CPU oracle (core developEncoded
+     * now runs applyToneColorStagesCpu for the tag) and the GPU chain (the jni door stops zeroing the
+     * tone fields, so the POST pass binds them). The same grade through the SAME samples tagged MiLog
+     * must NOT move the CPU oracle (the encoded band stays off there — the pre-parity behavior,
+     * byte-identical; the bridge leg is covered by the tone-bridge test above).
+     */
+    @Test
+    fun mcraw_proxy_stage920_band_matches_between_the_gpu_chain_and_the_cpu_oracle() {
+        val session = com.ritim.ritimcraw.export.NativeGpuDevelop.openSession()
+        assertTrue("the develop session did not open", session > 0)
+        try {
+            // The McrawProxy profile: BT.709 matrix/primaries (the proxy encode pins them), full range —
+            // the production open's override shape (EncodedSource.open pins all three).
+            val spec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT709, transfer = SourceTransfer.McrawProxy,
+                    matrix = SourceMatrix.BT709, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val f = fixture(320, 180, 10, 0xA5A5)
+            val reduce = 2
+            val fullRange = true
+            val small = reduceFrame(f, reduce)
+            val frame = YuvFrameK(small.w, small.h, true, small.y, small.c, ByteArray(0), small.stride, small.uvStride, 10)
+            val n = small.w * small.h
+            val lines = ArrayList<String>()
+            val failures = ArrayList<String>()
+            val bandGrades = listOf(
+                "shadows +60" to GradeK(shadows = 60f),
+                "contrast +40" to GradeK(contrast = 40f),
+                "saturation -50" to GradeK(saturation = -50f),
+                "highlights -100 (band, not the bridge)" to GradeK(highlights = -100f),
+                "black +20 / white -15" to GradeK(blackPoint = 20f, whitePoint = -15f),
+                "midtones +35" to GradeK(midtones = 35f),
+                "wheel shadows +X" to GradeK(wheelShadowX = 0.4f),
+                "split tone on" to GradeK(splitShadowHue = 30f, splitHighlightHue = 200f, splitBalance = 10f),
+                "all at once" to GradeK(
+                    shadows = 40f, highlights = -60f, contrast = 25f, saturation = 30f,
+                    blackPoint = 10f, whitePoint = -8f, midtones = -15f,
+                    wheelShadowX = 0.2f, wheelHighY = -0.3f,
+                ),
+            )
+            val neutralCpu = NativeEncodedDeveloper.develop(frame, spec, 0, GradeK(), null, null)!!
+            for ((name, grade) in bandGrades) {
+                // CPU arm: the oracle runs the band in core (the 12-parity change).
+                val cpu = NativeEncodedDeveloper.develop(frame, spec, 0, grade, null, null)
+                assertNotNull("$name: the CPU oracle returned null", cpu)
+                val moved = GradeParitySweep.compare(
+                    GradeParitySweep.argbBytes(cpu!!.copyOfRange(2, 2 + n)),
+                    GradeParitySweep.argbBytes(neutralCpu.copyOfRange(2, 2 + n)),
+                )
+                // GPU arm: the jni YUV door keeps the tone fields for the tag; the POST pass binds them.
+                val gpu = NativeSource.jniDevelopSessionRenderYuvParcel(
+                    session, f.y, f.c, f.w, f.h, f.stride, f.uvStride, f.bits, fullRange,
+                    spec.nativeMatrix, spec.nativeTransfer, spec.nativePrimaries, reduce,
+                    GradeParcel.encode(grade),
+                )
+                assertNotNull("$name: the GPU chain returned null (${NativeSource.previewLastError()})", gpu)
+                val par = GradeParitySweep.compare(gpu!!, GradeParitySweep.argbBytes(cpu.copyOfRange(2, 2 + n)))
+                val line = String.format(java.util.Locale.ROOT,
+                    "mcraw-band [%s]: moved maxDiffLsb=%d mismatch=%.2f%% | gpu-vs-cpu maxDiffLsb=%d mismatch=%.4f%%",
+                    name, moved.maxDiffLsb, moved.mismatchPct, par.maxDiffLsb, par.mismatchPct)
+                Log.i("ritim-parity", "e0b-mcraw-band $line")
+                lines += line
+                if (moved.maxDiffLsb == 0) failures += "[$name]: the band did not move the CPU oracle (core leg broken)"
+                if (par.maxDiffLsb > 1 || par.mismatchPct > STRICT_MISMATCH_BOUND_PCT) {
+                    failures += "[$name]: parity ${par.maxDiffLsb} LSB ${par.mismatchPct}%"
+                }
+            }
+            // The encoded kinds keep the band OFF: the SAME samples tagged MiLog develop
+            // bit-identically with and without a shadows grade (the CPU oracle's own lock,
+            // core-side — the GPU leg's zeroing is the jni contract below).
+            val miLogSpec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT709, transfer = SourceTransfer.MiLog,
+                    matrix = SourceMatrix.BT709, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val miNeutral = NativeEncodedDeveloper.develop(frame, miLogSpec, 0, GradeK(), null, null)!!
+            val miToned = NativeEncodedDeveloper.develop(frame, miLogSpec, 0, GradeK(shadows = 60f), null, null)!!
+            val miMoved = GradeParitySweep.compare(
+                GradeParitySweep.argbBytes(miToned.copyOfRange(2, 2 + n)),
+                GradeParitySweep.argbBytes(miNeutral.copyOfRange(2, 2 + n)),
+            )
+            Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
+                "mcraw-band [milog contrast]: moved maxDiffLsb=%d (must be 0 — the encoded band stays off)",
+                miMoved.maxDiffLsb))
+            if (miMoved.maxDiffLsb != 0) failures += "[milog contrast]: the band leaked into an encoded kind (${miMoved.maxDiffLsb} LSB)"
+            assertTrue("mcraw proxy band: $failures\n" + lines.joinToString("\n"), failures.isEmpty())
+        } finally {
+            NativeSource.jniDevelopSessionClose(session)
+        }
+    }    // ---- A2 (12-parity): the Raw Log / Bypass input choice, both arms ----
+
+    /**
+     * The A2 contract on the device: a LOG_BYPASS-tagged frame (the user's Raw Log
+     * input choice) develops with the sample codes AS the working space — the CPU
+     * oracle (core MiLogBypass = passthrough) and the GPU chain (the YUV pass's
+     * uTransfer 5 = the same passthrough) must agree, and the SAME samples tagged
+     * MiLog must differ (the two routes are never aliases — the AUTO leg's look).
+     */
+    @Test
+    fun a2_log_bypass_matches_between_the_gpu_chain_and_the_cpu_oracle() {
+        val session = com.ritim.ritimcraw.export.NativeGpuDevelop.openSession()
+        assertTrue("the develop session did not open", session > 0)
+        try {
+            val bypassSpec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT709, transfer = SourceTransfer.MiLogBypass,
+                    matrix = SourceMatrix.BT2020, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val f = fixture(320, 180, 10, 0xB2B2)
+            val reduce = 2
+            val fullRange = true
+            val small = reduceFrame(f, reduce)
+            val frame = YuvFrameK(small.w, small.h, true, small.y, small.c, ByteArray(0), small.stride, small.uvStride, 10)
+            val n = small.w * small.h
+
+            // CPU arm: the bypass is the passthrough.
+            val cpu = NativeEncodedDeveloper.develop(frame, bypassSpec, 0, GradeK(), null, null)
+            assertNotNull("the CPU oracle returned null", cpu)
+            // GPU arm: the chain's YUV pass + the rest.
+            val gpu = NativeSource.jniDevelopSessionRenderYuvParcel(
+                session, f.y, f.c, f.w, f.h, f.stride, f.uvStride, f.bits, fullRange,
+                bypassSpec.nativeMatrix, bypassSpec.nativeTransfer, bypassSpec.nativePrimaries, reduce,
+                GradeParcel.encode(GradeK()),
+            )
+            assertNotNull("the GPU chain returned null (${NativeSource.previewLastError()})", gpu)
+            val stats = GradeParitySweep.compare(gpu!!, GradeParitySweep.argbBytes(cpu!!.copyOfRange(2, 2 + n)))
+            Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
+                "a2-bypass gpu-vs-cpu maxDiffLsb=%d mismatch=%.4f%%", stats.maxDiffLsb, stats.mismatchPct))
+            assertTrue(
+                "a2 bypass parity: maxDiffLsb=${stats.maxDiffLsb} mismatch=${stats.mismatchPct}%",
+                stats.maxDiffLsb <= 1 && stats.mismatchPct <= STRICT_MISMATCH_BOUND_PCT,
+            )
+
+            // The AUTO leg's look differs: the SAME samples tagged MiLog (the
+            // container's untagged default) decode through miLogToLinear —
+            // the two input routes are never aliases.
+            val miLogSpec = EncodedColorSpec(
+                profile = SourceProfile(
+                    primaries = SourcePrimaries.BT2020, transfer = SourceTransfer.MiLog,
+                    matrix = SourceMatrix.BT2020, range = SourceRange.Full, bitDepth = 10,
+                    primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                    rangeProvenance = null, bitDepthProvenance = null,
+                ),
+                declaredBitDepth = 10,
+            )
+            val auto = NativeEncodedDeveloper.develop(frame, miLogSpec, 0, GradeK(), null, null)!!
+            val diff = GradeParitySweep.compare(
+                GradeParitySweep.argbBytes(auto.copyOfRange(2, 2 + n)),
+                GradeParitySweep.argbBytes(cpu.copyOfRange(2, 2 + n)),
+            )
+            Log.i("ritim-parity", String.format(java.util.Locale.ROOT,
+                "a2-bypass vs auto maxDiffLsb=%d (must be > 0 — the routes differ)", diff.maxDiffLsb))
+            assertTrue("the bypass and the auto routes are aliases (maxDiffLsb=${diff.maxDiffLsb})", diff.maxDiffLsb > 0)
+
+            // BULGU 2 (12-parity review, night 2026-11-28): the bypass TAIL
+            // skips the output OETF — a flat mid-grey code frame proves it
+            // POSITIVELY (the parity checks above would also pass if BOTH
+            // arms double-gamma'd, so this leg pins the actual value). A
+            // 512/1023 luma frame (neutral chroma 512) develops through the
+            // passthrough decode to ~0.5; the tail must hand the ~0.5 CODE
+            // straight to the 8-bit quantize (~128) — NOT
+            // linearToRec709(0.5) ≈ 0.73 (~187). A GPU arm that still
+            // applies the OETF lands ~59 LSB away and this fails.
+            val grey = 512
+            val greyF = fixture(4, 2, 10, 0xB2B2)
+            for (i in greyF.y.indices step 2) {
+                greyF.y[i] = (grey and 0xFF).toByte(); greyF.y[i + 1] = ((grey ushr 8) and 0xFF).toByte()
+            }
+            for (i in greyF.c.indices step 2) {
+                greyF.c[i] = (grey and 0xFF).toByte(); greyF.c[i + 1] = ((grey ushr 8) and 0xFF).toByte()
+            }
+            val greyFrame = YuvFrameK(greyF.w, greyF.h, true, greyF.y, greyF.c, ByteArray(0), greyF.stride, greyF.uvStride, 10)
+            val greyCpu = NativeEncodedDeveloper.develop(greyFrame, bypassSpec, 0, GradeK(), null, null)!!
+            val grey8 = (greyCpu[2] shr 16) and 0xFF  // the R byte of pixel 0
+            Log.i("ritim-parity", "a2-bypass tail: mid-grey 512/1023 -> 8-bit $grey8 (bypass expects ~128, an OETF would read ~187)")
+            assertTrue(
+                "the bypass tail applied the OETF anyway (mid-grey $grey8, expected ~128)",
+                grey8 in 126..130,
+            )
+            // The GPU window door's own tail (uOetf=0 through
+            // logBypassTail): the same mid-grey frame through
+            // jniPreviewSessionRenderYuvParcel must land the same ~128.
+            val previewSession = NativeSource.jniPreviewSessionOpen(
+                com.ritim.ritimcraw.engine.GlesShaderSources.FULLSCREEN_VERTEX,
+                com.ritim.ritimcraw.engine.GlesShaderSources.FULLSCREEN_VERTEX_310,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DEVELOP_FRAGMENT_PRE,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DEVELOP_FRAGMENT_POST,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DEVELOP_FRAGMENT_TAIL,
+                com.ritim.ritimcraw.engine.GlesShaderSources.SHARPNESS_H,
+                com.ritim.ritimcraw.engine.GlesShaderSources.SHARPNESS_V,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DETAIL_H,
+                com.ritim.ritimcraw.engine.GlesShaderSources.DETAIL_V,
+                com.ritim.ritimcraw.engine.GlesShaderSources.WARP,
+                com.ritim.ritimcraw.engine.GlesShaderSources.NR_CHROMA_H,
+                com.ritim.ritimcraw.engine.GlesShaderSources.NR_CHROMA_V,
+                com.ritim.ritimcraw.engine.GlesShaderSources.NR_LUMA,
+                com.ritim.ritimcraw.engine.GlesShaderSources.STORE_FRAGMENT,
+                com.ritim.ritimcraw.engine.GlesShaderSources.WINDOW_FRAGMENT,
+            )
+            assertTrue("the preview session did not open", previewSession > 0)
+            try {
+                val greyGpu = NativeSource.jniPreviewSessionRenderYuvParcel(
+                    previewSession, greyF.y, greyF.c, greyF.w, greyF.h, greyF.stride, greyF.uvStride,
+                    greyF.bits, true,
+                    bypassSpec.nativeMatrix, bypassSpec.nativeTransfer, bypassSpec.nativePrimaries, 1,
+                    GradeParcel.encode(GradeK()),
+                    null, 0f, -1, -1, -1, -1, -1,
+                    0,
+                    false, floatArrayOf(0f, 0f, 1f, 1f, 0f),
+                    false, 253, 12, 0.78f,
+                )
+                assertNotNull("the GPU window arm returned null (${NativeSource.previewLastError()})", greyGpu)
+                val g8 = (greyGpu!![2] shr 16) and 0xFF
+                Log.i("ritim-parity", "a2-bypass tail (gpu window): mid-grey -> 8-bit $g8")
+                assertTrue(
+                    "the GPU window's bypass tail applied the OETF anyway (mid-grey $g8, expected ~128)",
+                    g8 in 124..132,
+                )
+            } finally {
+                NativeSource.jniPreviewSessionClose(previewSession)
+            }
+        } finally {
+            NativeSource.jniDevelopSessionClose(session)
+        }
+
+}
+
+
 }

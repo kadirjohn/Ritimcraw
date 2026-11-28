@@ -914,7 +914,12 @@ class EncodedSource(
      * container would resolve to MiLog, the wrong decode). Null (the
      * default) = the container's own tags stand, byte-identical for every
      * existing caller. The override replaces ONLY the transfer; matrix,
-     * range, primaries and bit depth stay the container's own.
+     * range, primaries and bit depth stay the container's own — with the
+     * two carve-outs the open applies: McrawProxy pins BT.709 matrix +
+     * primaries (the proxy IS LinearRec709 coded), and A2's MiLogBypass
+     * (12-parity: the clip's Raw Log / Bypass INPUT choice) pins PRIMARIES
+     * to BT.709 (the gamut fold after the skipped decode would invent
+     * colors from log codes) with the UserOverride provenance.
      */
     private val transferOverride: com.ritim.ritimcraw.data.color.SourceTransfer? = null,
 ) : AutoCloseable {
@@ -944,6 +949,32 @@ class EncodedSource(
     fun ptsUs(frameIndex: Int): Long {
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
         return pts[frameIndex]
+    }
+
+    /**
+     * B1 (12-parity, night 2026-11-28): the greatest SYNC (keyframe) index
+     * at-or-before [frameIndex] — the frame a DRAG render develops instead of
+     * the exact target (the keyframe-first fast path: only the keyframe is
+     * decoded, never the delta frames in between; the drag-end settle renders
+     * the exact frame through the existing pipeline). Pure, engine-thread-free
+     * (the sync index is immutable after open).
+     */
+    fun keyframeIndexAtOrBefore(frameIndex: Int): Int {
+        require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
+        return syncIndexAtOrBefore(frameIndex).coerceAtLeast(0)
+    }
+
+    /**
+     * BULGU 3: the null-shape twin [PreviewTiers.dragFrameTarget] consumes
+     * (the pure rule's honest-degradation contract: null = keep the exact
+     * frame). Any failure — an out-of-range ask, a source that never opened
+     * — degrades to null instead of throwing, so the render arm's caller
+     * keeps its own error surface.
+     */
+    private fun keyframeIndexAtOrBeforeSafe(frameIndex: Int): Int? = try {
+        keyframeIndexAtOrBefore(frameIndex)
+    } catch (t: Throwable) {
+        null
     }
 
     /**
@@ -997,18 +1028,30 @@ class EncodedSource(
                 val baseProfile = opened.format.color.profile
                 // An MCRAW neutral proxy is always developed in LinearRec709 before
                 // linearToMcrawProxy; pin BT.709 matrix and primaries alongside transfer.
-                val nextProfile = if (transferOverride == com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy) {
-                    baseProfile.copy(
-                        matrix = com.ritim.ritimcraw.data.color.SourceMatrix.BT709,
-                        primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
-                        transfer = transferOverride,
-                        transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
-                    )
-                } else {
-                    baseProfile.copy(
-                        transfer = transferOverride,
-                        transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
-                    )
+                // A2 (12-parity): LOG_BYPASS pins PRIMARIES to BT.709 the same way —
+                // the bypass skips the transfer decode, so the BT.2020 gamut fold that
+                // rode AFTER it would receive log codes and invent colors (the truth
+                // rule: bypass means the codes ARE the working space; the container's
+                // matrix/range/bit stay its own).
+                val nextProfile = when (transferOverride) {
+                    com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy ->
+                        baseProfile.copy(
+                            matrix = com.ritim.ritimcraw.data.color.SourceMatrix.BT709,
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                        )
+                    com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass ->
+                        baseProfile.copy(
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+                        )
+                    else ->
+                        baseProfile.copy(
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                        )
                 }
                 opened.format.copy(
                     color = opened.format.color.copy(profile = nextProfile),
@@ -1073,8 +1116,13 @@ class EncodedSource(
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
         // Highlights/Shadows on an encoded clip drive the node chain's log wheels (EncodedToneBridge, owner decision
         // 2026-11-25); the same wire feeds the CPU oracle and the GPU door below, preview and export alike.
+        // 12-parity (night 2026-11-28): a McrawProxy-tagged frame (an MCRAW clip's neutral develop proxy) does NOT
+        // take the bridge — its play path now runs the same Stage 9-20 developCpu math the original session runs
+        // (core developEncoded + the jni doors), so a synthetic log-wheel node would double the sliders there.
         @Suppress("NAME_SHADOWING")
-        val chainWire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        val chainWire = EncodedToneBridge.applyFor(
+            fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire,
+        )
         val gpu = gpuDeveloper
         // The GPU door covers the preview's common shape, including a LUT (the develop session's own 3D LUT
         // texture, the same stage the MCRAW chain uses) and the v2 node chain (its NODES programs; a chain the GPU
@@ -1142,7 +1190,8 @@ class EncodedSource(
         val gpu = gpuDeveloper ?: return null
         if (!gpu.available()) return null
         if (fmt.width.toLong() * fmt.height * 3L > com.ritim.ritimcraw.export.EncodedExportPlanner.GPU_READBACK_MAX_RGB_BYTES) return null
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         if (wire != null && wire.size >= 2 && wire[1] == 1.0f) return null
         // Planes a refused encoder-surface frame already decoded are reused (never decode the same frame twice).
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
@@ -1184,8 +1233,9 @@ class EncodedSource(
     ): ByteArray? {
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
-        // Highlights/Shadows ride the same wire as every other develop door.
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // Highlights/Shadows ride the same wire as every other develop door (12-parity: a McrawProxy
+        // frame keeps its own wire — see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
             ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
         val color = fmt.color.withDecodedBitDepth(planes.bitDepth)
@@ -1237,7 +1287,8 @@ class EncodedSource(
 
     /** Whether the clip's grade chain can ride the GPU door at all (an OpenDRT output chain cannot, like the readback door). */
     fun chainOnGpu(grade: GradeK, chainWire: FloatArray?): Boolean {
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        val transfer = format?.color?.profile?.transfer
+        val wire = EncodedToneBridge.applyFor(transfer, grade.highlights, grade.shadows, chainWire)
         return !(wire != null && wire.size >= 2 && wire[1] == 1.0f)
     }
 
@@ -1257,7 +1308,8 @@ class EncodedSource(
         val gpu = gpuDeveloper ?: return false
         if (!gpu.available()) return false
         if (!chainOnGpu(grade, chainWire)) return false
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
+        // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
             ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
         val g = EncodedYuv.toGpuFrame(planes)
@@ -1317,12 +1369,38 @@ class EncodedSource(
         decoder.recycle(planes)
     }
 
-    fun gpuInput(frameIndex: Int, grade: GradeK, chainWire: FloatArray?, maxDim: Int, upright: Boolean = true): EncodedGpuInput? {
+    /**
+     * BULGU 3 (12-parity review, night 2026-11-28): [renderClass] rides the
+     * door so a DRAG-class window render DEVELOPS the keyframe at-or-before
+     * the target — the SAME PreviewTiers.dragFrameTarget rule
+     * renderCached feeds — instead of the exact frame (the review finding:
+     * the GPU arm took no renderClass at all, so a GPU_EXPERIMENTAL device's
+     * drags never snapped to keyframes and B1 was CPU-only in practice).
+     * The default [PreviewTiers.RenderClass.SETTLE] keeps every existing
+     * call site bit-identical (the exact frame, like before).
+     */
+    fun gpuInput(
+        frameIndex: Int,
+        grade: GradeK,
+        chainWire: FloatArray?,
+        maxDim: Int,
+        upright: Boolean = true,
+        renderClass: PreviewTiers.RenderClass = PreviewTiers.RenderClass.SETTLE,
+    ): EncodedGpuInput? {
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
         if (maxDim < 0 || !upright || fmt.orientationDeg != 0) return null
-        val wire = EncodedToneBridge.apply(grade.highlights, grade.shadows, chainWire)
-        val planes = if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex)
+        // B1/BULGU 3: the shared DRAG-snap rule — SETTLE/PLAYBACK keep the
+        // exact index (the default's bit-identical shape), DRAG snaps to the
+        // keyframe the drag can afford to decode.
+        val target = PreviewTiers.dragFrameTarget(
+            frameIndex, pts.size, renderClass, ::keyframeIndexAtOrBeforeSafe,
+        )
+        // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
+        val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
+        // BULGU 3: the DRAG snap develops [target] (the keyframe), never the
+        // exact index — the whole point of the rule.
+        val planes = if (readAhead) fetchAhead(target) else decodePlanes(target)
         val g = EncodedYuv.toGpuFrame(planes)
         if (g == null) {
             decoder.recycle(planes)

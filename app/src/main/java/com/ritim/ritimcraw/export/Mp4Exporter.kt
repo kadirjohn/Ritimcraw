@@ -4,6 +4,7 @@ import com.ritim.ritimcraw.data.CropState
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.RotationState
 import com.ritim.ritimcraw.data.audio.AudioLinkState
+import com.ritim.ritimcraw.engine.EncodedSource
 import com.ritim.ritimcraw.engine.StabilizationGate
 import com.ritim.ritimcraw.engine.WarpResolver
 import com.ritim.ritimcraw.engine.BackendGates
@@ -3045,11 +3046,26 @@ class Mp4Exporter(
      */
     private val isEncoded: (String) -> Boolean = { false },
     /**
+     * A2 (12-parity): the encoded job's INPUT TRANSFORM transfer override —
+     * the clip's Raw Log / Bypass choice resolved at export time, or null =
+     * AUTO (the container's own tags, the pre-A2 behavior byte-identical).
+     * Threaded into the encoded session's source factory so the export's
+     * develop sees EXACTLY the transfer the preview showed (the brief's
+     * preview/export parity rule for A2).
+     */
+    private val encodedInputTransfer: (String) -> com.ritim.ritimcraw.data.color.SourceTransfer? = { null },
+    /**
      * (E0) The encoded clip's session (MediaCodec decode + developEncoded);
      * one per export, built lazily so MCRAW exports never touch it.
      */
-    private val encodedSessionFactory: () -> Mp4Session = {
-        EncodedMp4Session(log = { line -> runCatching { android.util.Log.i("ritim-export", line) } })
+    private val encodedSessionFactory: (com.ritim.ritimcraw.data.color.SourceTransfer?) -> Mp4Session = { inputTransfer ->
+        EncodedMp4Session(
+            newSource = {
+                if (inputTransfer == null) EncodedSource()
+                else EncodedSource(transferOverride = inputTransfer)
+            },
+            log = { line -> runCatching { android.util.Log.i("ritim-export", line) } },
+        )
     },
     /**
      * (E5, night D2) The loudness normalization seam, threaded through to
@@ -3135,7 +3151,11 @@ class Mp4Exporter(
         // by the pipeline with the reason on the report) and no gyro warp
         // (stabilization stays hidden for encoded clips).
         val encoded = isEncoded(job.sourceId)
-        val sessionForJob = if (encoded) encodedSessionFactory() else session
+        // A2 (12-parity): the encoded session's source carries the job's
+        // input-profile override (null = AUTO) — the export develops with
+        // the same transfer the preview showed.
+        val inputTransfer = if (encoded) encodedInputTransfer(job.sourceId) else null
+        val sessionForJob = if (encoded) encodedSessionFactory(inputTransfer) else session
         val gyroPath = if (encoded) null else gyroPathFor(job.sourceId)
         // AUD-02 gate, resolved ONCE before the engine runs (the same
         // rule as lut/gyro): only ATTACHED carries the audio track.

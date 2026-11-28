@@ -120,6 +120,10 @@ float decodeEncodedTransfer(float x, EncodedTransfer t) {
         case EncodedTransfer::Srgb:   return decodeTransfer(x, TransferId::Srgb);
         case EncodedTransfer::Linear: return x;
         case EncodedTransfer::McrawProxy: return mcrawProxyToLinear(x);
+        // A2 (12-parity): the Raw Log / Bypass input choice — the sample code
+        // IS the working-space value; every later stage (the grade, the user's
+        // own LUT/node CST, the tail) sees the flat log picture.
+        case EncodedTransfer::MiLogBypass: return x;
     }
     return miLogToLinear(x);
 }
@@ -170,6 +174,23 @@ void encodedRenderStage(ImageF& img, const Grade& grade,
     applyManagedLutStage(img, lut, binding, grade.tonemap, grade.lutStrength);
 }
 } // namespace
+
+// 12-parity (night 2026-11-28): whether this frame's develop runs the
+// developCpu Stage 9-20 tone/color band. The ENCODED kinds (MiLog/Rec709/
+// Srgb/Linear) keep the old contract — their grading is the per-pixel
+// WB/exposure loop plus the node chain (EncodedToneBridge, the owner's
+// 2026-11-25 decision) — so the band stays off for them, byte-identical to
+// the pre-parity develop. A McrawProxy-tagged frame (an MCRAW clip's
+// neutral develop proxy) is a DIFFERENT source: its play path is the
+// app's OWN neutral develop re-decoded, and the original's session runs
+// the FULL developCpu band, so the proxy path must too or every tone
+// slider (Shadows/Highlights/Black/White/Midtones/Contrast/Saturation/
+// wheels/split) shows only on Pause (the original) and never on Play
+// (the proxy) — the owner's parity finding. Pure; JVM/core-pinned by
+// test_transfer's mcraw_proxy cases.
+bool encodedRunsToneBand(const YuvFrame& frame) {
+    return frame.transfer == EncodedTransfer::McrawProxy;
+}
 
 ImageF developEncoded(const YuvFrame& frame, const Grade& grade, bool isBt709, const Lut* lut, const CompiledLutBinding* binding) {
     ImageF out;
@@ -269,7 +290,40 @@ ImageF developEncoded(const YuvFrame& frame, const Grade& grade, bool isBt709, c
     // grading needs, so the wheel/split fields travel in Grade for
     // signature parity and are ignored here. Neutral grades skip every
     // stage (exact passthrough, the old look).
+    //
+    // 12-parity (night 2026-11-28): a McrawProxy-tagged frame (an MCRAW
+    // clip's neutral develop proxy) breaks that MCRAW-only rule, and ONLY
+    // that tag: its pixels are the app's OWN neutral develop re-decoded,
+    // and the original clip's session runs the full developCpu band — so
+    // the proxy's play path runs the SAME band (applyToneColorStagesCpu,
+    // the developCpu body's own extracted function — SHARED, never a
+    // re-implementation) at the SAME position (after the denoise stages,
+    // before the detail stages, developCpu's own order). The bridge tail
+    // (jni nativeEncodedDevelop / the GPU POST pass) applies the same
+    // band for the transfer, and the jni YUV doors stop zeroing the tone
+    // fields for it, so preview (CPU + GPU), proxy playback and export see
+    // ONE shape. Every other transfer's develop is bit-identical to the
+    // pre-parity code: the band call is gated on the tag and the encoded
+    // kinds never carry it.
+    //
+    // DOUBLE-APPLICATION GUARD: the band's stages 14/16/17 (exposure,
+    // temp, tint) are ALREADY applied — in THIS function's per-pixel loop
+    // above (gains * exposure), exactly the same fields the GPU's YUV
+    // pass applies for the jni doors — so the band copy neutralizes all
+    // three (stage 14 via exposureEv 0, stages 16/17 via asShot true,
+    // their own guard). The remaining band stages (9-13, 15, 18, 19, 20)
+    // then run on the already-WB'd, already-exposed pixels, the order the
+    // original's developCpu sees them in. The GPU POST pass reaches the
+    // same shape natively: the jni doors pin g.exposureEv = 0 and
+    // g.asShot = true for EVERY transfer, so the shader's stage 14 and
+    // its 16/17 gate are no-ops there too.
     encodedDenoiseStages(out, grade);
+    if (encodedRunsToneBand(frame)) {
+        Grade bandGrade = grade;
+        bandGrade.exposureEv = 0.0f; // applied in the per-pixel loop above
+        bandGrade.asShot = true;     // the WB gains above are the applied WB
+        applyToneColorStagesCpu(out, bandGrade);
+    }
     encodedDetailStages(out, grade);
     encodedRenderStage(out, grade, lut, binding);
 

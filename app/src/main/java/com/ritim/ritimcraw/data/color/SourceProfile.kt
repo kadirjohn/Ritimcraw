@@ -62,6 +62,17 @@ enum class SourceTransfer {
      * build writes it and only the proxy playback resolves it.
      */
     McrawProxy,
+    /**
+     * A2 (12-parity, night 2026-11-28): the USER's Raw Log / Bypass choice for
+     * an ENCODED clip — the container's transfer tag is IGNORED and the decoded
+     * sample codes pass STRAIGHT into the working space (no miLogToLinear, no
+     * gamut fold, no extra OETF): the flat log picture the user grades with
+     * their own LUT / node CST. Never a CONTAINER-declared curve (the container
+     * has no such tag) — only the clip's INPUT PROFILE choice resolves it, and
+     * only the decode's transfer leg honors it; matrix/range/primaries stay the
+     * container's own (the truth rule).
+     */
+    MiLogBypass,
 }
 
 /** The YCbCr -> RGB matrix the decode uses. */

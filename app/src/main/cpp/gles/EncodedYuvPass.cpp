@@ -38,7 +38,7 @@ uniform ivec2 uSrcSize;    // luma plane size
 uniform ivec2 uChromaSize; // chroma plane size (ceil(w/2), ceil(h/2))
 uniform vec4 uRange;       // offY, rangeY, offC, rangeC (code units)
 uniform vec4 uCoef;        // rV, gU, gV, bU
-uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve)
+uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough)
 uniform int uGamut;        // 1 = BT.2020 -> Rec.709 matrix
 uniform mat3 uGm;          // row-major (uploaded with transpose)
 uniform vec3 uGain;        // WB/temp/tint gains
@@ -86,6 +86,9 @@ float decodeOne(float x) {
     if (uTransfer == 1) return x <= 0.081 ? x / 4.5 : spowf((x + 0.099) / 1.099, 1.0 / 0.45);
     if (uTransfer == 2) return x <= 0.040449936 ? x / 12.92 : spowf((x + 0.055) / 1.055, 2.4);
     if (uTransfer == 4) return mcrawProxyToLinear(x);
+    // A2 (12-parity): uTransfer 5 (MiLogBypass) and 3 (Linear) both fall
+    // through to the passthrough — the sample code IS the working-space value
+    // (the Raw Log / Bypass input choice; Linear was always this shape).
     return x;
 }
 

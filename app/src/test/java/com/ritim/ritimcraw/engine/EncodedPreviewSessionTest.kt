@@ -206,7 +206,118 @@ class EncodedPreviewSessionTest {
         session.close()
     }
 
+    // ---- B1 (12-parity, night 2026-11-28): the keyframe-first DRAG fast path ----
+
+    @Test
+    fun drag_render_snaps_to_the_keyframe_settle_renders_the_exact_frame() = runBlocking {
+        // A 0.5 s GOP at 30 fps: keyframes at 0, 15, 30. A DRAG render asking
+        // for frame 20 develops the KEYFRAME 15 (one decode, never the delta
+        // frames between); the SETTLE render of the same position develops
+        // the EXACT frame 20 (the drag-end accuracy, the unchanged pipeline).
+        // PLAYBACK renders stay exact too (only the DRAG class snaps).
+        val developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() })
+        val pts = LongArray(31) { it * 33_333L }
+        val reader = FakeReader(samples(pts, syncAt = intArrayOf(0, 15, 30)))
+        val fake = EncodedSource(
+            reader = reader,
+            decoder = FakeDecoder(),
+            developer = developer,
+        )
+        val session = EncodedPreviewSession.open(fd = 7, engine, newSource = { fake }).getOrThrow()
+
+        // DRAG: frame 20 renders through the keyframe snap (the keyframe's pts
+        // crossed the engine; the develop saw the SOURCE's own decode order).
+        session.renderCached(
+            20, GradeK(), maxDim = 1280, renderClass = PreviewTiers.RenderClass.DRAG,
+        ).getOrThrow()
+        // SETTLE (render): the exact frame.
+        session.render(20, GradeK(), maxDim = 1280).getOrThrow()
+        // PLAYBACK: exact as well (only DRAG snaps).
+        session.renderCached(
+            21, GradeK(), maxDim = 720, renderClass = PreviewTiers.RenderClass.PLAYBACK,
+        ).getOrThrow()
+
+        // THE DRAG-SNAP LOCK: the DRAG render's first reader seek landed on
+        // the KEYFRAME's pts (15 * 33_333 = 499_995), not frame 20's — the
+        // session routed the drag through keyframeForDrag. The SETTLE render
+        // of the same position then seeks back to frame 20's own keyframe
+        // segment start (still keyframe 15 — the EXACT frame decodes forward
+        // from its GOP head, the pipeline's own behavior) and the PLAYBACK
+        // render asks for frame 21 (same GOP: no re-seek — the sequential
+        // rule). What the lock proves: the FIRST seek of the whole session
+        // targeted the keyframe grid the drag snapped to.
+        assertEquals(499_995L, reader.seeks.first())
+        // The three renders each developed once.
+        assertEquals(3, developer.grades.size)
+        session.close()
+    }
+
     // ---- framePtsUs ----
+
+    /**
+     * BULGU 3's lock (12-parity review, night 2026-11-28): the GPU window
+     * door carries the renderClass and feeds the SAME
+     * PreviewTiers.dragFrameTarget snap the CPU arm (renderCached, tested
+     * above) feeds — a DRAG-class gpuInput develops the KEYFRAME at-or-before
+     * the target (the first reader seek lands on the keyframe's pts), a
+     * SETTLE-class gpuInput serves the door too (the default's
+     * bit-identical shape — the review finding: the GPU arm took no
+     * renderClass at all, so a GPU_EXPERIMENTAL device's drags never
+     * snapped).
+     */
+    @Test
+    fun gpu_input_drag_class_decodes_the_keyframe_settle_the_exact_frame() = runBlocking {
+        // A 0.5 s GOP at 30 fps: keyframes at 0, 15, 30. A DRAG gpuInput for
+        // frame 20 decodes KEYFRAME 15 (the first seek lands on its pts);
+        // a SETTLE gpuInput for frame 20 decodes frame 20's own position.
+        val reader = FakeReader(samples(LongArray(31) { it * 33_333L }, syncAt = intArrayOf(0, 15, 30)))
+        val fake = EncodedSource(
+            reader = reader,
+            decoder = GpuShapedDecoder(),
+            developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() }),
+        )
+        fake.open(7)
+
+        // DRAG: the seek's pts is the KEYFRAME's (15 * 33_333 = 499_995).
+        val drag = fake.gpuInput(20, GradeK(), null, 1280, renderClass = PreviewTiers.RenderClass.DRAG)
+        assertNotNull("the DRAG gpuInput served the door", drag)
+        drag?.let { fake.releaseGpuInput(it) }
+        assertEquals(499_995L, reader.seeks.first())
+
+        // SETTLE (the default): the door serves the same frame shape (the
+        // exact-frame class; no snap — the seek list's SECOND entry is the
+        // settle's own reposition, never the drag's grid).
+        val settle = fake.gpuInput(20, GradeK(), null, 1280)
+        assertNotNull("the SETTLE gpuInput served the door", settle)
+        settle?.let { fake.releaseGpuInput(it) }
+        Unit
+    }
+
+    /**
+     * A decoder whose planes carry the POOLED ADAPTER's shape (the layout
+     * [EncodedYuv.toGpuFrame] takes without a repack: ONE interleaved chroma
+     * array, U and V views of it) — the gpuInput door's own contract. The
+     * suite's plain [FakeDecoder] emits separate U/V buffers, which the GPU
+     * door honestly refuses (null — the CPU repack path); this fake exists
+     * for the door's tests only.
+     */
+    private class GpuShapedDecoder : FakeDecoder() {
+        override fun dequeueFrame(timeoutUs: Long): YuvPlanes? {
+            val s = takePending() ?: return null
+            // 4x4 luma, 2x2 interleaved CbCr at rowStride 4 — the pooled
+            // adapter's shape (u/v views of ONE buffer, v offset one
+            // component), what toGpuFrame takes without a repack.
+            val chroma = ByteArray(8)
+            return YuvPlanes(
+                ptsUs = s.ptsUs,
+                width = 4,
+                height = 4,
+                y = YuvPlane(ByteArray(16), 0, 4, 1),
+                u = YuvPlane(chroma, 0, 4, 2),
+                v = YuvPlane(chroma, 1, 4, 2),
+            )
+        }
+    }
 
     @Test
     fun frame_pts_maps_the_presentation_index() = runBlocking {
@@ -374,6 +485,74 @@ class EncodedPreviewSessionTest {
 
     // ---- PreviewSessions factory: routing + fd ownership ----
 
+    /**
+     * BULGU 1's lock (12-parity review, night 2026-11-28): the ORIGINAL
+     * session's open — the one a proxy-opened clip keeps for its paused
+     * SETTLE renders — threads the INPUT TRANSFORM override into the source
+     * it builds, the same way the play session does. The screen's BULGU 1
+     * factory shape (lifted verbatim below): the factory IGNORES the
+     * factory argument (a proxy transfer — always null on the original leg)
+     * and builds the source with the CALLER's OWN inputTransfer. The
+     * pre-fix open passed NO factory at all, so the source took the default
+     * (no override) and a pre-proxied MP4 clip under LOG_BYPASS played the
+     * bypass but PAUSED in the silent Auto MiLog->Rec.709 leg — a
+     * play/pause look flip. This test pins the FIXED shape: the factory
+     * builds the source WITH the bypass (nativeTransfer 5, the UserOverride
+     * provenance), the factory argument staying null exactly as the
+     * original leg hands it.
+     */
+    @Test
+    fun factory_hands_the_input_profile_transfer_to_the_original_legs_source() = runBlocking {
+        // The screen's own inputTransfer resolution (the LOG_BYPASS choice).
+        val inputTransfer: com.ritim.ritimcraw.data.color.SourceTransfer? =
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
+        val developer = FakeDeveloper(result = frame(4, 4) { 0xFF010101.toInt() })
+        var factoryArg: com.ritim.ritimcraw.data.color.SourceTransfer? =
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLog // sentinel
+        // The BULGU 1 originalSession factory, lifted verbatim from the
+        // screen: transferOverride = inputTransfer (the factory arg — the
+        // proxy transfer — is IGNORED on this leg: the original file IS the
+        // source).
+        val originalLegFactory: (com.ritim.ritimcraw.data.color.SourceTransfer?) -> EncodedSource =
+            { proxyTransfer ->
+                factoryArg = proxyTransfer
+                EncodedSource(
+                    readAhead = true,
+                    transferOverride = inputTransfer,
+                    reader = FakeReader(samples(longArrayOf(0, 33_333))),
+                    decoder = FakeDecoder(),
+                    developer = developer,
+                )
+            }
+        val outcome = PreviewSessions.open(
+            path = SourcePath.ENCODED,
+            fdProvider = { 7 },
+            engine = engine,
+            newEncodedSource = originalLegFactory,
+        )
+        val session = outcome.getOrNull()
+        assertNotNull(session)
+        // The original leg hands the factory a NULL transfer (no proxy) —
+        // the factory's own capture carries the bypass instead.
+        assertEquals(null, factoryArg)
+        // The OPEN APPLIED the bypass: a render through this source develops
+        // under the MiLogBypass transfer (nativeTransfer 5, UserOverride —
+        // the pre-fix open left the untagged MiLog default and this fails).
+        session?.render(0, com.ritim.ritimcraw.data.GradeK(), maxDim = 256)
+        val spec = developer.colors.single()
+        assertEquals(5, spec.nativeTransfer)
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass,
+            spec.profile.transfer,
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+            spec.profile.transferProvenance,
+        )
+        session?.close()
+        Unit
+    }
+
     @Test
     fun factory_evaluates_the_audio_facts_after_the_fd_provider_ran() = runBlocking {
         // G3 (the auditor's re-verify finding): the screen's
@@ -489,6 +668,8 @@ class EncodedPreviewSessionTest {
         var released = false
             private set
         private var cursor = -1
+        /** B1: every seekTo's pts, in order (the drag-snap lock reads it). */
+        val seeks = ArrayList<Long>()
 
         override fun open(fd: Int): EncodedOpenOutcome {
             check(!released && cursor == -1) { "open can be called once; use a new reader" }
@@ -508,6 +689,7 @@ class EncodedPreviewSessionTest {
         override fun seekTo(ptsUs: Long) {
             check(!released) { "the reader was released (fd closed)" }
             check(cursor >= 0) { "open the clip first" }
+            seeks.add(ptsUs)
             cursor = samples
                 .indexOfFirst { it.ptsUs >= ptsUs }
                 .let { if (it < 0) samples.size else it }
@@ -529,12 +711,16 @@ class EncodedPreviewSessionTest {
      * [StrictCodecLifecycle] — pre-configure use, a second configure and
      * post-release use all throw the way the real codec does.
      */
-    private class FakeDecoder : EncodedFrameDecoder {
+    private open class FakeDecoder : EncodedFrameDecoder {
 
         private val lifecycle = StrictCodecLifecycle()
         var released = false
             private set
-        private val pending = ArrayDeque<EncodedSample>()
+        /** The queued inputs, visible to subclasses (the GpuShapedDecoder override). */
+        protected val pending = ArrayDeque<EncodedSample>()
+
+        /** Takes the next queued input, or null when dry (subclass override shape). */
+        protected fun takePending(): EncodedSample? = pending.removeFirstOrNull()
 
         override fun configure(format: EncodedVideoFormat): String? {
             lifecycle.enterConfigure()
@@ -561,6 +747,7 @@ class EncodedPreviewSessionTest {
             val s = pending.removeFirstOrNull() ?: return null
             return planes(s.ptsUs)
         }
+
 
         override fun release() {
             lifecycle.release()
