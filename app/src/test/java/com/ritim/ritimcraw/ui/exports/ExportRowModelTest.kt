@@ -210,4 +210,27 @@ class ExportRowModelTest {
             ExportRowModel.detailLines(base.copy(audioTargetNotReached = "gain-cap")),
         )
     }
+
+    @Test
+    fun a_reached_loudness_target_shows_the_success_line() {
+        // (E5-C, night 29-11) The chain that RAN and REACHED its target
+        // gets the success line — the export row answers "what did the
+        // normalization do", not only "what went wrong".
+        val reached = report("video/hevc").copy(
+            audioLufs = -14.02, audioDbtp = -1.01,
+            audioMeasuredLufs = -20.0, audioMeasuredDbtp = -3.5,
+            audioGainDb = 5.98,
+        )
+        assertEquals(
+            listOf(ExportRowModel.DetailLine.ENCODER, ExportRowModel.DetailLine.LOUDNESS_OK),
+            ExportRowModel.detailLines(reached),
+        )
+        // A reached target with the ceiling exceeded keeps the honest
+        // warning line, not the success line.
+        val over = reached.copy(audioCeilingExceeded = true)
+        assertEquals(
+            listOf(ExportRowModel.DetailLine.ENCODER, ExportRowModel.DetailLine.TRUE_PEAK_OVER),
+            ExportRowModel.detailLines(over),
+        )
+    }
 }

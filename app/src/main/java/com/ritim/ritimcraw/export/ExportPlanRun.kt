@@ -88,11 +88,26 @@ class ExportPlanRun(
      * skipped measurement. The report shows them as measured values,
      * never as the requested target.
      */
-    var audioMeasuredLufs: Double? = null
+    var audioFinalLufs: Double? = null
         internal set
 
-    /** [audioMeasuredLufs]'s true-peak pair, dBTP; null together with it. */
-    var audioMeasuredDbtp: Double? = null
+    /** [audioFinalLufs]'s true-peak pair, dBTP; null together with it. */
+    var audioFinalDbtp: Double? = null
+        internal set
+
+    /**
+     * (E5-C, night 29-11) The INPUT measurement the chain made before it
+     * applied any gain — the clip's own loudness, the number the gain
+     * was computed FROM; null with [audioFinalLufs] (the same run gates).
+     * The report carries it beside the final pair so "what did the clip
+     * come in at" survives without the stage log (whose takeLast(12)
+     * window can drop it on a busy trail).
+     */
+    var audioInputLufs: Double? = null
+        internal set
+
+    /** [audioInputLufs]'s true-peak pair, dBTP; null together with it. */
+    var audioInputDbtp: Double? = null
         internal set
 
     /**

@@ -208,6 +208,35 @@ class ExportSettingsExportTest {
     }
 
     @Test
+    fun the_input_measurement_pair_rides_the_report_and_omits_when_absent() {
+        // (E5-C, night 29-11) The chain's INPUT measurement — the clip's
+        // own loudness the gain was computed from — rides the report
+        // beside the final pair, and omits when null so every older row
+        // parses exactly as it always did.
+        val with = ExportReport(
+            "c2.a.hevc", true, "video/hevc", 1080, 1920, 30.0, 8, "VBR", null, 1f, 6_000_000, 192,
+            123_456L, 10.5, listOf("plan: x"), emptyList(),
+            audioLufs = -14.02, audioDbtp = -1.01,
+            audioMeasuredLufs = -20.0, audioMeasuredDbtp = -3.5, audioGainDb = 5.98,
+        )
+        val job = job(ExportSettings()).copy(state = State.DONE, report = with)
+        val back = ExportStore.parseExports("{\"exports\":" + ExportStore.renderExports(listOf(job)) + "}").single()
+        assertEquals(with, back.report)
+        assertEquals(-20.0, back.report!!.audioMeasuredLufs!!, 1e-9)
+        assertEquals(-3.5, back.report!!.audioMeasuredDbtp!!, 1e-9)
+        val text = ExportStore.renderExports(listOf(job))
+        assertTrue(text, text.contains("\"audioMeasuredLufs\":-20.0"))
+        assertTrue(text, text.contains("\"audioMeasuredDbtp\":-3.5"))
+        // Without the pair, nothing is written (byte-identical old rows).
+        val without = with.copy(audioMeasuredLufs = null, audioMeasuredDbtp = null)
+        val plainText = ExportStore.renderExports(
+            listOf(job(ExportSettings()).copy(state = State.DONE, report = without)),
+        )
+        assertFalse(plainText, plainText.contains("audioMeasuredLufs"))
+        assertFalse(plainText, plainText.contains("audioMeasuredDbtp"))
+    }
+
+    @Test
     fun the_target_not_reached_fields_ride_the_report_and_omit_when_absent() {
         val with = ExportReport(
             "c2.a.hevc", true, "video/hevc", 1080, 1920, 30.0, 8, "VBR", null, 1f, 6_000_000, 192,

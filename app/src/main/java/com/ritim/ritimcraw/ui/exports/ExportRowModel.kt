@@ -89,7 +89,7 @@ object ExportRowModel {
     }
 
     /** Technical report notes that live behind the details control. */
-    enum class DetailLine { ENCODER, FIXED, CPU, LOUDNESS_CAPPED, LOUDNESS_CEILING, TRUE_PEAK_OVER }
+    enum class DetailLine { ENCODER, FIXED, CPU, LOUDNESS_OK, LOUDNESS_CAPPED, LOUDNESS_CEILING, TRUE_PEAK_OVER }
 
     /**
      * Details-only lines of a report (not resolution/fps/codec/bitrate/size,
@@ -103,6 +103,12 @@ object ExportRowModel {
         if (ExportText.fellBackToCpu(r)) add(DetailLine.CPU)
         // Loudness outcome lines only when a final measurement exists.
         if (r.audioLufs != null && r.audioDbtp != null) {
+            // (E5-C, night 29-11) The SUCCESS line first: the chain ran
+            // and reached its target — the export row answers "what did
+            // the normalization do", not only "what went wrong".
+            if (r.audioTargetNotReached == null && !r.audioCeilingExceeded) {
+                add(DetailLine.LOUDNESS_OK)
+            }
             when (r.audioTargetNotReached) {
                 "gain-cap" -> add(DetailLine.LOUDNESS_CAPPED)
                 "ceiling" -> add(DetailLine.LOUDNESS_CEILING)
