@@ -880,6 +880,43 @@ class NativeSource private constructor(
             return nativeEncodedYuvPassLastDetail()
         }
 
+        @JvmStatic private external fun nativeDownscaleYuvDirect(
+            srcYBuf: java.nio.ByteBuffer, srcYPos: Int, srcYRowStride: Int, srcYPixStride: Int,
+            srcUBuf: java.nio.ByteBuffer, srcUPos: Int, srcURowStride: Int, srcUPixStride: Int,
+            srcVBuf: java.nio.ByteBuffer, srcVPos: Int, srcVRowStride: Int, srcVPixStride: Int,
+            srcW: Int, srcH: Int,
+            dstYBuf: java.nio.ByteBuffer, dstYPos: Int, dstYRowStride: Int, dstYPixStride: Int,
+            dstUBuf: java.nio.ByteBuffer, dstUPos: Int, dstURowStride: Int, dstUPixStride: Int,
+            dstVBuf: java.nio.ByteBuffer, dstVPos: Int, dstVRowStride: Int, dstVPixStride: Int,
+            dstW: Int, dstH: Int,
+            orientationDeg: Int, srcTenBit: Boolean, dstTenBit: Boolean,
+        ): Boolean
+
+        internal fun jniDownscaleYuvDirect(
+            srcYBuf: java.nio.ByteBuffer, srcYPos: Int, srcYRowStride: Int, srcYPixStride: Int,
+            srcUBuf: java.nio.ByteBuffer, srcUPos: Int, srcURowStride: Int, srcUPixStride: Int,
+            srcVBuf: java.nio.ByteBuffer, srcVPos: Int, srcVRowStride: Int, srcVPixStride: Int,
+            srcW: Int, srcH: Int,
+            dstYBuf: java.nio.ByteBuffer, dstYPos: Int, dstYRowStride: Int, dstYPixStride: Int,
+            dstUBuf: java.nio.ByteBuffer, dstUPos: Int, dstURowStride: Int, dstUPixStride: Int,
+            dstVBuf: java.nio.ByteBuffer, dstVPos: Int, dstVRowStride: Int, dstVPixStride: Int,
+            dstW: Int, dstH: Int,
+            orientationDeg: Int, srcTenBit: Boolean, dstTenBit: Boolean,
+        ): Boolean {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeDownscaleYuvDirect(
+                srcYBuf, srcYPos, srcYRowStride, srcYPixStride,
+                srcUBuf, srcUPos, srcURowStride, srcUPixStride,
+                srcVBuf, srcVPos, srcVRowStride, srcVPixStride,
+                srcW, srcH,
+                dstYBuf, dstYPos, dstYRowStride, dstYPixStride,
+                dstUBuf, dstUPos, dstURowStride, dstUPixStride,
+                dstVBuf, dstVPos, dstVRowStride, dstVPixStride,
+                dstW, dstH,
+                orientationDeg, srcTenBit, dstTenBit,
+            )
+        }
+
         @JvmStatic private external fun nativeEncodedDevelop(
             yPlane: ByteArray,
             uPlane: ByteArray,

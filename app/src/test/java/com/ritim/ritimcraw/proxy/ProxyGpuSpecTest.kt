@@ -250,40 +250,32 @@ class ProxyGpuSpecTest {
 
     // ---- the signature bump: the OLD broken proxies are stale ----
 
-    @Test fun encoderVersion2InvalidatesEveryVersion1Proxy() {
-        // the CPU path's broken 10-bit output (colored noise) and its 51 Mbit/s
-        // 8-bit files must NEVER be played again after the GPU path lands:
-        // the encoder version is IN the signature, so the keys differ
-        val v1 = ProxySignature(
+    @Test fun encoderVersion3InvalidatesEveryOlderProxy() {
+        val v2 = ProxySignature(
             sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
             colorSpecKey = "bt2020-full-untagged-10", kind = ProxySourceKind.ENCODED,
-            encoderVersion = 1,
+            encoderVersion = 2,
         )
-        val v2 = v1.copy(encoderVersion = 2)
-        assertEquals(2, PROXY_ENCODER_VERSION) // the default IS the GPU path now
-        assertNotEquals(v1.key(), v2.key())
+        val v3 = v2.copy(encoderVersion = 3)
+        assertEquals(3, PROXY_ENCODER_VERSION)
+        assertNotEquals(v2.key(), v3.key())
     }
 
-    @Test fun theVersion2CacheRefusesAVersion1EntryEvenOnAHashCollisionShape() {
-        // the full-signature overload: a manifest that kept a v1 signature
-        // line never resolves for the v2 signature (the canonical text is
-        // compared, not just the hash)
+    @Test fun theVersion3CacheRefusesAVersion2EntryEvenOnAHashCollisionShape() {
         val root = Files.createTempDirectory("proxygpu").toFile()
         val storage = DirProxyStorage(root)
         try {
             val cache = ProxyCache(storage)
-            val v1 = ProxySignature(
+            val v2 = ProxySignature(
                 sourceFingerprint = "abc123", sourceSize = 100, sourceModifiedMs = 5,
                 colorSpecKey = "bt2020-full-untagged-10", kind = ProxySourceKind.ENCODED,
-                encoderVersion = 1,
+                encoderVersion = 2,
             )
-            val v2 = v1.copy(encoderVersion = 2)
-            // write a v1 proxy...
-            val h = cache.begin(v1)
+            val v3 = v2.copy(encoderVersion = 3)
+            val h = cache.begin(v2)
             h.videoFile.writeBytes(ByteArray(50))
             h.commit(durationUs = 1_000_000, frameCount = 30)
-            // ...the v2 build never plays it
-            assertNull(cache.playable(v2))
+            assertNull(cache.playable(v3))
         } finally {
             root.deleteRecursively()
         }

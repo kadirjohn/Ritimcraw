@@ -4,12 +4,11 @@ import java.security.MessageDigest
 
 /**
  * Bump when the writer, downscale or proxy transfer changes: every older proxy becomes stale.
- * 2 = the GPU Transformer path (2026-11-27): Media3 decode-scale-encode replaces the CPU
- * box-average; HEVC ≈ 70 % of the 12 Mbit/s H.264 reference instead of the CPU path's
- * ~20 Mbit/s table. Every proxy written by the version-1 CPU path (including the broken
- * 10-bit P010 reads) is stale by signature and never played again.
+ * 2 = the GPU Transformer path (2026-11-27).
+ * 3 = Direct 10-bit P010 / YUV-to-YUV proxy encoder preserving source color/range/transfer
+ *     without Media3 SDR BT.709 Limited conversion.
  */
-const val PROXY_ENCODER_VERSION = 2
+const val PROXY_ENCODER_VERSION = 3
 
 /**
  * Hex characters of the signature hash in a file name: 16 = 64 bits (decision 2026-11-26,

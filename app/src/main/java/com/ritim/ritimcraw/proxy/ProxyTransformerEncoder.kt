@@ -148,6 +148,12 @@ internal class ProxyTransformerEncoder(
         val settings = spec.settings
         val tenBit = ProxyGpuSpec.encodeTenBit(settings.bitDepth, source.color.declaredBitDepth)
         val mime = if (tenBit) MimeTypes.VIDEO_H265 else settings.codec
+        // Prefer the direct YUV-to-YUV C++/MediaCodec path whenever the device supports
+        // YUV buffer input (COLOR_FormatYUVP010 for 10-bit; YUV420Flexible for 8-bit) so
+        // untagged Mi-Log BT.2020 Full clips avoid Media3's 8-bit SDR BT.709 conversion.
+        if (ProxyYuvEncoder.supports(mime, tenBit)) {
+            return ProxyYuvEncoder(openFd).run(spec, handle, onProgress, isCancelled, pacer)
+        }
         // No 10-bit encoder on this device: the honest 8-bit H.264 fallback
         // is this build's OWN decision to make here (the plan's fallback is
         // a NEXT-build settings change when the ENCODE fails mid-run; a

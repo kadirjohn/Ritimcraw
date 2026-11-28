@@ -994,15 +994,24 @@ class EncodedSource(
             format = if (transferOverride != null &&
                 opened.format.color.profile.transfer != transferOverride
             ) {
+                val baseProfile = opened.format.color.profile
+                // An MCRAW neutral proxy is always developed in LinearRec709 before
+                // linearToMcrawProxy; pin BT.709 matrix and primaries alongside transfer.
+                val nextProfile = if (transferOverride == com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy) {
+                    baseProfile.copy(
+                        matrix = com.ritim.ritimcraw.data.color.SourceMatrix.BT709,
+                        primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT709,
+                        transfer = transferOverride,
+                        transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                    )
+                } else {
+                    baseProfile.copy(
+                        transfer = transferOverride,
+                        transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                    )
+                }
                 opened.format.copy(
-                    color = opened.format.color.copy(
-                        profile = opened.format.color.profile.copy(
-                            transfer = transferOverride,
-                            // The override is CALLER-declared (the session knew
-                            // the file's identity), never container-declared.
-                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
-                        ),
-                    ),
+                    color = opened.format.color.copy(profile = nextProfile),
                 )
             } else {
                 opened.format
