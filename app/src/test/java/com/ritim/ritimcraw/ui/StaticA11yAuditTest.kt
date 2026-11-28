@@ -694,6 +694,13 @@ class StaticA11yAuditTest {
         // glyph sits beside OperationButton's own label Text (the
         // button's content carries the accessible name) — the same
         // Split/Duplicate/Remove pattern beside it; reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 55
+        // (folder browser view+sort, 2026-11-28) +5: FolderImportBrowser's
+        // list-row previews (the placeholder glyph + the loaded Image sit
+        // inside a row whose own Text block carries the name; the row's
+        // combinedClickable target holds the semantics) and the two
+        // CheckCircle pair icons (the row/tile target toggles; the icons
+        // are state marks, the cell already carried this shape for the
+        // grid) — reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 60
     }
 }

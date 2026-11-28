@@ -70,6 +70,11 @@
     <string name="sort_name">Ad</string>
     <string name="sort_duration">Süre</string>
     <string name="sort_resolution">Çözünürlük</string>
+    <!-- Klasör tarayıcısının sıralama alanları (sahip isteği 2026-11-28):
+         SAF sorgusunun raporladığı belge sütunları; yukarıdaki ortak
+         bölümlerle beraber tarayıcının sıralama menüsünde sunulur. -->
+    <string name="sort_size">Boyut</string>
+    <string name="sort_date">Tarih</string>
     <string name="order_ascending">Artan</string>
     <string name="order_descending">Azalan</string>
     <string name="view_switch_to_grid">Izgara görünümüne geç</string>

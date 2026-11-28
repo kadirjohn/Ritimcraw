@@ -70,6 +70,11 @@
     <string name="sort_name">Name</string>
     <string name="sort_duration">Duration</string>
     <string name="sort_resolution">Resolution</string>
+    <!-- Folder browser's own sort fields (owner request 2026-11-28): the
+         document columns the SAF child query reports, offered in the
+         browser's sort menu alongside the shared sections above. -->
+    <string name="sort_size">Size</string>
+    <string name="sort_date">Date</string>
     <string name="order_ascending">Ascending</string>
     <string name="order_descending">Descending</string>
     <string name="view_switch_to_grid">Switch to grid view</string>

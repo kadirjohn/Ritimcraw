@@ -12,14 +12,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import com.ritim.ritimcraw.ui.components.AdaptiveMinGridCells
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -27,6 +33,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,12 +62,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.SourceKind
 import com.ritim.ritimcraw.data.VideoTree
+import com.ritim.ritimcraw.ui.components.Check
+import com.ritim.ritimcraw.ui.components.GridView
+import com.ritim.ritimcraw.ui.components.Sort
+import com.ritim.ritimcraw.ui.components.ViewList
 import com.ritim.ritimcraw.ui.theme.Tnum
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -124,6 +142,17 @@ private sealed interface FolderListing {
  * exercises it on device. Every pure rule it rides
  * ([VideoTree.isImported], [VideoTree.kindFor], [LibrarySelection],
  * [ImportErrors]) is JVM-tested.
+ *
+ * VIEW + SORT (owner request 2026-11-28: "seçilen klasörü list veya
+ * grid ile gösterme, ve sort by.. seçenekleri olmalı, size, ad vs."):
+ * a thin control row under the header carries the sort dropdown (Name/
+ * Size/Date — the document columns the SAF query reports; the pure
+ * [FolderSort] rule, nulls last in both directions) and the view toggle
+ * (the pre-existing GRID tile rendering — the takeover's own identity,
+ * the default — or the compact LIST row with the size · date line).
+ * The pair is rememberSaveable (session-scoped: the owner asked for the
+ * controls, not cross-session persistence — the LibraryPrefsStore seam
+ * is where persistence would land if ever wanted).
  */
 @Composable
 fun FolderImportBrowser(
@@ -227,6 +256,28 @@ fun FolderImportBrowser(
         }
     }
     val docs = (listing as? FolderListing.Ready)?.docs.orEmpty()
+
+    // The sort + view choices (owner request 2026-11-28: "seçilen klasörü
+    // list veya grid ile gösterme, ve sort by.. seçenekleri olmalı, size,
+    // ad vs."): rememberSaveable, not a persisted store — the owner did
+    // not ask for cross-session persistence (the Library's own
+    // LibraryPrefsStore pattern would be the seam if it is ever wanted);
+    // saveable keeps the pair + mode across process death within the
+    // session, which is the honest scope of the request.
+    var sortKey by rememberSaveable { mutableStateOf(FolderSort.DEFAULT_KEY) }
+    var sortAscending by rememberSaveable { mutableStateOf(FolderSort.DEFAULT_ASCENDING) }
+    var viewMode by rememberSaveable { mutableStateOf(FolderViewMode.GRID) }
+
+    // The ORDERED listing: the pure FolderSort rule on every
+    // composition, so a menu pick re-renders in place and the
+    // enumeration's own arrival re-applies the same order (the
+    // LibrarySort.apply call shape). remember would skip when the
+    // enumeration lands after the first composition; the docs list is
+    // small (one folder), so the re-sort per key change is not a
+    // measurable cost.
+    val sortedDocs = remember(docs, sortKey, sortAscending) {
+        FolderSort.apply(docs, sortKey, sortAscending)
+    }
 
     // Selection on document URIs — the SAME pure LibrarySelection rules
     // the library list rides. Stale ids (files the folder no longer
@@ -374,6 +425,22 @@ fun FolderImportBrowser(
                     }
                 }
             }
+            // The view + sort control row (owner request 2026-11-28): ONE
+            // thin row under the header — the sort button + its dropdown
+            // (the LibrarySortMenuButton structure: "Sort by" section
+            // with Name/Size/Date, "Order" section with
+            // Ascending/Descending) and the view-mode toggle at the end.
+            // The owner does not want clutter: no labels, icon-only
+            // 48dp targets, and the row sits OUTSIDE the selection bar
+            // so the choices stay reachable while selecting too.
+            FolderBrowserControlRow(
+                sortKey = sortKey,
+                sortAscending = sortAscending,
+                viewMode = viewMode,
+                onSortKeySelect = { sortKey = it },
+                onSortAscendingSelect = { sortAscending = it },
+                onViewModeToggle = { viewMode = it },
+            )
             when (val state = listing) {
                 // The query is still running: a blank grid (the query
                 // completes in milliseconds; a spinner would flash).
@@ -385,7 +452,10 @@ fun FolderImportBrowser(
                 is FolderListing.Ready -> {
                     if (state.docs.isEmpty()) {
                         EmptyFolder(Modifier.weight(1f))
-                    } else {
+                    } else if (viewMode == FolderViewMode.GRID) {
+                        // The GRID rendering: the pre-existing takeover
+                        // grid, UNCHANGED cell design (the 1:1 preview
+                        // tile), now over the ORDERED docs.
                         LazyVerticalGrid(
                             columns = AdaptiveMinGridCells(),
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -401,8 +471,51 @@ fun FolderImportBrowser(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(state.docs, key = { it.uri }) { doc ->
+                            gridItems(sortedDocs, key = { it.uri }) { doc ->
                                 FolderVideoCell(
+                                    doc = doc,
+                                    imported = VideoTree.isImported(doc.uri, sources),
+                                    selecting = selecting,
+                                    selected = doc.uri in selection,
+                                    previewAt = folderPreviewAt,
+                                    onGeneratePreview = onGenerateFolderPreview,
+                                    onOpen = {
+                                        nameTarget = doc
+                                        nameDraft = doc.displayName
+                                    },
+                                    onToggleSelected = {
+                                        selectedUris =
+                                            LibrarySelection.toggle(selectedUris, doc.uri)
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        // The LIST rendering (owner request 2026-11-28):
+                        // a compact row per document — the SAME preview
+                        // the tile develops (the document-keyed folder
+                        // namespace, produceState'd ONCE per row), the
+                        // name, and the "size · date" supporting line the
+                        // SAF columns fill (either part hides when the
+                        // provider did not report it — null is not a fake
+                        // number). Selection is the SAME gesture pair
+                        // (tap toggles while selecting, long-press
+                        // enters) with the CheckCircle pair at the row's
+                        // end, the FileListRow affordance shape.
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            // The list rides the same 16dp screen gutters
+                            // and the same clearance rhythm the grid does.
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 8.dp,
+                                bottom = 16.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(sortedDocs, key = { it.uri }) { doc ->
+                                FolderVideoRow(
                                     doc = doc,
                                     imported = VideoTree.isImported(doc.uri, sources),
                                     selecting = selecting,
@@ -614,6 +727,321 @@ private fun FolderVideoCell(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
+    }
+}
+
+/**
+ * The browser's two renderings (owner request 2026-11-28): the GRID (the
+ * pre-existing takeover tile grid — the default, the takeover's own
+ * visual identity) and the LIST (the compact row). The toggle's target
+ * is the other rendering (the [com.ritim.ritimcraw.data.LibraryViewMode]
+ * shape, minus the wire persistence the owner did not ask for).
+ */
+private enum class FolderViewMode { GRID, LIST }
+
+/**
+ * The thin control row (owner request 2026-11-28): the sort button with
+ * its dropdown and the view-mode toggle — the LibrarySortMenuButton
+ * structure with the FOLDER's own field set (Name/Size/Date — the SAF
+ * document columns the [FolderSort] rule orders by; Duration and
+ * Resolution are Library-record fields a folder file does not carry).
+ * Icon-only 48dp targets: the owner does not want clutter, so the row
+ * carries no labels — the a11y descriptions spell both actions.
+ */
+@Composable
+private fun FolderBrowserControlRow(
+    sortKey: FolderSort.Key,
+    sortAscending: Boolean,
+    viewMode: FolderViewMode,
+    onSortKeySelect: (FolderSort.Key) -> Unit,
+    onSortAscendingSelect: (Boolean) -> Unit,
+    onViewModeToggle: (FolderViewMode) -> Unit,
+) {
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            // The LibraryToolbar rhythm: 16dp gutters, a 48dp minimum so
+            // the row is never shorter than its touch targets, and a
+            // thin 4/8 vertical beat around the content.
+            .padding(start = 12.dp, top = 0.dp, end = 12.dp, bottom = 4.dp)
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            IconButton(onClick = { sortMenuOpen = true }) {
+                Icon(
+                    imageVector = Sort,
+                    contentDescription = stringResource(R.string.library_sort),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            DropdownMenu(
+                expanded = sortMenuOpen,
+                onDismissRequest = { sortMenuOpen = false },
+            ) {
+                // Section: Sort by. The check rides the chosen field;
+                // the unselected rows keep the check's 24dp slot so every
+                // label aligns in one column (the Library menu's shape).
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.sort_by),
+                            style = TextStyle(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    enabled = false,
+                    onClick = {},
+                )
+                listOf(
+                    FolderSort.Key.NAME to R.string.sort_name,
+                    FolderSort.Key.SIZE to R.string.sort_size,
+                    FolderSort.Key.DATE to R.string.sort_date,
+                ).forEach { (key, labelRes) ->
+                    val selected = key == sortKey
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = TextStyle(
+                                    fontWeight = if (selected) FontWeight.SemiBold else null,
+                                ),
+                            )
+                        },
+                        leadingIcon = if (selected) {
+                            {
+                                Icon(
+                                    imageVector = Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        } else {
+                            { Spacer(Modifier.size(24.dp)) }
+                        },
+                        onClick = {
+                            sortMenuOpen = false
+                            onSortKeySelect(key)
+                        },
+                        // Radio semantics: exactly one field is always
+                        // chosen (the folder sort has no null "today's
+                        // order" state — the default IS Name).
+                        modifier = Modifier.semantics { role = Role.RadioButton },
+                    )
+                }
+                // Section: Order.
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = stringResource(R.string.sort_order),
+                            style = TextStyle(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    enabled = false,
+                    onClick = {},
+                )
+                listOf(
+                    true to R.string.order_ascending,
+                    false to R.string.order_descending,
+                ).forEach { (ascending, labelRes) ->
+                    val selected = ascending == sortAscending
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = TextStyle(
+                                    fontWeight = if (selected) FontWeight.SemiBold else null,
+                                ),
+                            )
+                        },
+                        leadingIcon = if (selected) {
+                            {
+                                Icon(
+                                    imageVector = Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        } else {
+                            { Spacer(Modifier.size(24.dp)) }
+                        },
+                        onClick = {
+                            sortMenuOpen = false
+                            onSortAscendingSelect(ascending)
+                        },
+                        modifier = Modifier.semantics { role = Role.RadioButton },
+                    )
+                }
+            }
+        }
+        // The view-mode toggle: the spec's icon pair (the Library
+        // toolbar's own) — the grid shows the list icon, the list shows
+        // the grid icon.
+        IconButton(onClick = {
+            onViewModeToggle(if (viewMode == FolderViewMode.GRID) {
+                FolderViewMode.LIST
+            } else {
+                FolderViewMode.GRID
+            })
+        }) {
+            if (viewMode == FolderViewMode.GRID) {
+                Icon(
+                    imageVector = ViewList,
+                    contentDescription = stringResource(R.string.view_switch_to_list),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Icon(
+                    imageVector = GridView,
+                    contentDescription = stringResource(R.string.view_switch_to_grid),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One LIST row (owner request 2026-11-28): a compact document row — the
+ * same preview the tile develops (the document-keyed folder namespace,
+ * ONE produceState per row, the cell's own decode-then-show shape), the
+ * file's display name, and the "size · date" supporting line the SAF
+ * columns fill. Selection keeps the tile's exact gesture contract (tap
+ * toggles while selecting, long-press enters) with the CheckCircle
+ * pair at the row's end — the FileListRow affordance. An
+ * already-imported row renders DIMMED and takes NO gestures, the same
+ * "visible context, outside the action set" contract as the tile.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderVideoRow(
+    doc: VideoTree.VideoDocument,
+    imported: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    previewAt: (uri: String) -> String?,
+    onGeneratePreview: suspend (uri: String, displayName: String) -> Unit,
+    onOpen: () -> Unit,
+    onToggleSelected: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (imported) {
+                    // Dimmed, non-interactive — the tile contract.
+                    Modifier.alpha(0.4f)
+                } else {
+                    Modifier.combinedClickable(
+                        onClick = { if (selecting) onToggleSelected() else onOpen() },
+                        onLongClick = onToggleSelected,
+                    )
+                },
+            )
+            .heightIn(min = 56.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The preview: the SAME produceState the cell runs (persisted
+        // file or ONE bounded generation, decode off the UI thread) at a
+        // fixed compact slot — a list row shows a small square, not the
+        // tile's 1:1.
+        val bitmap by produceState<Bitmap?>(initialValue = null, doc.uri) {
+            var path = previewAt(doc.uri)
+            if (path == null) {
+                onGeneratePreview(doc.uri, doc.displayName)
+                path = previewAt(doc.uri)
+            }
+            if (path != null) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        BitmapFactory.decodeFile(path)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(MaterialTheme.shapes.extraSmall),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                // The honest placeholder (the cell's shape): the glyph
+                // while missing or loading.
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(start = 12.dp, end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = doc.displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // The supporting line: "size · date" (the LibraryRowModel
+            // supportingLine join), either part HIDING when the provider
+            // did not report it (null is not a fake number); the whole
+            // line drops when neither is known.
+            val sizeText = FolderSort.sizeText(doc.sizeBytes)
+            val dateText = FolderSort.dateText(doc.lastModifiedMs)
+            val supporting = listOf(sizeText, dateText)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (supporting.isNotBlank()) {
+                Text(
+                    text = supporting,
+                    style = MaterialTheme.typography.bodySmall.merge(Tnum),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (imported) {
+                Text(
+                    text = stringResource(R.string.library_folder_imported),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (selecting && !imported) {
+            Icon(
+                imageVector = if (selected) {
+                    Icons.Filled.CheckCircle
+                } else {
+                    Icons.Outlined.CheckCircle
+                },
+                contentDescription = null,
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
     }
 }
 
