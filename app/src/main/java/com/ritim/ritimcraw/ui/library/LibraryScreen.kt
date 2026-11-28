@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -1590,6 +1592,21 @@ private fun LibraryRow(
         onOpen = onOpen,
         onGrantAccess = onRelink,
         onLongClick = onToggleSelected,
+        // The thin proxy status moved OUT of the trailing slot (owner
+        // request 2026-11-28: "Proxy ready" was shoving the MCRAW badge
+        // off the row's bottom-end corner) onto the SAME last line's
+        // bottom-START corner — the two labels now keep separate corners
+        // and can never collide. Degraded rows (LOST/GONE) keep their
+        // status corner EMPTY: their action already owns the trailing
+        // slot, and a lost record has no live proxy state worth a corner.
+        statusContent = when (status) {
+            null -> if (proxyStatus != ProxyStatus.None) {
+                { ProxyStatusLabel(proxyStatus) }
+            } else {
+                null
+            }
+            else -> null
+        },
         supportingFallback = {
             // The kind line degrades gracefully until the generation pass
             // probes the clip (never a faked metadata line).
@@ -1621,11 +1638,10 @@ private fun LibraryRow(
                     )
                 }
             }
-            null -> if (proxyStatus != ProxyStatus.None) {
-                { ProxyStatusLabel(proxyStatus) }
-            } else {
-                null
-            }
+            // Healthy rows keep the trailing slot EMPTY (the proxy status
+            // rides the text block's last line through statusContent, its
+            // own corner — see above).
+            null -> null
         },
     )
 }
@@ -1873,23 +1889,60 @@ private fun LibraryGridCell(
                     ProxyStatusLabel(proxyStatus)
                 }
             }
-            if (selecting) {
-                Icon(
-                    imageVector = if (selected) {
-                        Icons.Filled.CheckCircle
-                    } else {
-                        Icons.Outlined.CheckCircle
-                    },
-                    contentDescription = null,
-                    tint = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp),
-                )
+            // The selection mark (owner request 2026-11-28, smooth
+            // animation — the LIST rows' pattern, both views consistent):
+            // ONE AnimatedContent keyed on the mode fades/scales the mark
+            // in and out when selection mode enters/leaves (nothing
+            // renders outside it — same as before, the trailing content
+            // was slot-swapped), and a second INNER AnimatedContent
+            // crossfades the outlined/filled swap with a scale pop. The
+            // icon stays a decorative state mark (the cell's own target
+            // toggles); the corner and padding are unchanged.
+            AnimatedContent(
+                targetState = selecting,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + scaleIn(
+                        initialScale = 0.8f,
+                        animationSpec = tween(200),
+                    )) togetherWith
+                        (fadeOut(tween(200)) + scaleOut(
+                            targetScale = 0.8f,
+                            animationSpec = tween(200),
+                        ))
+                },
+                label = "grid-selection-slot",
+            ) { isSelecting ->
+                if (isSelecting) {
+                    AnimatedContent(
+                        targetState = selected,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(
+                                initialScale = 0.75f,
+                                animationSpec = tween(180),
+                            )) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(
+                                    targetScale = 0.75f,
+                                    animationSpec = tween(180),
+                                ))
+                        },
+                        label = "grid-selection-check",
+                    ) { checked ->
+                        Icon(
+                            imageVector = if (checked) {
+                                Icons.Filled.CheckCircle
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            contentDescription = null,
+                            tint = if (checked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(4.dp),
+                        )
+                    }
+                }
             }
             }
         }

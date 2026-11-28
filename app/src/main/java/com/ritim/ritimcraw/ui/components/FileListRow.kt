@@ -2,6 +2,13 @@ package com.ritim.ritimcraw.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -76,6 +83,23 @@ import kotlinx.coroutines.withContext
  * other formats neutral — carried through [badge] so the shared row
  * stays caller-driven (the Library's pure LibraryRowModel.kindBadge
  * decides the text and style; null renders nothing).
+ *
+ * The last line (owner request 2026-11-28, badge/proxy overlap): the
+ * badge keeps the row's bottom-end corner, and [statusContent] owns the
+ * SAME line's bottom-START corner (the Library's thin proxy status —
+ * "Proxy ready" — moved OUT of the trailing slot, where it collided
+ * with the badge and shoved it off its corner). The two corners share
+ * one Row with SpaceBetween: the status side wraps at its weight, the
+ * badge never moves.
+ *
+ * The selection checkbox (owner request 2026-11-28, smooth animation):
+ * the trailing slot rides one AnimatedContent keyed on the mode, so the
+ * checkbox crossfades in (fade + light scale) when selection mode
+ * enters instead of popping, and the inner outlined/filled CheckCircle
+ * swap crossfades with a scale pop (the Library top-bar's 220ms tween
+ * class). Behavior is unchanged: taps toggle, long-press enters, the
+ * icon stays a decorative state mark (the row's own click target
+ * carries the semantics).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -85,6 +109,7 @@ fun FileListRow(
     thumbnailPath: String?,
     modifier: Modifier = Modifier,
     badge: FormatBadge? = null,
+    statusContent: (@Composable () -> Unit)? = null,
     supportingFallback: (@Composable () -> Unit)? = null,
     accessLostLine: String? = null,
     accessLost: Boolean = false,
@@ -166,44 +191,90 @@ fun FileListRow(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                // The format badge (owner request 2026-11-26): the last
-                // line of the text block, right-aligned — the row's
-                // bottom-right. A small squircle pill (the duration
-                // badge's shape language, smaller); decorative text
-                // (the row's own click target carries the row's
-                // semantics).
-                if (badge != null) {
+                // The last line (owner request 2026-11-28, badge/proxy
+                // overlap): the badge at the text block's bottom-END, the
+                // status at its bottom-START — one Row whose status side
+                // takes the remaining width, so the two labels keep
+                // separate corners and never push each other. The status
+                // stays single-line (ProxyStatusLabel is one 11sp line; a
+                // too-long status clips at the weight, it never shoves the
+                // badge). Null content keeps the line badge-only; a
+                // badge-less status still renders its corner. The 4dp gap
+                // keeps the pair legible when both corners are present;
+                // bottom vertical alignment keeps the corners' baselines
+                // level.
+                if (badge != null || statusContent != null) {
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        FormatBadgePill(badge)
+                        Box(Modifier.weight(1f)) {
+                            statusContent?.invoke()
+                        }
+                        badge?.let { FormatBadgePill(it) }
                     }
                 }
             }
-            when {
-                // While selecting (E2) the trailing slot carries the row's
-                // checkbox state — the stock core-icon pair (outlined
-                // CheckCircle unchecked, filled CheckCircle checked,
-                // primary tint). The whole row toggles
-                // (combinedClickable), so the icon needs no own target.
-                selecting -> {
-                    Icon(
-                        imageVector = if (selected) {
-                            Icons.Filled.CheckCircle
-                        } else {
-                            Icons.Outlined.CheckCircle
+            // The trailing slot (owner request 2026-11-28, smooth
+            // checkbox): ONE AnimatedContent keyed on the mode — the
+            // CheckCircle pair while selecting, the caller's
+            // [trailingContent] outside it — so entering selection
+            // crossfades the checkbox in (fade + light scale, the Library
+            // top-bar's 220ms tween class) and the slot's width animates
+            // with the contents (SizeTransform) instead of popping. The
+            // outlined/filled icon swap rides a second, INNER
+            // AnimatedContent (crossfade + scale pop); the whole row
+            // toggles (combinedClickable), so the icons stay decorative
+            // state marks — the row's own click target carries the
+            // semantics.
+            AnimatedContent(
+                targetState = selecting,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + scaleIn(
+                        initialScale = 0.8f,
+                        animationSpec = tween(200),
+                    )) togetherWith
+                        (fadeOut(tween(200)) + scaleOut(
+                            targetScale = 0.8f,
+                            animationSpec = tween(200),
+                        ))
+                },
+                label = "row-trailing-slot",
+            ) { isSelecting ->
+                if (isSelecting) {
+                    AnimatedContent(
+                        targetState = selected,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(
+                                initialScale = 0.75f,
+                                animationSpec = tween(180),
+                            )) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(
+                                    targetScale = 0.75f,
+                                    animationSpec = tween(180),
+                                ))
                         },
-                        contentDescription = null,
-                        tint = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(end = 12.dp),
-                    )
+                        label = "row-selection-check",
+                    ) { checked ->
+                        Icon(
+                            imageVector = if (checked) {
+                                Icons.Filled.CheckCircle
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            contentDescription = null,
+                            tint = if (checked) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(end = 12.dp),
+                        )
+                    }
+                } else {
+                    trailingContent?.invoke()
                 }
-                trailingContent != null -> trailingContent()
             }
         }
         if (showDivider) {
