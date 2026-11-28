@@ -211,8 +211,26 @@ system resources: 6"). Kapı: `debug.ritim.prewarm 0` = kapat (yalnız
 debug derlemede okur; release hep açık).
 
 JVM tarafı: karar tablosu saf sınıfta (EncoderWarmupPolicy — hit/empty/
-mismatch/expired, TTL 120 s, 7-alanlı exact kimlik) + 14 yeni test;
-Android tarafı ince adaptör (MediaCodec yaşam döngüsü — cihaz ayağı).
+mismatch/expired, TTL 120 s, 11-alanlı exact kimlik: mime, boyutlar,
+bitrate, fps, GOP, Main10 + RENK ETİKETLERİ (color-standard/range/
+transfer) + bitrate mode; bir HLG/HDR10/CBR şekli SDR etiketli sıcak
+girdiyi ASLA alamaz — dürüst mismatch + release, yanlış etiketli codec
+kimseye verilmez) + 20 yeni test; Android tarafı ince adaptör (MediaCodec
+yaşam döngüsü — cihaz ayağı).
+
+Süpervizör REJECT düzeltmeleri (2026-11-28/29 gece, iki cihaz-patlayan
+bulgu): (1) RENK KAYMASI — havuzun formatı artık 10-bit HEVC'te
+BT709/LIMITED/SDR_VIDEO etiketlerini VE device-probe'lanan Main10
+level'ını koyuyor (ProxyMcrawEncoder'ın kendi formatıyla alan-alan
+birebir; etiketsiz Main10 = c2.qti.hevc.encoder bt2020/smpte2084
+etiketler → oynatmada sahte BT.2020→Rec.709 matrisi, 9f95 cihaz dersi).
+(2) ÇİFT CONFIGURE ÇÖKÜŞÜ — havuzdan alınan codec ZATEN configure'lu
+gelir; export'un Surface modu ikinci configure'u artık ATLIYOR (MediaCodec
+kuralı: configure yalnız Initialized state'te; ikincisi
+IllegalStateException = surfaceInputUnavailable = temiz CPU restart,
+prewarm'un amacının tersi). Cihaz turlarında `take hit` sonrası
+`surfaceInputUnavailable` GÖRÜLMEMELİ — görülürse bu düzeltme geri
+düşmüş demektir.
 
 Sahip cihaz turu (ölçüm — bu bölümün ana amacı):
 1. APK kur, uygulamayı AÇ, 10 sn bekle (sıcak codec'in arkada açılması

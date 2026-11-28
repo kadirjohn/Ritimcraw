@@ -25,10 +25,16 @@ class EncoderWarmupPolicyTest {
         frameRateHint: Int = 30,
         keyframeIntervalSec: Float = 0.5f,
         tenBitMain10: Boolean = true,
+        colorStandard: Int = android.media.MediaFormat.COLOR_STANDARD_BT709,
+        colorRange: Int = android.media.MediaFormat.COLOR_RANGE_LIMITED,
+        colorTransfer: Int = android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+        rateMode: Int = android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
     ) = EncoderWarmupSpec(
         mime = "video/hevc", width = width, height = height, bitrateBps = bitrateBps,
         frameRateHint = frameRateHint, keyframeIntervalSec = keyframeIntervalSec,
         tenBitMain10 = tenBitMain10,
+        colorStandard = colorStandard, colorRange = colorRange, colorTransfer = colorTransfer,
+        rateMode = rateMode,
     )
 
     // ---- the spec identity ----
@@ -39,7 +45,7 @@ class EncoderWarmupPolicyTest {
 
     @Test fun everyFormatFieldSeparatesTwoSpecs() {
         // any single field's change is a DIFFERENT codec configuration —
-        // none of the seven fields may be dropped from the identity
+        // none of the eleven fields may be dropped from the identity
         val base = hevc()
         assertTrue(base != hevc(width = 1078))
         assertTrue(base != hevc(height = 1080))
@@ -48,6 +54,16 @@ class EncoderWarmupPolicyTest {
         assertTrue(base != hevc(keyframeIntervalSec = 1f))
         assertTrue(base != hevc(tenBitMain10 = false))
         assertTrue(base != base.copy(mime = "video/avc"))
+        // the COLOR TAGS are identity (the 9f95 lesson: a wrong-tagged
+        // Main10 codec must never be handed over) — BT2020/ST2084 is an
+        // HDR10-shaped ask, BT2020/HLG an HLG one, and each mismatches
+        // the SDR-tagged warm entry the app actually holds
+        assertTrue(base != hevc(colorStandard = android.media.MediaFormat.COLOR_STANDARD_BT2020))
+        assertTrue(base != hevc(colorRange = android.media.MediaFormat.COLOR_RANGE_FULL))
+        assertTrue(base != hevc(colorTransfer = android.media.MediaFormat.COLOR_TRANSFER_ST2084))
+        // the rate mode is identity too: a CBR ask must not take a
+        // VBR-configured codec
+        assertTrue(base != hevc(rateMode = android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
     }
 
     @Test fun degenerateSpecsAreRefused() {
@@ -79,6 +95,89 @@ class EncoderWarmupPolicyTest {
         val miss = decision as EncoderWarmupPolicy.Verdict.Miss
         assertEquals(EncoderWarmupPolicy.Verdict.Miss.Reason.MISMATCH, miss.reason)
         assertEquals(hevc(), miss.held) // the held spec travels with the miss: the caller frees it
+    }
+
+    // ---- the color-tag identity (the 9f95 device-proven lesson) ----
+
+    @Test fun anHdr10TaggedAskNeverTakesAnSdrTaggedWarmEntry() {
+        // the export side's real shape: an HDR10 plan asks BT2020/limited/
+        // ST2084; the pool holds the SDR-tagged entry the app-open warm /
+        // the SDR refill built. The WRONG-tagged codec is never handed
+        // over — an honest MISMATCH and the entry is released.
+        val hdr10Ask = hevc(
+            colorStandard = android.media.MediaFormat.COLOR_STANDARD_BT2020,
+            colorTransfer = android.media.MediaFormat.COLOR_TRANSFER_ST2084,
+        )
+        val decision = EncoderWarmupPolicy.take(held = hevc(), ageMs = 1_000, requested = hdr10Ask)
+        assertTrue(decision is EncoderWarmupPolicy.Verdict.Miss)
+        assertEquals(
+            EncoderWarmupPolicy.Verdict.Miss.Reason.MISMATCH,
+            (decision as EncoderWarmupPolicy.Verdict.Miss).reason,
+        )
+    }
+
+    @Test fun anHlgTaggedAskNeverTakesAnSdrTaggedWarmEntry() {
+        // the HLG contract: BT2020/limited/HLG(7) — same rule, its own tags
+        val hlgAsk = hevc(
+            colorStandard = android.media.MediaFormat.COLOR_STANDARD_BT2020,
+            colorTransfer = android.media.MediaFormat.COLOR_TRANSFER_HLG,
+        )
+        assertTrue(
+            EncoderWarmupPolicy.take(held = hevc(), ageMs = 1_000, requested = hlgAsk)
+                is EncoderWarmupPolicy.Verdict.Miss,
+        )
+    }
+
+    @Test fun sameTagsButDifferentRateModeIsAMismatch() {
+        // CBR vs VBR: the bitrate MODE is a stream property, not a detail
+        val cbrAsk = hevc(rateMode = android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+        val decision = EncoderWarmupPolicy.take(held = hevc(), ageMs = 1_000, requested = cbrAsk)
+        assertEquals(
+            EncoderWarmupPolicy.Verdict.Miss.Reason.MISMATCH,
+            (decision as EncoderWarmupPolicy.Verdict.Miss).reason,
+        )
+    }
+
+    @Test fun aPlanTaggedWarmEntryServesItsOwnTaggedAsk() {
+        // the honest HIT side of the same rule: an HDR10 refill warms a
+        // BT2020/ST2084 entry and the NEXT HDR10 job of the same shape
+        // takes it — the tags are identity, not a blanket refusal
+        val hdr10 = hevc(
+            colorStandard = android.media.MediaFormat.COLOR_STANDARD_BT2020,
+            colorTransfer = android.media.MediaFormat.COLOR_TRANSFER_ST2084,
+        )
+        assertTrue(
+            EncoderWarmupPolicy.take(held = hdr10, ageMs = 1_000, requested = hdr10)
+                is EncoderWarmupPolicy.Verdict.Hit,
+        )
+    }
+
+    @Test fun theExportPlanTagFoldCarriesThePlansOwnTags() {
+        // the writer-side spec shape (createVideoEncoder / the refill):
+        // an SDR plan's tags land in the spec EXACTLY (BT709/limited/SDR),
+        // and the VBR default (the settings' own rate mode) matches the
+        // pool's configured mode — the SDR 10-bit HEVC shape is warmable
+        val ultra = listOf(
+            EncoderFacts(
+                "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+                profiles = setOf(1, 2, 4096),
+                bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+                maxWidth = 8192, maxHeight = 8192,
+            ),
+        )
+        val sdrPlan = ExportPlanner.resolve(
+            ExportSettings(codec = ExportCodec.HEVC, bitDepth = 10),
+            ExportInput(1920, 1080, 30.0), ultra,
+            ExportContext(tenBitPathAvailable = true),
+        )
+        assertEquals(ExportColorTags.SDR, sdrPlan.colorTags)
+        assertEquals(android.media.MediaFormat.COLOR_STANDARD_BT709, sdrPlan.colorTags.colorStandard)
+        assertEquals(android.media.MediaFormat.COLOR_RANGE_LIMITED, sdrPlan.colorTags.colorRange)
+        assertEquals(android.media.MediaFormat.COLOR_TRANSFER_SDR_VIDEO, sdrPlan.colorTags.colorTransfer)
+        assertEquals(
+            android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+            sdrPlan.effective.rateMode.mediaCodecMode,
+        )
     }
 
     @Test fun expiredEntryIsAMissEvenOnExactMatch() {

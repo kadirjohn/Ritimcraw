@@ -169,6 +169,11 @@ internal class ProxyMcrawEncoder(
         // proxy has no audio and no writer of its own, just the muxer).
         // (perf-encoder-prewarm) The build's OWN exact shape, recorded for
         // the after-job refill — the next job of this shape takes it warm.
+        // The COLOR TAGS ride in the spec (the 9f95 lesson): the build's
+        // format below writes BT709/limited/SDR for the Main10 encode, so
+        // the warm spec says the same — an HLG/PQ-shaped ask elsewhere
+        // honestly mismatches this entry and it is released, never handed
+        // over with the wrong tags.
         warmSpecForNext = com.ritim.ritimcraw.export.EncoderWarmupSpec(
             mime = mime,
             width = outW,
@@ -455,7 +460,12 @@ internal class ProxyMcrawEncoder(
         f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, settings.keyFrameIntervalSec)
         if (mime == "video/hevc") {
             f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
-            f.setInteger(MediaFormat.KEY_LEVEL, main10Level())
+            // The pool's own rule (field-for-field identity with the warm
+            // format): the level is set only when the probe answered one —
+            // 0 (no Main10 encoder answered) means the key is OMITTED, the
+            // encoder picks its own; never a guessed or zero level.
+            val level = main10Level()
+            if (level != 0) f.setInteger(MediaFormat.KEY_LEVEL, level)
         }
         // LinearRec709 pixels coded through linearToMcrawProxy are written onto an
         // SDR Rec.709 Surface; without explicit BT.709 tags, Main10 encoders such as
@@ -479,27 +489,20 @@ internal class ProxyMcrawEncoder(
     }
 
     /**
-     * The HEVC Main10 level some encoder on this device lists (the highest,
-     * exactly the Transformer path's [com.ritim.ritimcraw.proxy.
-     * ProxyTransformerEncoder] probe shape — [androidx.media3.transformer.
-     * EncoderUtil] is cached per process; the device answer, never a guess).
-     * 0 when no encoder supports Main10 (the caller then fails the build
-     * honestly — the MCRAW path has NO h264-fallback marker, unlike the
-     * Transformer path: a re-queue decides a fallback, and nothing re-queues
-     * from a failed MCRAW build in this version).
+     * The HEVC Main10 level some encoder on this device lists (the
+     * highest, via media3's [androidx.media3.transformer.EncoderUtil] —
+     * cached per process; the device answer, never a guess). SHARED
+     * with the prewarm pool ([EncoderWarmupPool.main10Level]) so the
+     * pool's configure and this encoder's own configure set the SAME
+     * level — a warm codec must be configured with the format this
+     * path would have built, field for field. 0 when no encoder
+     * supports Main10 (the caller then fails the build honestly — the
+     * MCRAW path has NO h264-fallback marker, unlike the Transformer
+     * path: a re-queue decides a fallback, and nothing re-queues from a
+     * failed MCRAW build in this version).
      */
-    private fun main10Level(): Int = try {
-        androidx.media3.transformer.EncoderUtil
-            .getSupportedEncoders("video/hevc")
-            .firstNotNullOfOrNull { info ->
-                val level = androidx.media3.transformer.EncoderUtil.findHighestSupportedEncodingLevel(
-                    info, "video/hevc", MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
-                )
-                if (level != androidx.media3.transformer.EncoderUtil.LEVEL_UNSET) level else null
-            } ?: 0
-    } catch (e: Exception) {
-        0
-    }
+    private fun main10Level(): Int =
+        com.ritim.ritimcraw.export.EncoderWarmupPool.main10Level()
 
     private companion object {
         /** MCRAW stores 16-bit RAW samples — always a >8-bit source for the encode-depth decision. */
