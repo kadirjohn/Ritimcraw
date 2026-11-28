@@ -273,6 +273,40 @@ sealed interface TimelineEdit {
         }
     }
 
+    // -------------------------------------------------------------
+    // F4-1: caption cues
+    // -------------------------------------------------------------
+
+    /**
+     * Replaces ONE clip's whole caption cue list (F4-1). ONE transaction
+     * per committed cue edit session (the add/edit/remove sheet's Save):
+     * the sheet composes the new list and this edit swaps it wholesale —
+     * the cues are a single payload, not per-cue transactions, so one
+     * undo step undoes a whole edit session and the history never sees
+     * a half-edited cue list (the same payload-at-once shape as
+     * [SetOutput]).
+     *
+     * The µs times are PROJECT-RELATIVE (TimelineClip's CAPTIONS rule):
+     * a clip MOVE does not touch them, and this edit never rewrites
+     * them either — the caller hands exactly the list it means.
+     */
+    data class SetClipCues(
+        val clipId: String,
+        val cues: List<com.ritim.ritimcraw.data.text.StyledCue>?,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val c = project.clip(clipId) ?: return project
+            return project.copy(
+                clips = project.clips.map { if (it.id == clipId) c.copy(subtitleCues = cues) else it },
+            )
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val c = project.clip(clipId) ?: return NoOp
+            return SetClipCues(clipId, c.subtitleCues)
+        }
+    }
+
     /** The null transaction: an inverse with nothing to undo. */
     data object NoOp : TimelineEdit {
         override fun apply(project: TimelineProject) = project

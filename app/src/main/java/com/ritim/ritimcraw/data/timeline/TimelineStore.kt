@@ -173,6 +173,14 @@ class TimelineStore(private val file: File) {
                 if (c.text.isNotBlank()) {
                     sb.append(",\"text\":").append(ProjectJson.quote(c.text))
                 }
+                // F4-1: the clip's caption cues, OMIT-WHEN-NULL (a
+                // pre-captions file never gains a field; a captions
+                // project keeps its rows byte-stable across saves).
+                c.subtitleCues?.let { cues ->
+                    sb.append(",\"subtitleCues\":[")
+                        .append(com.ritim.ritimcraw.data.text.SubtitleCueWire.renderList(cues))
+                        .append(']')
+                }
                 c.linkedAudioId?.let {
                     sb.append(",\"linkedAudioId\":").append(ProjectJson.quote(it))
                 }
@@ -258,6 +266,12 @@ class TimelineStore(private val file: File) {
                         transfer = m["colorTransfer"] as? String,
                     ),
                     text = m["text"] as? String ?: "",
+                    // F4-1: row-tolerant cue parse (each row's own verdict;
+                    // a malformed cue row drops, never the clip, never the
+                    // project — the per-row tolerance above).
+                    subtitleCues = (m["subtitleCues"] as? List<*>)
+                        ?.mapNotNull { com.ritim.ritimcraw.data.text.SubtitleCueWire.parse(it) }
+                        ?.takeIf { it.isNotEmpty() },
                     linkedAudioId = m["linkedAudioId"] as? String,
                 )
             }

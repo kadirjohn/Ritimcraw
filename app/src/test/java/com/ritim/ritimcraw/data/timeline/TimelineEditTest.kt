@@ -405,4 +405,75 @@ class TimelineEditTest {
         val reloaded = TimelineStore.parseTimeline(rendered)
         assertEquals(h.project, reloaded)
     }
+
+    // ---------------------------------------------------------------
+    // F4-1: caption cue transactions
+    // ---------------------------------------------------------------
+
+    private fun styledCue(text: String, startUs: Long, endUs: Long) =
+        com.ritim.ritimcraw.data.text.StyledCue(
+            com.ritim.ritimcraw.data.text.TextCue(startUs, endUs, text, text),
+        )
+
+    @Test
+    fun set_cues_then_undo_restores_the_old_list_exactly() {
+        val original = clip("c1", "v", 0.0, 0.0, 90.0)
+        val h = TimelineHistory(project(listOf(original)))
+        val first = listOf(styledCue("one", 0, 1_000_000))
+        val second = listOf(
+            styledCue("two", 0, 1_000_000),
+            styledCue("three", 2_000_000, 4_000_000),
+        )
+
+        h.apply(TimelineEdit.SetClipCues("c1", first))
+        assertEquals(first, h.project.clip("c1")!!.subtitleCues)
+
+        h.apply(TimelineEdit.SetClipCues("c1", second))
+        assertEquals(second, h.project.clip("c1")!!.subtitleCues)
+
+        // One undo per edit session: back to first, then to null.
+        h.undo()
+        assertEquals(first, h.project.clip("c1")!!.subtitleCues)
+        h.undo()
+        assertNull(h.project.clip("c1")!!.subtitleCues)
+        // Redo re-applies the stored original transaction.
+        h.redo()
+        assertEquals(first, h.project.clip("c1")!!.subtitleCues)
+    }
+
+    @Test
+    fun set_cues_null_removes_and_undo_restores() {
+        val cues = listOf(styledCue("x", 0, 1_000_000))
+        val original = clip("c1", "v", 0.0, 0.0, 90.0).copy(subtitleCues = cues)
+        val h = TimelineHistory(project(listOf(original)))
+
+        h.apply(TimelineEdit.SetClipCues("c1", null))
+        assertNull(h.project.clip("c1")!!.subtitleCues)
+        h.undo()
+        assertEquals(cues, h.project.clip("c1")!!.subtitleCues)
+    }
+
+    @Test
+    fun set_cues_on_missing_clip_is_a_no_op_and_records_nothing() {
+        val h = TimelineHistory(project(listOf(clip("c1"))))
+        val applied = h.apply(TimelineEdit.SetClipCues("gone", listOf(styledCue("x", 0, 1))))
+        // Missing clip: nothing changed, no undo step recorded.
+        assertFalse(h.canUndo)
+        assertEquals(h.project, applied)
+    }
+
+    @Test
+    fun set_cues_survives_store_round_trip() {
+        val cues = listOf(
+            styledCue("Hello", 0, 2_000_000),
+            com.ritim.ritimcraw.data.text.StyledCue(
+                com.ritim.ritimcraw.data.text.TextCue(3_000_000, 4_000_000, "Titled", "Titled"),
+                com.ritim.ritimcraw.data.text.CueStyle(position = com.ritim.ritimcraw.data.text.CueStyle.Position.MIDDLE),
+            ),
+        )
+        val h = TimelineHistory(project(listOf(clip("c1", "v", 0.0, 0.0, 90.0))))
+        h.apply(TimelineEdit.SetClipCues("c1", cues))
+        val reloaded = TimelineStore.parseTimeline(TimelineStore.mergeInto(null, h.project))
+        assertEquals(cues, reloaded.clip("c1")!!.subtitleCues)
+    }
 }

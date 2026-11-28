@@ -291,6 +291,99 @@ class TimelineStoreTest {
     }
 
     @Test
+    fun subtitle_cues_round_trip_and_omit_when_absent() {
+        val file = projectFile()
+        val cues = listOf(
+            com.ritim.ritimcraw.data.text.StyledCue(
+                com.ritim.ritimcraw.data.text.TextCue(0, 2_000_000, "Hello world", "Hello world"),
+            ),
+            com.ritim.ritimcraw.data.text.StyledCue(
+                com.ritim.ritimcraw.data.text.TextCue(3_000_000, 5_000_000, "Styled", "Styled"),
+                com.ritim.ritimcraw.data.text.CueStyle(
+                    sizeFraction = 0.08f,
+                    colorArgb = 0xFF00FFFFL,
+                    position = com.ritim.ritimcraw.data.text.CueStyle.Position.MIDDLE,
+                    marginFraction = 0.1f,
+                    backgroundAlpha = 0.5f,
+                ),
+            ),
+        )
+        val project = sampleProject().copy(
+            clips = sampleProject().clips.map {
+                if (it.id == "c-1a") it.copy(subtitleCues = cues) else it
+            },
+        )
+        TimelineStore(file).save(project)
+
+        // Round trip: the styled cues reload exactly.
+        val reloaded = TimelineStore(file).load()
+        assertEquals(project, reloaded)
+        assertEquals(cues, reloaded.clip("c-1a")!!.subtitleCues)
+        // Clips WITHOUT cues stay null (omit-when-absent), and the file
+        // carries the field only on the row that has it.
+        assertNull(reloaded.clip("a-2b")!!.subtitleCues)
+        val text = file.readText(Charsets.UTF_8)
+        assertTrue(text.contains("\"subtitleCues\":["))
+        assertEquals(1, Regex("\"subtitleCues\":").findAll(text).count())
+    }
+
+    @Test
+    fun pre_captions_file_stays_byte_identical_shape() {
+        val file = projectFile()
+        TimelineStore(file).save(sampleProject())
+        val before = file.readText(Charsets.UTF_8)
+        // A project with NO cues saves the same shape (no field).
+        assertTrue(!before.contains("subtitleCues"))
+        // Loading and re-saving a pre-captions file changes nothing.
+        TimelineStore(file).save(TimelineStore(file).load())
+        assertEquals(before, file.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun malformed_cue_rows_drop_without_killing_the_clip_or_project() {
+        val file = projectFile()
+        file.parentFile?.mkdirs()
+        // One good cue row beside broken ones: the clip loads with the
+        // good row; the clip itself and the project survive.
+        file.writeText(
+            """
+            {"version":1,"timeline":{"version":1,
+              "tracks":[{"id":"v","kind":"VIDEO","index":0}],
+              "clips":[{"id":"c1","trackId":"v","sourceId":"s","sourceStart":0.0,"sourceEnd":50.0,
+                        "timelineStart":0.0,"timelineEnd":50.0,
+                        "subtitleCues":[
+                          {"startUs":-1,"endUs":5.0,"text":"bad"},
+                          {"startUs":0.0,"endUs":1.0,"text":"good"},
+                          {"startUs":0.0,"endUs":9.0}
+                        ]}]}}
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        val loaded = TimelineStore(file).load()
+        val cues = loaded.clip("c1")!!.subtitleCues!!
+        assertEquals(1, cues.size)
+        assertEquals("good", cues.single().cue.cleanText)
+    }
+
+    @Test
+    fun empty_cues_array_parses_as_null() {
+        val file = projectFile()
+        file.parentFile?.mkdirs()
+        // An empty array is a hand-edit (the store never writes one —
+        // null is the no-cues state): parse keeps the honest null.
+        file.writeText(
+            """
+            {"version":1,"timeline":{"version":1,
+              "tracks":[{"id":"v","kind":"VIDEO","index":0}],
+              "clips":[{"id":"c1","trackId":"v","sourceId":"s","sourceStart":0.0,"sourceEnd":50.0,
+                        "timelineStart":0.0,"timelineEnd":50.0,"subtitleCues":[]}]}}
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        assertNull(TimelineStore(file).load().clip("c1")!!.subtitleCues)
+    }
+
+    @Test
     fun mixed_project_color_definitions_round_trip() {
         val file = projectFile()
         val mixed = TimelineProject(
