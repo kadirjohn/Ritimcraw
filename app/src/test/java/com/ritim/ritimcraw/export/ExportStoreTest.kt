@@ -1203,5 +1203,49 @@ class ExportStoreTest {
         assertEquals(State.QUEUED, requeued.state)
     }
 
+    @Test
+    fun opendrt_and_nodes_v2_snapshot_survive_add_update_and_retry() {
+        val file = projectFile()
+        val store = ExportStore(file)
+        val v2 = com.ritim.ritimcraw.data.grade2.ClipGradeV2().copy(
+            nodes = listOf(com.ritim.ritimcraw.data.grade2.GradeNodeV2(name = "Grade 1", contrast = 1.15f)),
+            output = com.ritim.ritimcraw.data.grade2.OutputTransformV2(
+                mode = com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT,
+                opendrt = com.ritim.ritimcraw.data.grade2.OpenDrtParamsV2(look = 2, tonescale = 1),
+            ),
+        )
+        val wire = ExportStore.chainWireFor(v2)!!
+        store.add(
+            ExportJob(
+                id = "hdr10-drt",
+                sourceId = "clip-v2",
+                snapshot = GradeK(),
+                target = Target.MP4,
+                state = State.QUEUED,
+                snapshotChainWire = wire,
+                snapshotV2 = v2,
+            )
+        )
+
+        val reloaded = store.all().single { it.id == "hdr10-drt" }
+        assertEquals(
+            com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT,
+            reloaded.snapshotV2!!.output.mode,
+        )
+        assertEquals(2, reloaded.snapshotV2!!.output.opendrt.look)
+        assertEquals(1, reloaded.snapshotV2!!.nodes.size)
+        assertTrue(reloaded.snapshotChainWire!!.contentEquals(wire))
+
+        store.update(reloaded.copy(state = State.FAILED, detail = "canceled"))
+        store.retry("hdr10-drt")
+        val retried = store.all().single { it.id == "hdr10-drt" }
+        assertEquals(State.QUEUED, retried.state)
+        assertEquals(
+            com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT,
+            retried.snapshotV2!!.output.mode,
+        )
+        assertTrue(retried.snapshotChainWire!!.contentEquals(wire))
+    }
+
     private fun projectFile(): File = File(tmp.root, "project.json")
 }

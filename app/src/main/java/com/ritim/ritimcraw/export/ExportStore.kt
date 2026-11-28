@@ -151,7 +151,7 @@ class ExportStore(private val file: File) {
                 sb.append('{')
                     .append("\"id\":").append(ProjectJson.quote(j.id))
                     .append(",\"sourceId\":").append(ProjectJson.quote(j.sourceId))
-                    .append(",\"snapshot\":").append(renderSnapshot(j.snapshot))
+                    .append(",\"snapshot\":").append(renderSnapshot(j))
                     .append(",\"target\":\"").append(j.target.name).append('"')
                     .append(",\"state\":\"").append(j.state.name).append('"')
                 if (j.detail != null) {
@@ -269,7 +269,9 @@ class ExportStore(private val file: File) {
          * no drift). Old v1 rows already on disk parse unchanged through
          * the shared version-aware reader.
          */
-        private fun renderSnapshot(g: GradeK): String = GradeStore.renderGradeWire(g)
+        private fun renderSnapshot(j: ExportJob): String =
+            if (j.snapshotV2 != null) GradeStore.renderGradeV2(j.snapshotV2)
+            else GradeStore.renderGradeWire(j.snapshot)
 
         /**
          * E1 resilience: a non-finite float renders as 0 (the same guard
@@ -309,13 +311,15 @@ class ExportStore(private val file: File) {
                 val parsedState = enumOrNullOr(idx, m["state"], State.QUEUED)
                 val runnable = parsedState == State.QUEUED || parsedState == State.RUNNING
                 val failedUnreadable = (unreadable != null && runnable) || (cinemaUnreadable != null && runnable)
+                val parsedV2 = parseSnapshotV2(m["snapshot"])
                 ExportJob(
                     id = m["id"] as? String ?: return@mapIndexedNotNull null,
                     sourceId = m["sourceId"] as? String ?: return@mapIndexedNotNull null,
                     snapshot = parseSnapshot(m["snapshot"]),
                     // F1-6: the snapshot's v2 chain wire (in-memory only;
                     // null = the legacy fast path).
-                    snapshotChainWire = parseSnapshotChain(m["snapshot"]),
+                    snapshotChainWire = chainWireFor(parsedV2),
+                    snapshotV2 = parsedV2,
                     target = enumOrNullOr(idx, m["target"], Target.DNG),
                     state = if (failedUnreadable) State.FAILED else parsedState,
                     detail = if (failedUnreadable) {
@@ -406,14 +410,25 @@ class ExportStore(private val file: File) {
          * grade the user actually queued instead of the silent neutral
          * fallback the pre-F1-6 parse produced.
          */
-        private fun parseSnapshotChain(v: Any?): FloatArray? {
+        private fun parseSnapshotV2(v: Any?): com.ritim.ritimcraw.data.grade2.ClipGradeV2? {
             val m = v as? Map<*, *> ?: return null
             if (!m.containsKey("v2")) return null
-            val grade = try {
+            val parsed = try {
                 com.ritim.ritimcraw.data.grade2.ClipGradeV2.parse(m)
             } catch (t: Throwable) {
                 return null
             }
+            return if (chainWireFor(parsed) != null) parsed else null
+        }
+
+        /**
+         * F1-6 (color model v2): encodes a v2 snapshot's node chain/DRT output
+         * when it declares nodes or OpenDRT; null keeps the legacy fast path.
+         */
+        internal fun chainWireFor(
+            grade: com.ritim.ritimcraw.data.grade2.ClipGradeV2?,
+        ): FloatArray? {
+            if (grade == null) return null
             val nodes = com.ritim.ritimcraw.engine.GradeV2Usage.activeNodes(grade)
             if (nodes.isEmpty() &&
                 grade.output.mode != com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT
@@ -431,6 +446,10 @@ class ExportStore(private val file: File) {
                 null
             }
         }
+
+        /** Legacy name kept for any callers parsing directly from a JSON map. */
+        private fun parseSnapshotChain(v: Any?): FloatArray? =
+            chainWireFor(parseSnapshotV2(v))
 
         private inline fun <reified E : Enum<E>> enumOrNullOr(
             idx: Int,

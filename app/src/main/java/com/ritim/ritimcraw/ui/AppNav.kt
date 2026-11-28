@@ -2529,6 +2529,8 @@ fun AppNav(
                             // not name it — the job then uses the legacy
                             // <sourceId>-<target> name).
                             val display = stores.sources.get(r.sourceId)?.displayName
+                            val v2Snapshot = stores.grades.getV2(r.sourceId)
+                                ?.takeIf { com.ritim.ritimcraw.export.ExportStore.chainWireFor(it) != null }
                             stores.exports.add(
                                 ExportJob(
                                     id = "job-" + System.nanoTime(),
@@ -2536,6 +2538,8 @@ fun AppNav(
                                     snapshot = stores.grades.get(r.sourceId),
                                     target = target,
                                     state = State.QUEUED,
+                                    snapshotChainWire = com.ritim.ritimcraw.export.ExportStore.chainWireFor(v2Snapshot),
+                                    snapshotV2 = v2Snapshot,
                                     // The RAW display name, not displayOrId: an
                                     // unnamed clip must fall to the legacy
                                     // <sourceId>-<target> name, not capture
@@ -2608,6 +2612,8 @@ fun AppNav(
                         // the same grade-snapshot rule: a later sheet
                         // change must not alter an in-flight export.
                         onExportCinemaDng = { cinemaSettings ->
+                            val v2Snapshot = stores.grades.getV2(r.sourceId)
+                                ?.takeIf { com.ritim.ritimcraw.export.ExportStore.chainWireFor(it) != null }
                             stores.exports.add(
                                 ExportJob(
                                     id = "job-" + System.nanoTime(),
@@ -2620,6 +2626,8 @@ fun AppNav(
                                     target = Target.DNG,
                                     state = State.QUEUED,
                                     cinemaDng = cinemaSettings,
+                                    snapshotChainWire = com.ritim.ritimcraw.export.ExportStore.chainWireFor(v2Snapshot),
+                                    snapshotV2 = v2Snapshot,
                                 )
                             )
                             exportJobs = stores.exports.all()
@@ -2637,6 +2645,8 @@ fun AppNav(
                         // index is the editor's 0-based transport position.
                         onDevelopPhoto = { frameIndex, separate ->
                             val display = stores.sources.get(r.sourceId)?.displayName
+                            val v2Snapshot = if (separate) null else stores.grades.getV2(r.sourceId)
+                                ?.takeIf { com.ritim.ritimcraw.export.ExportStore.chainWireFor(it) != null }
                             stores.exports.add(
                                 ExportJob(
                                     id = "job-" + System.nanoTime(),
@@ -2660,6 +2670,8 @@ fun AppNav(
                                     // keeps the job's record honest about
                                     // what the picker held.
                                     renderBackend = renderBackend,
+                                    snapshotChainWire = com.ritim.ritimcraw.export.ExportStore.chainWireFor(v2Snapshot),
+                                    snapshotV2 = v2Snapshot,
                                 )
                             )
                             exportJobs = stores.exports.all()

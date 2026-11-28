@@ -202,6 +202,14 @@ data class ExportJob(
      * fallback the adapter's honest refusal produced.
      */
     val snapshotChainWire: FloatArray? = null,
+    /**
+     * Schema-2 snapshot record (color model v2): carried when the queued clip
+     * has a v2 grade (including any node chain and OpenDRT output settings) so
+     * [ExportStore] preserves the full v2 record across persistence and retry
+     * instead of collapsing [snapshot] back to legacy output mode. Null for
+     * legacy/v1 snapshots or tests that omit it.
+     */
+    val snapshotV2: com.ritim.ritimcraw.data.grade2.ClipGradeV2? = null,
 ) {
 
     /**
