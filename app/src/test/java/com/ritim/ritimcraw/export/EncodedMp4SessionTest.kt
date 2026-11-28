@@ -11,6 +11,7 @@ import com.ritim.ritimcraw.engine.EncodedSampleIndex
 import com.ritim.ritimcraw.engine.EncodedSource
 import com.ritim.ritimcraw.engine.EncodedTrackReader
 import com.ritim.ritimcraw.engine.EncodedVideoFormat
+import com.ritim.ritimcraw.engine.StrictCodecLifecycle
 import com.ritim.ritimcraw.engine.YuvFrameK
 import com.ritim.ritimcraw.engine.YuvPlane
 import com.ritim.ritimcraw.engine.YuvPlanes
@@ -29,9 +30,12 @@ class EncodedMp4SessionTest {
         "video/hevc", EncodedColorSpec.COLOR_STANDARD_BT2020, EncodedColorSpec.COLOR_RANGE_FULL, null, 2,
     )
 
+    /** 08-STRICT: a released reader refuses reads (the closed-fd rule). */
     private class Reader(val frames: Int, val format: EncodedVideoFormat) : EncodedTrackReader {
         private var cursor = 0
+        private var released = false
         override fun open(fd: Int): EncodedOpenOutcome {
+            check(!released && cursor == 0) { "open can be called once; use a new reader" }
             cursor = frames
             return EncodedOpenOutcome.Opened(
                 format,
@@ -39,20 +43,40 @@ class EncodedMp4SessionTest {
                 sampleRate = 48_000, channels = 2,
             )
         }
-        override fun seekTo(ptsUs: Long) { cursor = (ptsUs / 33_333L).toInt() }
-        override fun readSample(): EncodedSample? =
-            if (cursor >= frames) null else EncodedSample(byteArrayOf(1), cursor * 33_333L, cursor == 0).also { cursor++ }
-        override fun release() {}
+        override fun seekTo(ptsUs: Long) {
+            check(!released) { "the reader was released (fd closed)" }
+            cursor = (ptsUs / 33_333L).toInt()
+        }
+        override fun readSample(): EncodedSample? {
+            check(!released) { "the reader was released (fd closed)" }
+            return if (cursor >= frames) null else EncodedSample(byteArrayOf(1), cursor * 33_333L, cursor == 0).also { cursor++ }
+        }
+        override fun release() { released = true }
     }
 
+    /**
+     * 08-STRICT: the real MediaCodec usage-order rules via
+     * [StrictCodecLifecycle] — pre-configure use, a second configure and
+     * post-release use throw the way the real codec does.
+     */
     private class Decoder(private val nv12: Boolean = false) : EncodedFrameDecoder {
+        private val lifecycle = StrictCodecLifecycle()
         private val pending = ArrayList<EncodedSample>()
         private var eos = false
-        override fun configure(format: EncodedVideoFormat): String? = null
-        override fun flush() { pending.clear(); eos = false }
-        override fun queueSample(sample: EncodedSample) { pending.add(sample) }
-        override fun queueEos() { eos = true }
+        override fun configure(format: EncodedVideoFormat): String? {
+            lifecycle.enterConfigure()
+            lifecycle.configureDone()
+            return null
+        }
+        override fun flush() { lifecycle.requireAlive("flush"); pending.clear(); eos = false }
+        override fun queueSample(sample: EncodedSample) {
+            lifecycle.requireConfigured("queueSample")
+            check(!eos) { "the decoder already received end of stream" }
+            pending.add(sample)
+        }
+        override fun queueEos() { lifecycle.requireConfigured("queueEos"); eos = true }
         override fun dequeueFrame(timeoutUs: Long): YuvPlanes? {
+            lifecycle.requireConfigured("dequeueFrame")
             if (pending.isEmpty()) return null
             val s = pending.removeAt(0)
             if (nv12) {
@@ -68,7 +92,7 @@ class EncodedMp4SessionTest {
                 YuvPlane(ByteArray(8), 0, 4, 1), YuvPlane(ByteArray(2), 0, 2, 1), YuvPlane(ByteArray(2), 0, 2, 1),
             )
         }
-        override fun release() {}
+        override fun release() { lifecycle.release() }
     }
 
     private class Developer : EncodedDeveloper {

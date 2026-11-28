@@ -923,6 +923,11 @@ class EncodedSourceTest {
      * the first readSample of any run must follow a seekTo; seekTo lands on
      * the sync sample at-or-before the requested pts (the pipeline always
      * seeks to an exact keyframe pts).
+     *
+     * 08-STRICT (2026-11-28): reading from a RELEASED reader now throws the
+     * way a closed descriptor does (the real extractor is dead after
+     * release — an EBADF-shaped IllegalStateException), and a second open
+     * is refused like the real adapter's own check.
      */
     private class FakeReader(
         private val samples: List<EncodedSample>,
@@ -938,12 +943,14 @@ class EncodedSourceTest {
         val opens = ArrayList<Int>()
         val seeks = ArrayList<Long>()
         var released = false
+            private set
         var formatForTest: EncodedVideoFormat = format
             private set
         private var cursor = -1 // -1 = not opened
         private var firstAfterSeek = false
 
         override fun open(fd: Int): EncodedOpenOutcome {
+            check(!released && cursor == -1) { "open can be called once; use a new reader" }
             opens.add(fd)
             formatForTest = format
             if (openOutcome != null) return openOutcome
@@ -960,6 +967,7 @@ class EncodedSourceTest {
         }
 
         override fun seekTo(ptsUs: Long) {
+            checkAlive()
             check(cursor >= 0) { "open the clip first" }
             seeks.add(ptsUs)
             cursor = if (seekLandsAtLast) {
@@ -978,6 +986,7 @@ class EncodedSourceTest {
         }
 
         override fun readSample(): EncodedSample? {
+            checkAlive()
             readThrows?.let { throw it }
             if (cursor < 0 || cursor >= samples.size) return null
             val s = samples[cursor]
@@ -993,6 +1002,12 @@ class EncodedSourceTest {
 
         override fun release() {
             released = true
+            cursor = -1
+        }
+
+        /** 08: a released reader is a closed fd — every read path refuses. */
+        private fun checkAlive() {
+            check(!released) { "the reader was released (fd closed)" }
         }
     }
 
@@ -1011,6 +1026,16 @@ class EncodedSourceTest {
      * dequeue wrapper always calls the 2-arg form; the fake keeps returning
      * full planes even for copyPixels=false (the counters are the test's
      * assertion surface, the pipeline keeps its own recycle idiom).
+     *
+     * 08-STRICT (2026-11-28): the fake now enforces the real MediaCodec
+     * usage-order rules through [StrictCodecLifecycle] — configure twice
+     * throws, queue/dequeue before configure throws, anything after release
+     * throws — plus a configurable 10-bit P010 mode ([tenBit]): a 10-bit
+     * track decoded through a P010-capable decoder delivers 16-bit words
+     * (pixelStride 2), which is what the device really hands back and what
+     * a byte-assuming consumer misreads. EOS order is enforced too: a
+     * sample queued after EOS is refused the way a real codec refuses input
+     * past end of stream.
      */
     private class FakeDecoder(
         var configureError: String? = null,
@@ -1018,7 +1043,11 @@ class EncodedSourceTest {
         private var staleAfterFlush: Boolean = false,
         private var ptsOffset: Long = 0,
         private var queueThrows: RuntimeException? = null,
+        /** 08: deliver 16-bit P010 planes (10 significant bits) instead of 8-bit. */
+        var tenBit: Boolean = false,
     ) : EncodedFrameDecoder {
+
+        private val lifecycle = StrictCodecLifecycle()
 
         val configured = ArrayList<EncodedVideoFormat>()
         val emittedPts = ArrayList<Long>()
@@ -1038,11 +1067,15 @@ class EncodedSourceTest {
         private var stalePending = false
 
         override fun configure(format: EncodedVideoFormat): String? {
+            lifecycle.enterConfigure()
             configured.add(format)
-            return configureError
+            if (configureError != null) return configureError
+            lifecycle.configureDone()
+            return null
         }
 
         override fun flush() {
+            lifecycle.requireAlive("flush")
             pending.clear()
             eos = false
             flushes++
@@ -1050,12 +1083,15 @@ class EncodedSourceTest {
         }
 
         override fun queueSample(sample: EncodedSample) {
+            lifecycle.requireConfigured("queueSample")
+            check(!eos) { "the decoder already received end of stream" }
             queueThrows?.let { throw it }
             fedSamples++
             pending.add(sample)
         }
 
         override fun queueEos() {
+            lifecycle.requireConfigured("queueEos")
             eosCalls++
             eos = true
         }
@@ -1063,6 +1099,7 @@ class EncodedSourceTest {
         override fun dequeueFrame(timeoutUs: Long): YuvPlanes? = dequeueFrame(timeoutUs, copyPixels = true)
 
         override fun dequeueFrame(timeoutUs: Long, copyPixels: Boolean): YuvPlanes? {
+            lifecycle.requireConfigured("dequeueFrame")
             if (!copyPixels) noCopyDequeues++
             if (stalePending) {
                 stalePending = false
@@ -1095,11 +1132,19 @@ class EncodedSourceTest {
         }
 
         override fun release() {
+            lifecycle.release()
             released = true
         }
 
-        /** A 4x4 frame whose plane bytes encode the pts (the developed frame is identifiable). */
+        /**
+         * A 4x4 frame whose plane bytes encode the pts (the developed frame
+         * is identifiable). 08: the tenBit knob delivers the REAL P010 shape
+         * (16-bit little-endian words, pixelStride 2, interleaved chroma) —
+         * the geometry a 10-bit device decoder hands back, so a consumer
+         * that assumes one byte per sample reads garbage HERE, in the JVM.
+         */
         private fun planes(ptsUs: Long): YuvPlanes {
+            if (tenBit) return StrictP010.planes(ptsUs, 4, 4, marker(ptsUs))
             val m = marker(ptsUs)
             return YuvPlanes(
                 ptsUs = ptsUs,
@@ -1264,6 +1309,191 @@ class EncodedSourceTest {
         val source = EncodedSource(reader, FakeDecoder(), FakeDeveloper()) // developStriped default: null
         source.open(3)
         assertNull(source.renderFrameRgbStriped(0, GradeK(), null, null, 256L * 1024 * 1024))
+    }
+
+    // ---- 08-STRICT: the fake enforces the real MediaCodec usage-order rules ----
+
+    @Test
+    fun strict_fake_refuses_use_before_configure() {
+        // The 2026-11-27 device break #1: the pipeline used a decoder that
+        // was never configured. The REAL MediaCodec throws; so must the fake
+        // (through the pipeline's own wrap, the decode stage names it).
+        val decoder = FakeDecoder()
+        try {
+            decoder.queueSample(EncodedSample(ByteArray(4), 0L, true))
+            fail("queueSample before configure must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("configure the decoder first"))
+        }
+        try {
+            decoder.dequeueFrame(0L)
+            fail("dequeueFrame before configure must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("configure the decoder first"))
+        }
+        try {
+            decoder.queueEos()
+            fail("queueEos before configure must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("configure the decoder first"))
+        }
+    }
+
+    @Test
+    fun strict_fake_refuses_a_second_configure() {
+        // Real MediaCodec: "configure can be called once". A pipeline bug
+        // that reconfigures a live decoder must fail HERE, not on the phone.
+        val decoder = FakeDecoder()
+        assertNull(decoder.configure(testFormat()))
+        try {
+            decoder.configure(testFormat())
+            fail("a second configure must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("configure can be called once"))
+        }
+    }
+
+    @Test
+    fun strict_fake_refuse_configure_twice_after_a_failed_configure() {
+        // A configure that FAILED did not consume the decoder's one shot:
+        // the source's own open-failure path releases everything, but a
+        // retry-happy caller would hit this rule on the device.
+        val decoder = FakeDecoder(configureError = "no codec")
+        assertEquals("no codec", decoder.configure(testFormat()))
+        decoder.configureError = null // the retry succeeds
+        assertNull(decoder.configure(testFormat()))
+        // and the successful retry is the LAST configure the codec takes
+        try {
+            decoder.configure(testFormat())
+            fail("configure after a successful configure must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("configure can be called once"))
+        }
+    }
+
+    @Test
+    fun strict_fake_refuses_everything_after_release() {
+        val decoder = FakeDecoder()
+        assertNull(decoder.configure(testFormat()))
+        decoder.release()
+        try {
+            decoder.queueSample(EncodedSample(ByteArray(4), 0L, true))
+            fail("queueSample after release must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("released"))
+        }
+        try {
+            decoder.dequeueFrame(0L)
+            fail("dequeueFrame after release must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("released"))
+        }
+        // release itself stays idempotent (the adapter contract).
+        decoder.release()
+    }
+
+    @Test
+    fun strict_fake_refuses_a_sample_after_end_of_stream() {
+        // EOS order: once end of stream is queued, the real codec takes no
+        // more input. The pipeline's reposition() flushes before feeding
+        // again — that is the contract this rule locks.
+        val decoder = FakeDecoder()
+        assertNull(decoder.configure(testFormat()))
+        decoder.queueSample(EncodedSample(ByteArray(4), 0L, true))
+        decoder.queueEos()
+        try {
+            decoder.queueSample(EncodedSample(ByteArray(4), 40_000L, false))
+            fail("queueSample after EOS must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("end of stream"))
+        }
+        // flush resets the EOS state: feeding works again.
+        decoder.flush()
+        decoder.queueSample(EncodedSample(ByteArray(4), 0L, true))
+    }
+
+    @Test
+    fun strict_fake_delivers_p010_words_for_a_10bit_track() {
+        // The 2026-11-27 device break #2: a 10-bit source decoded through
+        // P010 hands back 16-bit words; code that assumed one byte per
+        // sample read noise. The strict fake's tenBit mode delivers the
+        // REAL geometry (pixelStride 2, bitDepth 10) so such code fails in
+        // the JVM. The pipeline itself handles it: this locks the shape.
+        val miLog = EncodedColorSpec.fromMediaFormat(
+            "video/hevc", EncodedColorSpec.COLOR_STANDARD_BT2020,
+            EncodedColorSpec.COLOR_RANGE_FULL, null, 2,
+        )
+        val format = testFormat().copy(mime = "video/hevc", color = miLog)
+        val reader = FakeReader(samples(longArrayOf(0, 40000)), format = format)
+        val decoder = FakeDecoder(tenBit = true)
+        val developer = FakeDeveloper()
+        val source = EncodedSource(reader, decoder, developer)
+        source.open(3)
+
+        val out = source.decodePlanesPublic(0)!!
+        // The real P010 shape the adapter's imageToPlanes would deliver.
+        assertEquals(10, out.bitDepth)
+        assertEquals(2, out.y.pixelStride)
+        assertEquals(4, out.u.pixelStride) // 2 words interleaved
+        assertTrue(out.u.buffer === out.v.buffer) // the pooled interleaved shape
+        assertEquals(4 * 4 * 2, out.y.buffer.size) // 16 samples x 2 bytes
+        // The color the develop sees carries the DECODED depth, never the
+        // declared one mis-read as bytes.
+        source.renderFrame(0, GradeK())
+        assertEquals(10, developer.colors.single().bitDepth)
+    }
+
+    @Test
+    fun strict_fake_p010_survives_the_full_pack_path() {
+        // End to end through toNv12: the 16-bit words keep BOTH bytes, the
+        // packed frame's stride doubles, the develop sees bitDepth 10. A
+        // byte-assuming pack would produce half-width noise and this fails.
+        val format = testFormat()
+        val reader = FakeReader(samples(longArrayOf(0)), format = format)
+        val decoder = FakeDecoder(tenBit = true)
+        val developer = FakeDeveloper()
+        val source = EncodedSource(reader, decoder, developer)
+        source.open(3)
+        source.renderFrame(0, GradeK())
+        val frame = developer.frames.single()
+        assertEquals(10, frame.bitDepth)
+        assertEquals(4 * 2, frame.stride) // 4 samples x 2 bytes
+        assertEquals(2 * 2 * 2, frame.uvStride) // 2 chroma samples x 2 bytes x 2
+        assertEquals(4 * 4 * 2, frame.y.size)
+    }
+
+    @Test
+    fun strict_fake_reader_refuses_reads_after_release() {
+        // The closed-fd rule: a released extractor is dead. The pipeline
+        // must never read from a reader it released.
+        val reader = FakeReader(samples(longArrayOf(0)))
+        val outcome = reader.open(3)
+        assertTrue(outcome is EncodedOpenOutcome.Opened)
+        reader.release()
+        try {
+            reader.readSample()
+            fail("readSample after release must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("released"))
+        }
+        try {
+            reader.seekTo(0L)
+            fail("seekTo after release must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("released"))
+        }
+    }
+
+    @Test
+    fun strict_fake_reader_refuses_a_second_open() {
+        val reader = FakeReader(samples(longArrayOf(0)))
+        reader.open(3)
+        try {
+            reader.open(4)
+            fail("a second open must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("once"))
+        }
     }
 
     /** The native develop boundary, recording everything it was handed. */

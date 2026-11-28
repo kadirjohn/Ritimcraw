@@ -464,32 +464,39 @@ class ImageStabAnalysisServiceTest {
     /**
      * The MediaExtractor boundary on the JVM: a track of [count] sync
      * samples whose ptsUs are i * 33_366 (a 29.97 fps grid).
+     * 08-STRICT: a released reader refuses reads (the closed-fd rule).
      */
     private class FakeTrackReader(private val count: Int) : EncodedTrackReader {
         private var cursor = -1
-        override fun open(fd: Int): EncodedOpenOutcome = EncodedOpenOutcome.Opened(
-            format = EncodedVideoFormat(
-                mime = "video/avc",
-                width = 64,
-                height = 48,
-                orientationDeg = 0,
-                color = EncodedColorSpec.legacy8bit(),
-                codecConfig = listOf(byteArrayOf(1, 2)),
-            ),
-            index = EncodedSampleIndex(
-                ptsUs = LongArray(count) { it * 33_366L },
-                sync = BooleanArray(count) { true },
-            ),
-            sampleRate = 0,
-            channels = 0,
-        ).also { cursor = count } // end of stream after indexing (the contract)
+        private var released = false
+        override fun open(fd: Int): EncodedOpenOutcome {
+            check(!released && cursor == -1) { "open can be called once; use a new reader" }
+            return EncodedOpenOutcome.Opened(
+                format = EncodedVideoFormat(
+                    mime = "video/avc",
+                    width = 64,
+                    height = 48,
+                    orientationDeg = 0,
+                    color = EncodedColorSpec.legacy8bit(),
+                    codecConfig = listOf(byteArrayOf(1, 2)),
+                ),
+                index = EncodedSampleIndex(
+                    ptsUs = LongArray(count) { it * 33_366L },
+                    sync = BooleanArray(count) { true },
+                ),
+                sampleRate = 0,
+                channels = 0,
+            ).also { cursor = count } // end of stream after indexing (the contract)
+        }
 
         override fun seekTo(ptsUs: Long) {
+            check(!released) { "the reader was released (fd closed)" }
             check(cursor >= 0) { "open the clip first" }
             cursor = 0
         }
 
         override fun readSample(): EncodedSample? {
+            check(!released) { "the reader was released (fd closed)" }
             if (cursor < 0) return null
             if (cursor >= count) return null
             val s = EncodedSample(ByteArray(4), cursor * 33_366L, true)
@@ -497,38 +504,51 @@ class ImageStabAnalysisServiceTest {
             return s
         }
 
-        override fun release() {}
+        override fun release() { released = true }
     }
 
     /**
      * The MediaCodec boundary on the JVM: every queued sample decodes to a
      * 64x48 luma plane whose bytes encode the frame index; [refuseAt] lets
      * a test make one decode fail (the honest stop path).
+     * 08-STRICT: the real MediaCodec usage-order rules via
+     * [StrictCodecLifecycle] — pre-configure use, a second configure and
+     * post-release use throw the way the real codec does.
      */
     private class FakeFrameDecoder(
         private val count: Int,
         private val refuseAt: (Int) -> Boolean = { false },
     ) : EncodedFrameDecoder {
+        private val lifecycle = StrictCodecLifecycle()
         private val pending = ArrayList<EncodedSample>()
         private val decoded = HashMap<Int, Int>() // pts -> index
         var readCount = AtomicInteger()
 
-        override fun configure(format: EncodedVideoFormat): String? = null
+        override fun configure(format: EncodedVideoFormat): String? {
+            lifecycle.enterConfigure()
+            lifecycle.configureDone()
+            return null
+        }
 
         override fun flush() {
+            lifecycle.requireAlive("flush")
             pending.clear()
         }
 
         override fun queueSample(sample: EncodedSample) {
+            lifecycle.requireConfigured("queueSample")
             pending.add(sample)
         }
 
-        override fun queueEos() {}
+        override fun queueEos() {
+            lifecycle.requireConfigured("queueEos")
+        }
 
         override fun dequeueFrame(timeoutUs: Long): YuvPlanes? =
             dequeueFrame(timeoutUs, copyPixels = true)
 
         override fun dequeueFrame(timeoutUs: Long, copyPixels: Boolean): YuvPlanes? {
+            lifecycle.requireConfigured("dequeueFrame")
             if (pending.isEmpty()) return null
             val s = pending.removeAt(0)
             val index = (s.ptsUs / 33_366L).toInt()
@@ -546,6 +566,6 @@ class ImageStabAnalysisServiceTest {
             )
         }
 
-        override fun release() {}
+        override fun release() { lifecycle.release() }
     }
 }

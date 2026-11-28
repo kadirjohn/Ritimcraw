@@ -16,6 +16,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import kotlin.math.roundToInt
@@ -747,7 +748,19 @@ class Mp4ExporterTest {
         override fun detail(): String? = lastDetail
     }
 
-    /** A fake writer that records what the pipeline feeds it and writes the staged file. */
+    /**
+     * A fake writer that records what the pipeline feeds it and writes the
+     * staged file.
+     *
+     * 08-STRICT (2026-11-28): the fake now enforces the real writer's
+     * usage-order rules — writeVideoFrame/writeAudioBlock before start
+     * throw ("the writer was used before start", MediaCodecMp4Writer's own
+     * notStarted() wording), and every write after release throws the way
+     * a released codec does. finish() after release throws too. The
+     * buffer-input EOS rule is modeled as: a SECOND finish() throws (the
+     * encoder's end of stream is once), matching the real contract that
+     * signalEndOfInputStream/queueInputBuffer-EOS happens exactly once.
+     */
     private class FakeWriter(
         private val throwOnStart: Boolean = false,
         private val finishOk: Boolean = true,
@@ -762,6 +775,7 @@ class Mp4ExporterTest {
         /** Every audio sample the writer received, in order (the loudness OFF proof). */
         val audioSamples = ArrayList<Short>()
         var outPath: String? = null
+        private var finished = false
 
         override fun start(
             outPath: String,
@@ -771,6 +785,8 @@ class Mp4ExporterTest {
             sampleRate: Int,
             channels: Int,
         ) {
+            check(!started) { "start can be called once; use a new writer" }
+            check(!released) { "the writer was released" }
             if (throwOnStart) {
                 throw IllegalStateException(
                     Mp4ExportErrors.kotlinMessage(
@@ -786,18 +802,23 @@ class Mp4ExporterTest {
         }
 
         override fun writeVideoFrame(ptsUs: Long, i420: ByteArray) {
+            requireStarted()
             videoFrames++
             sawPts.add(ptsUs)
             lastVideoFrame = i420
         }
 
         override fun writeAudioBlock(ptsUs: Long, pcm: ShortArray) {
+            requireStarted()
             audioBlocks++
             sawPts.add(ptsUs)
             pcm.forEach { audioSamples.add(it) }
         }
 
         override fun finish(): Boolean {
+            requireStarted()
+            check(!finished) { "the encoder already received end of stream" }
+            finished = true
             sawPts.sort()
             if (finishOk) {
                 // Stand in for the muxer producing the file.
@@ -808,6 +829,11 @@ class Mp4ExporterTest {
 
         override fun release() {
             released = true
+        }
+
+        private fun requireStarted() {
+            check(!released) { "the writer was released" }
+            check(started) { "the writer was used before start" }
         }
     }
 
@@ -4822,6 +4848,91 @@ class Mp4ExporterTest {
                 val expected = (j * sourceFps / projectFps).roundToInt().coerceIn(0, n - 1)
                 assertEquals("src=$sourceFps proj=$projectFps j=$j", expected, samples[j].frameIndex)
             }
+        }
+    }
+
+    // ---- 08-STRICT: the writer fake enforces the real usage-order rules ----
+
+    @Test
+    fun strict_writer_refuses_frames_before_start() {
+        // The 2026-11-27 device pattern: a writer fed before its encoders
+        // exist. The REAL MediaCodecMp4Writer throws notStarted(); the
+        // strict fake now does too, so a pipeline regression fails HERE.
+        val writer = FakeWriter()
+        try {
+            writer.writeVideoFrame(0L, ByteArray(6))
+            fail("writeVideoFrame before start must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("used before start"))
+        }
+        try {
+            writer.writeAudioBlock(0L, ShortArray(2))
+            fail("writeAudioBlock before start must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("used before start"))
+        }
+    }
+
+    @Test
+    fun strict_writer_refuses_everything_after_release() {
+        val writer = FakeWriter()
+        writer.start("/tmp/x.partial", 4, 4, 0, 0, 0)
+        writer.release()
+        try {
+            writer.writeVideoFrame(0L, ByteArray(6))
+            fail("writeVideoFrame after release must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("released"))
+        }
+        try {
+            writer.finish()
+            fail("finish after release must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("released"))
+        }
+        // release stays idempotent (the writer contract).
+        writer.release()
+    }
+
+    @Test
+    fun strict_writer_refuses_a_second_start() {
+        val writer = FakeWriter()
+        writer.start("/tmp/x.partial", 4, 4, 0, 0, 0)
+        try {
+            writer.start("/tmp/y.partial", 4, 4, 0, 0, 0)
+            fail("a second start must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("once"))
+        }
+    }
+
+    @Test
+    fun strict_writer_refuses_a_second_finish() {
+        // The encoder's end of stream is ONCE: signalEndOfInputStream (the
+        // Surface contract) or the EOS-flagged empty input buffer (the
+        // buffer contract) — both exactly once. A pipeline that finishes a
+        // released-or-finished writer would double-end the real codec.
+        val writer = FakeWriter()
+        writer.start("/tmp/x.partial", 4, 4, 0, 0, 0)
+        assertTrue(writer.finish())
+        try {
+            writer.finish()
+            fail("a second finish must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("end of stream"))
+        }
+    }
+
+    @Test
+    fun strict_writer_finish_without_start_throws_not_released() {
+        // finish() on a never-started writer is the "codec was never
+        // configured" shape: the honest error, not a silent false.
+        val writer = FakeWriter()
+        try {
+            writer.finish()
+            fail("finish before start must throw")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("used before start"))
         }
     }
 }
