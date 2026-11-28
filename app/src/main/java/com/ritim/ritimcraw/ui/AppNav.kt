@@ -2649,11 +2649,23 @@ fun AppNav(
                                 }
                             }
                         },
+                        // S5 preview-leg wiring (audit finding 2,
+                        // 2026-11-28): the COMPLETE analysis file's path
+                        // for a fingerprint — the cache's own answer. The
+                        // editor's attach effect loads it into the clip's
+                        // session handle when the analysis turns Done,
+                        // which is what makes the preview warp and the
+                        // confidence card appear.
+                        stabAnalysisPathFor = { fingerprint ->
+                            imageStabService.analysisPath(fingerprint)
+                        },
                         stabProbe = {
-                            // The probe needs the analysis loaded in the
-                            // clip's session handle; the editor's session
-                            // reads it lazily through the service seam.
-                            null  // wired below once the handle lands
+                            // The probe runs through the editor's own
+                            // session (imageStabProbe on the engine
+                            // thread, the stabZoomProbe precedent) — the
+                            // effect above re-probes after the attach.
+                            // This seam stays as the sessionless fallback.
+                            null
                         },
                         stabStatusFlow = { fingerprint ->
                             imageStabService.statusFlow(fingerprint)

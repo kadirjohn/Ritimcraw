@@ -1112,11 +1112,21 @@ fun ClipEditorScreen(
     onStabAnalyze: () -> Unit = {},
     onStabCancel: () -> Unit = {},
     onStabReanalyze: () -> Unit = {},
+    // The COMPLETE analysis file's path for a fingerprint, or null when
+    // none exists (the service's analysisPath seam — the cache's own
+    // answer). The preview leg's attach effect resolves this when the
+    // analysis turns Done, then loads the file into the clip's session
+    // handle (the 2026-11-28 audit's finding 2: the analysis file was
+    // written but never attached, so the preview pump never warped).
+    stabAnalysisPathFor: (String) -> String? = { null },
     // The native probe's 12 numbers ([frames, meanZoom, maxZoom, meanA,
     // limitedFraction, maxZoomRate, invalidSampleFrames,
     // hardFallbackFrames, okFraction, weakFraction, lostFraction,
     // medianInlierRatio]) or null = no analysis loaded. The pure readout
     // (StabilizeTabState.readout) turns them into the confidence card.
+    // The screen itself probes through the MCRAW session's
+    // [EditorPreviewSession.imageStabProbe] (the engine-thread contract);
+    // this seam stays for callers without a session (unused by AppNav).
     stabProbe: (() -> DoubleArray?)? = null,
     // The analysis status flow of THIS clip (the service's statusFlow
     // keyed by the fingerprint); null = unwired (the pre-S5 behavior).
@@ -1876,17 +1886,6 @@ fun ClipEditorScreen(
         // The confidence readout: re-probed when the grade's stab fields or
         // the analysis status change (the probe reads the CURRENT plan).
         var stabilizeProbe by remember(sourceId) { mutableStateOf<DoubleArray?>(null) }
-        LaunchedEffect(
-            stabilizeEngineEnabled, stabilizeStatus,
-            grade.stabilization, grade.stabilizationMode,
-            grade.stabilizationStrength, grade.stabilizationZoomLimit,
-        ) {
-            if (!stabilizeEngineEnabled) {
-                stabilizeProbe = null
-                return@LaunchedEffect
-            }
-            stabilizeProbe = stabProbe?.invoke()
-        }
         val stabilizeReadout = com.ritim.ritimcraw.ui.editor.StabilizeTabState.readout(
             stabilizeProbe, grade,
         )
@@ -1951,6 +1950,82 @@ fun ClipEditorScreen(
         // remember(sourceId)-keyed from AppNav, so the path is stable for
         // the clip's whole editor lifetime).
         val sourcePath = SourcePathDecision.decide(sourceKind, sourceMime)
+
+        // ---- Image engine (S5): the PREVIEW LEG'S ATTACH ----
+        // The 2026-11-28 audit's finding 2: the analysis service writes the
+        // .ristab file, but NOTHING ever loaded it into the clip's preview
+        // session handle — ImageStabLoads stayed false, so the preview
+        // pump's WarpResolver.stabPathArg returned null and the preview
+        // NEVER warped even with the analysis Done, and the stabProbe seam
+        // stayed null ("wired below once the handle lands" — it never
+        // landed). This effect closes both gaps for the MCRAW leg: when
+        // the analysis is Done and the clip's session holds a native
+        // handle, resolve the cache's own path (the stabAnalysisPathFor
+        // seam — the service's analysisPath) and load it into the session
+        // (once per (session, analysis): the keys cover the clip, the
+        // session and the status), mark the handle loaded (the pump's
+        // per-frame memo) and bump the tick the probe effect below keys
+        // on. An ENCODED clip reports no native handle: the attach
+        // honestly stays off (the encoded preview's warp is a later step
+        // of the encoded leg, documented in TEST-INSTRUCTIONS).
+        var stabAttachedTick by remember(sourceId) { mutableStateOf(0) }
+        val currentStabAnalysisPathFor by rememberUpdatedState(stabAnalysisPathFor)
+        val currentStabStatus by rememberUpdatedState(stabilizeStatus)
+        LaunchedEffect(
+            stabilizeEngineEnabled, stabilizeStatus, stabFingerprint,
+            session, sourcePath,
+        ) {
+            if (!stabilizeEngineEnabled ||
+                currentStabStatus != com.ritim.ritimcraw.engine.ImageStabStatus.Done
+            ) {
+                return@LaunchedEffect
+            }
+            val s = session ?: return@LaunchedEffect
+            // The MCRAW leg only: an encoded clip has no handle (its own
+            // loadImageStab default refuses it too, but the guard keeps
+            // the intent explicit and the tick unwritten).
+            if (sourcePath != SourcePath.MCRAW || s.nativeClipHandle == 0L) return@LaunchedEffect
+            val analysisPath = currentStabAnalysisPathFor(stabFingerprint) ?: return@LaunchedEffect
+            // Idempotent: the bridge's load replaces the entry, but this
+            // effect only fires again when its keys change anyway.
+            val code = s.loadImageStab(analysisPath)
+            if (code == 0) {
+                com.ritim.ritimcraw.engine.ImageStabLoads.markLoaded(s.nativeClipHandle)
+                stabAttachedTick++
+            }
+            // A non-zero load stays silent-honest: the confidence card's
+            // probe returns null (no fabricated readout) and the pump's
+            // isLoaded stays false (no fabricated warp).
+        }
+        // The confidence readout itself: re-probed when the grade's stab
+        // fields, the analysis status, the session or the attach change.
+        // The probe runs through the session's own engine-thread door
+        // (imageStabProbe, the stabZoomProbe precedent) — it reads the
+        // analysis the attach effect above loaded into THIS clip's
+        // handle. The AppNav stabProbe seam stays as the fallback for
+        // callers without a session.
+        LaunchedEffect(
+            stabilizeEngineEnabled, stabilizeStatus, stabAttachedTick,
+            grade.stabilization, grade.stabilizationMode,
+            grade.stabilizationStrength, grade.stabilizationZoomLimit,
+            session,
+        ) {
+            if (!stabilizeEngineEnabled) {
+                stabilizeProbe = null
+                return@LaunchedEffect
+            }
+            val s = session
+            stabilizeProbe = if (s != null && stabAttachedTick > 0) {
+                s.imageStabProbe(
+                    grade.stabilizationMode,
+                    grade.stabilizationStrength / 100f,
+                    grade.stabilizationZoomLimit,
+                    0, -1,
+                )
+            } else {
+                stabProbe?.invoke()
+            }
+        }
 
         // ---- .cube LUT export (G5 over the E7 core) ----
         // The Look tab's "Export as LUT" section's state, LOCAL to the
