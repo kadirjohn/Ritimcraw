@@ -1427,7 +1427,9 @@ class NativeSource private constructor(
          * for both sides of the seam). Same contract as the M5 entry:
          * false + lastError on refusal, the encoder pts stamping and
          * rotation fold unchanged. A malformed parcel refuses the frame
-         * honestly (setError + false).
+         * honestly (setError + false). mcrawProxy (the MCRAW neutral
+         * proxy build): true = the TAIL applies linearToMcrawProxy (the
+         * proxy transfer) instead of the Rec.709 OETF. APPEND-ONLY, last.
          */
         @JvmStatic private external fun nativeDevelopSessionRenderFrameToEncoderParcel(
             sessionHandle: Long,
@@ -1445,6 +1447,7 @@ class NativeSource private constructor(
             warpActive: Boolean,
             warpM: FloatArray,
             rotationDeg: Int,
+            mcrawProxy: Boolean,
         ): Boolean
 
         @JvmStatic private external fun nativeDevelopSessionClose(sessionHandle: Long)
@@ -2710,6 +2713,9 @@ class NativeSource private constructor(
          * wrapper" assertion would see two. Every caller passes it
          * explicitly (0 for the upright case). The same no-default rule
          * holds for every parameter of every wrapper here.
+         * mcrawProxy (the MCRAW neutral proxy build): true = the TAIL
+         * applies linearToMcrawProxy (the proxy transfer) instead of the
+         * Rec.709 OETF. APPEND-ONLY, last.
          */
         internal fun jniDevelopSessionRenderFrameToEncoderParcel(
             sessionHandle: Long,
@@ -2727,6 +2733,7 @@ class NativeSource private constructor(
             warpActive: Boolean,
             warpM: FloatArray,
             rotationDeg: Int,
+            mcrawProxy: Boolean,
         ): Boolean {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
@@ -2734,7 +2741,9 @@ class NativeSource private constructor(
             return nativeDevelopSessionRenderFrameToEncoderParcel(
                 sessionHandle, clipHandle, frameIndex, ptsUs, gradeParcel,
                 lutPath, lutStrength, lutRole, lutInGamut, lutInTransfer,
-                lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg)
+                lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg,
+                mcrawProxy,
+            )
         }
 
         internal fun jniDevelopSessionClose(sessionHandle: Long) {

@@ -309,10 +309,16 @@ public:
     // crash. GRADE PARCEL (commit a + b): the encoder twin of the
     // struct-taking renderFrame above — the ONLY encoder door, same
     // GENERATED fold; the flat pre-folded overload died with commit (b).
+    // [mcrawProxyEncode] (the MCRAW neutral proxy build, APPEND-ONLY):
+    // true = the TAIL applies linearToMcrawProxy (the proxy transfer —
+    // the >1.0 highlight range survives the encode) instead of the
+    // Rec.709 OETF; the DEFAULT false keeps every existing render
+    // byte-identical.
     DevelopFrameResult renderFrameToEncoder(const DevelopFrameRequest& req,
                                             const DevelopGrade& grade,
                                             int64_t ptsUs,
-                                            int rotationDeg);
+                                            int rotationDeg,
+                                            bool mcrawProxyEncode = false);
 
     // ---- E0b-4b follow-up (2026-11-25): the color model v2 NODES chain on the develop session ----
     //

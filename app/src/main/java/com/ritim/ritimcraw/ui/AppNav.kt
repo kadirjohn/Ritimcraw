@@ -586,25 +586,45 @@ fun AppNav(
         fun recordFor(fingerprint: String) =
             stores.sources.all().firstOrNull { it.fingerprint == fingerprint }
         fun metaFor(id: String) = stores.metadata.get(id)
+        // Per-build fd: a FRESH read-only descriptor of the clip the
+        // build's spec names (the per-open fd discipline; the encoder
+        // adopts/closes it per its own contract). Resolved LIVE so the
+        // build sees the clip as it is when the job runs.
+        fun openSourceFd(fingerprint: String): Int {
+            val rec = recordFor(fingerprint) ?: return -1
+            return try {
+                context.contentResolver
+                    .openFileDescriptor(Uri.parse(rec.uri), "r")
+                    ?.detachFd() ?: -1
+            } catch (e: Exception) {
+                -1
+            }
+        }
         com.ritim.ritimcraw.proxy.ProxyRuntime(
             context = context,
             exportingProbe = {
                 stores.exports.all().any { it.state == com.ritim.ritimcraw.export.State.RUNNING }
             },
-            // The GPU path is the DEFAULT encoder (2026-11-27 brief, Method A:
-            // Media3 Transformer 1.5.1 — hardware decode, GLES downscale,
-            // hardware HEVC). The old CPU ProxyMediaCodecEncoder stays in the
-            // tree as the rollback path; it is only one line away.
-            encoder = com.ritim.ritimcraw.proxy.ProxyTransformerEncoder(
-                context = context,
-                openFd = { spec ->
-                    val rec = recordFor(spec.signature.sourceFingerprint) ?: return@ProxyTransformerEncoder -1
-                    try {
-                        context.contentResolver
-                            .openFileDescriptor(Uri.parse(rec.uri), "r")
-                            ?.detachFd() ?: -1
-                    } catch (e: Exception) {
-                        -1
+            // The encoder ROUTES BY KIND (the 2026-11-28 MCRAW brief): an
+            // ENCODED build runs the GPU Transformer path (Media3 decode ->
+            // GLES downscale -> hardware HEVC, the 2026-11-27 brief's
+            // Method A); an MCRAW build runs the NEUTRAL DEVELOP proxy
+            // (ProxyMcrawEncoder — the GPU develop session + the proxy
+            // transfer + the encoder Surface, Media3 cannot carry an
+            // .mcraw). The kind comes from the BUILD'S OWN signature, so
+            // the routing can never disagree with the queue's identity.
+            encoder = com.ritim.ritimcraw.proxy.ProxyEncoderRouter(
+                encoderFor = { kind ->
+                    when (kind) {
+                        com.ritim.ritimcraw.proxy.ProxySourceKind.ENCODED ->
+                            com.ritim.ritimcraw.proxy.ProxyTransformerEncoder(
+                                context = context,
+                                openFd = { spec -> openSourceFd(spec.signature.sourceFingerprint) },
+                            )
+                        com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW ->
+                            com.ritim.ritimcraw.proxy.ProxyMcrawEncoder(
+                                openFd = { spec -> openSourceFd(spec.signature.sourceFingerprint) },
+                            )
                     }
                 },
             ),
@@ -635,12 +655,28 @@ fun AppNav(
                 } else {
                     com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW
                 }
+                // The MCRAW kind's own signature (the 2026-11-28 brief): the
+                // proxy's transfer is ITS OWN (the neutral develop coded
+                // through the log-like proxy curve), so the color key names
+                // it and the transfer VERSION rides the signature's xfer=
+                // field — every proxy written by an older curve is stale.
+                // The ENCODED kind keeps the SOURCE's own color key exactly
+                // as before (byte-identical for every existing build).
                 val signature = com.ritim.ritimcraw.proxy.ProxySignature(
                     sourceFingerprint = rec.fingerprint,
                     sourceSize = meta?.fileSize?.value ?: 0L,
                     sourceModifiedMs = 0L,
-                    colorSpecKey = meta?.transfer?.value ?: "untagged",
+                    colorSpecKey = if (kind == com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW) {
+                        com.ritim.ritimcraw.proxy.ProxyMcrawSpec.colorSpecKey()
+                    } else {
+                        meta?.transfer?.value ?: "untagged"
+                    },
                     kind = kind,
+                    mcrawTransferVersion = if (kind == com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW) {
+                        com.ritim.ritimcraw.proxy.ProxyMcrawSpec.MCRAW_TRANSFER_VERSION
+                    } else {
+                        0
+                    },
                 )
                 signature to com.ritim.ritimcraw.proxy.ProxyBuildSpec(
                     signature = signature,
@@ -2295,6 +2331,18 @@ fun AppNav(
                             val rec = stores.sources.get(r.sourceId)
                             rec?.let { proxyRuntime.openPlaybackProxy(it.fingerprint) } ?: -1
                         },
+                        // G3/MCRAW (2026-11-28): an MCRAW clip's proxy carries
+                        // the neutral-develop proxy transfer (the signature's
+                        // own mcrawTransferVersion=1 — the container cannot
+                        // declare it); an ENCODED clip's proxy passes the
+                        // container's own tags through, so the transfer stays
+                        // null for it (the pre-MCRAW behavior, byte-identical).
+                        proxyMcrawTransfer =
+                            if (sourceKind == com.ritim.ritimcraw.data.SourceKind.MCRAW) {
+                                com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy
+                            } else {
+                                null
+                            },
                         // In-session switch: the tick bumps when a build for
                         // this clip lands; the screen reopens at the next
                         // seek/play through the runtime's gate (maybeSwitch).

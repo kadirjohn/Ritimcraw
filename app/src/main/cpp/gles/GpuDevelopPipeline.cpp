@@ -2424,6 +2424,16 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     // is display coded already, plan §3.4); the variant's uniforms ride
     // the request's pre-compiled drtUniforms block.
     const bool drtTail = runNodes && req.outputMode == 1;
+    if (drtTail && req.mcrawProxyEncode) {
+        // The MCRAW proxy's neutral develop never rides the DRT tail: the
+        // proxy's own contract is the LINEAR working space coded through
+        // the proxy transfer, not a display-coded DRT output. Honest
+        // refusal, never a silently wrong-coded proxy.
+        r.detail = "mcraw proxy encode cannot ride the DRT tail "
+                   "(the neutral proxy's output is the linear working space, "
+                   "not a display transform)";
+        return r;
+    }
     if (drtTail) {
         if (req.drtUniforms == nullptr) {
             r.detail = "nodes: outputMode 1 needs the DRT uniform pack "
@@ -2465,7 +2475,7 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
     glUniform2i(tailSizeLoc, static_cast<GLint>(w), static_cast<GLint>(h));
     glUniform1i(tonemapLoc, req.tonemap);
-    glUniform1i(oetfLoc, 1);  // linearToRec709 in-shader (the shared shape:
+    glUniform1i(oetfLoc, req.mcrawProxyEncode ? 2 : 1);  // 2 = linearToMcrawProxy (the MCRAW neutral proxy's encode — the >1.0 highlight range survives); 1 = linearToRec709 (the shared shape:
                               // the export's toByte readback and the
                               // preview's window both want the OETF applied
                               // exactly once, here)

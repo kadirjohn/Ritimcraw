@@ -179,6 +179,8 @@ interface Mp4Session {
     fun renderFrameToEncoder(
         handle: Long, frameIndex: Int, ptsUs: Long, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
         rotationDeg: Int,
+        /** The MCRAW neutral proxy build: true = the TAIL applies the proxy transfer, not the Rec.709 OETF. */
+        mcrawProxy: Boolean = false,
     ): Boolean = false
 
     /** ptsUs of frame [frameIndex] (-1 on a bad handle). */
@@ -527,6 +529,8 @@ interface GpuDevelop {
         warpActive: Boolean,
         warpM: FloatArray,
         rotationDeg: Int,
+        /** The MCRAW neutral proxy build: true = the TAIL applies the proxy transfer, not the Rec.709 OETF. */
+        mcrawProxy: Boolean = false,
     ): Boolean
 
     /**
@@ -702,10 +706,12 @@ internal object NativeGpuDevelop : GpuDevelop {
         warpActive: Boolean,
         warpM: FloatArray,
         rotationDeg: Int,
+        mcrawProxy: Boolean,
     ): Boolean = NativeSource.jniDevelopSessionRenderFrameToEncoderParcel(
         sessionHandle, clipHandle, frameIndex, ptsUs, gradeParcel,
         lutPath, lutStrength, lutRole, lutInGamut, lutInTransfer,
         lutOutGamut, lutOutTransfer, warpActive, warpM, rotationDeg,
+        mcrawProxy,
     )
 
     override fun resolveWarp(

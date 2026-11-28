@@ -72,7 +72,7 @@ class HlgChainGpuDoorTest {
             sessionHandle: Long, clipHandle: Long, frameIndex: Int, ptsUs: Long, gradeParcel: FloatArray,
             lutPath: String?, lutStrength: Float, lutRole: Int, lutInGamut: Int, lutInTransfer: Int,
             lutOutGamut: Int, lutOutTransfer: Int, warpActive: Boolean, warpM: FloatArray,
-            rotationDeg: Int,
+            rotationDeg: Int, mcrawProxy: Boolean,
         ): Boolean = false
         override fun lastDetail(): String? = "the fake session's own reason"
         override fun initNodes(sessionHandle: Long): IntArray? {

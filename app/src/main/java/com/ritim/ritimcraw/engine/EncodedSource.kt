@@ -906,6 +906,17 @@ class EncodedSource(
      * fakes assume one thread); the preview session turns it on.
      */
     private val readAhead: Boolean = false,
+    /**
+     * G3/MCRAW (2026-11-28): the TRANSFER the caller knows the file carries,
+     * overriding the container's own tags when the container CANNOT declare
+     * it (the truth rule: the MCRAW neutral develop proxy's samples carry
+     * the proxy curve, but MediaFormat has no tag for it — an untagged
+     * container would resolve to MiLog, the wrong decode). Null (the
+     * default) = the container's own tags stand, byte-identical for every
+     * existing caller. The override replaces ONLY the transfer; matrix,
+     * range, primaries and bit depth stay the container's own.
+     */
+    private val transferOverride: com.ritim.ritimcraw.data.color.SourceTransfer? = null,
 ) : AutoCloseable {
 
     private var format: EncodedVideoFormat? = null
@@ -975,7 +986,27 @@ class EncodedSource(
             sync = ordered.second
             sampleRate = opened.sampleRate
             channels = opened.channels
-            format = opened.format
+            // G3/MCRAW (2026-11-28): the caller's transfer override replaces
+            // ONLY the transfer (the MCRAW neutral develop proxy's curve —
+            // the container cannot declare it); everything else stays the
+            // container's own read. A null override keeps the container's
+            // spec exactly as before, byte-identical.
+            format = if (transferOverride != null &&
+                opened.format.color.profile.transfer != transferOverride
+            ) {
+                opened.format.copy(
+                    color = opened.format.color.copy(
+                        profile = opened.format.color.profile.copy(
+                            transfer = transferOverride,
+                            // The override is CALLER-declared (the session knew
+                            // the file's identity), never container-declared.
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.Probed,
+                        ),
+                    ),
+                )
+            } else {
+                opened.format
+            }
             nextOutput = 0
             landed = -1
             eosQueued = false
@@ -987,7 +1018,7 @@ class EncodedSource(
                 frameCount = pts.size,
                 orientationDeg = opened.format.orientationDeg,
                 isBt709 = opened.format.isBt709,
-                color = opened.format.color,
+                color = format!!.color,
                 sampleRate = sampleRate,
                 channels = channels,
             )

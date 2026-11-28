@@ -35,6 +35,40 @@ float linearToRec709(float lin) {
     return 1.099f * std::pow(lin, 0.45f) - 0.099f;
 }
 
+// ---- MCRAW neutral develop proxy transfer (see Transfer.h) -----------
+namespace {
+// Version 1 constants: the toe covers [0, kCutLin] linear -> [0, kCutCode];
+// the log segment above it never saturates.
+constexpr float kMcrawProxyLinRef = 15.0f;  // log segment's reference span (lin 16 -> code 1)
+constexpr float kMcrawProxyCutLin = 1.0f;   // toe top, linear
+constexpr float kMcrawProxyCutCode = 0.5f;  // toe top, code
+constexpr float kMcrawProxyLogSlope = 0.5f; // per log2 step (lin 1 -> 0.5; lin 16 -> 1.0)
+} // namespace
+
+float mcrawProxyTransferVersion() { return 1.0f; }
+
+float linearToMcrawProxy(float lin) {
+    if (!(lin > 0.0f)) return 0.0f; // negatives and NaN code to black (the miLog kR0 mirror)
+    if (lin <= kMcrawProxyCutLin) {
+        return std::sqrt(lin / kMcrawProxyCutLin) * kMcrawProxyCutCode;
+    }
+    return kMcrawProxyCutCode +
+           kMcrawProxyLogSlope * std::log2(1.0f + (lin - kMcrawProxyCutLin) / kMcrawProxyLinRef);
+}
+
+float mcrawProxyToLinear(float code) {
+    if (code <= 0.0f) return 0.0f;
+    if (code <= kMcrawProxyCutCode) {
+        // Exact inverse of the toe: (code / kCutCode)^2 * kCutLin.
+        const float t = code / kMcrawProxyCutCode;
+        return t * t * kMcrawProxyCutLin;
+    }
+    // Exact inverse of the log segment; code > 1 decodes ABOVE linear 16
+    // (the encoder clamped at encode time — the decode never invents a cap).
+    const float s = (code - kMcrawProxyCutCode) / kMcrawProxyLogSlope;
+    return kMcrawProxyCutLin + kMcrawProxyLinRef * (std::pow(2.0f, s) - 1.0f);
+}
+
 // YCbCr -> RGB. The coefficients are the matrix's (Kr, Kb) standard forms:
 //   BT.601 (JFIF-style) Kr .299  Kb .114   -> 1.402 / .344136 / .714136 / 1.772
 //   BT.709            Kr .2126 Kb .0722  -> 1.5748 / .187324 / .468124 / 1.8556
@@ -85,6 +119,7 @@ float decodeEncodedTransfer(float x, EncodedTransfer t) {
         case EncodedTransfer::Rec709: return decodeTransfer(x, TransferId::Rec709OETF);
         case EncodedTransfer::Srgb:   return decodeTransfer(x, TransferId::Srgb);
         case EncodedTransfer::Linear: return x;
+        case EncodedTransfer::McrawProxy: return mcrawProxyToLinear(x);
     }
     return miLogToLinear(x);
 }

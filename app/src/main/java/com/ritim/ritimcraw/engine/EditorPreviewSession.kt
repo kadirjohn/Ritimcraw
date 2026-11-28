@@ -188,21 +188,30 @@ interface EditorPreviewSession : AutoCloseable {
 }
 
 /**
- * The seam's open-time factory: routes a clip to its engine by [SourcePath]
- * and encapsulates the one real asymmetry between the paths — fd ownership.
- * The MCRAW session dup's the descriptor (the caller keeps its copy, so the
- * factory closes it after open, success or failure); [EncodedSource] adopts
- * it (the reader owns the descriptor from open on, success or failure, so
- * the factory must NOT close it). Callers hand a [fdProvider] and never
- * touch a descriptor themselves.
+ * The seam's open-time factory: routes a clip to its engine by the file the
+ * fd ACTUALLY opened — the clip's own [SourcePath] for the ORIGINAL, the
+ * ENCODED engine for a PROXY (whatever the clip's kind: a proxy is always
+ * an MP4, so [EncodedPreviewSession] carries it, MCRAW clips included —
+ * the 2026-11-28 MCRAW brief's playback architecture). The factory owns
+ * the one real asymmetry between the paths — fd ownership: the MCRAW
+ * session dup's the descriptor (the caller keeps its copy, so the factory
+ * closes it after open, success or failure); [EncodedSource] adopts it
+ * (the reader owns the descriptor from open on, success or failure, so
+ * the factory must NOT close it). Callers hand a [fdProvider] that names
+ * WHICH file it opened and never touch a descriptor themselves.
  */
 object PreviewSessions {
+
+    /** What [PreviewSessions.open]'s fdProvider opened: the original or the clip's proxy. */
+    enum class OpenedFile { ORIGINAL, PROXY }
 
     suspend fun open(
         path: SourcePath,
         fdProvider: () -> Int,
         engine: ExecutorService,
-        newEncodedSource: () -> EncodedSource = { EncodedSource(readAhead = true) },
+        /** The source factory, receiving the caller's transfer override (see [EncodedPreviewSession.open]). */
+        newEncodedSource: (com.ritim.ritimcraw.data.color.SourceTransfer?) -> EncodedSource =
+            { transfer -> EncodedSource(readAhead = true, transferOverride = transfer) },
         /**
          * G3 (proxy playback): the ORIGINAL clip's audio facts, handed to the
          * encoded session when the fd opened the clip's PROXY (a video-only
@@ -217,12 +226,38 @@ object PreviewSessions {
          * file opened; unchanged for every existing caller.
          */
         audioFacts: () -> Pair<Int, Int>? = { null },
+        /**
+         * G3/MCRAW (2026-11-28): whether the fd opened the clip's PROXY —
+         * evaluated AFTER `fdProvider()` ran (the same facts-after-fd
+         * contract as [audioFacts]). True routes the open to the ENCODED
+         * engine whatever the clip's own [path] is (a proxy is always an
+         * MP4: an MCRAW clip's neutral-develop proxy plays through
+         * [EncodedPreviewSession] + the McrawProxy transfer tag); false
+         * keeps the [path] routing exactly as before, byte-identical for
+         * every existing caller.
+         */
+        openedFromProxy: () -> Boolean = { false },
+        /**
+         * G3/MCRAW (2026-11-28): the PROXY's own transfer, when [openedFromProxy]
+         * resolved true and the proxy build tagged it — an MCRAW neutral
+         * develop proxy's samples carry the proxy curve
+         * ([SourceTransfer.McrawProxy], "mcrawTransferVersion=1"), which the
+         * container CANNOT declare (the truth rule: no invented MediaFormat
+         * tag), so the SESSION names it here and the develop decodes it
+         * exactly like a container-declared curve. LAZY (the same
+         * facts-after-fd contract); null (the default) = the proxy's own
+         * container tags stand (the ENCODED kind's proxy — a byte-identical
+         * pass-through) or the original opened.
+         */
+        proxyTransfer: () -> com.ritim.ritimcraw.data.color.SourceTransfer? = { null },
     ): Result<EditorPreviewSession> {
         val fd = fdProvider()
         // Facts AFTER the fd: the lambda may read state only fdProvider's
         // run could set (the editor's openedFromProxy flag). Evaluated once,
         // after the fd resolved, before either engine path runs.
         val facts = audioFacts()
+        val fromProxy = openedFromProxy()
+        val transfer = if (fromProxy) proxyTransfer() else null
         if (fd < 0) {
             return Result.failure(
                 PreviewRenderer.Companion.PreviewRenderException(
@@ -230,7 +265,13 @@ object PreviewSessions {
                 )
             )
         }
-        return when (path) {
+        // THE ROUTING: a proxy is always an ENCODED file (an MP4 the proxy
+        // build wrote), whatever the CLIP's own kind is — the engine is the
+        // FILE's, not the clip's. An MCRAW clip's proxy session therefore
+        // opens through EncodedPreviewSession (the develop below decodes the
+        // proxy transfer through the color spec the open itself resolved).
+        val effectivePath = if (fromProxy) SourcePath.ENCODED else path
+        return when (effectivePath) {
             // The native side dup's the fd on success and never takes it over
             // on failure: the caller's copy is redundant either way, so the
             // factory closes it — the discipline the editor used to apply
@@ -243,7 +284,7 @@ object PreviewSessions {
             // failure. Closing it here would cut a live session off its
             // file — nothing may touch the fd after this call.
             SourcePath.ENCODED ->
-                EncodedPreviewSession.open(fd, engine, newEncodedSource, audioFacts = { facts })
+                EncodedPreviewSession.open(fd, engine, newEncodedSource, audioFacts = { facts }, transfer = { transfer })
         }
     }
 }
@@ -348,6 +389,14 @@ class EncodedPreviewSession private constructor(
      * byte-identical for every existing caller).
      */
     private val audioFactsOverride: () -> Pair<Int, Int>? = { null },
+    /**
+     * G3/MCRAW (2026-11-28): the TRANSFER the caller knows this file carries
+     * (an MCRAW neutral develop proxy's McrawProxy curve — the container
+     * cannot declare it, the truth rule). LAZY, evaluated inside the open
+     * (the same facts-after-fd contract). Null (the default) = the
+     * container's own tags stand, byte-identical for every existing caller.
+     */
+    private val transferOverride: () -> com.ritim.ritimcraw.data.color.SourceTransfer? = { null },
 ) : EditorPreviewSession {
 
     private val closed = AtomicBoolean(false)
@@ -549,7 +598,19 @@ class EncodedPreviewSession private constructor(
         suspend fun open(
             fd: Int,
             engine: ExecutorService,
-            newSource: () -> EncodedSource = { EncodedSource(readAhead = true) },
+            /**
+             * The source factory: receives the caller's TRANSFER OVERRIDE
+             * (G3/MCRAW, 2026-11-28 — null = the container's own tags
+             * stand). The DEFAULT threads it into [EncodedSource]'s own
+             * transferOverride constructor parameter (a proxy MP4 whose
+             * samples carry the MCRAW proxy curve — a container cannot
+             * declare it, the truth rule); a JVM fake ignores it (the
+             * fake's own spec is the test's own contract). The previous
+             * no-argument shape is source-compatible: a `{ fake }` literal
+             * ignores the parameter it never reads.
+             */
+            newSource: (com.ritim.ritimcraw.data.color.SourceTransfer?) -> EncodedSource =
+                { transfer -> EncodedSource(readAhead = true, transferOverride = transfer) },
             newAudioSource: (Int, Int, Int) -> ClipAudioSource =
                 { fd, rate, ch -> MediaExtractorAudioSource(fd, rate, ch) },
             /**
@@ -565,11 +626,26 @@ class EncodedPreviewSession private constructor(
              * unchanged.
              */
             audioFacts: () -> Pair<Int, Int>? = { null },
+            /**
+             * G3/MCRAW (2026-11-28): the TRANSFER the caller knows this file
+             * carries (an MCRAW neutral develop proxy's McrawProxy curve —
+             * the container cannot declare it). LAZY, evaluated inside the
+             * open (the same facts-after-fd contract as [audioFacts]); null
+             * (the default) = the container's own tags stand.
+             */
+            transfer: () -> com.ritim.ritimcraw.data.color.SourceTransfer? = { null },
         ): Result<EncodedPreviewSession> = suspendCoroutine { cont ->
             try {
                 engine.execute {
                     val outcome: Result<EncodedPreviewSession> = try {
-                        val source = newSource()
+                        // The transfer override evaluated HERE, inside the
+                        // open, before the source is built (the same
+                        // facts-after-fd contract as the facts below) — the
+                        // FACTORY applies it to the EncodedSource it builds
+                        // (the default factory threads it into the
+                        // constructor's transferOverride; a fake ignores
+                        // it, the JVM tests' own contract).
+                        val source = newSource(transfer())
                         val info = source.open(fd)
                         // Facts evaluated HERE, inside the open, after the
                         // source resolved the clip — never an eager argument

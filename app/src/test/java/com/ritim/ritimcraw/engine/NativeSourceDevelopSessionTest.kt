@@ -158,6 +158,7 @@ class NativeSourceDevelopSessionTest {
                 warpActive = false,
                 warpM = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f),
                 rotationDeg = 0,
+                mcrawProxy = false,
             )
             throw AssertionError("expected IllegalStateException")
         } catch (expected: IllegalStateException) {
@@ -253,14 +254,17 @@ class NativeSourceDevelopSessionTest {
     @Test
     fun render_to_encoder_parcel_carries_exactly_the_parcel_shape() {
         // GRADE PARCEL (commit a + b): the encoder render door's signature
-        // lock — 15 parameters: the readback parcel door's thirteen plus
+        // lock — 16 parameters: the readback parcel door's thirteen plus
         // ptsUs (the encoder presentation time) and rotationDeg (the
         // blit's uRotation fold input, the tail parameter — the flat
-        // precedent). Commit (b): the flat 43-parameter door died with
-        // its wrapper — the parcel is the ONLY encoder door, so this
-        // lock is re-counted DOWN from the flat 43.
+        // precedent) plus mcrawProxy (the MCRAW neutral proxy build's
+        // transfer flag, APPEND-ONLY last: true = the TAIL applies
+        // linearToMcrawProxy instead of the Rec.709 OETF). Commit (b):
+        // the flat 43-parameter door died with its wrapper — the parcel
+        // is the ONLY encoder door, so this lock is re-counted DOWN from
+        // the flat 43, then UP by the one appended proxy flag.
         val renderToEncoder = method("jniDevelopSessionRenderFrameToEncoderParcel")
-        assertEquals(15, renderToEncoder.parameterCount)
+        assertEquals(16, renderToEncoder.parameterCount)
     }
 
     @Test

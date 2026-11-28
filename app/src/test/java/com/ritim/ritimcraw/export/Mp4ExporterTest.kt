@@ -2841,7 +2841,9 @@ class Mp4ExporterTest {
          * GRADE PARCEL (commit a + b): the encoder render door — the ONLY
          * encoder entry since the flat 43-parameter door died with commit
          * (b). Same decode-and-record shape as the readback door plus the
-         * two plumbing values the encoder blit adds (ptsUs, rotationDeg).
+         * two plumbing values the encoder blit adds (ptsUs, rotationDeg)
+         * and the MCRAW proxy transfer flag (append-only, last; the fake
+         * records it like the rotation, never interprets it).
          */
         override fun renderFrameToEncoderParcel(
             sessionHandle: Long,
@@ -2859,6 +2861,7 @@ class Mp4ExporterTest {
             warpActive: Boolean,
             warpM: FloatArray,
             rotationDeg: Int,
+            mcrawProxy: Boolean,
         ): Boolean {
             val g = GradeParcel.decode(gradeParcel)
             if (failEncoderRenderFrom >= 0 && frameIndex >= failEncoderRenderFrom) {
@@ -4485,6 +4488,7 @@ class Mp4ExporterTest {
         override fun renderFrameToEncoder(
             handle: Long, frameIndex: Int, ptsUs: Long, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
             rotationDeg: Int,
+            mcrawProxy: Boolean,
         ): Boolean {
             if (encoded.size >= drawsOk) return false
             encoded.add(Triple(frameIndex, ptsUs, rotationDeg))

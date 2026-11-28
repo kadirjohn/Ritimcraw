@@ -4640,9 +4640,13 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionSetEncoderSurfa
 // anything outside 0/90/180/270. ok=false means the export falls back
 // per the dispatcher's one-line rule.
 
-// The encoder-surface render door (GRADE PARCEL, commit a + b): 15
+// The encoder-surface render door (GRADE PARCEL, commit a + b): 16
 // parameters — the 29-field grade block collapsed into gradeParcel,
-// ptsUs/rotationDeg kept (job mechanics, not grade scalars). The parcel
+// ptsUs/rotationDeg kept (job mechanics, not grade scalars), and the
+// MCRAW proxy flag (append-only, last): true = the frame is the NEUTRAL
+// develop of the MCRAW proxy build coded through the proxy transfer
+// (the TAIL applies linearToMcrawProxy instead of the Rec.709 OETF, so
+// the >1.0 highlight range survives the encode). The parcel
 // is decoded ONCE at the top (a refusal fails the render honestly with
 // setError + JNI_FALSE, never a silent misread); the grade rides the
 // struct-taking session overload (the GENERATED fold). Commit (b): the
@@ -4655,7 +4659,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         jstring lutPath, jfloat lutStrength,
         jint lutRole, jint lutInGamut, jint lutInTransfer,
         jint lutOutGamut, jint lutOutTransfer,
-        jboolean warpActive, jfloatArray warpM, jint rotationDeg) {
+        jboolean warpActive, jfloatArray warpM, jint rotationDeg,
+        jboolean mcrawProxy) {
     gles::DevelopGrade grade;
     std::string parcelError;
     if (!readGradeParcel(env, gradeParcel, &grade, &parcelError)) {
@@ -4730,7 +4735,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         const gles::DevelopFrameResult res =
             session->renderFrameToEncoder(req, grade,
                                           static_cast<int64_t>(ptsUs),
-                                          static_cast<int>(rotationDeg));
+                                          static_cast<int>(rotationDeg),
+                                          mcrawProxy == JNI_TRUE);
         if (!res.ok) {
             setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
                      "develop session encoder render: " + res.detail +
@@ -7402,6 +7408,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
     frame.transfer = transfer == 1 ? rawedit::EncodedTransfer::Rec709
                    : transfer == 2 ? rawedit::EncodedTransfer::Srgb
                    : transfer == 3 ? rawedit::EncodedTransfer::Linear
+                   : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
                    : rawedit::EncodedTransfer::MiLog;
     frame.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                                      : rawedit::EncodedPrimaries::BT709;
@@ -7677,6 +7684,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
     view.transfer = transfer == 1 ? rawedit::EncodedTransfer::Rec709
                    : transfer == 2 ? rawedit::EncodedTransfer::Srgb
                    : transfer == 3 ? rawedit::EncodedTransfer::Linear
+                   : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
                    : rawedit::EncodedTransfer::MiLog;
     view.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                                    : rawedit::EncodedPrimaries::BT709;

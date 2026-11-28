@@ -52,6 +52,16 @@ enum class SourceTransfer {
     Hlg,
     Pq,
     MiLog,
+    /**
+     * The MCRAW neutral develop proxy's own curve (core's linearToMcrawProxy /
+     * mcrawProxyToLinear, "mcrawTransferVersion" 1): the proxy MP4's samples
+     * are a NEUTRAL develop (demosaic + as-shot WB + LinearRec709 working
+     * space, no grade) coded through the fixed log-like proxy transfer, so one
+     * proxy serves every grade and the decode never clips highlights the way a
+     * Rec.709 OETF would. Never a CONTAINER-declared curve — only the proxy
+     * build writes it and only the proxy playback resolves it.
+     */
+    McrawProxy,
 }
 
 /** The YCbCr -> RGB matrix the decode uses. */

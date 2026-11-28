@@ -60,13 +60,14 @@ data class EncodedColorSpec(
             SourceMatrix.BT2020 -> 2
         }
 
-    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear. */
+    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy. */
     val nativeTransfer: Int
         get() = when (profile.transfer) {
             SourceTransfer.MiLog -> 0
             SourceTransfer.Rec709OETF -> 1
             SourceTransfer.Srgb -> 2
             SourceTransfer.Linear -> 3
+            SourceTransfer.McrawProxy -> 4
             // HDR curves: approximated (see [approximations]).
             SourceTransfer.Hlg, SourceTransfer.Pq -> 1
         }

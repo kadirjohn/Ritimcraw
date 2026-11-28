@@ -215,6 +215,16 @@ struct DevelopFrameRequest {
     // render's contract, not a measurement); the pipeline itself never
     // touches it — the stats stage is session-side.
     int statsMode = 1;
+    // ---- MCRAW neutral develop proxy (docs/PROXY_PLAN.md section 2.2) ----
+    // APPEND-ONLY after the zebra quad, the same single-source rule. True
+    // when the render's output is the MCRAW PROXY's coded frame: the TAIL
+    // applies linearToMcrawProxy (uOetf=2, the log-like proxy transfer —
+    // the >1.0 highlight range survives the encode) instead of the Rec.709
+    // OETF, and the frame the encoder surface receives is the CODE, not
+    // display video. Only the proxy build's encoder door sets it; every
+    // other request keeps false and the TAIL stays byte-identical
+    // (uOetf=1, today's shape).
+    bool mcrawProxyEncode = false;
     // The A2 crop/straighten pair (owner request 2026-11-23, guide A2):
     // APPEND-ONLY after statsMode, never interleaved. cropParams is the
     // five-float parcel GpuCropMap.requestCrop built Kotlin-side —

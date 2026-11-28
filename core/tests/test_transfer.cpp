@@ -515,3 +515,65 @@ TEST_CASE("e0_sdr_transfers_decode_through_color_h") {
     img = developEncoded(f, e0::neutralGrade(), true);
     CHECK(img.rgb[0] == doctest::Approx(decodeTransfer(code, TransferId::Srgb)).epsilon(1e-6));
 }
+
+TEST_CASE("mcraw_proxy_transfer_anchors_and_exact_inverse") {
+    // The MCRAW neutral develop proxy's curve, version 1 (the 2026-11-28
+    // brief's color decision): the two EXACT design anchors and the
+    // exact-inverse contract on both segments.
+    // Anchor 1: linear 1.0 codes exactly 0.5 (the toe's top — half the
+    // code range for the log segment above).
+    CHECK(linearToMcrawProxy(1.0f) == doctest::Approx(0.5f).epsilon(1e-6));
+    // Anchor 2: linear 16.0 codes exactly 1.0 (four stops of highlight
+    // above mid grey reach full code; the log segment spans one octave
+    // over its reference 15).
+    CHECK(linearToMcrawProxy(16.0f) == doctest::Approx(1.0f).epsilon(1e-6));
+    // Negative and zero code to black (the miLog kR0 mirror).
+    CHECK(linearToMcrawProxy(-1.0f) == 0.0f);
+    CHECK(linearToMcrawProxy(0.0f) == 0.0f);
+    // Monotonic over the whole domain (0 .. 32 linear).
+    float prev = -1.0f;
+    for (int i = 0; i <= 128; ++i) {
+        const float c = linearToMcrawProxy(static_cast<float>(i) * 32.0f / 128.0f);
+        CHECK(c >= prev);
+        prev = c;
+    }
+    // Exact inverse on both segments (decode(encode(x)) == x): the
+    // quantization (the encoder's code depth) is the ONLY loss the proxy
+    // carries — the CPU decode reference is exact.
+    for (float lin : {0.0f, 1e-4f, 0.01f, 0.1f, 0.25f, 0.5f, 0.9f, 1.0f,
+                      1.5f, 2.0f, 4.0f, 8.0f, 16.0f, 24.0f, 32.0f}) {
+        CHECK(mcrawProxyToLinear(linearToMcrawProxy(lin)) == doctest::Approx(lin).epsilon(1e-5));
+    }
+    // The decode never invents a cap: a code above 1.0 decodes above the
+    // full-code anchor 16 (the encoder clamps, the decode stays exact).
+    CHECK(mcrawProxyToLinear(1.25f) > 16.0f);
+    // And that above-full-code linear round-trips too (the same exact
+    // inverse, one more octave up the log segment).
+    const float above = mcrawProxyToLinear(1.25f);
+    CHECK(linearToMcrawProxy(above) == doctest::Approx(1.25f).epsilon(1e-5));
+    // The version constant (ProxySignature.mcrawTransferVersion's source).
+    CHECK(mcrawProxyTransferVersion() == 1.0f);
+}
+
+TEST_CASE("mcraw_proxy_transfer_decodes_through_developEncoded") {
+    // The proxy MP4's samples carry the proxy transfer: a
+    // McrawProxy-tagged frame decodes through the SAME develop chain an
+    // encoded clip rides (the CPU reference of the GPU YUV pass's
+    // uTransfer=4). A neutral gray code of 0.5 (the toe's top — the
+    // proxy's linear 1.0) round-trips to exactly linear 1.0 after the
+    // range expansion + matrix.
+    YuvFrame f;
+    f.width = 2; f.height = 2; f.y.assign(4, 128); f.u.assign(2, 128);
+    f.matrix = YuvMatrix::BT709;
+    f.transfer = EncodedTransfer::McrawProxy;
+    f.fullRange = true;
+    const float code = 128.0f / 255.0f; // full-range gray 128 -> code 0.50196
+    ImageF img = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(img.rgb[0] == doctest::Approx(mcrawProxyToLinear(code)).epsilon(1e-5));
+    // The tag matters: the SAME samples tagged MiLog decode differently
+    // (the two curves are never aliases).
+    f.transfer = EncodedTransfer::MiLog;
+    img = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(img.rgb[0] == doctest::Approx(miLogToLinear(code)).epsilon(1e-5));
+    CHECK(mcrawProxyToLinear(code) != doctest::Approx(miLogToLinear(code)).epsilon(1e-3));
+}

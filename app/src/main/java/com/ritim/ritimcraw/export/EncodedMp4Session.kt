@@ -126,6 +126,7 @@ internal class EncodedMp4Session(
     override fun renderFrameToEncoder(
         handle: Long, frameIndex: Int, ptsUs: Long, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
         rotationDeg: Int,
+        mcrawProxy: Boolean,
     ): Boolean {
         val s = sessions[handle]
         if (s == null) {
@@ -133,6 +134,13 @@ internal class EncodedMp4Session(
             return false
         }
         return try {
+            // mcrawProxy is an MCRAW-only flag (the neutral proxy build); an
+            // ENCODED source never carries it — refused honestly rather than
+            // silently ignored.
+            if (mcrawProxy) {
+                lastMessage = "render: an encoded source cannot carry the mcraw proxy transfer"
+                return false
+            }
             val ok = s.source.renderFrameToEncoder(frameIndex, grade, lutPath, chainWire, ptsUs, rotationDeg)
             if (!ok) lastMessage = "encoded gpu encoder render refused frame $frameIndex"
             ok
