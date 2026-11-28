@@ -945,4 +945,35 @@
     <string name="proxy_action_create">Create proxy</string>
     <string name="proxy_action_delete">Delete proxy</string>
     <string name="proxy_menu_more">Proxy actions</string>
+    <!-- Sources: saved import folders + health (04 storage) -->
+    <string name="sources_title">Sources</string>
+    <string name="sources_add">Add source</string>
+    <string name="sources_empty">No sources yet. Add a folder — a device folder or an external SSD — to import from it directly.</string>
+    <string name="sources_kind_device">Device</string>
+    <string name="sources_kind_external">External</string>
+    <string name="sources_status_connected">Connected</string>
+    <string name="sources_status_not_connected">Not connected</string>
+    <string name="sources_status_no_permission">No permission</string>
+    <string name="sources_status_not_connected_hint">Plug the storage back in or re-scan; the source recovers on its own.</string>
+    <string name="sources_status_no_permission_hint">The folder permission was revoked. Re-select the folder to reconnect this source.</string>
+    <string name="sources_reselect">Re-select folder</string>
+    <string name="sources_rescan">Re-scan</string>
+    <string name="sources_open">Open this source</string>
+    <string name="sources_rename">Rename source</string>
+    <string name="sources_remove">Remove source</string>
+    <string name="sources_remove_confirm_title">Remove source?</string>
+    <string name="sources_remove_confirm_body">The saved folder \"%1$s\" leaves the list. Imported clips are not deleted; their own file access is untouched.</string>
+    <string name="sources_name_label">Name</string>
+    <string name="sources_name_confirm">Save</string>
+    <string name="sources_name_cancel">Cancel</string>
+    <string name="sources_rescanned">Sources re-scanned</string>
+    <string name="sources_added">Source added</string>
+    <string name="sources_duplicate">This folder is already a source</string>
+    <string name="sources_external_kind_hint">External storage (SSD / SD)</string>
+    <string name="sources_device_kind_hint">Device storage</string>
+    <string name="sources_kind_dialog_title">Source type</string>
+    <string name="sources_scan_all">Scan all sources</string>
+    <string name="sources_multi_scan_hint">Import from several sources at once — every connected source folder is scanned.</string>
+    <string name="editor_access_lost_body">The file cannot be opened. Its source storage may be unplugged, or the folder permission is gone. Reconnect the source, then re-link if needed.</string>
+    <string name="editor_access_lost_open_sources">Open sources</string>
 </resources>

@@ -936,4 +936,35 @@
     <string name="proxy_action_create">Proxy oluştur</string>
     <string name="proxy_action_delete">Proxy sil</string>
     <string name="proxy_menu_more">Proxy işlemleri</string>
+    <!-- Sources: saved import folders + health (04 storage) -->
+    <string name="sources_title">Kaynaklar</string>
+    <string name="sources_add">Kaynak ekle</string>
+    <string name="sources_empty">Henüz kaynak yok. Bir klasör ekleyin — cihaz klasörü veya harici SSD — ve doğrudan oradan içe aktarın.</string>
+    <string name="sources_kind_device">Cihaz</string>
+    <string name="sources_kind_external">Harici</string>
+    <string name="sources_status_connected">Bağlı</string>
+    <string name="sources_status_not_connected">Bağlı değil</string>
+    <string name="sources_status_no_permission">İzin yok</string>
+    <string name="sources_status_not_connected_hint">Depolamayı geri takın ya da yeniden tarayın; kaynak kendi kendine düzelir.</string>
+    <string name="sources_status_no_permission_hint">Klasör izni kaldırılmış. Bu kaynağa yeniden bağlanmak için klasörü yeniden seçin.</string>
+    <string name="sources_reselect">Klasörü yeniden seç</string>
+    <string name="sources_rescan">Yeniden tara</string>
+    <string name="sources_open">Bu kaynağı aç</string>
+    <string name="sources_rename">Kaynağı yeniden adlandır</string>
+    <string name="sources_remove">Kaynağı kaldır</string>
+    <string name="sources_remove_confirm_title">Kaynak kaldırılsın mı?</string>
+    <string name="sources_remove_confirm_body">Kayıtlı \"%1$s\" klasörü listeden çıkar. İçe aktarılan klipler silinmez; kendi dosya erişimleri değişmez.</string>
+    <string name="sources_name_label">Ad</string>
+    <string name="sources_name_confirm">Kaydet</string>
+    <string name="sources_name_cancel">İptal</string>
+    <string name="sources_rescanned">Kaynaklar yeniden tarandı</string>
+    <string name="sources_added">Kaynak eklendi</string>
+    <string name="sources_duplicate">Bu klasör zaten bir kaynak</string>
+    <string name="sources_external_kind_hint">Harici depolama (SSD / SD)</string>
+    <string name="sources_device_kind_hint">Cihaz depolaması</string>
+    <string name="sources_kind_dialog_title">Kaynak türü</string>
+    <string name="sources_scan_all">Tüm kaynakları tara</string>
+    <string name="sources_multi_scan_hint">Birkaç kaynaktan tek seferde içe aktarın — bağlı her kaynağın klasörü taranır.</string>
+    <string name="editor_access_lost_body">Dosya açılamıyor. Kaynak depolaması çıkarılmış ya da klasör izni gitmiş olabilir. Kaynağı yeniden bağlayın, gerekiyorsa klipi yeniden bağlayın.</string>
+    <string name="editor_access_lost_open_sources">Kaynakları aç</string>
 </resources>
