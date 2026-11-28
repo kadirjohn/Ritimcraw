@@ -272,7 +272,10 @@ object OpenDrtPacks {
         val cwp: Int = 0,
         val cwpLimit: Float = 0.25f,
         val grey: Float = 10.0f,
-        /** 0 sRGB 2.2, 1 Rec.1886 2.4, 2 HLG 1000 (rawedit OpenDrtDisplay). */
+        /**
+         * 0 sRGB 2.2, 1 Rec.1886 2.4, 2 HLG 1000, 3 PQ 1000
+         * (rawedit OpenDrtDisplay; 3 arrived with feat-hdr10-export).
+         */
         val display: Int = 0,
     )
 
@@ -285,9 +288,17 @@ object OpenDrtPacks {
     fun resolve(spec: Spec): FloatArray {
         val p = P()
         p.preset(spec.look, spec.tonescale, spec.cwp, spec.cwpLimit)
-        val hdr = spec.display == 2
-        // Core: eotf = hdr ? 5 : (display == SdrRec1886 ? 2 : 1)
-        val eotf = if (hdr) 5 else (if (spec.display == 1) 2 else 1)
+        // The HDR arms share the tone (core: Hlg1000 OR Pq1000 both set
+        // hdr — feat-hdr10-export): display 2 = HLG 1000, display 3 =
+        // PQ 1000 (the wire's own ordinals, NodeChainWire.SLOT_OUT_DISPLAY).
+        val hdr = spec.display == 2 || spec.display == 3
+        // Core: HLG -> eotf 5; PQ -> eotf 6; Rec.1886 -> 2; sRGB 2.2 -> 1.
+        val eotf = when (spec.display) {
+            2 -> 5
+            3 -> 6
+            1 -> 2
+            else -> 1
+        }
         // int rAB = max(0, min(6, int(r)));
         val cwpIn = p.cwp.coerceIn(0, 5)
 
@@ -308,7 +319,10 @@ object OpenDrtPacks {
         val tsM1 = tsY1 / (tsX1 / (tsX1 + tsS10)).pow(p.tnCon)
         val tsM2 = compressToeQuadratic(tsM1, p.tnToe, true)
         val tsS = tsX0 * ((tsS0 / tsM2).pow(-1f / p.tnCon) - 1f)
-        val tsDsc = if (eotf == 5) 0.1f else 100f / tnLp
+        // The HDR arms' shared display scale: 0.1 (display light 1.0 =
+        // the 1000-nit target over the 10000-nit domain — the PQ arm's
+        // absolute-nits entry; the HLG arm's 1000-nit reference).
+        val tsDsc = if (eotf == 5 || eotf == 6) 0.1f else 100f / tnLp
         val ptCmpLf = ptHdr * min(1f, (tnLp - 100f) / 900f)
         val sLp100 = tsX0 * ((tnLg / 100f).pow(-1f / p.tnCon) - 1f)
         val tsS1 = tsS * ptCmpLf + sLp100 * (1f - ptCmpLf)

@@ -2922,6 +2922,7 @@ void GpuDevelopPipeline::Impl::drtFoldUniforms(const float* b) {
     spec.cwpLimit = sp[3];
     spec.grey = sp[4];
     spec.display = static_cast<int>(sp[5]) == 2 ? rawedit::OpenDrtDisplay::Hlg1000
+        : static_cast<int>(sp[5]) == 3 ? rawedit::OpenDrtDisplay::Pq1000
         : static_cast<int>(sp[5]) == 1 ? rawedit::OpenDrtDisplay::SdrRec1886
         : rawedit::OpenDrtDisplay::SdrSrgb22;
     const auto tBake0 = std::chrono::steady_clock::now();

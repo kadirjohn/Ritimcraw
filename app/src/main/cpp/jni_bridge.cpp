@@ -1801,6 +1801,7 @@ static bool applyV2ChainCpu(const gles::NodeChainDecoded* chain, rawedit::ImageF
         spec.cwpLimit = chain->drtCwpLimit;
         spec.grey = chain->drtGrey;
         spec.display = chain->drtDisplay == 2 ? rawedit::OpenDrtDisplay::Hlg1000
+            : chain->drtDisplay == 3 ? rawedit::OpenDrtDisplay::Pq1000
             : chain->drtDisplay == 1 ? rawedit::OpenDrtDisplay::SdrRec1886
             : rawedit::OpenDrtDisplay::SdrSrgb22;
         // The baked route: the SAME table the GPU's DRT TAIL samples (cached per spec).
@@ -3865,6 +3866,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportGradeCube(
         spec.drt.cwpLimit = chain->drtCwpLimit;
         spec.drt.grey = chain->drtGrey;
         spec.drt.display = chain->drtDisplay == 2 ? rawedit::OpenDrtDisplay::Hlg1000
+            : chain->drtDisplay == 3 ? rawedit::OpenDrtDisplay::Pq1000
             : chain->drtDisplay == 1 ? rawedit::OpenDrtDisplay::SdrRec1886
             : rawedit::OpenDrtDisplay::SdrSrgb22;
     }
