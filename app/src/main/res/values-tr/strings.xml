@@ -646,7 +646,8 @@
     <string name="timeline_pause">Zaman çizelgesini duraklat</string>
     <string name="timeline_preview">Zaman çizelgesi önizlemesi</string>
     <string name="timeline_filmstrip">Klip önizleme kareleri</string>
-    <string name="timeline_split">Oynatma başında böl</string>
+    <string name="timeline_split">Böl</string>
+    <string name="timeline_split_at">Oynatma başında böl</string>
     <string name="timeline_duplicate">Çoğalt</string>
     <string name="timeline_remove">Kaldır</string>
     <string name="timeline_undo">Geri al</string>
@@ -683,7 +684,7 @@
     <string name="timeline_export">Zaman çizelgesini dışa aktar</string>
     <string name="timeline_export_name">Zaman çizelgesi</string>
     <!-- Captions (F4-1): the per-clip caption editor sheet + import. -->
-    <string name="timeline_captions">Altyazılar</string>
+    <string name="timeline_captions">Altyazı</string>
     <string name="timeline_captions_edit">Altyazıları düzenle</string>
     <string name="timeline_captions_add">Altyazı ekle</string>
     <string name="timeline_captions_none">Bu klibin henüz altyazısı yok. Bir tane ekleyin ya da bir SRT/VTT dosyası içe aktarın.</string>

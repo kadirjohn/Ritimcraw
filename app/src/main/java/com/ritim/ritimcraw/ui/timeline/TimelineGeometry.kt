@@ -87,6 +87,31 @@ object TimelineGeometry {
         ).coerceAtLeast(0.0)
 
     /**
+     * Which snap point a raw drag position LANDED on (TL-M2) — the
+     * haptic snap-tick's data source, or null when the position floats
+     * free (no candidate within [threshold]). This is [TimelineOps.snap]
+     * asked as a question: the SAME loop, the SAME strict-inequality and
+     * tie rules (a candidate at exactly [threshold] away only wins the
+     * tie toward the earlier point), so the tick fires exactly when the
+     * position the preview shows sticks to a magnet — never a second
+     * opinion that could disagree with the rendered position.
+     */
+    fun snapAppliedTo(raw: Double, candidates: List<Double>, threshold: Double): Double? {
+        var best = raw
+        var bestDist = threshold
+        var landed = false
+        for (c in candidates) {
+            val d = kotlin.math.abs(c - raw)
+            if (d < bestDist || (d == bestDist && c < best)) {
+                best = c
+                bestDist = d
+                landed = true
+            }
+        }
+        return if (landed) best else null
+    }
+
+    /**
      * A trim drag's model position (TL-04): the edge's current SOURCE
      * position moved by the whole-frame delta, mapped to what the
      * model's shrink-only guard accepts. The rules, honestly:

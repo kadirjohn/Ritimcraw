@@ -137,6 +137,31 @@ class StringsParityTest {
         )
     }
 
+    // ---- TL-M2: the operation row's short labels + a11y full texts ----
+
+    /**
+     * TL-M2 op-row overflow fix: the row's VISIBLE labels stay SHORT
+     * (five weight(1f) buttons on a ~360dp screen give each ~68dp — the
+     * full "Oynatma başında böl"/"Split at playhead" cannot fit, the
+     * owner saw it clipped), while the FULL meaning moves into the
+     * button's contentDescription (timeline_split_at). This pin fails
+     * when a future edit re-lengthens the visible labels or drops the
+     * a11y twin.
+     */
+    @Test
+    fun timeline_operation_row_labels_stay_short_with_full_a11y_texts() {
+        val en = strings(english())
+        val tr = strings(turkish())
+        // The visible labels: short in BOTH languages.
+        assertEquals("Split", en.getValue("timeline_split"))
+        assertEquals("Böl", tr.getValue("timeline_split"))
+        assertEquals("Captions", en.getValue("timeline_captions"))
+        assertEquals("Altyazı", tr.getValue("timeline_captions"))
+        // The a11y twins: the full meaning, both languages.
+        assertEquals("Split at playhead", en.getValue("timeline_split_at"))
+        assertEquals("Oynatma başında böl", tr.getValue("timeline_split_at"))
+    }
+
     @Test
     fun tr_has_exactly_the_en_plurals_keys_both_directions() {
         val en = plurals(english())

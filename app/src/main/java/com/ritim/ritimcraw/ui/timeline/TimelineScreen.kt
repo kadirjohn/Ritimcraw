@@ -61,9 +61,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -390,6 +392,17 @@ fun TimelineScreen(
         val density = LocalDensity.current
         val pxPerFrame = with(density) { PixelsPerFrame.toPx() }
 
+        // ---- TL-M2: haptics (Klipp's discipline, Ritimcraw's chain) ----
+        // The tick's haptic TYPE follows ThemeSlider's fallback chain:
+        // Compose ui 1.7.3 has no HapticFeedbackType.SegmentTick, so
+        // TextHandleMove is the segment tick (the same call ThemeSlider
+        // makes per slot crossing). The TRIGGERS are the pure rules in
+        // TimelineHaptics — this layer only hands the call in.
+        val haptics = LocalHapticFeedback.current
+        fun tick() {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+
         // ---- the drag gesture layer (see KDoc, GESTURE RULE) ----
         // The in-flight gesture's bookkeeping: a plain remembered
         // object mutated in place — it never recomposes anything
@@ -418,6 +431,18 @@ fun TimelineScreen(
             val clip = project.clip(clipId) ?: return
             val delta = TimelineGeometry.dragDeltaFrames(drag.accumulatedPx, pxPerFrame)
             val start = TimelineGeometry.moveDragStart(clip, delta, drag.candidates, SnapThresholdFrames)
+            // TL-M2 snap tick: the drag's RAW position (pre-clamp, the
+            // same input snapAppliedTo reads) landing on a NEW magnet
+            // ticks — the finger feels the stick the eye sees. The
+            // previous landing rides the gesture state, so a drag that
+            // stays inside one snap zone is silent.
+            val landed = TimelineGeometry.snapAppliedTo(
+                clip.timelineRange.start + delta,
+                drag.candidates,
+                SnapThresholdFrames,
+            )
+            if (TimelineHaptics.shouldTick(drag.lastSnap, landed)) tick()
+            drag.lastSnap = landed
             val edit = TimelineGeometry.moveEdit(clip, start)
             pendingEdit = edit
             dragPreview = edit?.apply(project) ?: project
@@ -428,6 +453,11 @@ fun TimelineScreen(
             drag.accumulatedPx += dxPx
             val clip = project.clip(clipId) ?: return
             val delta = TimelineGeometry.dragDeltaFrames(drag.accumulatedPx, pxPerFrame)
+            // TL-M2 (audit N1): a trim edge has no snap candidates of
+            // its own (the model's trim is shrink-only against
+            // sourceRange, no magnet rule) and a trim gesture does not
+            // run the scrub path either — this function stays
+            // haptic-free, honestly: there is no snap landing to feel.
             val position = TimelineGeometry.trimDragPosition(clip, edge, delta)
             val edit = TimelineGeometry.trimEdit(clip, edge, position)
             pendingEdit = edit
@@ -517,15 +547,34 @@ fun TimelineScreen(
         // resolved length. A scrub is a SEEK (see KDoc, PREVIEW): it
         // pauses playback first — the playhead lands where the finger
         // put it, never snapped forward by a running loop.
+        // TL-M2 scrub edge tick (Klipp's `it > lo && it <= hi` rule):
+        // the playhead crossing a clip EDGE (the project's snap
+        // candidates: clip starts/ends + the axis ends 0 and length)
+        // ticks — the ruler's edge events, both directions. The edge
+        // list is frozen from the COMMITTED project at each scrub
+        // frame (a drag preview never mutates the edges: clips are
+        // only added/removed on COMMIT, so the list the finger felt a
+        // frame ago is still the true one). The previous playhead
+        // rides a plain remembered var — mutated in the pointer
+        // handler, never recomposing on its own (the DragGestureState
+        // pattern; not saveable: a fresh screen honestly starts with
+        // no previous scrub position, so the FIRST scrub cannot tick
+        // — there is no crossing to announce yet).
+        var lastScrubFrame by remember { mutableStateOf<Double?>(null) }
         val scrub: (Float) -> Unit = { xPx ->
             isPlaying = false
             val raw = TimelineGeometry.pxToFrame(xPx, pxPerFrame)
+            val edges = TimelineOps.snapCandidates(project, listOf(0.0, length))
             val snapped = TimelineOps.snap(
                 raw,
-                TimelineOps.snapCandidates(project, listOf(0.0, length)),
+                edges,
                 SnapThresholdFrames,
             )
-            playheadFrame = snapped.coerceIn(0.0, length)
+            val target = snapped.coerceIn(0.0, length)
+            val prev = lastScrubFrame
+            if (prev != null && TimelineHaptics.crossedEdge(prev, target, edges)) tick()
+            lastScrubFrame = target
+            playheadFrame = target
         }
 
         // ---- preview: plan, session, playback (see KDoc, PREVIEW) ----
@@ -840,6 +889,10 @@ fun TimelineScreen(
                     // at the very end restarts from frame 0 (the
                     // editor's rule). The paused-tier settle lands in
                     // the paused render effect (session/frame keys).
+                    // (audit M1) playback walks the playhead without
+                    // touching lastScrubFrame — reset it on PLAY so the
+                    // first scrub after a play/pause starts silent (no
+                    // stale-prev phantom tick), like a fresh screen.
                     IconButton(
                         onClick = {
                             if (isPlaying) {
@@ -851,6 +904,7 @@ fun TimelineScreen(
                                 ) {
                                     playheadFrame = 0.0
                                 }
+                                lastScrubFrame = null
                                 isPlaying = true
                             }
                         },
@@ -1057,11 +1111,16 @@ fun TimelineScreen(
                 // audio) ALSO offers Audio — the settings sheet's
                 // entry (AUD-02/AUD-03).
                 if (selected != null) {
+                    // TL-M2: 4dp gaps (was 8) — five weight(1f) buttons on
+                    // a ~360dp phone need every dp of label width they can
+                    // get; short labels + tight gaps is the fix, FlowRow
+                    // rejected (a behavior change: row wrap would hide the
+                    // fifth button on the same screens this fixes).
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // The audio settings entry: present ONLY for a
@@ -1101,6 +1160,10 @@ fun TimelineScreen(
                         )
                         OperationButton(
                             label = stringResource(R.string.timeline_split),
+                            // TL-M2: "Böl"/"Split" alone does not say WHERE
+                            // the cut lands — the full sentence rides the
+                            // button's a11y name.
+                            contentDescription = stringResource(R.string.timeline_split_at),
                             icon = {
                                 Icon(
                                     painterResource(R.drawable.ic_split),
@@ -1988,6 +2051,16 @@ private fun ClipFilmstripCanvas(
  * label stacked — the row's enabled state comes from the pure rules
  * (TimelineGeometry), so a refused action (playhead outside the clip)
  * never looks tappable.
+ *
+ * TL-M2: the visible label is the SHORT form (five weight(1f) buttons
+ * on a ~360dp screen give each ~68dp — a long label clips, the owner
+ * saw it), so a button whose short form loses meaning passes the FULL
+ * text as [contentDescription] for screen readers (null = the label
+ * itself already carries the whole meaning — the pre-TL-M2 behavior).
+ * The description rides the IconButton's own modifier: the button is
+ * the ACTION node, so its semantics — not the label Text's — are what
+ * TalkBack reads for the tap target; the decorative glyph's null stays
+ * inside the Icon call.
  */
 @Composable
 private fun OperationButton(
@@ -1995,9 +2068,14 @@ private fun OperationButton(
     icon: @Composable () -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.semantics { this.contentDescription = contentDescription ?: label },
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             icon()
             Text(
@@ -2092,15 +2170,24 @@ private class DragGestureState {
     /** Snap candidates frozen at gesture start (TL-07). */
     var candidates: List<Double> = emptyList()
 
+    /**
+     * TL-M2: the snap point the MOVE drag last landed on (Klipp's
+     * lastSnap) — null before the first landing and after reset. Read
+     * and written inside the pointer handler only; never recomposes.
+     */
+    var lastSnap: Double? = null
+
     fun begin(token: String, candidates: List<Double>) {
         this.token = token
         this.candidates = candidates
         accumulatedPx = 0f
+        lastSnap = null
     }
 
     fun reset() {
         token = null
         accumulatedPx = 0f
         candidates = emptyList()
+        lastSnap = null
     }
 }
