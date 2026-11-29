@@ -426,6 +426,137 @@ TEST_CASE("commit (e) negative anchors: each curve's pinned negative "
           doctest::Approx(-0.5f).epsilon(1e-6f));
 }
 
+// ---- BUG-06: PQ and HLG in the LUT transfer vocabulary --------------------
+//
+// The managed LUT chain's TransferId line had 12 SDR curves but no HDR
+// entries: a PQ- or HLG-encoded .cube could only be misread as Linear
+// (the Ndir scenario — the UI list had no PQ/HLG row at all). The fix
+// appends two ordinals (Pq = 13, Hlg = 14; 0-12 untouched) and real
+// BT.2100 Table 5 curves, at the SAME working-space scale BUG-03 pinned
+// for the input path: 1.0 linear = 203 nit BT.2408 reference white, so
+// PQ decode returns nits/203 and PQ encode multiplies by 203 before the
+// ST.2084 inverse EOTF; HLG is scene light 0..1 as-is (the OOTF belongs
+// to the display leg, not the encode — the BUG-03 ruling). The vectors
+// are the app's own Kotlin references' (Bt2100PqTest / Bt2100HlgTest,
+// the double-precision sources; see those files for derivations).
+TEST_CASE("bug06_pq_st2084_vectors_through_transfer_id") {
+    using rawedit::TransferId;
+    const auto t = TransferId::Pq;
+    // DECODE: the PQ codes Bt2100PqTest pins, in the working-space
+    // scale — decodeTransfer returns nits / 203, so 203-nit reference
+    // white (code 0.580689) is LINEAR 1.0, 1000 nits (0.751827) is
+    // 1000/203, the 10000-nit domain ceiling (code 1.0) is 10000/203,
+    // and 0.005 nits (code 0.015076) is 0.005/203.
+    const double tol = 1e-3;
+    CHECK(rawedit::decodeTransfer(0.015076f, t) ==
+          doctest::Approx(0.005 / 203.0).epsilon(tol));
+    CHECK(rawedit::decodeTransfer(0.580689f, t) ==
+          doctest::Approx(1.0).epsilon(tol));
+    CHECK(rawedit::decodeTransfer(0.751827f, t) ==
+          doctest::Approx(1000.0 / 203.0).epsilon(tol));
+    CHECK(rawedit::decodeTransfer(1.0f, t) ==
+          doctest::Approx(10000.0 / 203.0).epsilon(tol));
+    // ENCODE: the exact inverses — linear (nits/203) -> PQ code. The
+    // same vectors read backwards.
+    CHECK(rawedit::encodeTransfer(0.005f / 203.0f, t) ==
+          doctest::Approx(0.015076f).epsilon(tol));
+    CHECK(rawedit::encodeTransfer(1.0f, t) ==
+          doctest::Approx(0.580689f).epsilon(tol));
+    CHECK(rawedit::encodeTransfer(1000.0f / 203.0f, t) ==
+          doctest::Approx(0.751827f).epsilon(tol));
+    CHECK(rawedit::encodeTransfer(10000.0f / 203.0f, t) ==
+          doctest::Approx(1.0f).epsilon(tol));
+    // Black stays black both directions; negative/NaN clamps to 0,
+    // never a NaN out.
+    CHECK(rawedit::encodeTransfer(0.0f, t) == 0.0f);
+    CHECK(rawedit::decodeTransfer(0.0f, t) == 0.0f);
+    CHECK(rawedit::encodeTransfer(-0.5f, t) == 0.0f);
+    CHECK(rawedit::decodeTransfer(-0.5f, t) == 0.0f);
+    CHECK(std::isfinite(rawedit::encodeTransfer(-0.5f, t)));
+    CHECK(std::isfinite(rawedit::decodeTransfer(-0.5f, t)));
+}
+
+TEST_CASE("bug06_hlg_arib_std_b67_vectors_through_transfer_id") {
+    using rawedit::TransferId;
+    const auto t = TransferId::Hlg;
+    // DECODE: the inverse OETF's pinned values — the 0.75 diffuse-white
+    // signal is scene light 0.26496255978640015 (Bt2100HlgTest's own
+    // exact value), the 0.5 knee is 1/12 (both branches agree,
+    // C1-continuous), the sqrt toe at 0.3 is 0.09/3 = 0.03, and the
+    // 1.0 peak is scene light 1.0.
+    CHECK(rawedit::decodeTransfer(0.75f, t) ==
+          doctest::Approx(0.26496255978640015).epsilon(1e-4));
+    CHECK(rawedit::decodeTransfer(0.5f, t) ==
+          doctest::Approx(1.0 / 12.0).epsilon(1e-4));
+    CHECK(rawedit::decodeTransfer(0.3f, t) ==
+          doctest::Approx(0.03).epsilon(1e-4));
+    CHECK(rawedit::decodeTransfer(1.0f, t) ==
+          doctest::Approx(1.0).epsilon(1e-4));
+    // ENCODE: the OETF itself — the 0.75 signal's own scene light
+    // (0.26496255..., Bt2100HlgTest's exact anchor) encodes back to
+    // 0.75; the knee 1/12 encodes to exactly 0.5 (both branches agree);
+    // 0 stays 0; 1 stays 1 within the published constants' precision
+    // (Bt2100HlgTest pins oetf(1) = 0.99999999554, 1e-3 tolerance is
+    // the honest float bound).
+    CHECK(rawedit::encodeTransfer(0.26496255978640015f, t) ==
+          doctest::Approx(0.75f).epsilon(1e-4));
+    CHECK(rawedit::encodeTransfer(1.0f / 12.0f, t) ==
+          doctest::Approx(0.5f).epsilon(1e-6));
+    CHECK(rawedit::encodeTransfer(0.0f, t) == 0.0f);
+    CHECK(rawedit::encodeTransfer(1.0f, t) ==
+          doctest::Approx(1.0f).epsilon(1e-3));
+    // The oetf(0.5) S-log anchor (Bt2100HlgTest: 0.871644).
+    CHECK(rawedit::encodeTransfer(0.5f, t) ==
+          doctest::Approx(0.871644f).epsilon(1e-4));
+    // Round trips both directions across the whole range, including
+    // across the knee, tolerance 1e-4 (the brief's own bound).
+    for (float s : {0.0f, 0.05f, 0.25f, 0.49f, 0.5f, 0.5f + 1e-4f,
+                    0.75f, 0.9f, 1.0f}) {
+        INFO("hlg signal ", s);
+        const float scene = rawedit::decodeTransfer(s, t);
+        CHECK(rawedit::encodeTransfer(scene, t) ==
+              doctest::Approx(s).epsilon(1e-4));
+    }
+    for (float e : {0.0f, 0.01f, 1.0f / 12.0f, 0.2f, 0.5f, 1.0f}) {
+        INFO("hlg scene ", e);
+        const float sig = rawedit::encodeTransfer(e, t);
+        CHECK(rawedit::decodeTransfer(sig, t) ==
+              doctest::Approx(e).epsilon(1e-4));
+    }
+    // Negative/NaN clamps to 0 both directions, never a NaN out.
+    CHECK(rawedit::encodeTransfer(-0.25f, t) == 0.0f);
+    CHECK(rawedit::decodeTransfer(-0.25f, t) == 0.0f);
+    CHECK(std::isfinite(rawedit::encodeTransfer(-0.25f, t)));
+    CHECK(std::isfinite(rawedit::decodeTransfer(-0.25f, t)));
+}
+
+TEST_CASE("bug06_pq_round_trips_and_domain_edges") {
+    using rawedit::TransferId;
+    const auto t = TransferId::Pq;
+    // Round trip encode->decode across the working range, including the
+    // HDR headroom above 1.0 (linear 1.0 = 203 nits; 49.26 = 10000
+    // nits, the domain ceiling). Tolerance 1e-4 relative (the brief's
+    // bound; f32 PQ round trips measure ~1e-5 at 203 nits).
+    for (float lin : {0.0f, 1e-4f, 0.01f, 0.18f, 1.0f, 4.9261084f}) {
+        INFO("pq linear ", lin);
+        const float code = rawedit::encodeTransfer(lin, t);
+        CHECK(rawedit::decodeTransfer(code, t) ==
+              doctest::Approx(lin).epsilon(1e-4));
+    }
+    // Above the 10000-nit ceiling the encode CLAMPS to code 1.0 (the PQ
+    // signal cannot carry more light; the encode is a display-domain
+    // quantizer, not an unbounded camera curve).
+    CHECK(rawedit::encodeTransfer(100.0f, t) ==
+          doctest::Approx(1.0f).epsilon(1e-6));
+    CHECK(rawedit::decodeTransfer(rawedit::encodeTransfer(100.0f, t), t) ==
+          doctest::Approx(10000.0f / 203.0f).epsilon(1e-4));
+    // Code above 1.0 clamps on decode (defensive, same as BUG-03's
+    // pqDecodeNits).
+    CHECK(rawedit::decodeTransfer(2.0f, t) ==
+          doctest::Approx(10000.0f / 203.0f).epsilon(1e-4));
+}
+
+
 TEST_CASE("gamut matrices: pinned values verbatim") {
     using rawedit::GamutId;
     float m[9];
@@ -799,6 +930,45 @@ rawedit::ImageF flatImage(uint32_t w, uint32_t h,
 
 } // namespace
 
+TEST_CASE("bug06_pq_hlg_managed_chain_is_not_the_legacy_approximation") {
+    // The BUG-06 regression proof, at the chain's own seam: the SAME
+    // working pixel through the managed chain with a Pq output encoding
+    // decodes DIFFERENTLY than with Linear (the pre-fix behavior — an
+    // HDR-encoded cube read as Linear), and Pq and Hlg are their own
+    // curves (never aliases of each other). The chain's shape here:
+    // encode (Linear: identity) -> identity sample -> DECODE (the
+    // output encoding), so the result is decodeTransfer(0.5, curve).
+    const rawedit::Lut lut = identityCube();
+    rawedit::LutInterpretation interp;
+    interp.input = {rawedit::GamutId::Rec709, rawedit::TransferId::Linear};
+    interp.output = {rawedit::GamutId::Rec709, rawedit::TransferId::Linear};
+    interp.role = rawedit::LutRole::DisplayLook;
+    float in[3] = {0.5f, 0.5f, 0.5f}, out[3];
+    const auto bindingLin = rawedit::compileLutBinding(interp);
+    rawedit::evaluateManagedLutPixel(lut, bindingLin, in, out);
+    const float legacy = out[0];
+    // PQ output: the identity-cube sample 0.5 is a PQ CODE; its decode
+    // is 0.5 -> EOTF -> nits/203 (the working-space light it names).
+    interp.output.transfer = rawedit::TransferId::Pq;
+    const auto bindingPq = rawedit::compileLutBinding(interp);
+    rawedit::evaluateManagedLutPixel(lut, bindingPq, in, out);
+    CHECK(out[0] == doctest::Approx(
+        rawedit::decodeTransfer(0.5f, rawedit::TransferId::Pq)).epsilon(1e-5));
+    CHECK(out[0] != doctest::Approx(legacy).epsilon(1e-2));
+    // HLG output: the sample 0.5 is an HLG SIGNAL; its decode is the
+    // inverse OETF (0.5 -> 1/12 scene light).
+    interp.output.transfer = rawedit::TransferId::Hlg;
+    const auto bindingHlg = rawedit::compileLutBinding(interp);
+    rawedit::evaluateManagedLutPixel(lut, bindingHlg, in, out);
+    CHECK(out[0] == doctest::Approx(
+        rawedit::decodeTransfer(0.5f, rawedit::TransferId::Hlg)).epsilon(1e-5));
+    CHECK(out[0] != doctest::Approx(legacy).epsilon(1e-2));
+    // PQ and HLG are distinct curves.
+    CHECK(rawedit::encodeTransfer(0.5f, rawedit::TransferId::Pq) !=
+          doctest::Approx(
+              rawedit::encodeTransfer(0.5f, rawedit::TransferId::Hlg))
+              .epsilon(1e-2));
+}
 TEST_CASE("commit (e) managed chain: identity cube, Acescg/Acescct in, "
           "Rec.709 OETF out") {
     // Gray 0.18 through the full managed chain (gamut CAT + ACEScct

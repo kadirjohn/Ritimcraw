@@ -137,5 +137,8 @@ object LutInterpPresets {
         LutTransfer.VLog -> "V-Log"
         LutTransfer.FujifilmFLog -> "F-Log"
         LutTransfer.Cineon -> "Cineon"
+        // BUG-06 HDR curves — technical names, never localized.
+        LutTransfer.Pq -> "PQ"
+        LutTransfer.Hlg -> "HLG"
     }
 }

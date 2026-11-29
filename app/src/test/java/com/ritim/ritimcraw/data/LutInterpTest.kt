@@ -42,11 +42,13 @@ class LutInterpTest {
     fun transfer_ordinals_match_the_cpp_enum() {
         // TransferId { Linear, Srgb, Rec709OETF, Gamma24,
         // DaVinciIntermediate, Acescct, ArriLogC3, SonyLog3, CanonLog3,
-        // AppleLog, VLog, FujifilmFLog, Cineon } — the Rec.709 OETF is
-        // the app's EXISTING linearToRec709 curve; Gamma24 is a separate
-        // curve, NOT a rename; the commit (e) camera curves APPEND; one
-        // AppleLog entry serves Apple Log and Apple Log 2 (the gamut
-        // distinguishes them).
+        // AppleLog, VLog, FujifilmFLog, Cineon, Pq, Hlg } — the Rec.709
+        // OETF is the app's EXISTING linearToRec709 curve; Gamma24 is a
+        // separate curve, NOT a rename; the commit (e) camera curves
+        // APPEND; one AppleLog entry serves Apple Log and Apple Log 2
+        // (the gamut distinguishes them); BUG-06 appends the two HDR
+        // curves PQ (ST.2084) and HLG (ARIB STD-B67) at 13/14 — the
+        // existing 0-12 are append-only (never reordered).
         assertEquals(0, LutTransfer.Linear.value)
         assertEquals(1, LutTransfer.Srgb.value)
         assertEquals(2, LutTransfer.Rec709OETF.value)
@@ -60,6 +62,8 @@ class LutInterpTest {
         assertEquals(10, LutTransfer.VLog.value)
         assertEquals(11, LutTransfer.FujifilmFLog.value)
         assertEquals(12, LutTransfer.Cineon.value)
+        assertEquals(13, LutTransfer.Pq.value)
+        assertEquals(14, LutTransfer.Hlg.value)
     }
 
     @Test

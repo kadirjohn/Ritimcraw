@@ -238,6 +238,8 @@ enum class TransferId {
     VLog,           // Panasonic V-Log (commit (e))
     FujifilmFLog,   // Fujifilm F-Log (commit (e))
     Cineon,         // Cineon log (commit (e))
+    Pq,             // SMPTE ST.2084 PQ (BUG-06; the LUT HDR vocabulary)
+    Hlg,            // ARIB STD-B67 HLG (BUG-06; the LUT HDR vocabulary)
 };
 
 // ---- LUT roles: where in the develop pipeline a managed LUT applies ----

@@ -179,6 +179,26 @@ constexpr float kFLogF = 0.092864f;
 constexpr float kCineonBlackOffset =
     0.0107977516232771f; // 10^((95-685)/300), pinned doctest value
 
+// ---- BUG-06: the BT.2100 HDR curves for the LUT vocabulary ----
+//
+// PQ (ST.2084) and HLG (ARIB STD-B67) as TransferId entries, so an
+// HDR-encoded .cube can declare its transfer (the Ndir scenario: the
+// list had no PQ/HLG row, so an HDR cube read as Linear). The constants
+// are BT.2100 Table 5 verbatim — the SAME set core/src/Transfer.cpp
+// carries for the BUG-03 input path (pqDecodeNits/hlgDecodeScene); the
+// curves here are the LUT line's own pair, at the same working-space
+// scale BUG-03 pinned: 1.0 linear = 203 nit BT.2408 reference white.
+// The HLG OOTF stays on the display leg (BUG-03's ruling) — the LUT
+// transfer is scene light, both directions.
+constexpr float kPqM1 = 2610.0f / 16384.0f;
+constexpr float kPqM2 = 2523.0f / 32.0f;
+constexpr float kPqC1 = 3424.0f / 4096.0f;
+constexpr float kPqC2 = 2413.0f / 128.0f;
+constexpr float kPqC3 = 2392.0f / 128.0f;
+constexpr float kHlgA = 0.17883277f;
+constexpr float kHlgB = 0.28466892f;
+constexpr float kHlgC = 0.55991073f;
+
 // ---- Pinned gamut matrices, verbatim ----
 // sRGB dataset (datasets/srgb.py) — also the Rec.709 matrix (the BT.709
 // dataset derives the same matrix from the same primaries at runtime).
@@ -412,6 +432,30 @@ float encodeTransfer(float linear, TransferId t) {
                               linear * (1.0f - kCineonBlackOffset)
                               + kCineonBlackOffset))
                    / 1023.0f;
+        case TransferId::Pq: {
+            // BUG-06: linear (1.0 = 203 nit BT.2408 reference white) ->
+            // nits -> ST.2084 inverse EOTF -> PQ code 0..1. Light above
+            // the 10000-nit domain ceiling clamps to code 1.0 (the PQ
+            // signal cannot carry more); negative/NaN clamps to 0.
+            if (!(linear >= 0.0f)) return 0.0f;
+            float nits = linear * 203.0f;
+            if (nits > 10000.0f) nits = 10000.0f;
+            const float y = nits / 10000.0f;
+            if (y <= 0.0f) return 0.0f;
+            const float ym = std::pow(y, kPqM1);
+            return std::pow((kPqC1 + kPqC2 * ym) / (1.0f + kPqC3 * ym),
+                            kPqM2);
+        }
+        case TransferId::Hlg:
+            // BUG-06: scene light 0..1 -> HLG signal 0..1 (the ARIB
+            // STD-B67 OETF, no OOTF — the display leg owns that).
+            // Outside [0,1] clamps first (the curve is only defined
+            // there); negative/NaN clamps to 0.
+            if (!(linear >= 0.0f)) return 0.0f;
+            if (linear > 1.0f) linear = 1.0f;
+            return linear <= 1.0f / 12.0f
+                ? std::sqrt(3.0f * linear)
+                : kHlgA * std::log(12.0f * linear - kHlgB) + kHlgC;
     }
     return linear;
 }
@@ -505,6 +549,27 @@ float decodeTransfer(float encoded, TransferId t) {
             return (std::pow(10.0f, (1023.0f * encoded - 685.0f) / 300.0f)
                     - kCineonBlackOffset)
                    / (1.0f - kCineonBlackOffset);
+        case TransferId::Pq: {
+            // BUG-06: PQ code 0..1 -> EOTF -> nits -> /203 into the
+            // working space (the BUG-03 scale, mirrored). Code below
+            // black clamps to 0 nits; code above 1.0 clamps to the
+            // domain ceiling; negative/NaN clamps to 0, never a NaN out.
+            if (!(encoded >= 0.0f)) return 0.0f;
+            if (encoded > 1.0f) encoded = 1.0f;
+            const float nm = std::pow(encoded, 1.0f / kPqM2);
+            const float num = nm - kPqC1;
+            const float den = kPqC2 - kPqC3 * nm;
+            if (num <= 0.0f || den <= 0.0f) return 0.0f;
+            return 10000.0f * std::pow(num / den, 1.0f / kPqM1) / 203.0f;
+        }
+        case TransferId::Hlg:
+            // BUG-06: HLG signal 0..1 -> scene light (the inverse OETF,
+            // no OOTF). Negative/NaN clamps to 0.
+            if (!(encoded >= 0.0f)) return 0.0f;
+            if (encoded > 1.0f) encoded = 1.0f;
+            return encoded < 0.5f
+                ? encoded * encoded / 3.0f
+                : (std::exp((encoded - kHlgC) / kHlgA) + kHlgB) / 12.0f;
     }
     return encoded;
 }
@@ -729,6 +794,8 @@ std::string interpretationSignature(const LutInterpretation& interp) {
             case TransferId::VLog: return 'v';
             case TransferId::FujifilmFLog: return 'f';
             case TransferId::Cineon: return 'o';
+            case TransferId::Pq: return 'q';
+            case TransferId::Hlg: return 'h';
         }
         return '?';
     };

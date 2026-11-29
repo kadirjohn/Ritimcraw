@@ -480,7 +480,7 @@ uniform vec3 uLutDomainMin;      // the .cube DOMAIN_MIN per axis (default 0,0,0
 uniform vec3 uLutDomainMax;      // the .cube DOMAIN_MAX per axis (default 1,1,1)
 uniform int uLutRole;            // rawedit LutRole: 0 LegacyLinear709, 1 DisplayLook, 2 SceneLook, 3 SceneToDisplay
 uniform int uLutPassthrough;     // 1 = the binding degenerates to the plain sampler (both matrices identity, both transfers Linear)
-uniform int uLutInTransfer;      // rawedit TransferId of the table's input encoding (0 Linear .. 12 Cineon)
+uniform int uLutInTransfer;      // rawedit TransferId of the table's input encoding (0 Linear .. 12 Cineon, 13 Pq, 14 Hlg)
 uniform int uLutOutTransfer;     // rawedit TransferId of the table's output encoding
 uniform mat3 uLutWorkingToInput;  // working (linear 709) -> LUT input gamut, row-major uploaded with transpose=GL_TRUE
 uniform mat3 uLutOutputToWorking; // LUT output gamut -> working, row-major uploaded with transpose=GL_TRUE
@@ -933,6 +933,23 @@ float lutEncodeTransfer(float lin, int t) {
         return (685.0 + 300.0 * lutLog10(
             lin * (1.0 - 0.0107977516232771) + 0.0107977516232771)) / 1023.0;
     }
+    if (t == 13) {  // Pq (BUG-06: ST.2084 inverse EOTF, working scale 1.0 = 203 nit BT.2408)
+        if (!(lin >= 0.0)) return 0.0;
+        float nits = min(lin * 203.0, 10000.0);
+        float y = nits / 10000.0;
+        if (y <= 0.0) return 0.0;
+        float ym = pow(y, 2610.0 / 16384.0);
+        return pow((3424.0 / 4096.0 + (2413.0 / 128.0) * ym)
+                       / (1.0 + (2392.0 / 128.0) * ym),
+                   2523.0 / 32.0);
+    }
+    if (t == 14) {  // Hlg (BUG-06: ARIB STD-B67 OETF, scene light 0..1, no OOTF)
+        if (!(lin >= 0.0)) return 0.0;
+        float e = min(lin, 1.0);
+        return e <= 1.0 / 12.0
+            ? sqrt(3.0 * e)
+            : 0.17883277 * log(max(12.0 * e - 0.28466892, 1e-10)) + 0.55991073;
+    }
     return lin;  // 0 Linear
 }
 
@@ -994,6 +1011,22 @@ float lutDecodeTransfer(float enc, int t) {
     if (t == 12) {  // Cineon
         return (pow(10.0, (1023.0 * enc - 685.0) / 300.0)
               - 0.0107977516232771) / (1.0 - 0.0107977516232771);
+    }
+    if (t == 13) {  // Pq (BUG-06: ST.2084 EOTF, nits/203 into the working space)
+        if (!(enc >= 0.0)) return 0.0;
+        float c = min(enc, 1.0);
+        float nm = pow(c, 1.0 / (2523.0 / 32.0));
+        float num = nm - 3424.0 / 4096.0;
+        float den = 2413.0 / 128.0 - (2392.0 / 128.0) * nm;
+        if (num <= 0.0 || den <= 0.0) return 0.0;
+        return 10000.0 * pow(num / den, 1.0 / (2610.0 / 16384.0)) / 203.0;
+    }
+    if (t == 14) {  // Hlg (BUG-06: ARIB STD-B67 inverse OETF, no OOTF)
+        if (!(enc >= 0.0)) return 0.0;
+        float s = min(enc, 1.0);
+        return s < 0.5
+            ? s * s / 3.0
+            : (exp((s - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
     }
     return enc;  // 0 Linear
 }

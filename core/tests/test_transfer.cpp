@@ -1118,6 +1118,7 @@ TEST_CASE("f03_new_transfers_route_through_the_enum_plumbing") {
           doctest::Approx(samsungLogToLinear(128.0f / 255.0f)).epsilon(1e-6));
     CHECK(sampleDecode(EncodedTransfer::AppleLog2) ==
           doctest::Approx(appleLog2ToLinear(128.0f / 255.0f)).epsilon(1e-6));
+}
 
 // ---- BUG-03: HLG/PQ input clips decode with the real BT.2100 curves --------
 //
