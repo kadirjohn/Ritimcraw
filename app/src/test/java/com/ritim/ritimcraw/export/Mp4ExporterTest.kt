@@ -2845,7 +2845,18 @@ class Mp4ExporterTest {
         private val warpArray: FloatArray? = null,
         private val failWarpResolveWithIllegalState: Boolean = false,
         private val tenBitOk: Boolean = false,
+        // BUG-07b: the measurement door's answer — the snapshot the fake's
+        // cllSnapshot() serves after each successful encoder render. The
+        // map's frameIndex keys decide per frame; a frame absent from the
+        // map measures NOTHING (the SDR/HLG arm's own answer). A null map
+        // (every pre-BUG-07b test) means the fake never overrides the
+        // default — the door stays the interface's honest null.
+        private val cllSnapshots: Map<Int, DoubleArray>? = null,
     ) : GpuDevelop {
+        // The snapshot calls' recorder (the read-after-render lock).
+        val cllSnapshotCalls = ArrayList<Long>()
+        /** The frame the last successful encoder render drew (the snapshot's owner). */
+        private var lastEncoderFrameForSnapshot: Int? = null
         var probeCalls = 0
         val parityFds = ArrayList<Int>()
         var openCalls = 0
@@ -3034,6 +3045,18 @@ class Mp4ExporterTest {
         }
 
         /**
+         * BUG-07b: the measurement door. Only frames the map carries
+         * answer a pair (the honest HDR10 arm); everything else — and the
+         * null default every pre-BUG-07b construction keeps — answers the
+         * interface's own null (the fake never fabricates a measurement).
+         */
+        override fun cllSnapshot(sessionHandle: Long): DoubleArray? {
+            cllSnapshotCalls.add(sessionHandle)
+            if (cllSnapshots == null) return null
+            return lastEncoderFrameForSnapshot?.let { cllSnapshots[it] }
+        }
+
+        /**
          * GRADE PARCEL (commit a + b): the encoder render door — the ONLY
          * encoder entry since the flat 43-parameter door died with commit
          * (b). Same decode-and-record shape as the readback door plus the
@@ -3072,6 +3095,7 @@ class Mp4ExporterTest {
             lastEncoderRotationDeg = rotationDeg
             lastEncoderStrideN = strideN
             lastEncoderOutputOetf = outputOetf
+            lastEncoderFrameForSnapshot = frameIndex
             lastEncoderNr = NrControls(g.chromaDenoise, g.noiseReduction)
             lastEncoderTemporal = TemporalControls(g.temporalNr, g.temporalStrength)
             lastEncoderSharpnessDetail = SharpnessDetailControls(g.sharpness, g.detail)

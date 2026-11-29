@@ -623,6 +623,71 @@ class GlesShaderValidatorTest {
         )
     }
 
+    // ---- CLL_REDUCE_FRAGMENT (BUG-07b, the GPU MaxCLL/MaxFALL half) ------
+    // The reduction pass's own contract, text-pinned the way every other
+    // contract above is: the shipped source passes its kind's checks, the
+    // decode happens before any averaging, and the HDR10-only gate arm
+    // exists (an SDR/HLG frame must write NOTHING).
+
+    @Test
+    fun shipped_cll_reduce_fragment_passes_every_check() {
+        assertEquals(
+            emptyList<String>(),
+            GlesShaderValidator.problems(
+                GlesShaderSources.CLL_REDUCE_FRAGMENT,
+                GlesShaderValidator.Kind.CLL_REDUCE_FRAGMENT,
+            ),
+        )
+    }
+
+    @Test
+    fun cll_reduce_decodes_pq_before_the_reduction() {
+        // The metric's own ban, pinned in text: the per-pixel ST.2084
+        // EOTF decode (pqDecodeNits) must run on the fetched codes BEFORE
+        // the max/sum folds — the arithmetic mean of PQ CODES reads a
+        // fraction of the true mean light (MaxCllFallTest's own anchor
+        // case is ~120 nits off).
+        val src = GlesShaderSources.CLL_REDUCE_FRAGMENT
+        // The MaxRGB fold: all three channels decode FIRST, then the max —
+        // the exact one-line form the pass carries (the decode feeds the
+        // fold, never the fold the decode's codes).
+        assertTrue(
+            "the MaxRGB fold must ride the per-channel decoded nits",
+            src.contains(
+                "float nits = max(max(pqDecodeNits(pq.r), pqDecodeNits(pq.g)), pqDecodeNits(pq.b));",
+            ),
+        )
+        // The atomics consume the DECODED nits, never the raw PQ codes.
+        val fetchIdx = src.indexOf("vec3 pq = texelFetch(uSrc, g, 0).rgb;")
+        val nitsIdx = src.indexOf("float nits = max(max(pqDecodeNits(pq.r)")
+        assertTrue("the texel fetch must precede the decode", fetchIdx in 0 until nitsIdx)
+        // The PQ constants are the BT.2100-3 set, verbatim (the CPU twin
+        // Bt2100Pq carries the same five).
+        assertTrue(src.contains("2610.0 / 16384.0"))
+        assertTrue(src.contains("2523.0 / 32.0"))
+        assertTrue(src.contains("3424.0 / 4096.0"))
+        assertTrue(src.contains("2413.0 / 128.0"))
+        assertTrue(src.contains("2392.0 / 128.0"))
+    }
+
+    @Test
+    fun cll_reduce_carries_the_hdr10_only_gate_and_the_integer_atomics() {
+        // uMeasure == 1 is the ONLY arm that writes; the not-1 arm returns
+        // before any atomic (an SDR/HLG frame pays NOTHING). The peak
+        // rides the monotone float-bits trick, the sum fixed point, the
+        // count a plain add — integer-only buffer atomics.
+        val src = GlesShaderSources.CLL_REDUCE_FRAGMENT
+        val gateIdx = src.indexOf("if (uMeasure != 1)")
+        val atomicIdx = src.indexOf("atomicMax(cellPeak[cell], bits)")
+        assertTrue("the gate must precede the atomics", gateIdx in 0 until atomicIdx)
+        assertTrue(src.contains("floatBitsToUint(nits)"))
+        assertTrue(src.contains("atomicAdd(cellCount[cell], 1u)"))
+        // 256 cells: the SSBO's own shape, the C++ fold's loop bound.
+        assertTrue(src.contains("uint cellPeak[256]"))
+        assertTrue(src.contains("uint cellSum[256]"))
+        assertTrue(src.contains("uint cellCount[256]"))
+    }
+
     @Test
     fun shipped_fullscreen_vertex_310_passes_every_check() {
         assertEquals(

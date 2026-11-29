@@ -4035,11 +4035,12 @@ static jlong developSessionOpenImpl(
         jstring warpFragmentSource, jstring nrChromaHSource,
         jstring nrChromaVSource,
         jstring nrLumaSource, jstring storeFragmentSource,
-        jstring blitFragmentSource, bool tenBit) {
+        jstring blitFragmentSource,
+        jstring cllReduceFragmentSource, bool tenBit) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
 
-    // The fifteen sources, each read with the nativeGlesFragmentParity pattern
+    // The sixteen sources, each read with the nativeGlesFragmentParity pattern
     // (GetStringUTFChars -> std::string copy -> Release; null = JNI OOM).
     const char* v300Chars = env->GetStringUTFChars(vertexSource, nullptr);
     if (v300Chars == nullptr) {
@@ -4191,6 +4192,19 @@ static jlong developSessionOpenImpl(
     const std::string blit(blitChars);
     env->ReleaseStringUTFChars(blitFragmentSource, blitChars);
 
+    // BUG-07b (night 2026-11-29): the CLL reduction source, APPEND-ONLY
+    // last — the MaxCLL/MaxFALL measurement pass the encoder leg draws.
+    const char* cllChars =
+        env->GetStringUTFChars(cllReduceFragmentSource, nullptr);
+    if (cllChars == nullptr) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageOpen,
+                 "develop session: out of memory reading the cll-reduce source "
+                 "(recovery: free memory and retry)");
+        return 0;
+    }
+    const std::string cllReduce(cllChars);
+    env->ReleaseStringUTFChars(cllReduceFragmentSource, cllChars);
+
     // Find a free slot (the registry's fixed array bounds the leak surface).
     int slot = -1;
     {
@@ -4214,7 +4228,7 @@ static jlong developSessionOpenImpl(
         gles::DevelopSession::open(v300, v310, pre, post, tail, sharpnessH,
                                    sharpnessV, detailH, detailV, warp,
                                    nrChromaH, nrChromaV, nrLuma, store, blit,
-                                   &detail, tenBit);
+                                   cllReduce, &detail, tenBit);
     if (session == nullptr) {
         setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
                  "develop session: " + detail +
@@ -4237,13 +4251,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionOpen(
         jstring warpFragmentSource, jstring nrChromaHSource,
         jstring nrChromaVSource,
         jstring nrLumaSource, jstring storeFragmentSource,
-        jstring blitFragmentSource) {
+        jstring blitFragmentSource,
+        jstring cllReduceFragmentSource) {
     return developSessionOpenImpl(
         env, vertexSource, vertex310Source, preFragmentSource,
         postFragmentSource, tailFragmentSource, sharpnessHSource,
         sharpnessVSource, detailHSource, detailVSource, warpFragmentSource,
         nrChromaHSource, nrChromaVSource, nrLumaSource, storeFragmentSource,
-        blitFragmentSource, /*tenBit=*/false);
+        blitFragmentSource, cllReduceFragmentSource, /*tenBit=*/false);
 }
 
 // E1d: the same session on an RGBA1010102 config (10-bit encoder surface).
@@ -4256,13 +4271,52 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionOpenTenBit(
         jstring warpFragmentSource, jstring nrChromaHSource,
         jstring nrChromaVSource,
         jstring nrLumaSource, jstring storeFragmentSource,
-        jstring blitFragmentSource) {
+        jstring blitFragmentSource,
+        jstring cllReduceFragmentSource) {
     return developSessionOpenImpl(
         env, vertexSource, vertex310Source, preFragmentSource,
         postFragmentSource, tailFragmentSource, sharpnessHSource,
         sharpnessVSource, detailHSource, detailVSource, warpFragmentSource,
         nrChromaHSource, nrChromaVSource, nrLumaSource, storeFragmentSource,
-        blitFragmentSource, /*tenBit=*/true);
+        blitFragmentSource, cllReduceFragmentSource, /*tenBit=*/true);
+}
+
+// BUG-07b (night 2026-11-29): the encoder leg's MaxCLL/MaxFALL snapshot.
+// Returns the last encoder render's measured pair as [measured, peakNits,
+// averageNits] — null when the session handle is bad (the honest absence,
+// the same shape every registry lookup rides). measured = 0.0 means the
+// frame was not the HDR10 PQ arm (SDR/HLG never arm the reduction): the
+// caller folds NOTHING and the finalize leaves the CTA codes at 0.
+JNIEXPORT jdoubleArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionCllSnapshot(
+        JNIEnv* env, jclass, jlong sessionHandle) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    if (sessionHandle <= 0 || sessionHandle > kMaxDevelopSessions) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "develop session cll: invalid session handle "
+                 "(recovery: reopen the export)");
+        return nullptr;
+    }
+    gles::DevelopSession* session = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gRegistryMutex);
+        session = gDevelopSessions[sessionHandle - 1].get();
+    }
+    if (session == nullptr) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "develop session cll: session is closed "
+                 "(recovery: reopen the export)");
+        return nullptr;
+    }
+    const bool measured = session->lastCllMeasured();
+    const double peak = session->lastCllPeakNits();
+    const double average = session->lastCllAverageNits();
+    jdoubleArray out = env->NewDoubleArray(3);
+    if (out == nullptr) return nullptr;  // OOM: the caller reads null, folds nothing
+    const jdouble vals[3] = {measured ? 1.0 : 0.0, peak, average};
+    env->SetDoubleArrayRegion(out, 0, 3, vals);
+    return out;
 }
 
 // E1d: can this device make an RGBA1010102 + pbuffer + window + recordable

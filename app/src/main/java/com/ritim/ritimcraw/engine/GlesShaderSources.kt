@@ -2948,6 +2948,118 @@ void main() {
      * [0, size-1]), no readback of any kind — this pass's entire job is
      * to land the frame in the encoder.
      */
+
+    /**
+     * CLL reduction pass (BUG-07b, night 2026-11-29) — the GPU half of
+     * the MaxCLL/MaxFALL measurement: a FULL-RESOLUTION reduction of the
+     * developed frame's PQ codes into 256 per-cell (peak, sum, count)
+     * triples an SSBO carries back for the GL thread to fold into the
+     * two scalars [MaxCllFall.Fold.foldFrame] consumes.
+     *
+     * WHY A SEPARATE PASS, not the preview stats SSBO: the preview stats
+     * pack is a ~256-long-edge DOWNSAMPLE (the scopes' own tier) — a
+     * decimated sample can catch a peak or miss it, so deriving
+     * MaxCLL/MaxFALL from it would be a guess, which the brief bans. The
+     * reduction here touches EVERY texel of the develop texture at the
+     * encode's own resolution, in the encoder draw's own session,
+     * through the same mapped-SSBO readback shape [STORE_FRAGMENT]
+     * proved (glMapBufferRange on a small buffer, never glReadPixels).
+     *
+     * THE METRIC (CTA-861.3, pinned by MaxCllFallTest): per pixel,
+     * MaxRGB = max(R, G, B) decoded to ABSOLUTE nits BEFORE any
+     * averaging (the arithmetic mean of PQ CODES is not MaxFALL — the
+     * curve is far from linear). The decode is the exact algebraic
+     * inverse of [linearRec709ToPqBt2020] above — ST.2084 EOTF with
+     * BT.2100-3's constants — applied per pixel here, the GPU twin of
+     * [Bt2100Pq.eotf]/[MaxCllFall.maxRgbNitsFromPqCodes].
+     *
+     * THE CELL SCHEME (why atomics on UINTS, not floats): GLSL ES 3.1's
+     * buffer atomics are integer-only, so the peak rides the standard
+     * monotone float-bits trick — for NON-NEGATIVE floats the IEEE-754
+     * bit pattern orders identically to the values, so
+     * atomicMax(uintBitsToFloat) is exact for a light-level domain that
+     * is clamped >= 0. The SUM rides fixed point: nits scaled by
+     * 1/64 (0.015625-nit quanta, ~300k max per pixel at PQ's 10000-nit
+     * ceiling) accumulate per CELL (a 4K frame's ~8.3M pixels over 256
+     * cells is ~32k pixels a cell, ~130M quanta worst-case — far inside
+     * uint range; the CPU divide folds back to nits). Count rides a
+     * plain atomicAdd, the honest denominator for the frame mean.
+     *
+     * GATE (the HDR10-only rule): uMeasure == 1 runs the reduction;
+     * 0 writes nothing and the draw is the pass's own no-op. The session
+     * sets it from the request's resolved PQ state (the HDR10 arm) —
+     * HLG and SDR exports never pay a single atomic (HLG is
+     * scene-referred: no static metadata, the brief's own rule).
+     *
+     * Program: FULLSCREEN_VERTEX_310 + CLL_REDUCE_FRAGMENT (both 310 es
+     * — the SSBO binding needs 3.1). One glDrawArrays over a w x h
+     * viewport into a throwaway RGBA8 FBO (the STORE pass's own
+     * zero-output rule); the SSBO is the real output. Cell index =
+     * (y * w + x) & 255 — any fixed 256-cell striping works, the CPU
+     * fold sums all cells; the prime-ish spread keeps one cell from
+     * being a single hot row.
+     */
+    const val CLL_REDUCE_FRAGMENT: String = """#version 310 es
+
+// CLL reduction pass: developed PQ codes -> 256 per-cell
+// (peak, sum, count) triples in an SSBO. See the Kotlin doc above.
+
+precision highp float;
+precision highp int;
+
+uniform highp sampler2D uSrc;  // the develop texture (RGBA32F, PQ codes when uMeasure == 1)
+uniform ivec2 uSize;          // width/height in pixels
+uniform int uMeasure;         // 1 = reduce (the HDR10 arm); 0 = the no-op draw
+
+// std430 = tightly packed uint arrays; binding 0, the STORE pass's own
+// binding point the session's glBindBufferBase attaches to.
+layout(std430, binding = 0) buffer CllBuf {
+    uint cellPeak[256];
+    uint cellSum[256];
+    uint cellCount[256];
+};
+
+// Throwaway color output: the pass draws to a never-read RGBA8 target
+// (the SSBO is the real output) -- the STORE pass's own driver-legality
+// rule.
+out vec4 oCol;
+
+// ST.2084 EOTF: PQ code in 0..1 -> ABSOLUTE nits, the exact inverse of
+// linearRec709ToPqBt2020 above (BT.2100-3's constants verbatim). The
+// LOCAL floats are plain, never const-from-param (the Adreno of the
+// 29-11 device tour rejected that form at compile; see EncodedYuvPass).
+float pqDecodeNits(float code) {
+    if (!(code >= 0.0)) return 0.0;
+    if (code > 1.0) code = 1.0;
+    const float m1 = 2610.0 / 16384.0, m2 = 2523.0 / 32.0;
+    const float c1 = 3424.0 / 4096.0, c2 = 2413.0 / 128.0, c3 = 2392.0 / 128.0;
+    float nm = pow(code, 1.0 / m2);
+    float num = nm - c1;
+    float den = c2 - c3 * nm;
+    if (num <= 0.0 || den <= 0.0) return 0.0;
+    return 10000.0 * pow(num / den, 1.0 / m1);
+}
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    if (g.x >= uSize.x || g.y >= uSize.y) { oCol = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    if (uMeasure != 1) { oCol = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    vec3 pq = texelFetch(uSrc, g, 0).rgb;
+    // MaxRGB: the CTA metric's own channel pick, on the DECODED light.
+    float nits = max(max(pqDecodeNits(pq.r), pqDecodeNits(pq.g)), pqDecodeNits(pq.b));
+    // The peak rides the monotone float-bits trick (non-negative floats
+    // order identically to their uint bit patterns -- atomicMax is exact).
+    uint bits = floatBitsToUint(nits);
+    // The sum rides 1/64-nit fixed point; cell count is the denominator.
+    uint quanta = uint(nits * 64.0 + 0.5);
+    int cell = (g.y * uSize.x + g.x) & 255;
+    atomicMax(cellPeak[cell], bits);
+    atomicAdd(cellSum[cell], quanta);
+    atomicAdd(cellCount[cell], 1u);
+    oCol = vec4(0.0, 0.0, 0.0, 1.0);
+}
+"""
+
     const val BLIT_FRAGMENT: String = """#version 300 es
 
 // Blit pass: developed frame texture -> the encoder's input Surface
