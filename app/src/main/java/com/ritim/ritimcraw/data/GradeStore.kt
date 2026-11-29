@@ -338,7 +338,13 @@ class GradeStore(private val file: File) {
                 // D1: a GradeK cannot express the RAW Levels override (it
                 // is not a slider), so a slider move must not erase it —
                 // the same preservation the node chain gets.
-                develop = fresh.develop.copy(rawLevels = old.develop.rawLevels),
+                develop = fresh.develop.copy(
+                    rawLevels = old.develop.rawLevels,
+                    // F-16: a GradeK cannot express the exposure keyframe
+                    // lane (it is not a slider), so a slider move must not
+                    // erase it — the same preservation rawLevels gets.
+                    exposureKeys = old.develop.exposureKeys,
+                ),
             )
             put(sourceId, merged)
         }
@@ -378,6 +384,19 @@ class GradeStore(private val file: File) {
         synchronized(lock) {
             val base = getV2(sourceId) ?: get(sourceId).toClipGradeV2()
             put(sourceId, base.copy(output = output))
+        }
+    }
+
+    /**
+     * F-16 (AE-01): replaces the clip's manual exposure keyframe lane. The putNodes discipline: the base is
+     * the clip's own v2 record (or its GradeK twin) and ONLY the develop group's exposureKeys field is
+     * rewritten — the node chain, the output block, every slider and the D1/D3 develop extras stay. A
+     * slider write preserves the lane too ([putPreservingChain] keeps the whole develop group's extras).
+     */
+    fun putExposureKeys(sourceId: String, keys: com.ritim.ritimcraw.data.ExposureKeyframes) {
+        synchronized(lock) {
+            val base = getV2(sourceId) ?: get(sourceId).toClipGradeV2()
+            put(sourceId, base.copy(develop = base.develop.copy(exposureKeys = keys)))
         }
     }
 

@@ -508,6 +508,18 @@ fun AppNav(
                 } else {
                     null
                 },
+                // F-16 (AE-09, the parity rule): the job's sourceId -> the
+                // clip's CURRENT exposure keyframe lane, resolved once per
+                // export (the lane is per-clip LIVE state, the lutPathFor
+                // precedent — the queue's snapshot froze the grade's
+                // sliders, and the lane folds on TOP of that snapshot per
+                // frame through the SAME pure function the preview pump
+                // uses; an edit after enqueue is picked up the way a LUT
+                // re-import is, one honest live read).
+                exposureLaneFor = { sourceId ->
+                    stores.grades.getV2(sourceId)?.develop?.exposureKeys
+                        ?: com.ritim.ritimcraw.data.ExposureKeyframes()
+                },
             ),
             // RAW-11 Frame Picker: the photo arm — a picked frame developed
             // at full resolution into a PNG. Same LUT resolution as the MP4
@@ -2886,6 +2898,21 @@ fun AppNav(
                             lutEntries = stores.luts.all()
                         },
                         lutPathFor = { id -> stores.luts.pathFor(id) },
+                        // ---- Exposure keyframes (F-16, AE-01) ----
+                        // The clip's manual exposure lane: read per clip
+                        // (the same getV2 read the output card's reader
+                        // seam uses — the lane rides the develop group),
+                        // each strip edit persisted through putExposureKeys
+                        // (only the lane is rewritten; the chain, output
+                        // and sliders stay). The exporter resolves the
+                        // same lane through its own exposureLaneFor seam.
+                        exposureKeysFor = {
+                            stores.grades.getV2(r.sourceId)?.develop?.exposureKeys
+                                ?: com.ritim.ritimcraw.data.ExposureKeyframes()
+                        },
+                        onExposureKeysChange = { lane ->
+                            stores.grades.putExposureKeys(r.sourceId, lane)
+                        },
                         // ---- Presets (owner request 2026-11-11 §4) ----
                         // The rows live in the clip-info sheet; AppNav owns
                         // the store. Save snapshots the clip's CURRENT grade

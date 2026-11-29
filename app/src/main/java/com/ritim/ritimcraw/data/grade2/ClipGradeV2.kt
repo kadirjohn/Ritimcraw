@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.data.grade2
 
+import com.ritim.ritimcraw.data.ExposureKeyframes
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.LutInterpK
 import com.ritim.ritimcraw.data.ProjectJson
@@ -398,6 +399,18 @@ data class DevelopV2(
     val rawLevels: RawLevels? = null,
     /** D3: the clip's luma P85 at unit gain for the adaptive Highlights knee (0 = unmeasured; omit-when-default). */
     val highlightKneeRef: Float = 0f,
+    /**
+     * F-16: the clip's manual exposure keyframe lane (AE-01; [com.ritim.ritimcraw.data.ExposureKeyframes]),
+     * an INDEPENDENT term the render folds onto exposureEv per frame (AE-09's totalEV composition). An
+     * empty lane (the default) is the neutral no-animation grade. Rendered OMIT-WHEN-EMPTY on the wire —
+     * a lane with no keys writes NO key, so every file this build writes for an untouched clip stays
+     * byte-identical and pre-F-16 records load with the empty lane. Stored as a QUOTED STRING carrying
+     * [ExposureKeyframes.render]'s array (the codec's own tested shape, row tolerance included), never
+     * an embedded raw object: parsing reuses [ExposureKeyframes.parse] verbatim instead of a parallel
+     * map-walking parser that could drift from it.
+     */
+    val exposureKeys: com.ritim.ritimcraw.data.ExposureKeyframes =
+        com.ritim.ritimcraw.data.ExposureKeyframes(),
 ) {
     companion object {
         internal fun parse(m: Any?): DevelopV2 {
@@ -422,6 +435,18 @@ data class DevelopV2(
                 rawLevels = parseRawLevels(m["rawLevels"]),
                 highlightKneeRef = ((m["highlightKneeRef"] as? Double)?.toFloat() ?: 0f)
                     .let { if (it.isFinite() && it > 0f) it else 0f },
+                // F-16: the exposure lane. The wire stores the lane's JSON
+                // ARRAY as one quoted string (one parse through the codec's
+                // own row-tolerant parser); a record the codec cannot read
+                // (malformed JSON) degrades to the EMPTY lane — the
+                // pre-F-16 render, never a crash (the row-tolerant rule).
+                exposureKeys = ((m["exposureKeys"] as? String)?.let { text ->
+                    try {
+                        com.ritim.ritimcraw.data.ExposureKeyframes.parse(text)
+                    } catch (e: IllegalArgumentException) {
+                        com.ritim.ritimcraw.data.ExposureKeyframes()
+                    }
+                }) ?: com.ritim.ritimcraw.data.ExposureKeyframes(),
             )
         }
 
@@ -547,6 +572,15 @@ object GradeV2Fiber {
                 .append(",\"clipG\":").append(num(lv.clipG))
                 .append(",\"clipB\":").append(num(lv.clipB))
                 .append('}')
+        }
+        // F-16: the exposure lane rides as ONE QUOTED STRING holding the
+        // codec's own array render — omit-when-empty (a keyless lane writes
+        // no key, so untouched clips stay byte-identical and the schema
+        // version does not move). One parse path: [ExposureKeyframes.parse]
+        // reads it back verbatim.
+        if (d.exposureKeys.keys.isNotEmpty()) {
+            sb.append(",\"exposureKeys\":")
+                .append(ProjectJson.quote(ExposureKeyframes.render(d.exposureKeys)))
         }
         sb.append('}')
         // legacy: every field renders (the legacy block is a whole unit;
