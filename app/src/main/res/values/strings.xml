@@ -212,6 +212,8 @@
     <string name="editor_lut_transfer_vlog">Panasonic V-Log</string>
     <string name="editor_lut_transfer_flog">Fujifilm F-Log</string>
     <string name="editor_lut_transfer_cineon">Cineon</string>
+    <string name="editor_lut_transfer_pq">PQ (ST.2084)</string>
+    <string name="editor_lut_transfer_hlg">HLG (ARIB STD-B67)</string>
     <string name="editor_lut_role_legacy">Legacy (before the display curve)</string>
     <string name="editor_lut_role_display">Display look (after ACES/AgX)</string>
     <string name="editor_lut_role_scene">Scene look (before ACES/AgX)</string>

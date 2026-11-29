@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * GlesShaderValidator tests (owner request 2026-11-12, deliverable C).
@@ -497,6 +501,114 @@ class GlesShaderValidatorTest {
                 GlesShaderSources.DEVELOP_FRAGMENT,
                 GlesShaderValidator.Kind.DEVELOP_FRAGMENT,
             ),
+        )
+    }
+
+    // ---- BUG-06: PQ/HLG in the LUT transfer vocabulary (t == 13/14) ----
+    //
+    // The lutEncodeTransfer/lutDecodeTransfer text must carry the two
+    // HDR curves with the CPU's exact BT.2100 Table 5 constants (the
+    // same math BUG-03 pinned in core/src/Transfer.cpp), at the
+    // working-space scale 1.0 linear = 203 nit BT.2408 reference white
+    // (PQ: encode multiplies by 203, decode divides by 203; HLG: scene
+    // light 0..1 as-is, no OOTF). Ordinals APPEND (13 Pq, 14 Hlg; the
+    // existing 0-12 branches are untouched above).
+
+    @Test
+    fun develop_shader_carries_the_pq_and_hlg_lut_transfer_branches() {
+        val s = GlesShaderSources.DEVELOP_FRAGMENT
+        // The two encode branches, pinned by their ordinal comments and
+        // the constants the CPU carries (BT.2100 Table 5 verbatim).
+        assertTrue(
+            "missing the PQ encode branch (`t == 13` — BUG-06: the ST.2084 " +
+                "inverse EOTF, working scale 1.0 = 203 nit)",
+            s.contains("if (t == 13) {  // Pq"),
+        )
+        assertTrue(
+            "missing the HLG encode branch (`t == 14` — BUG-06: the ARIB " +
+                "STD-B67 OETF, scene light 0..1)",
+            s.contains("if (t == 14) {  // Hlg"),
+        )
+        // The PQ constants must appear inside the LUT helpers (the
+        // BT.2100 Table 5 set, the same numbers the tail's own
+        // linearRec709ToPqBt2020 carries — one family, one source of
+        // truth per constant set).
+        val lutHelpers = s.substringAfter("float lutEncodeTransfer")
+        for (c in listOf(
+            "2610.0 / 16384.0", "2523.0 / 32.0", "3424.0 / 4096.0",
+            "2413.0 / 128.0", "2392.0 / 128.0",
+        )) {
+            assertTrue(
+                "the LUT transfer helpers must carry BT.2100 Table 5 PQ " +
+                    "constant $c (the CPU Color.cpp set, verbatim)",
+                lutHelpers.contains(c),
+            )
+        }
+        // The HLG constants (the same set linearRec709ToHlgBt2020 uses).
+        for (c in listOf("0.17883277", "0.28466892", "0.55991073")) {
+            assertTrue(
+                "the LUT transfer helpers must carry ARIB STD-B67 constant " +
+                    "$c (the CPU Color.cpp set, verbatim)",
+                lutHelpers.contains(c),
+            )
+        }
+        // The working-space scale constant: 203 = BT.2408 reference
+        // white (the BUG-03 ruling, shared by the LUT leg).
+        assertTrue(
+            "the PQ branches must scale by 203 (1.0 linear = BT.2408 " +
+                "reference white, the BUG-03 working-space rule)",
+            lutHelpers.contains("203.0"),
+        )
+        // The decode branches too (both functions must grow the cases,
+        // not just the encode side).
+        val decodeHelpers = s.substringAfter("float lutDecodeTransfer")
+        assertTrue(
+            "missing the PQ decode branch in lutDecodeTransfer (`t == 13`)",
+            decodeHelpers.contains("if (t == 13) {  // Pq"),
+        )
+        assertTrue(
+            "missing the HLG decode branch in lutDecodeTransfer (`t == 14`)",
+            decodeHelpers.contains("if (t == 14) {  // Hlg"),
+        )
+    }
+
+    @Test
+    fun lut_transfer_branch_count_is_15_and_ordinals_are_appended() {
+        // The encode/decode switches must carry the 15-ordinal set:
+        // explicit `if (t == N)` branches for 1..14 (the 13 pre-BUG-06
+        // curves plus 13 Pq / 14 Hlg), with ordinal 0 Linear as the
+        // documented trailing fallback (`return lin;  // 0 Linear` and
+        // `return enc;  // 0 Linear` — the body's own shape, unchanged
+        // since the original 13-curve text). A missing branch means a
+        // curve silently falls through to Linear.
+        val encode = GlesShaderSources.DEVELOP_FRAGMENT
+            .substringAfter("float lutEncodeTransfer")
+            .substringBefore("float lutDecodeTransfer")
+        val decode = GlesShaderSources.DEVELOP_FRAGMENT
+            .substringAfter("float lutDecodeTransfer")
+            .substringBefore("vec3 lutSample")
+        for (t in 1..14) {
+            assertTrue(
+                "lutEncodeTransfer must carry the t == $t branch " +
+                    "(BUG-06: 15 ordinals, 0-12 append-only, 13 Pq, 14 Hlg)",
+                encode.contains("if (t == $t) {"),
+            )
+            assertTrue(
+                "lutDecodeTransfer must carry the t == $t branch " +
+                    "(BUG-06: 15 ordinals, 0-12 append-only, 13 Pq, 14 Hlg)",
+                decode.contains("if (t == $t) {"),
+            )
+        }
+        // The Linear fallbacks must stay the documented trailing returns.
+        assertTrue(
+            "lutEncodeTransfer's Linear fallback must stay the trailing " +
+                "`return lin;  // 0 Linear`",
+            encode.contains("return lin;  // 0 Linear"),
+        )
+        assertTrue(
+            "lutDecodeTransfer's Linear fallback must stay the trailing " +
+                "`return enc;  // 0 Linear`",
+            decode.contains("return enc;  // 0 Linear"),
         )
     }
 
@@ -3999,14 +4111,47 @@ class GlesShaderValidatorTest {
         (Math.log(x.toDouble()) / 0.6931471805599453).toFloat()
     private fun lutGlslLog10(x: Float): Float = lutGlslLog2(x) / 3.321928094887362f
 
-    // The harness exercises the Linear (0), VLog (10) encodes and the
-    // Srgb (1) decode — the trio the managed case rides; any other id is
-    // a loud harness bug, not a silent fallback (the full 13-curve text
-    // parity is the validator's contract block, not this numeric case).
+    // The harness exercises the Linear (0), VLog (10) and Pq (13)/Hlg
+    // (14) encodes and the Srgb (1) decode — the set the managed cases
+    // ride; any other id is a loud harness bug, not a silent fallback
+    // (the full 15-curve text parity is the validator's contract block,
+    // not this numeric case).
     private fun lutCpuEncodeTransfer(lin: Float, t: Int): Float = when (t) {
         0 -> lin
         10 -> if (lin < 0.01f) 5.6f * lin + 0.125f
               else 0.241514f * lutCpuLog10(lin + 0.00873f) + 0.598206f
+        // BUG-06 PQ: the CPU Color.cpp body (double-mediated f32 pow).
+        13 -> {
+            if (!(lin >= 0.0f)) 0.0f
+            else {
+                var nits = lin * 203.0f
+                if (nits > 10000.0f) nits = 10000.0f
+                val y = nits / 10000.0f
+                if (y <= 0.0f) 0.0f
+                else {
+                    val ym = Math.pow(y.toDouble(), (2610.0 / 16384.0)).toFloat()
+                    val yd = ((3424.0f / 4096.0f + (2413.0f / 128.0f) * ym) /
+                        (1.0f + (2392.0f / 128.0f) * ym)).toDouble()
+                    Math.pow(yd, (2523.0 / 32.0)).toFloat()
+                }
+            }
+        }
+        // BUG-06 HLG: the CPU Color.cpp body (double-mediated f32
+        // sqrt/log).
+        14 -> {
+            if (!(lin >= 0.0f)) 0.0f
+            else {
+                val e = min(lin, 1.0f)
+                if (e <= 1.0f / 12.0f) {
+                    Math.sqrt((3.0f * e).toDouble()).toFloat()
+                } else {
+                    val lg = Math.log(
+                        Math.max((12.0f * e - 0.28466892f).toDouble(), 1e-10),
+                    ).toFloat()
+                    0.17883277f * lg + 0.55991073f
+                }
+            }
+        }
         else -> throw IllegalStateException("lut parity harness: encode id $t not covered")
     }
 
@@ -4014,6 +4159,12 @@ class GlesShaderValidatorTest {
         0 -> lin
         10 -> if (lin < 0.01f) 5.6f * lin + 0.125f
               else 0.241514f * lutGlslLog10(lin + 0.00873f) + 0.598206f
+        // BUG-06 PQ/HLG: the GLSL bodies — pow/log/sqrt on the same f32
+        // operands (the GPU's own precision class; the CPU-vs-GLSL
+        // numeric difference for these two is only the transcendental
+        // rounding, ~1 ulp, same class as the log10 substitution above).
+        13 -> lutCpuEncodeTransfer(lin, 13)
+        14 -> lutCpuEncodeTransfer(lin, 14)
         else -> throw IllegalStateException("lut parity harness: encode id $t not covered")
     }
 
@@ -4026,6 +4177,32 @@ class GlesShaderValidatorTest {
     private fun lutDecodeTransfer(enc: Float, t: Int): Float = when (t) {
         0 -> enc
         1 -> lutDecodeSrgbKt(enc)
+        // BUG-06 PQ decode: the CPU Color.cpp body (double-mediated f32
+        // pow).
+        13 -> {
+            if (!(enc >= 0.0f)) 0.0f
+            else {
+                val c = min(enc, 1.0f)
+                val nm = Math.pow(c.toDouble(), 1.0 / (2523.0 / 32.0)).toFloat()
+                val num = nm - 3424.0f / 4096.0f
+                val den = 2413.0f / 128.0f - (2392.0f / 128.0f) * nm
+                if (num <= 0.0f || den <= 0.0f) 0.0f
+                else 10000.0f * Math.pow(
+                    (num / den).toDouble(), 1.0 / (2610.0 / 16384.0),
+                ).toFloat() / 203.0f
+            }
+        }
+        // BUG-06 HLG decode: the CPU Color.cpp body.
+        14 -> {
+            if (!(enc >= 0.0f)) 0.0f
+            else {
+                val s = min(enc, 1.0f)
+                if (s < 0.5f) s * s / 3.0f
+                else (Math.exp(
+                    ((s - 0.55991073f) / 0.17883277f).toDouble(),
+                ).toFloat() + 0.28466892f) / 12.0f
+            }
+        }
         else -> throw IllegalStateException("lut parity harness: decode id $t not covered")
     }
 
@@ -4267,6 +4444,17 @@ class GlesShaderValidatorTest {
             listOf(
                 "nontrivial 33^3 displaylook managed vlog-in srgb-out",
                 nonTrivial, halfNonTrivial, 1, false, 10, 1, 0, 1,
+            ),
+            // BUG-06: the HDR curves through the managed chain. pq-in:
+            // the parity pixels (0..1.2) encode to PQ codes 0..~0.51,
+            // inside the table's domain; hlg-out decodes the sampled
+            // codes back to scene light. Bound 1: the same half-float
+            // table quantization class as the vlog-in row (the curves
+            // themselves match CPU-vs-GLSL to ~1 ulp — the encode
+            // substitution is transcendental rounding only).
+            listOf(
+                "nontrivial 33^3 displaylook managed pq-in hlg-out",
+                nonTrivial, halfNonTrivial, 1, false, 13, 14, 0, 1,
             ),
             listOf(
                 "nontrivial 33^3 legacy role with aces",

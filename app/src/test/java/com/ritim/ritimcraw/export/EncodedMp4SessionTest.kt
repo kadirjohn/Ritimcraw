@@ -218,6 +218,8 @@ class EncodedMp4SessionTest {
     private class FakeGpu(var available: Boolean = true, var drawOk: Boolean = true, var attachOk: Boolean = true) :
         com.ritim.ritimcraw.engine.EncodedGpuDeveloper {
         val draws = ArrayList<Triple<Int, Long, Int>>() // width, ptsUs, rotation
+        /** BUG-08: the output OETF the session door carried per draw (-99 = never drawn). */
+        val drawOetfs = ArrayList<Int>()
         var attached: Any? = null
         override fun available() = available
         override fun develop(frame: YuvFrameK, color: EncodedColorSpec, grade: GradeK, reduce: Int, lutPath: String?, chainWire: FloatArray?): IntArray? = null
@@ -228,8 +230,10 @@ class EncodedMp4SessionTest {
         override fun developToEncoder(
             frame: YuvFrameK, color: EncodedColorSpec, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
             ptsUs: Long, rotationDeg: Int,
+            outputOetf: Int,
         ): Boolean {
             draws.add(Triple(frame.width, ptsUs, rotationDeg))
+            drawOetfs.add(outputOetf)
             return drawOk
         }
         override fun close() {}
@@ -279,6 +283,58 @@ class EncodedMp4SessionTest {
         assertTrue(s.renderFrameToEncoder(h, 1, 33_333L, GradeK(), null, null, 90))
         assertEquals(listOf(Triple(4, 33_333L, 90)), gpu.draws)
         assertEquals(0, dev.colors.size) // no CPU develop, no RGB frame
+    }
+
+    /**
+     * BUG-08 (night 2026-11-29): the output OETF plumbing lock, session-door
+     * leg. The export's HDR plans resolve an outputOetf (HDR10 = 3 PQ,
+     * HLG = 4, SDR/legacy = -1) and the seam must CARRY it from the
+     * Mp4Session interface through EncodedMp4Session and EncodedSource into
+     * the GPU developer's encoder door — the value that reaches
+     * jniDevelopSessionRenderYuvToEncoderParcel and, across it, the
+     * GlesDevelopSession renderFrameToEncoder's outputOetf slot (whose -1
+     * default folds to Rec.709 in GpuDevelopPipeline's resolvedOetf). A
+     * JVM fake proves the SEAM, not the shader: the value's arrival at the
+     * last fakeable boundary is what this pins — the encoded-source HDR
+     * plans are today honestly degraded to SDR (the 10-bit wall at the
+     * plan step), so this is the dormant door's contract, locked before
+     * the day it opens.
+     */
+    @Test
+    fun the_session_door_carries_the_output_oetf_to_the_gpu_developer() {
+        // SDR/legacy: the -1 default rides the seam unchanged.
+        run {
+            val gpu = FakeGpu()
+            val s = gpuSession(gpu)
+            val h = s.open(1)!!.handle
+            assertTrue(s.renderFrameToEncoder(h, 0, 0L, GradeK(), null, null, 0))
+            assertEquals(listOf(-1), gpu.drawOetfs)
+        }
+        // HDR10 plans thread the PQ override (3), HLG plans the HLG one (4)
+        // — the same ordinals the RAW encoder door's legacy test pins.
+        run {
+            val gpu = FakeGpu()
+            val s = gpuSession(gpu)
+            val h = s.open(1)!!.handle
+            assertTrue(s.renderFrameToEncoder(h, 0, 0L, GradeK(), null, null, 0, outputOetf = 3))
+            assertEquals(listOf(3), gpu.drawOetfs)
+        }
+        run {
+            val gpu = FakeGpu()
+            val s = gpuSession(gpu)
+            val h = s.open(1)!!.handle
+            assertTrue(s.renderFrameToEncoder(h, 0, 0L, GradeK(), null, null, 0, outputOetf = 4))
+            assertEquals(listOf(4), gpu.drawOetfs)
+        }
+        // and the refusal path reports the frame as before (the OETF rides
+        // the same call, never a separate door).
+        run {
+            val gpu = FakeGpu(drawOk = false)
+            val s = gpuSession(gpu)
+            val h = s.open(1)!!.handle
+            assertFalse(s.renderFrameToEncoder(h, 0, 0L, GradeK(), null, null, 0, outputOetf = 3))
+            assertEquals(listOf(3), gpu.drawOetfs)
+        }
     }
 
     @Test

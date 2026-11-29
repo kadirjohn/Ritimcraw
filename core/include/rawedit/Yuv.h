@@ -72,6 +72,18 @@ inline constexpr RgbToYuvMatrix kYuvMatrixBt709{
     {112.0f, -101.734f, -10.270f},
 };
 
+// (BUG-05) BT.2020, the matrix an HDR container (BT.2020-tagged HLG / HDR10)
+// must convert with: 219 * 0.2627 / 0.6780 / 0.0593, then chroma scaled by
+// 224 from the same Kr/Kg/Kb form. Same float literals as YuvConverter.kt's
+// YuvMatrix.BT2020 (the byte-exactness contract above); the JNI matrix int
+// is the enum's ordinal, 2 — the same value EncodedColorSpec.nativeMatrix
+// maps SourceMatrix.BT2020 to.
+inline constexpr RgbToYuvMatrix kYuvMatrixBt2020{
+    {57.5313f, 148.482f, 12.9867f},
+    {-31.277134f, -80.722866f, 112.0f},
+    {112.0f, -102.991998f, -9.008002f},
+};
+
 // Destination planes, the MediaCodec Image geometry (rowStride/pixelStride)
 // generalized. Luma is always one byte per pixel (pixelStride 1); chroma
 // carries a per-plane pixelStride:

@@ -126,6 +126,19 @@ float mcrawProxyTransferVersion();
 float linearToMcrawProxy(float lin);
 float mcrawProxyToLinear(float code);
 
+// ---- BUG-03: the BT.2100 HDR input curves ----
+//
+// PQ (ST.2084) decode: PQ code 0..1 -> absolute nits, the EOTF inverse
+// (BT.2100 Table 5 constants; the app's Kotlin reference Bt2100Pq carries
+// the same). The develop normalizes into the working space as nits / 203
+// (1.0 = BT.2408 reference white). Negative/NaN input clamps to 0.
+float pqDecodeNits(float code);
+
+// HLG (ARIB STD-B67) decode: HLG signal 0..1 -> scene light 0..1, the
+// inverse OETF — scene-referred, NO OOTF (BC-2115's OOTF belongs to the
+// display leg, not the decode). Negative/NaN input clamps to 0.
+float hlgDecodeScene(float signal);
+
 // How an encoded clip's YCbCr samples are to be read (E0). The container
 // (MediaFormat KEY_COLOR_STANDARD / RANGE / TRANSFER + the track profile)
 // declares these; the Kotlin side maps them to this vocabulary ONCE
@@ -171,7 +184,22 @@ enum class EncodedTransfer : int {
     // per the whitepaper (p. 6), so an AppleLog2 frame pairs with
     // EncodedPrimaries::AppleWideGamut.
     AppleLog2 = 7,
+    // BUG-03 (night 2026-11-29): the HDR input curves — PQ = ST.2084 /
+    // BT.2100 PQ, HLG = ARIB STD-B67. HLG is SCENE-referred: the decode is
+    // the inverse OETF (signal 0..1 -> scene light, 1.0 = 1.0; NO OOTF —
+    // BC-2115's OOTF belongs to the display leg, not the decode). PQ is
+    // DISPLAY-referred: the decode is the ST.2084 EOTF inverse (code 0..1
+    // -> nits), normalized into the working space at the 1.0 = 203 nit
+    // BT.2408 reference-white scale. Ordinals re-anchored 8/9 in the
+    // rebase onto the F-03 merge (SamsungLog/AppleLog2 took 6/7 first).
+    Pq = 8,
+    Hlg = 9,
 };
+
+// The per-channel transfer decode of an encoded clip's expanded RGB samples
+// (developEncoded and the GPU YUV pass both route through the frame's
+// EncodedTransfer). Public since BUG-03: the tests and the shader mirror it.
+float decodeEncodedTransfer(float x, EncodedTransfer t);
 
 enum class EncodedPrimaries : int {
     BT709 = 0,    // already the working space: no gamut step

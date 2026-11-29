@@ -107,13 +107,22 @@ class TimelineMp4Exporter(
     private val stageLog: ((String) -> Unit)? = null,
     /**
      * The RGB888 -> I420 conversion seam (the per-clip export's
-     * [ExportPipeline.converter] pattern): the default dispatches to the
-     * byte-exact native twin with the Kotlin YuvConverter.toI420 as
-     * fallback (see [NativeRgbToI420]); JVM tests inject a pure fake. The
-     * conversion's BYTES are identical either way — that is the seam's
-     * whole contract (core/src/Yuv.cpp).
+     * [ExportPipeline.converter] pattern): non-null (a JVM test's fake)
+     * wins and the walk never replaces it; null (the default, production)
+     * defers to [converterFactory], resolved ONCE from the verified plan's
+     * color standard (BUG-05: a BT.2020-tagged timeline — HLG — converts
+     * with BT.2020 weights; SDR keeps BT.709, byte-identical to every
+     * pre-BUG-05 timeline export). The conversion's BYTES are identical
+     * either way — that is the seam's whole contract (core/src/Yuv.cpp).
      */
-    private val converter: RgbToI420 = NativeRgbToI420,
+    private val converter: RgbToI420? = null,
+    /**
+     * (BUG-05) The plan -> converter fold, consulted only when
+     * [converter] is null (production): the resolved plan's color
+     * standard picks the matrix. The default is [converterFor]; JVM
+     * tests inject a recording fake to pin the fold's inputs.
+     */
+    private val converterFactory: (Int) -> RgbToI420 = ::converterFor,
     /**
      * The rotate + aspect-fill seam (the [converter] pattern, for the two
      * Kotlin passes the frame loop ran before the conversion): the default
@@ -355,6 +364,13 @@ class TimelineMp4Exporter(
 
         val black = blackI420(plan.width, plan.height)
         val writer = writerFactory()
+        // (BUG-05) The converter the walk runs: the constructor's injected
+        // seam when present (JVM tests — never replaced), else the
+        // factory's pick from the resolved plan's color standard. SDR and
+        // plan-less (settings-less) timelines resolve BT.709 —
+        // byte-identical to every pre-BUG-05 timeline export; a
+        // BT.2020-tagged plan (HLG) resolves BT.2020.
+        var effectiveConverter: RgbToI420 = converter ?: converterFactory(1)
         try {
             if (planRun != null) {
                 // E1b: the project fps and the timeline's output size are the
@@ -377,6 +393,10 @@ class TimelineMp4Exporter(
                 )
                 planRun.durationSec = plan.totalFrames / plan.fps.toDouble()
                 if (!ep.ok) throw IllegalStateException(ep.errorMessage())
+                // (BUG-05) The plan resolved: the converter now carries the
+                // plan's OWN color standard (BT.2020 weights for the
+                // BT.2020-tagged HLG tags; BT.709 for SDR, byte-identical).
+                effectiveConverter = converter ?: converterFactory(ep.colorTags.colorStandard)
                 writer.expectVideoConfig()
                 writer.configureVideo(ep)
             }
@@ -427,7 +447,7 @@ class TimelineMp4Exporter(
                                         val rgb = ByteArray(plan.width * plan.height * 3)
                                         java.util.Arrays.fill(rgb, 16.toByte())
                                         burnIn!!(rgb, plan.width, plan.height, done, plan.fps, projectCues)
-                                        val converted = convertFrame(rgb, plan.width, plan.height)
+                                        val converted = convertFrame(effectiveConverter, rgb, plan.width, plan.height)
                                         writer.writeVideoFrame(pts(done, plan.fps), converted.i420)
                                     } else {
                                         writer.writeVideoFrame(pts(done, plan.fps), black)
@@ -553,7 +573,7 @@ class TimelineMp4Exporter(
                                     )
                                 }
                                 val converted = convertFrame(
-                                    scaled.rgb, plan.width, plan.height,
+                                    effectiveConverter, scaled.rgb, plan.width, plan.height,
                                 )
                                 writer.writeVideoFrame(pts(done, plan.fps), converted.i420)
                                 done++
@@ -674,11 +694,27 @@ class TimelineMp4Exporter(
      * lands in the stage-log sink (a null stageLog means the dual-run
      * never runs, so release exports pay nothing). The native bytes
      * always win: a mismatch is logged, never applied.
+     *
+     * (BUG-05) [converter] is the walk's resolved converter (the plan's
+     * color standard already folded in), and the dual-run's Kotlin oracle
+     * converts with the SAME matrix — [NativeRgbToI420]'s own — so a
+     * BT.2020 native frame is compared against a BT.2020 Kotlin frame,
+     * never a BT.709 oracle that would log a false MISMATCH. An injected
+     * fake with no matrix property falls back to BT.709, the pre-BUG-05
+     * oracle (the JVM fakes' expected bytes are BT.709's).
      */
-    private fun convertFrame(rgb: ByteArray, width: Int, height: Int): RgbToI420Result {
+    private fun convertFrame(
+        converter: RgbToI420,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+    ): RgbToI420Result {
         val traced = converter.convert(rgb, width, height)
         if (stageLog != null && RgbToI420Verify.shouldDualRun(nativeFramesSeen, traced.fromNative)) {
-            val kt = YuvConverter.toI420(rgb, width, height)
+            val kt = YuvConverter.toI420(
+                rgb, width, height,
+                (converter as? NativeRgbToI420)?.matrix ?: YuvMatrix.BT709,
+            )
             RgbToI420Verify.line(width, height, traced.i420, kt)?.let { stageLog(it) }
         }
         if (traced.fromNative) nativeFramesSeen++

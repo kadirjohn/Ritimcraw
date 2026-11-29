@@ -569,10 +569,14 @@ interface EncodedGpuDeveloper {
     /**
      * E0b-5: develops the frame at FULL size and blits it onto the attached encoder Surface (no readback).
      * [rotationDeg] is the blit's 0/90/180/270 fold. False = refused (the session may latch unhealthy).
+     * [outputOetf] (BUG-08, APPEND-ONLY): the export's HDR output OETF override — the same slot the RAW
+     * encoder door carries (-1 = the Rec.709 default, byte-identical; 3 = BT.2020 PQ, 4 = BT.2020 HLG).
+     * The default keeps every fake honest: a door that never heard of the OETF keeps today's Rec.709.
      */
     fun developToEncoder(
         frame: YuvFrameK, color: EncodedColorSpec, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
         ptsUs: Long, rotationDeg: Int,
+        outputOetf: Int = -1,
     ): Boolean = false
     fun close()
 }
@@ -657,6 +661,7 @@ internal class NativeEncodedGpuDeveloper : EncodedGpuDeveloper {
     override fun developToEncoder(
         frame: YuvFrameK, color: EncodedColorSpec, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
         ptsUs: Long, rotationDeg: Int,
+        outputOetf: Int,
     ): Boolean {
         if (!ensure()) return false
         if (!applyChain(chainWire)) return false
@@ -671,7 +676,7 @@ internal class NativeEncodedGpuDeveloper : EncodedGpuDeveloper {
                 grade.lutInterp?.input?.transfer?.value ?: -1,
                 grade.lutInterp?.output?.gamut?.value ?: -1,
                 grade.lutInterp?.output?.transfer?.value ?: -1,
-                ptsUs, rotationDeg,
+                ptsUs, rotationDeg, outputOetf,
             )
         } catch (_: Throwable) { false }
     }
@@ -1319,9 +1324,13 @@ class EncodedSource(
      * orientation); [ptsUs] the frame's normalized encoder pts. False = refused (no GPU door, an OpenDRT chain, a
      * plane layout the door cannot take, a refused chain or a GL failure): the decoded planes are kept for the
      * fallback path so the frame is not decoded twice.
+     * [outputOetf] (BUG-08, APPEND-ONLY): the export's HDR output OETF override — the same slot the RAW encoder
+     * door carries (-1 = the Rec.709 default, byte-identical to every pre-BUG-08 render; 3 = BT.2020 PQ,
+     * 4 = BT.2020 HLG). The seam threads it into the GPU developer's encoder door.
      */
     fun renderFrameToEncoder(
         frameIndex: Int, grade: GradeK, lutPath: String?, chainWire: FloatArray?, ptsUs: Long, rotationDeg: Int,
+        outputOetf: Int = -1,
     ): Boolean {
         val fmt = requireOpen()
         require(frameIndex in pts.indices) { "frameIndex $frameIndex outside 0..${pts.size - 1}" }
@@ -1340,7 +1349,7 @@ class EncodedSource(
         var refused = false
         return try {
             val ok = gpu.developToEncoder(
-                g, fmt.color.withDecodedBitDepth(planes.bitDepth), grade, lutPath, wire, ptsUs, rotationDeg,
+                g, fmt.color.withDecodedBitDepth(planes.bitDepth), grade, lutPath, wire, ptsUs, rotationDeg, outputOetf,
             )
             if (!ok) { refused = true; pendingExport = frameIndex to planes }
             ok

@@ -58,6 +58,8 @@ class HlgExportE2eTest {
         private val frames: Int = 2,
         private val width: Int = 4,
         private val height: Int = 4,
+        /** The solid color every rendered frame carries: R, G, B bytes. */
+        private val rgb: Triple<Int, Int, Int> = Triple(128, 128, 128),
     ) : Mp4Session {
         val closed = java.util.concurrent.atomic.AtomicInteger()
         override fun open(fd: Int): Mp4SessionInfo? =
@@ -65,7 +67,13 @@ class HlgExportE2eTest {
         override fun renderFrame(
             handle: Long, frameIndex: Int, grade: com.ritim.ritimcraw.data.GradeK,
             lutPath: String?, gyroPath: String?, chainWire: FloatArray?,
-        ): ByteArray? = ByteArray(width * height * 3) { 128.toByte() }
+        ): ByteArray? = ByteArray(width * height * 3) { i ->
+            when (i % 3) {
+                0 -> rgb.first
+                1 -> rgb.second
+                else -> rgb.third
+            }.toByte()
+        }
         override fun framePts(handle: Long, frameIndex: Int): Long = frameIndex * 33_333L
         override fun audioInfo(handle: Long): IntArray? = null
         override fun readAudio(handle: Long): ShortArray = ShortArray(0)
@@ -79,11 +87,16 @@ class HlgExportE2eTest {
         var configured: ExportPlan? = null
         var started = false
         var released = false
+        var lastVideoFrame: ByteArray? = null
+        var videoFrames = 0
         override fun start(outPath: String, width: Int, height: Int, orientationDeg: Int, sampleRate: Int, channels: Int) {
             started = true
             File(outPath).writeBytes(ByteArray(64))
         }
-        override fun writeVideoFrame(ptsUs: Long, i420: ByteArray) {}
+        override fun writeVideoFrame(ptsUs: Long, i420: ByteArray) {
+            videoFrames++
+            lastVideoFrame = i420
+        }
         override fun writeAudioBlock(ptsUs: Long, pcm: ShortArray) {}
         override fun finish(): Boolean = true
         override fun release() { released = true }
@@ -103,10 +116,11 @@ class HlgExportE2eTest {
      */
     private fun exporter(
         writer: RecordingWriter,
+        rgb: Triple<Int, Int, Int> = Triple(128, 128, 128),
         trial: (HevcTrialRunner.Request) -> HevcTrialEncode.Result,
     ): Mp4Exporter {
         return Mp4Exporter(
-            session = FakeSession(),
+            session = FakeSession(rgb = rgb),
             writerFactory = { writer },
             engine = freshEngine(),
             encoderFacts = { api34Facts() },
@@ -262,4 +276,54 @@ class HlgExportE2eTest {
 
     private fun report_has(job: ExportJob, issueKind: String): Boolean =
         job.report?.issues?.any { it.startsWith(issueKind) } == true
+
+    // ---- BUG-05: the HLG export converts with the BT.2020 matrix ----
+
+    @Test
+    fun a_passed_hlg_export_converts_its_frames_with_bt2020_weights() {
+        // The plan resolved HLG (colorStandard 6 = BT.2020): the pipeline's
+        // converter must be the factory's BT.2020 pick, so the encoded
+        // samples carry BT.2020 weights — the container's tags and the
+        // pixels finally agree. The fixture is PURE RED, the
+        // matrix-discriminating color: BT.2020 Y=74, BT.709 Y=63 — a
+        // hardcoded-BT.709 pipeline (the bug) writes 63 and this fails.
+        // On the JVM the native entry is absent, so the converter's
+        // Kotlin fallback runs with the matrix; the writer's bytes are
+        // the proof.
+        val writer = RecordingWriter()
+        val exporter = exporter(writer, rgb = Triple(255, 0, 0)) { HevcTrialEncode.Result.Passed }
+        val out = File(tmp.root, "clip.mp4")
+        kotlinx.coroutines.runBlocking { exporter.export(hlgJob(), 7, out) }
+        // The plan the pipeline folded the converter from IS the BT.2020
+        // contract (the pre-BUG-05 code hardcoded BT.709 here).
+        assertEquals(6, writer.configured!!.colorTags.colorStandard)
+        // The writer really received converted frames.
+        assertTrue(writer.videoFrames > 0)
+        // Pure red through the BT.2020 weights — not BT.709's bytes.
+        val red = ByteArray(4 * 4 * 3) { if (it % 3 == 0) 255.toByte() else 0 }
+        val expected = YuvConverter.toI420(red, 4, 4, YuvMatrix.BT2020)
+        assertTrue(writer.lastVideoFrame!!.contentEquals(expected))
+        assertEquals(74, writer.lastVideoFrame!![0].toInt() and 0xFF)
+    }
+
+    @Test
+    fun an_sdr_export_converts_with_the_bt709_weights_unchanged() {
+        // The SDR twin (the pre-BUG-05 contract, byte-identical): the
+        // factory resolves BT.709 and the writer's bytes are the old ones
+        // — same pure-red fixture, BT.709's Y=63.
+        val writer = RecordingWriter()
+        val exporter = exporter(writer, rgb = Triple(255, 0, 0)) { HevcTrialEncode.Result.Passed }
+        val job = ExportJob(
+            "j-sdr", "src", com.ritim.ritimcraw.data.GradeK(), Target.MP4, State.QUEUED,
+            settings = ExportSettings(codec = ExportCodec.AVC, bitDepth = 8),
+        )
+        val out = File(tmp.root, "clip.mp4")
+        kotlinx.coroutines.runBlocking { exporter.export(job, 7, out) }
+        assertEquals(1, writer.configured!!.colorTags.colorStandard)
+        assertTrue(writer.videoFrames > 0)
+        val red = ByteArray(4 * 4 * 3) { if (it % 3 == 0) 255.toByte() else 0 }
+        val expected = YuvConverter.toI420(red, 4, 4, YuvMatrix.BT709)
+        assertTrue(writer.lastVideoFrame!!.contentEquals(expected))
+        assertEquals(63, writer.lastVideoFrame!![0].toInt() and 0xFF)
+    }
 }

@@ -175,6 +175,56 @@ inline float sampleAt(const std::vector<uint8_t>& buf, size_t byteIndex, bool wi
     return static_cast<float>(word >> shift);
 }
 
+} // namespace
+
+// ---- BUG-03: the BT.2100 HDR input curves -----------------------------------
+//
+// PQ (ST.2084): the EOTF inverse — code 0..1 -> absolute nits — normalized
+// into the working space at 1.0 = 203 nit BT.2408 reference white, so the
+// working-space headroom above 1.0 carries the clip's real HDR range. The
+// constants are BT.2100 Table 5 verbatim (the app's Kotlin reference
+// Bt2100Pq carries the same). HLG (ARIB STD-B67): the inverse OETF —
+// signal 0..1 -> scene light 0..1 (scene-referred; the BC-2115 OOTF belongs
+// to the display leg, NOT the decode, so it is not applied here — the
+// morning device tour will see an HLG clip's look and that is expected).
+// Both clamp negative/NaN input to 0 (never a NaN out).
+namespace {
+// ST.2084 (BT.2100 Table 5), float precision.
+constexpr float kPqM1 = 2610.0f / 16384.0f;
+constexpr float kPqM2 = 2523.0f / 32.0f;
+constexpr float kPqC1 = 3424.0f / 4096.0f;
+constexpr float kPqC2 = 2413.0f / 128.0f;
+constexpr float kPqC3 = 2392.0f / 128.0f;
+// ARIB STD-B67 (BT.2100 Table 5), float precision.
+constexpr float kHlgA = 0.17883277f;
+constexpr float kHlgB = 0.28466892f;
+constexpr float kHlgC = 0.55991073f;
+} // namespace
+
+// PQ code -> nits (the EOTF inverse's raw output, before the working-space
+// scale). Public: the GPU shader and the tests mirror this math.
+float pqDecodeNits(float code) {
+    if (!(code >= 0.0f)) return 0.0f; // negative or NaN clamps to black
+    if (code > 1.0f) code = 1.0f;
+    const float nm = std::pow(code, 1.0f / kPqM2);
+    const float num = nm - kPqC1;
+    const float den = kPqC2 - kPqC3 * nm;
+    // num < 0 (code below black) clamps to 0 nits; den stays positive on
+    // the whole [0,1] domain (kPqC2/kPqC3 ~ 1.0096 > nm's ceiling 1.0),
+    // the guard is defensive.
+    if (num <= 0.0f || den <= 0.0f) return 0.0f;
+    return 10000.0f * std::pow(num / den, 1.0f / kPqM1);
+}
+
+// HLG signal -> scene light (the inverse OETF, no OOTF — see above).
+// Public: the GPU shader and the tests mirror this math.
+float hlgDecodeScene(float signal) {
+    if (!(signal >= 0.0f)) return 0.0f; // negative or NaN clamps to black
+    if (signal > 1.0f) signal = 1.0f;
+    if (signal < 0.5f) return signal * signal / 3.0f;
+    return (std::exp((signal - kHlgC) / kHlgA) + kHlgB) / 12.0f;
+}
+
 float decodeEncodedTransfer(float x, EncodedTransfer t) {
     switch (t) {
         case EncodedTransfer::MiLog:  return miLogToLinear(x);
@@ -189,10 +239,13 @@ float decodeEncodedTransfer(float x, EncodedTransfer t) {
         // F-03 Group 1: the two phone-log curves' encoded entrances.
         case EncodedTransfer::SamsungLog: return samsungLogToLinear(x);
         case EncodedTransfer::AppleLog2: return appleLog2ToLinear(x);
+        // BUG-03: PQ -> nits scaled by 203 (1.0 = BT.2408 reference white);
+        // HLG -> scene light as-is (1.0 = 1.0).
+        case EncodedTransfer::Pq: return pqDecodeNits(x) / 203.0f;
+        case EncodedTransfer::Hlg: return hlgDecodeScene(x);
     }
     return miLogToLinear(x);
 }
-} // namespace
 
 // Noise reduction (DN-01..DN-08, spatial half), detail controls (COL-15)
 // and tonemapping (COL-16), shared with the MCRAW path. All genuinely apply

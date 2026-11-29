@@ -57,6 +57,10 @@ enum class LutTransfer(val value: Int) {
     FujifilmFLog(11),
     /** Cineon log — commit (e). */
     Cineon(12),
+    /** PQ (SMPTE ST.2084) — BUG-06. Working scale: 1.0 = 203 nit BT.2408 reference white. */
+    Pq(13),
+    /** HLG (ARIB STD-B67) — BUG-06. Scene light 0..1, no OOTF on the LUT leg. */
+    Hlg(14),
 }
 
 enum class LutRole(val value: Int) {

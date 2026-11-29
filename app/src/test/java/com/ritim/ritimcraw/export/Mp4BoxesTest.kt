@@ -191,6 +191,90 @@ class Mp4BoxesTest {
         }
     }
 
+    // ---- BUG-07 (night 2026-11-29): the clli patch leg ----
+
+    /** clli box: 8-byte header + MaxCLL/MaxFALL u16BE pair, 1 cd/m² units. */
+    private fun clliBox(maxCll: Int, maxFall: Int): ByteArray {
+        val p = ByteArray(4)
+        p[0] = ((maxCll ushr 8) and 0xFF).toByte()
+        p[1] = (maxCll and 0xFF).toByte()
+        p[2] = ((maxFall ushr 8) and 0xFF).toByte()
+        p[3] = (maxFall and 0xFF).toByte()
+        val out = ByteArray(12)
+        out[3] = 12
+        System.arraycopy("clli".toByteArray(), 0, out, 4, 4)
+        System.arraycopy(p, 0, out, 8, 4)
+        return out
+    }
+
+    @Test
+    fun patch_clli_rewrites_the_existing_box_payload_in_place_and_nothing_else() {
+        val temp = kotlin.io.path.createTempFile("mp4boxes-clli-", ".mp4").toFile()
+        try {
+            // A tree carrying BOTH boxes: the mdcv must survive the clli
+            // patch byte-identically (the streaming seek touches only the
+            // 4 payload bytes of clli — the fixMdcv pattern's own rule).
+            val tree = mp4(mdcvBox(min = 50) + clliBox(maxCll = 0, maxFall = 0))
+            temp.writeBytes(tree)
+            assertTrue(Mp4Boxes.patchClli(temp, maxCll = 1000, maxFall = 400))
+            val after = temp.readBytes()
+            val entry = Mp4Boxes.readVideoSampleEntry(after)
+            val clli = entry.contentLight!!
+            assertEquals(1000, clli.maxCll)
+            assertEquals(400, clli.maxFall)
+            val mdcv = entry.masteringDisplay!!
+            assertEquals(50, mdcv.minLuminanceCode)
+            assertEquals(10_000_000, mdcv.maxLuminanceCode)
+            // Same box count, same sizes: byte-identical except the 4
+            // payload bytes (the patch never grows the tree).
+            assertEquals(tree.size, after.size)
+            var diff = 0
+            for (i in tree.indices) if (tree[i] != after[i]) diff++
+            assertEquals(4, diff)
+            // Idempotent: the same values write the same bytes.
+            assertTrue(Mp4Boxes.patchClli(temp, maxCll = 1000, maxFall = 400))
+            assertTrue(after.contentEquals(temp.readBytes()))
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun patch_clli_without_a_clli_box_is_false_never_a_tree_grow() {
+        val temp = kotlin.io.path.createTempFile("mp4boxes-noclli-", ".mp4").toFile()
+        try {
+            // mdcv only: the honest answer is "no clli box" (false) —
+            // INSERTING one would grow the box tree, out of V1's scope.
+            temp.writeBytes(mp4(mdcvBox(min = 50)))
+            val before = temp.readBytes()
+            assertFalse(Mp4Boxes.patchClli(temp, maxCll = 1000, maxFall = 400))
+            assertTrue(before.contentEquals(temp.readBytes()))
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun patch_clli_out_of_range_values_are_an_error_never_a_silent_mask() {
+        val temp = kotlin.io.path.createTempFile("mp4boxes-range-", ".mp4").toFile()
+        try {
+            temp.writeBytes(mp4(clliBox(0, 0)))
+            assertThrows(IllegalArgumentException::class.java) {
+                Mp4Boxes.patchClli(temp, maxCll = 65_536, maxFall = 0)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Mp4Boxes.patchClli(temp, maxCll = 0, maxFall = -1)
+            }
+            // The tree is untouched (the guard fires before any write):
+            // the clli still reads the original 0/0 pair.
+            val untouched = Mp4Boxes.readVideoSampleEntry(temp.readBytes()).contentLight!!
+            assertEquals(0, untouched.maxCll)
+            assertEquals(0, untouched.maxFall)
+        } finally {
+            temp.delete()
+        }
+    }
+
     // Local helper mirroring the builder above for the escape test.
     private fun box(type: String, payload: ByteArray): ByteArray {
         val out = ByteArray(8 + payload.size)

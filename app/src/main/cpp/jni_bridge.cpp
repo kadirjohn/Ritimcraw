@@ -4427,7 +4427,7 @@ static jbyteArray developEncodedYuv(
         jstring lutPath, jfloat lutStrength,
         jint lutRole, jint lutInGamut, jint lutInTransfer,
         jint lutOutGamut, jint lutOutTransfer,
-        bool toEncoder, jlong ptsUs, jint rotationDeg, bool* encoderOk) {
+        bool toEncoder, jlong ptsUs, jint rotationDeg, int outputOetf, bool* encoderOk) {
     if (encoderOk != nullptr) *encoderOk = false;
     gles::DevelopGrade grade;
     std::string parcelError;
@@ -4529,8 +4529,16 @@ static jbyteArray developEncodedYuv(
         req.lutInTransfer = lutInTransfer;
         req.lutOutGamut = lutOutGamut;
         req.lutOutTransfer = lutOutTransfer;
+        // BUG-08 (night 2026-11-29): the export's HDR output OETF rides the
+        // SAME slot the RAW encoder door threads (outputOetf: -1 = the
+        // Rec.709 default, byte-identical; 3 = BT.2020 PQ; 4 = BT.2020
+        // HLG). The encoded YUV door never carried it, so the resolvedOetf
+        // fold in GpuDevelopPipeline always fell to Rec.709 — dormant (an
+        // encoded HDR plan degrades to SDR at the plan step today) but a
+        // silent wrong-color seam the day that wall opens.
         const gles::DevelopFrameResult res = toEncoder
-            ? session->renderFrameToEncoder(req, g, static_cast<int64_t>(ptsUs), static_cast<int>(rotationDeg))
+            ? session->renderFrameToEncoder(req, g, static_cast<int64_t>(ptsUs), static_cast<int>(rotationDeg),
+                                            false, static_cast<int>(outputOetf))
             : session->renderFrame(req, g);
         if (!res.ok) {
             errCode = 1;
@@ -4578,7 +4586,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderYuvParcel
     return developEncodedYuv(env, sessionHandle, yPlane, cPlane, width, height, stride, uvStride, bitDepth,
                              fullRange, matrix, transfer, primaries, reduce, gradeParcel, lutPath, lutStrength,
                              lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer,
-                             false, 0, 0, nullptr);
+                             false, 0, 0, -1, nullptr);
 }
 
 // E0b-5 (encoded 8K export): the same encoded YUV pass at FULL size (reduce 1), but the developed texture is
@@ -4586,6 +4594,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderYuvParcel
 // [ptsUs] is the frame's normalized encoder pts, [rotationDeg] the blit's 0/90/180/270 fold. True = the frame
 // was queued to the encoder; false = refused (the error slot names the step; the session latches unhealthy on a
 // GL failure, exactly like the MCRAW encoder door).
+// [outputOetf] (BUG-08, APPEND-ONLY last): the export's HDR output OETF override — the SAME slot the RAW
+// encoder parcel door carries (-1 = the Rec.709 default, byte-identical; 3 = BT.2020 PQ; 4 = BT.2020 HLG).
 JNIEXPORT jboolean JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderYuvToEncoderParcel(
         JNIEnv* env, jclass, jlong sessionHandle,
@@ -4596,12 +4606,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderYuvToEnco
         jstring lutPath, jfloat lutStrength,
         jint lutRole, jint lutInGamut, jint lutInTransfer,
         jint lutOutGamut, jint lutOutTransfer,
-        jlong ptsUs, jint rotationDeg) {
+        jlong ptsUs, jint rotationDeg, jint outputOetf) {
     bool ok = false;
     developEncodedYuv(env, sessionHandle, yPlane, cPlane, width, height, stride, uvStride, bitDepth,
                       fullRange, matrix, transfer, primaries, 1, gradeParcel, lutPath, lutStrength,
                       lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer,
-                      true, ptsUs, rotationDeg, &ok);
+                      true, ptsUs, rotationDeg, static_cast<int>(outputOetf), &ok);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -6993,8 +7003,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRgbToI420(
                  "frame (recovery: re-export the clip)");
         return nullptr;
     }
+    // BUG-05: matrix is the YuvMatrix ordinal — 0 BT.601, 1 BT.709,
+    // 2 BT.2020 (an HDR container's BT.2020-tagged encode converts with
+    // its own weights, never BT.709's). The same fold the EncodedTransfer
+    // mappings below already use.
     const rawedit::RgbToYuvMatrix& m =
-        matrix == 0 ? rawedit::kYuvMatrixBt601 : rawedit::kYuvMatrixBt709;
+        matrix == 0 ? rawedit::kYuvMatrixBt601
+                    : matrix == 2 ? rawedit::kYuvMatrixBt2020
+                                  : rawedit::kYuvMatrixBt709;
     const jsize outLen = static_cast<jsize>(rawedit::i420PackedSize(width, height));
     jbyte* in = env->GetByteArrayElements(rgb, nullptr);
     if (in == nullptr) return nullptr; // OOM pending
@@ -7071,8 +7087,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRgbToI420Planes(
     planes.v = v;
     planes.vStride = vStride;
     planes.vPixelStride = vPixelStride;
+    // BUG-05: the ordinal fold of nativeRgbToI420 above (0 BT.601,
+    // 1 BT.709, 2 BT.2020).
     const rawedit::RgbToYuvMatrix& m =
-        matrix == 0 ? rawedit::kYuvMatrixBt601 : rawedit::kYuvMatrixBt709;
+        matrix == 0 ? rawedit::kYuvMatrixBt601
+                    : matrix == 2 ? rawedit::kYuvMatrixBt2020
+                                  : rawedit::kYuvMatrixBt709;
     rawedit::rgb888ToI420(
         reinterpret_cast<const uint8_t*>(in), width, height, m, planes);
     env->ReleaseByteArrayElements(rgb, in, JNI_ABORT);
@@ -7819,6 +7839,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
                    : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
                    : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
                    : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
+                   : transfer == 8 ? rawedit::EncodedTransfer::Pq      // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
+                   : transfer == 9 ? rawedit::EncodedTransfer::Hlg
                    : rawedit::EncodedTransfer::MiLog;
     frame.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                    : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut
@@ -8110,6 +8132,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
                    : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
                    : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
                    : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
+                   : transfer == 8 ? rawedit::EncodedTransfer::Pq      // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
+                   : transfer == 9 ? rawedit::EncodedTransfer::Hlg
                    : rawedit::EncodedTransfer::MiLog;
     view.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                    : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut

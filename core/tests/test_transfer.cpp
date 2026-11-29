@@ -1119,3 +1119,130 @@ TEST_CASE("f03_new_transfers_route_through_the_enum_plumbing") {
     CHECK(sampleDecode(EncodedTransfer::AppleLog2) ==
           doctest::Approx(appleLog2ToLinear(128.0f / 255.0f)).epsilon(1e-6));
 }
+
+// ---- BUG-03: HLG/PQ input clips decode with the real BT.2100 curves --------
+//
+// The encoded develop used to fold HLG/PQ clips onto the Rec.709 inverse
+// (EncodedColorSpec mapped SourceTransfer.Hlg/Pq -> nativeTransfer 1, and
+// core had no such cases at all): every HDR input clip previewed and
+// exported with SDR gamma — the BUG-03 finding. The fix gives EncodedTransfer
+// two append-only ordinals (Pq=8, Hlg=9 after the F-03 rebase re-anchored them) and real curves: PQ = ST.2084 EOTF
+// inverse into the working-space scale 1.0 = 203 nit BT.2408 reference
+// white; HLG = the ARIB STD-B67 inverse OETF (scene light, no OOTF — the
+// OOTF belongs to the display leg, not the decode). The vectors below are
+// the ones the app's own Kotlin references pin (Bt2100PqTest / Bt2100HlgTest
+//  — the double-precision source; see those files for the derivations).
+
+namespace bug03 {
+
+// ST.2084 constants (BT.2100 Table 5), double precision.
+const double kPqM1 = 2610.0 / 16384.0;
+const double kPqM2 = 2523.0 / 32.0;
+const double kPqC1 = 3424.0 / 4096.0;
+const double kPqC2 = 2413.0 / 128.0;
+const double kPqC3 = 2392.0 / 128.0;
+
+// The decode oracle: PQ code -> nits (Bt2100Pq.eotf's shape).
+double pqEotfOracle(double code) {
+    const double n = code < 0.0 ? 0.0 : (code > 1.0 ? 1.0 : code);
+    const double nm = std::pow(n, 1.0 / kPqM2);
+    const double num = std::max(nm - kPqC1, 0.0);
+    const double den = std::max(kPqC2 - kPqC3 * nm, 1e-12);
+    return 10000.0 * std::pow(num / den, 1.0 / kPqM1);
+}
+
+// ARIB STD-B67 constants (BT.2100 Table 5), double precision.
+const double kHlgA = 0.17883277;
+const double kHlgB = 0.28466892;
+const double kHlgC = 0.55991073;
+
+// The decode oracle: HLG signal -> scene light (Bt2100Hlg.inverseOetf).
+double hlgInverseOetfOracle(double signal) {
+    const double s = signal < 0.0 ? 0.0 : (signal > 1.0 ? 1.0 : signal);
+    if (s < 0.5) return s * s / 3.0;
+    return (std::exp((s - kHlgC) / kHlgA) + kHlgB) / 12.0;
+}
+
+// A small YuvFrame carrying ONE neutral full-range gray code on every
+// pixel (the transfer decode is per-channel, so a gray frame isolates it).
+YuvFrame grayFrame(float grayCode, EncodedTransfer t) {
+    YuvFrame f;
+    f.width = 2; f.height = 2;
+    f.matrix = YuvMatrix::BT709;
+    f.transfer = t;
+    f.fullRange = true;
+    f.primaries = EncodedPrimaries::BT709;
+    f.y.assign(4, static_cast<uint8_t>(static_cast<int>(grayCode * 255.0f + 0.5f)));
+    f.u.assign(2, 128);
+    return f;
+}
+
+} // namespace bug03
+
+TEST_CASE("bug03_pq_decode_st2084_vectors") {
+    // The PQ vectors Bt2100PqTest pins (research §4.2): the codes that
+    // 0.005 / 203 / 1000 / 10000 nit light encodes to, decoded back
+    // through the working-space scale — decodeEncodedTransfer returns
+    // nits / 203, so 203 nit (BT.2408 reference white) is LINEAR 1.0.
+    const double tol = 1e-3;
+    CHECK(decodeEncodedTransfer(0.015076f, EncodedTransfer::Pq) ==
+          doctest::Approx(0.005 / 203.0).epsilon(tol));
+    CHECK(decodeEncodedTransfer(0.580689f, EncodedTransfer::Pq) ==
+          doctest::Approx(1.0).epsilon(tol));
+    CHECK(decodeEncodedTransfer(0.751827f, EncodedTransfer::Pq) ==
+          doctest::Approx(1000.0 / 203.0).epsilon(tol));
+    CHECK(decodeEncodedTransfer(1.0f, EncodedTransfer::Pq) ==
+          doctest::Approx(10000.0 / 203.0).epsilon(tol));
+    // Black stays black, negatives clamp to 0, never NaN.
+    CHECK(decodeEncodedTransfer(0.0f, EncodedTransfer::Pq) == 0.0f);
+    CHECK(decodeEncodedTransfer(-0.5f, EncodedTransfer::Pq) == 0.0f);
+    CHECK(std::isfinite(decodeEncodedTransfer(-0.5f, EncodedTransfer::Pq)));
+}
+
+TEST_CASE("bug03_hlg_inverse_oetf_vectors") {
+    // The HLG vectors Bt2100HlgTest pins: the 0.75 diffuse-white signal's
+    // scene light 0.26496255978640015 (the test's own exact value), the
+    // 0.5 knee (both branches agree, C1-continuous), the sqrt toe, the 1.0
+    // peak (scene light 1.0) and the clamps.
+    CHECK(decodeEncodedTransfer(0.75f, EncodedTransfer::Hlg) ==
+          doctest::Approx(0.26496255978640015).epsilon(1e-4));
+    CHECK(decodeEncodedTransfer(0.5f, EncodedTransfer::Hlg) ==
+          doctest::Approx(1.0 / 12.0).epsilon(1e-4));
+    CHECK(decodeEncodedTransfer(0.3f, EncodedTransfer::Hlg) ==
+          doctest::Approx(0.03).epsilon(1e-4)); // sqrt toe: 0.09/3
+    CHECK(decodeEncodedTransfer(1.0f, EncodedTransfer::Hlg) ==
+          doctest::Approx(1.0).epsilon(1e-4));
+    // 8-bit full-range neutral gray through the curve, against the oracle.
+    const double gray = 128.0 / 255.0;
+    CHECK(decodeEncodedTransfer(static_cast<float>(gray), EncodedTransfer::Hlg) ==
+          doctest::Approx(bug03::hlgInverseOetfOracle(gray)).epsilon(1e-4));
+    // Negative input clamps to 0, never NaN.
+    CHECK(decodeEncodedTransfer(-0.25f, EncodedTransfer::Hlg) == 0.0f);
+    CHECK(std::isfinite(decodeEncodedTransfer(-0.25f, EncodedTransfer::Hlg)));
+}
+
+TEST_CASE("bug03_pq_hlg_decode_through_developEncoded") {
+    // The BUG-03 regression proof: the SAME frame decodes DIFFERENTLY
+    // through Pq/Hlg than through Rec709 (the pre-fix approximation), and
+    // the Pq/Hlg values are the real curves' — a small YuvFrame driven
+    // through the full develop, transfer per frame.
+    const float code = 128.0f / 255.0f; // full-range neutral gray's code
+    YuvFrame f = bug03::grayFrame(code, EncodedTransfer::Rec709);
+    ImageF sdr = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(sdr.rgb[0] == doctest::Approx(
+        decodeTransfer(code, TransferId::Rec709OETF)).epsilon(1e-5));
+    // PQ: the real curve, not the Rec709 stand-in.
+    f.transfer = EncodedTransfer::Pq;
+    ImageF pq = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(pq.rgb[0] == doctest::Approx(
+        static_cast<float>(bug03::pqEotfOracle(code) / 203.0)).epsilon(1e-4));
+    CHECK(pq.rgb[0] != doctest::Approx(sdr.rgb[0]).epsilon(1e-2));
+    // HLG: the real inverse OETF, not the Rec709 stand-in.
+    f.transfer = EncodedTransfer::Hlg;
+    ImageF hlg = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(hlg.rgb[0] == doctest::Approx(
+        static_cast<float>(bug03::hlgInverseOetfOracle(code))).epsilon(1e-4));
+    CHECK(hlg.rgb[0] != doctest::Approx(sdr.rgb[0]).epsilon(1e-2));
+    // PQ and HLG are their own curves too (never aliases of each other).
+    CHECK(pq.rgb[0] != doctest::Approx(hlg.rgb[0]).epsilon(1e-2));
+}

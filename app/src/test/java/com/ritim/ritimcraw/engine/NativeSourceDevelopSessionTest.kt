@@ -274,6 +274,25 @@ class NativeSourceDevelopSessionTest {
     }
 
     @Test
+    fun yuv_to_encoder_parcel_carries_exactly_the_parcel_shape() {
+        // BUG-08 (night 2026-11-29): the ENCODED source's encoder door —
+        // the YUV twin of the RAW parcel door above, the seam
+        // EncodedSource.developToEncoder rides. 23 parameters: the
+        // sessionHandle + the two planes + the six geometry values
+        // (width, height, stride, uvStride, bitDepth, fullRange) and the
+        // three color tags (matrix, transfer, primaries) + gradeParcel +
+        // the seven LUT controls (lutPath, lutStrength, the five
+        // ordinals) + ptsUs, rotationDeg (the blit pair) + outputOetf
+        // (APPEND-ONLY last, the BUG-08 seam: the export's HDR ordinals —
+        // 3 PQ / 4 HLG, -1 = the Rec.709 default — so the encoded YUV
+        // door can one day carry an HDR plan the way the RAW door already
+        // does; today's encoded HDR plans degrade to SDR at the plan
+        // step, so -1 rides every real call, byte-identical).
+        val renderYuvToEncoder = method("jniDevelopSessionRenderYuvToEncoderParcel")
+        assertEquals(23, renderYuvToEncoder.parameterCount)
+    }
+
+    @Test
     fun set_encoder_surface_takes_the_window_and_the_window_only() {
         // 2 parameters: sessionHandle + the Surface as Any? (the
         // JVM-loadability rule — android.view.Surface is not on the JVM

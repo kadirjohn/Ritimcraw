@@ -1393,6 +1393,8 @@ class NativeSource private constructor(
          * E0b-5: the encoded-frame door that ENDS AT THE ENCODER: the same YUV pass at full size, the developed
          * texture blitted onto the Surface handed to [jniDevelopSessionSetEncoderSurface]; no RGB bytes exist.
          * False = refused (lastError names the step). No default parameter values (the wrapper mirrors the seam).
+         * [outputOetf] (BUG-08, APPEND-ONLY last): the export's HDR output OETF override — the same slot the RAW
+         * encoder parcel door carries (-1 = the Rec.709 default, byte-identical; 3 = BT.2020 PQ, 4 = BT.2020 HLG).
          */
         @JvmStatic private external fun nativeDevelopSessionRenderYuvToEncoderParcel(
             sessionHandle: Long,
@@ -1402,7 +1404,7 @@ class NativeSource private constructor(
             gradeParcel: FloatArray,
             lutPath: String?, lutStrength: Float,
             lutRole: Int, lutInGamut: Int, lutInTransfer: Int, lutOutGamut: Int, lutOutTransfer: Int,
-            ptsUs: Long, rotationDeg: Int,
+            ptsUs: Long, rotationDeg: Int, outputOetf: Int,
         ): Boolean
 
         internal fun jniDevelopSessionRenderYuvToEncoderParcel(
@@ -1413,13 +1415,13 @@ class NativeSource private constructor(
             gradeParcel: FloatArray,
             lutPath: String?, lutStrength: Float,
             lutRole: Int, lutInGamut: Int, lutInTransfer: Int, lutOutGamut: Int, lutOutTransfer: Int,
-            ptsUs: Long, rotationDeg: Int,
+            ptsUs: Long, rotationDeg: Int, outputOetf: Int,
         ): Boolean {
             if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
             return nativeDevelopSessionRenderYuvToEncoderParcel(
                 sessionHandle, yPlane, cPlane, width, height, stride, uvStride, bitDepth, fullRange,
                 matrix, transfer, primaries, gradeParcel, lutPath, lutStrength,
-                lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer, ptsUs, rotationDeg,
+                lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer, ptsUs, rotationDeg, outputOetf,
             )
         }
 

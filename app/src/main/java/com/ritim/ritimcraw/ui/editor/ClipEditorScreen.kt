@@ -6755,6 +6755,8 @@ private fun lutTransferLabel(t: LutTransfer): Int = when (t) {
     LutTransfer.VLog -> R.string.editor_lut_transfer_vlog
     LutTransfer.FujifilmFLog -> R.string.editor_lut_transfer_flog
     LutTransfer.Cineon -> R.string.editor_lut_transfer_cineon
+    LutTransfer.Pq -> R.string.editor_lut_transfer_pq
+    LutTransfer.Hlg -> R.string.editor_lut_transfer_hlg
 }
 
 /** The role label for [r]. */

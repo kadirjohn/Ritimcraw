@@ -295,6 +295,133 @@ object Mp4Boxes {
 
     private class FileBox(val type: String, val payloadStart: Long, val end: Long)
 
+    /**
+     * BUG-07 (night 2026-11-29): streaming in-place update of the FIRST video
+     * sample entry's `clli` box (MaxCLL/MaxFALL, u16BE, 1 cd/m² units) — the
+     * same seek pattern as [fixMdcvMinLuminance], for the day the MaxRGB
+     * measurement leg fills the pair. The payload is FIXED 4 bytes, so no
+     * parent box size changes; V1 never INSERTS a clli box (growing the box
+     * tree would rewrite moov/stsd sizes — out of scope), so a file whose
+     * sample entry carries no clli answers false honestly. Values outside
+     * u16 are an IllegalArgumentException before any byte is touched (never
+     * a silent mask into the payload).
+     */
+    fun patchClli(file: File, maxCll: Int, maxFall: Int): Boolean {
+        require(maxCll in 0..0xFFFF) { "MaxCLL must fit u16: $maxCll" }
+        require(maxFall in 0..0xFFFF) { "MaxFALL must fit u16: $maxFall" }
+        if (!file.exists() || file.length() < 8L) return false
+        RandomAccessFile(file, "rw").use { raf ->
+            val len = raf.length()
+            val moov = findBox(raf, 0L, len, "moov") ?: return false
+            var pos = moov.payloadStart
+            while (pos + 8L <= moov.end) {
+                val child = readBoxHeader(raf, pos, moov.end) ?: break
+                if (child.type == "trak") {
+                    if (patchTrakClli(raf, child, maxCll, maxFall)) return true
+                }
+                pos = child.end
+            }
+        }
+        return false
+    }
+
+    /** Finds the first video entry's clli box and rewrites its 4 payload bytes. */
+    private fun patchTrakClli(raf: RandomAccessFile, trak: FileBox, maxCll: Int, maxFall: Int): Boolean {
+        val mdia = findBox(raf, trak.payloadStart, trak.end, "mdia") ?: return false
+        val hdlr = findBox(raf, mdia.payloadStart, mdia.end, "hdlr")
+        if (hdlr != null && hdlr.payloadStart + 12L <= hdlr.end) {
+            raf.seek(hdlr.payloadStart + 8L)
+            val handler = ByteArray(4)
+            raf.readFully(handler)
+            if (String(handler, Charsets.US_ASCII) != "vide") return false
+        }
+        val minf = findBox(raf, mdia.payloadStart, mdia.end, "minf") ?: return false
+        val stbl = findBox(raf, minf.payloadStart, minf.end, "stbl") ?: return false
+        val stsd = findBox(raf, stbl.payloadStart, stbl.end, "stsd") ?: return false
+        if (stsd.payloadStart + 8L > stsd.end) return false
+        var entryPos = stsd.payloadStart + 8L
+        while (entryPos + 8L <= stsd.end) {
+            val entry = readBoxHeader(raf, entryPos, stsd.end) ?: return false
+            if (entry.type == "hvc1" || entry.type == "hev1") {
+                val childStart = entry.payloadStart + 78L
+                if (childStart <= entry.end) {
+                    val clli = findBox(raf, childStart, entry.end, "clli")
+                    if (clli != null && clli.end - clli.payloadStart == 4L) {
+                        raf.seek(clli.payloadStart)
+                        raf.writeShort(maxCll)   // 2 bytes, big-endian
+                        raf.writeShort(maxFall)  // 2 bytes, big-endian
+                        return true
+                    }
+                }
+            }
+            entryPos = entry.end
+        }
+        return false
+    }
+
+    /**
+     * BUG-07 (night 2026-11-29): streaming read of the FIRST video sample
+     * entry's `clli` box — the same seek walk as [fixMdcvMinLuminance]
+     * (zero large buffer allocations; a >1 GB mdat is never touched).
+     * Returns the parsed pair, or null when the entry carries no clli
+     * box (the honest absence); a clli box with a wrong payload length
+     * is an IllegalArgumentException naming the box, never a guess —
+     * the same refusal rule as the in-memory [readVideoSampleEntry].
+     */
+    fun readClli(file: File): Clli? {
+        if (!file.exists() || file.length() < 8L) return null
+        RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length()
+            val moov = findBox(raf, 0L, len, "moov") ?: return null
+            var pos = moov.payloadStart
+            while (pos + 8L <= moov.end) {
+                val child = readBoxHeader(raf, pos, moov.end) ?: return null
+                if (child.type == "trak") {
+                    readTrakClli(raf, child)?.let { return it }
+                }
+                pos = child.end
+            }
+        }
+        return null
+    }
+
+    /** Walks one trak to its video entry's clli payload (null = no clli / not a video trak). */
+    private fun readTrakClli(raf: RandomAccessFile, trak: FileBox): Clli? {
+        val mdia = findBox(raf, trak.payloadStart, trak.end, "mdia") ?: return null
+        val hdlr = findBox(raf, mdia.payloadStart, mdia.end, "hdlr")
+        if (hdlr != null && hdlr.payloadStart + 12L <= hdlr.end) {
+            raf.seek(hdlr.payloadStart + 8L)
+            val handler = ByteArray(4)
+            raf.readFully(handler)
+            if (String(handler, Charsets.US_ASCII) != "vide") return null
+        }
+        val minf = findBox(raf, mdia.payloadStart, mdia.end, "minf") ?: return null
+        val stbl = findBox(raf, minf.payloadStart, minf.end, "stbl") ?: return null
+        val stsd = findBox(raf, stbl.payloadStart, stbl.end, "stsd") ?: return null
+        if (stsd.payloadStart + 8L > stsd.end) return null
+        var entryPos = stsd.payloadStart + 8L
+        while (entryPos + 8L <= stsd.end) {
+            val entry = readBoxHeader(raf, entryPos, stsd.end) ?: return null
+            if (entry.type == "hvc1" || entry.type == "hev1") {
+                val childStart = entry.payloadStart + 78L
+                if (childStart <= entry.end) {
+                    val clli = findBox(raf, childStart, entry.end, "clli")
+                    if (clli != null) {
+                        val size = clli.end - clli.payloadStart
+                        if (size != 4L) {
+                            throw IllegalArgumentException("clli box payload is $size bytes, the standard fixes 4")
+                        }
+                        raf.seek(clli.payloadStart)
+                        return Clli(raf.readUnsignedShort(), raf.readUnsignedShort())
+                    }
+                    return null // the first video entry carries no clli — the honest absence
+                }
+            }
+            entryPos = entry.end
+        }
+        return null
+    }
+
     private fun readBoxHeader(raf: RandomAccessFile, pos: Long, parentEnd: Long): FileBox? {
         if (pos + 8L > parentEnd) return null
         raf.seek(pos)
