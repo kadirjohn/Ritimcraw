@@ -653,6 +653,7 @@
     <string name="timeline_play">Play timeline</string>
     <string name="timeline_pause">Pause timeline</string>
     <string name="timeline_preview">Timeline preview</string>
+    <string name="timeline_filmstrip">Clip preview frames</string>
     <string name="timeline_split">Split at playhead</string>
     <string name="timeline_duplicate">Duplicate</string>
     <string name="timeline_remove">Remove</string>

@@ -2607,6 +2607,14 @@ fun AppNav(
                             null
                         }
                     },
+                    // The clip blocks' filmstrip (TL-M1): the SAME
+                    // persisted-thumbnail seam the Library rows read
+                    // (thumbnailAt) — the block decodes the PNG once per
+                    // source through its own cache; a missing PNG
+                    // renders the plain block, honestly.
+                    sourceThumbnailAt = { sourceId ->
+                        thumbnailStore.fileFor(sourceId)?.absolutePath
+                    },
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
                     // COMMITTED project (its own state var — never a

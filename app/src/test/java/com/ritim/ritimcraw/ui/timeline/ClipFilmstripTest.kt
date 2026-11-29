@@ -1,0 +1,272 @@
+package com.ritim.ritimcraw.ui.timeline
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * TL-M1 FILMSTRIP tile rules (pure JVM tests — the composable wiring is
+ * the owner's device test): how many tiles a clip block paints from its
+ * on-timeline width (at least 1, capped per clip), the even tile spans
+ * across the block, the center-crop source rect for one tile, the
+ * screen-level cache bound and its eviction rule, and the documented
+ * scrim alpha. V1's rule set: ONE frame per source (the library
+ * thumbnail repeated), so the bounds guard DRAW cost and CACHE memory —
+ * never per-frame decodes (see ClipFilmstrip's KDoc).
+ */
+class ClipFilmstripTest {
+
+    // ---- tile count ----
+
+    @Test
+    fun tile_count_is_one_for_zero_or_negative_width() {
+        // A zero/negative width cannot happen through FrameRange (durations
+        // are strictly positive), but the RULE still answers honestly:
+        // never zero tiles (the caller would divide by zero), never negative.
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = 0f, tileWidthPx = 64f))
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = -100f, tileWidthPx = 64f))
+    }
+
+    @Test
+    fun tile_count_is_one_below_one_tile_width() {
+        // A 40px block with 64px tiles: one tile, stretched to fit (a clip
+        // shorter than the tile width still shows its source).
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = 40f, tileWidthPx = 64f))
+    }
+
+    @Test
+    fun tile_count_scales_with_width() {
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = 64f, tileWidthPx = 64f))
+        assertEquals(2, ClipFilmstrip.tileCount(widthPx = 65f, tileWidthPx = 64f))
+        assertEquals(2, ClipFilmstrip.tileCount(widthPx = 128f, tileWidthPx = 64f))
+        assertEquals(3, ClipFilmstrip.tileCount(widthPx = 129f, tileWidthPx = 64f))
+        // The cap's exact boundary: 512px = 8 tiles of 64px — at the cap,
+        // not over it.
+        assertEquals(8, ClipFilmstrip.tileCount(widthPx = 512f, tileWidthPx = 64f))
+    }
+
+    @Test
+    fun tile_count_is_capped_per_clip() {
+        // The per-clip bound (Klipp's at-most-8 rule, kept): a very long
+        // clip never mints more tiles than the cap — the tiles stretch to
+        // cover the remainder instead of the count growing without bound.
+        assertEquals(
+            ClipFilmstrip.MAX_TILES_PER_CLIP,
+            ClipFilmstrip.tileCount(widthPx = 513f, tileWidthPx = 64f),
+        )
+        assertEquals(
+            ClipFilmstrip.MAX_TILES_PER_CLIP,
+            ClipFilmstrip.tileCount(widthPx = 10_000f, tileWidthPx = 64f),
+        )
+        assertEquals(
+            ClipFilmstrip.MAX_TILES_PER_CLIP,
+            ClipFilmstrip.tileCount(widthPx = Float.MAX_VALUE, tileWidthPx = 64f),
+        )
+    }
+
+    @Test
+    fun tile_count_is_never_zero_or_negative_for_degenerate_inputs() {
+        // A zero/negative tile width (a degenerate density read) must not
+        // produce a divide-by-zero, 0, or a negative count.
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = 100f, tileWidthPx = 0f))
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = 100f, tileWidthPx = -8f))
+        // NaN density read: the honest single tile.
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = 100f, tileWidthPx = Float.NaN))
+        assertEquals(1, ClipFilmstrip.tileCount(widthPx = Float.NaN, tileWidthPx = 64f))
+    }
+
+    // ---- dp → px (the density conversion, pure arithmetic) ----
+
+    @Test
+    fun dp_to_px_scales_by_density() {
+        // The tile width's dp→px conversion as pure arithmetic (the
+        // composable hands in its LocalDensity as a Float — the same
+        // parameter discipline TimelineGeometry uses for pxPerFrame).
+        assertEquals(64f, ClipFilmstrip.dpToPx(64f, 1f), 0f)
+        assertEquals(168f, ClipFilmstrip.dpToPx(64f, 2.625f), 0.001f)
+        // A degenerate density (0 or negative — cannot happen through
+        // LocalDensity, but the rule answers honestly): the dp value,
+        // never 0 (a 0px tile width would poison tileCount's divide).
+        assertEquals(64f, ClipFilmstrip.dpToPx(64f, 0f), 0f)
+        assertEquals(64f, ClipFilmstrip.dpToPx(64f, -1f), 0f)
+        assertEquals(64f, ClipFilmstrip.dpToPx(64f, Float.NaN), 0f)
+    }
+
+    // ---- the tile spans (even spread across the block) ----
+
+    @Test
+    fun tile_spans_are_evenly_spaced_across_the_width() {
+        // The N tiles divide the block's width evenly (the filmstrip look:
+        // frames at equal intervals, the last tile flush with the right
+        // edge). Width 128, 64px tiles -> 2 tiles at x=0 and x=64, each
+        // 64 wide.
+        val first = ClipFilmstrip.tileSpan(widthPx = 128f, count = 2, index = 0)
+        assertEquals(0f, first.left, 0f)
+        assertEquals(64f, first.right, 0f)
+        val second = ClipFilmstrip.tileSpan(widthPx = 128f, count = 2, index = 1)
+        assertEquals(64f, second.left, 0f)
+        assertEquals(128f, second.right, 0f)
+    }
+
+    @Test
+    fun tile_spans_cover_uneven_remainders_without_gaps() {
+        // 100px width, 2 tiles: each 50 wide — adjacent spans share their
+        // boundary value exactly, so rounding at the paint site can never
+        // leave a gap at a tile seam.
+        val first = ClipFilmstrip.tileSpan(widthPx = 100f, count = 2, index = 0)
+        val last = ClipFilmstrip.tileSpan(widthPx = 100f, count = 2, index = 1)
+        assertEquals(0f, first.left, 0f)
+        assertEquals(50f, first.right, 0.001f)
+        assertEquals(first.right, last.left, 0f)
+        assertEquals(50f, last.left, 0.001f)
+        assertEquals(100f, last.right, 0.001f)
+    }
+
+    @Test
+    fun tile_span_of_a_single_tile_covers_the_whole_width() {
+        val span = ClipFilmstrip.tileSpan(widthPx = 40f, count = 1, index = 0)
+        assertEquals(0f, span.left, 0f)
+        assertEquals(40f, span.right, 0f)
+    }
+
+    @Test
+    fun tile_span_coerces_a_degenerate_index() {
+        // An out-of-range index (a caller bug) answers the CLAMPED span,
+        // never an out-of-bounds rectangle.
+        val clampedLow = ClipFilmstrip.tileSpan(widthPx = 100f, count = 2, index = -5)
+        assertEquals(0f, clampedLow.left, 0f)
+        val clampedHigh = ClipFilmstrip.tileSpan(widthPx = 100f, count = 2, index = 99)
+        assertEquals(100f, clampedHigh.right, 0f)
+        // A non-positive count answers ONE full-width span.
+        val whole = ClipFilmstrip.tileSpan(widthPx = 100f, count = 0, index = 0)
+        assertEquals(0f, whole.left, 0f)
+        assertEquals(100f, whole.right, 0f)
+    }
+
+    // ---- the center-crop source rect ----
+
+    @Test
+    fun source_rect_center_crops_a_landscape_thumbnail_to_a_tall_tile() {
+        // The source PNG is landscape (256x144, the icon extractor's
+        // long-edge shape); the tile is taller than wide. The crop keeps
+        // the CENTER of the source, takes the full height, and the width
+        // the tile's aspect demands — the same math Klipp's Filmstrip
+        // does, stated on the source instead of the destination.
+        val rect = ClipFilmstrip.centerCropSrcRect(
+            srcW = 256, srcH = 144,
+            dstW = 64f, dstH = 48f,
+        )
+        // scale = max(64/256, 48/144) = 0.3333:
+        // sw = 64/0.3333 = 192, sh = 48/0.3333 = 144 (clamped to source
+        // height). x offset = (256-192)/2 = 32.
+        assertNotNull(rect)
+        assertEquals(32, rect!!.x)
+        assertEquals(0, rect!!.y)
+        assertEquals(192, rect!!.width)
+        assertEquals(144, rect!!.height)
+    }
+
+    @Test
+    fun source_rect_center_crops_a_portrait_thumbnail_to_a_wide_tile() {
+        // A portrait source (144x256) in a wide tile (64x48): the crop
+        // takes the full width, and the height the tile's aspect demands,
+        // centered vertically.
+        val rect = ClipFilmstrip.centerCropSrcRect(
+            srcW = 144, srcH = 256,
+            dstW = 64f, dstH = 48f,
+        )
+        // scale = max(64/144, 48/256) = 0.4444:
+        // sw = 64/0.4444 = 144 (full), sh = 48/0.4444 = 108. y = (256-108)/2 = 74.
+        assertNotNull(rect)
+        assertEquals(0, rect!!.x)
+        assertEquals(74, rect!!.y)
+        assertEquals(144, rect!!.width)
+        assertEquals(108, rect!!.height)
+    }
+
+    @Test
+    fun source_rect_is_null_for_a_degenerate_source() {
+        // A 0x0 or negative bitmap (a corrupt decode) answers null: the
+        // caller paints NO tile for it (the plain block), never a divide-
+        // by-zero or a fabricated rect.
+        assertNull(ClipFilmstrip.centerCropSrcRect(srcW = 0, srcH = 0, dstW = 64f, dstH = 48f))
+        assertNull(ClipFilmstrip.centerCropSrcRect(srcW = -4, srcH = 100, dstW = 64f, dstH = 48f))
+        assertNull(ClipFilmstrip.centerCropSrcRect(srcW = 100, srcH = -4, dstW = 64f, dstH = 48f))
+    }
+
+    @Test
+    fun source_rect_of_a_matching_aspect_is_the_full_source() {
+        // Source exactly the tile's aspect: no crop, the whole frame.
+        val rect = ClipFilmstrip.centerCropSrcRect(
+            srcW = 192, srcH = 144,
+            dstW = 64f, dstH = 48f,
+        )
+        assertNotNull(rect)
+        assertEquals(0, rect!!.x)
+        assertEquals(0, rect!!.y)
+        assertEquals(192, rect!!.width)
+        assertEquals(144, rect!!.height)
+    }
+
+    // ---- the screen-level cache bound + eviction ----
+
+    @Test
+    fun cache_evicts_nothing_at_or_under_the_bound() {
+        val cached = setOf("a", "b", "c")
+        assertTrue(
+            ClipFilmstrip.cacheEvictions(
+                cached = cached,
+                active = setOf("a"),
+                max = 24,
+            ).isEmpty(),
+        )
+        // Exactly at the bound: still nothing.
+        assertTrue(
+            ClipFilmstrip.cacheEvictions(
+                cached = cached,
+                active = emptySet(),
+                max = 3,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun cache_past_the_bound_evicts_the_inactive_sources() {
+        // Over the bound, the bitmaps NO clip uses anymore are dropped
+        // (Klipp's retainAll(times) rule, on source ids): stale memory
+        // leaves the cache as soon as the bound is exceeded.
+        val evict = ClipFilmstrip.cacheEvictions(
+            cached = setOf("a", "b", "c", "d"),
+            active = setOf("a", "b"),
+            max = 3,
+        )
+        assertEquals(setOf("c", "d"), evict)
+    }
+
+    @Test
+    fun cache_past_the_bound_keeps_in_use_bitmaps() {
+        // Every cached bitmap still in use: evict NOTHING, even over the
+        // bound — an in-use bitmap must not disappear under a rendered
+        // block (the bound guards STALE memory; a huge active timeline
+        // honestly exceeds it).
+        val evict = ClipFilmstrip.cacheEvictions(
+            cached = setOf("a", "b", "c", "d"),
+            active = setOf("a", "b", "c", "d"),
+            max = 3,
+        )
+        assertTrue(evict.isEmpty())
+    }
+
+    // ---- the scrim (label legibility) ----
+
+    @Test
+    fun scrim_alpha_is_the_documented_half() {
+        // The filmstrip renders under a scrim at the documented alpha
+        // (the brief's ~0.5: the source shows through, the label stays
+        // readable); the value is a named constant so the device pass
+        // can tune ONE place.
+        assertEquals(0.5f, ClipFilmstrip.FILMSTRIP_ALPHA, 0f)
+    }
+}
