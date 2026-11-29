@@ -128,6 +128,22 @@ object ShareIntents {
         }
     }
 
+    // ---- S-CONF · the multi-share confirmation rule -----------------------
+
+    /**
+     * Pure: does this share need the "add to library?" question BEFORE
+     * any import? S-CONF (owner request 2026-11-29): a single file
+     * keeps the existing path (import now, the editor-or-timeline
+     * question after — the one-file share is an explicit, deliberate
+     * act); TWO OR MORE files import nothing until the owner answers,
+     * because a multi-select batch is the one share shape that can
+     * drop a pile of clips into the library unnoticed. The answer is
+     * the count the dialog's title spells ("N clips shared") — never
+     * a boolean, so the UI cannot drift from the parsed request.
+     */
+    fun multiShareConfirmation(uris: List<String>): Int? =
+        if (uris.size >= 2) uris.size else null
+
     // ---- rule 2: the uri collection ------------------------------------
 
     /**

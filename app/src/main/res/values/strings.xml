@@ -82,6 +82,13 @@
     <string name="share_imported_partial">%1$d imported, %2$d could not be imported (not clips Ritimcraw can read)</string>
     <string name="share_timeline_added">Clip added to the timeline</string>
     <string name="share_snackbar_open">Open</string>
+    <!-- S-CONF (owner request 2026-11-29): a multi-file share asks before
+         importing anything; a single file keeps the existing flow. -->
+    <string name="share_multi_dialog_title">%1$d clips shared</string>
+    <string name="share_multi_dialog_body">Add them to the library?</string>
+    <string name="share_multi_dialog_confirm">Add to library</string>
+    <string name="share_multi_dialog_cancel">Cancel</string>
+    <string name="share_multi_cancelled">Import cancelled</string>
 
     <!-- Library toolbar (toolbar redesign 2026-11-16): the filter chip's
          dropdown, the sort menu's two sections, and the view-mode

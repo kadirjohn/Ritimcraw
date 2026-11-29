@@ -1395,8 +1395,14 @@ fun AppNav(
     // contract); the import effect below consumes it off the main
     // thread (the sniff opens the shared stream); shareDialog holds the
     // successfully imported clip awaiting the editor/timeline choice.
+    // S-CONF (owner request 2026-11-29): a TWO-OR-MORE share first asks
+    // "add to library?" — pendingMultiShare holds that request (the
+    // plain remember shape of shareDialog: forgettable across process
+    // death, the same rule the single-clip dialog already runs under).
     var shareDialog by remember { mutableStateOf<MediaSource?>(null) }
+    var pendingMultiShare by remember { mutableStateOf<ShareIntents.Request?>(null) }
     val shareOpenActionText = stringResource(R.string.share_snackbar_open)
+    val shareMultiCancelledText = stringResource(R.string.share_multi_cancelled)
     // The one-time folder offer: shown at most once per session, only
     // after an import that found no granted folder. rememberSaveable
     // keeps the dismissal across config changes; a fresh app start may
@@ -1712,8 +1718,14 @@ fun AppNav(
     // provider authority, display name, size, sniff verdict and
     // accept decision under ritim-share (debug builds; technical
     // fields only).
-    LaunchedEffect(pendingShareKick) {
-        val request = pendingShare ?: return@LaunchedEffect
+    // S-CONF (owner request 2026-11-29): a request with TWO OR MORE
+    // uris no longer imports straight away — the pure rule
+    // (ShareIntents.multiShareConfirmation, JVM-tested) hands the
+    // count to the confirmation dialog below, the loop itself only
+    // runs after the answer (or immediately for a single-file share,
+    // which keeps today's behavior untouched). Cancel imports NOTHING
+    // — not even a sniff: the confirm gate sits BEFORE the loop.
+    suspend fun runShareImport(request: ShareIntents.Request) {
         val resolver = AndroidUriResolver(context)
         var importedCount = 0
         var rejectedCount = 0
@@ -1819,6 +1831,27 @@ fun AppNav(
         }
     }
 
+    // S-CONF · the intake gate: single-file shares (and any request the
+    // pure rule does not flag) run the import loop immediately — the
+    // exact pre-S-CONF behavior; a multi-file share parks itself in
+    // pendingMultiShare and waits for the dialog's answer. The gate
+    // sits BEFORE the loop, so a cancelled share never reads a byte
+    // through the import path (no sniff, no grant attempt, no import).
+    // A share arriving while a confirmation is pending REPLACES it —
+    // the pendingMultiShare = null in the single-file branch closes the
+    // stale dialog (the newest request wins; one pending question at a
+    // time is the honest state), so the single import runs visibly
+    // instead of behind a stale dialog.
+    LaunchedEffect(pendingShareKick) {
+        val request = pendingShare ?: return@LaunchedEffect
+        if (ShareIntents.multiShareConfirmation(request.uris) != null) {
+            pendingMultiShare = request
+        } else {
+            pendingMultiShare = null
+            runShareImport(request)
+        }
+    }
+
     // F-01 · the timeline answer (the TimelineScreen.addClip rule, run
     // from the share dialog): append the clip to the video track's end,
     // with the audio pair gate the screen's own add path applies (the
@@ -1920,6 +1953,59 @@ fun AppNav(
             dismissButton = {
                 TextButton(onClick = { shareDialog = null }) {
                     Text(stringResource(R.string.share_dialog_cancel))
+                }
+            },
+        )
+    }
+
+    // S-CONF · the multi-share confirmation (owner request 2026-11-29):
+    // "N klip paylaşıldı / Kitaplığa eklensin mi?" BEFORE any import.
+    // The single-clip dialog's exact M3 shape (AlertDialog + the 48dp
+    // row rule in the dialog body's min-height contract), the count
+    // from the pure rule's own answer. Confirm runs the SAME import
+    // loop the single-file path runs (sniff, reject, partial —
+    // unchanged); cancel and dismiss both import nothing — M3 routes
+    // the back press and the outside tap to onDismissRequest, so one
+    // handler covers every escape, and the minimal cancellation
+    // snackbar (Short) says the owner's act landed. A NEW share while
+    // the dialog is open simply replaces the pending request (the
+    // intake gate re-runs; the newest request wins — one dialog at a
+    // time is the honest state).
+    pendingMultiShare?.let { request ->
+        val count = ShareIntents.multiShareConfirmation(request.uris) ?: request.uris.size
+        AlertDialog(
+            onDismissRequest = {
+                pendingMultiShare = null
+                ShareLog.i("share multi dismissed count=${request.uris.size}")
+                scope.launch {
+                    exportSnackbar.showSnackbar(
+                        shareMultiCancelledText,
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            },
+            title = { Text(stringResource(R.string.share_multi_dialog_title, count)) },
+            text = { Text(stringResource(R.string.share_multi_dialog_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingMultiShare = null
+                    scope.launch { runShareImport(request) }
+                }) {
+                    Text(stringResource(R.string.share_multi_dialog_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingMultiShare = null
+                    ShareLog.i("share multi cancelled count=${request.uris.size}")
+                    scope.launch {
+                        exportSnackbar.showSnackbar(
+                            shareMultiCancelledText,
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                }) {
+                    Text(stringResource(R.string.share_multi_dialog_cancel))
                 }
             },
         )
