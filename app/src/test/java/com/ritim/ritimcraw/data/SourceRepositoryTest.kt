@@ -353,6 +353,192 @@ class SourceRepositoryTest {
         assertEquals("content://clip/second", repo.all().single().uri)
     }
 
+    // ---- the duplicate ask (owner request 2026-11-29) ----
+    //
+    // The repo's half of the feature: findDuplicate detects a fingerprint
+    // match BEFORE the import runs (the UI asks on it), and import's
+    // DuplicatePolicy executes the user's answer — KEEP changes nothing
+    // (not even a write), REFRESH is today's exact refresh behavior.
+
+    @Test
+    fun find_duplicate_finds_the_matching_record_and_its_access() {
+        // The ask rule's INPUT: the caller needs the record (its name for
+        // the dialog) AND its access (OK asks; LOST/GONE is the silent
+        // re-link case, never an ask).
+        val file = projectFile()
+        // Distinct blobs per uri (the FakeResolver serves [data] to
+        // unlisted uris): the duplicate pick and the different file each
+        // need their own blob, so "same bytes" and "different bytes" are
+        // actually what they claim.
+        val resolver = FakeResolver(
+            blobs = mapOf(
+                "content://clip/1" to "clip".toByteArray(),
+                "content://clip/same" to "clip".toByteArray(),
+                "content://clip/other" to "different".toByteArray(),
+            ),
+        )
+        val repo = SourceRepository(resolver, file)
+        val imported = repo.import("content://clip/1")
+
+        // Same bytes: the duplicate is found BEFORE any import decision.
+        val dupe = repo.findDuplicate("content://clip/same")
+        assertEquals(imported.id, dupe?.id)
+        assertEquals(Access.OK, dupe?.access)
+
+        // Different bytes: null — a new file, the import runs plainly.
+        assertNull(repo.findDuplicate("content://clip/other"))
+    }
+
+    @Test
+    fun find_duplicate_reports_a_degraded_record_for_the_relink_rule() {
+        // The IN-16 re-link exception the UI applies: a LOST/GONE record
+        // matching the fingerprint is still returned (with its degraded
+        // access), so the caller imports silently — the pick IS the
+        // re-link, asking "keep or overwrite" for a clip whose row is
+        // broken would be noise.
+        val file = projectFile()
+        val resolver = FakeResolver("clip".toByteArray())
+        val repo = SourceRepository(resolver, file)
+        repo.import("content://clip/1")
+        // Mark the record LOST the way the refresh pass would (the probe
+        // answer, not the revoked open — the fingerprint read must still
+        // WORK for the match to be detectable at all).
+        resolver.probes = mapOf("content://clip/1" to DocumentProbe.PERMISSION)
+        repo.refreshStatus()
+        assertEquals(Access.LOST, repo.all().single().access)
+
+        val dupe = repo.findDuplicate("content://clip/2")
+        assertEquals(Access.LOST, dupe?.access)
+    }
+
+    @Test
+    fun find_duplicate_never_throws_for_an_unreadable_document() {
+        // A document the resolver cannot open (revoked share grant, gone
+        // provider) has no fingerprint: null, never a crash — the import
+        // path reports the failure itself.
+        val file = projectFile()
+        val resolver = FakeResolver("clip".toByteArray())
+        val repo = SourceRepository(resolver, file)
+        repo.import("content://clip/1")
+
+        resolver.revoked = true
+        assertNull(repo.findDuplicate("content://clip/1"))
+    }
+
+    @Test
+    fun import_with_keep_policy_changes_nothing_and_writes_nothing() {
+        // SKIP (the user's "keep the library copy"): NO field moves — not
+        // the uri, not the display name, not the access — and project.json
+        // stays byte-identical (no rewrite at all, not even a no-op one).
+        val file = projectFile()
+        val resolver = FakeResolver(
+            "clip".toByteArray(),
+            names = mapOf(
+                "content://clip/1" to "original.mcraw",
+                "content://clip/2" to "renamed-on-disk.mcraw",
+            ),
+        )
+        val repo = SourceRepository(resolver, file)
+        val imported = repo.import("content://clip/1")
+        val before = file.readText()
+
+        val skipped = repo.import(
+            "content://clip/2",
+            policy = DuplicatePolicy.KEEP,
+        )
+
+        assertEquals(imported, skipped) // the record, untouched
+        assertEquals("content://clip/1", skipped.uri) // even the uri stays
+        assertEquals("original.mcraw", skipped.displayName)
+        assertEquals(before, file.readText()) // no write at all
+    }
+
+    @Test
+    fun import_with_keep_policy_still_returns_the_record_for_a_new_file() {
+        // KEEP only governs a MATCH: a NEW file imports normally (the
+        // policy is not a global refuse — the dialog only fires on a
+        // fingerprint match, so a fresh file must land whatever the
+        // carried policy is).
+        val file = projectFile()
+        val resolver = FakeResolver(
+            blobs = mapOf(
+                "content://clip/a" to "a-bytes".toByteArray(),
+                "content://clip/b" to "b-bytes".toByteArray(),
+            ),
+        )
+        val repo = SourceRepository(resolver, file)
+        repo.import("content://clip/a")
+
+        val landed = repo.import("content://clip/b", policy = DuplicatePolicy.KEEP)
+
+        assertEquals(2, repo.all().size)
+        assertEquals(landed.id, repo.all().map { it.id }.last())
+    }
+
+    @Test
+    fun import_with_refresh_policy_is_today_behavior_verbatim() {
+        // OVERWRITE (the user's "update"): the exact pre-2026-11-29
+        // dedupe branch — uri/access/name/kind refresh, id and grade
+        // stable, originalName backfilled only when blank. Pinned so the
+        // policy parameter can never drift the refresh contract.
+        val file = projectFile()
+        val resolver = FakeResolver(
+            blobs = mapOf(
+                // Two uris, SAME bytes: a duplicate pick.
+                "content://clip/first" to "clip".toByteArray(),
+                "content://clip/second" to "clip".toByteArray(),
+            ),
+            names = mapOf(
+                "content://clip/first" to "clip.mcraw",
+                "content://clip/second" to "clip-second-name.mp4",
+            ),
+        )
+        val repo = SourceRepository(resolver, file)
+        val first = repo.import("content://clip/first")
+        assertEquals(SourceKind.MCRAW, first.kind)
+
+        val refreshed = repo.import(
+            "content://clip/second",
+            policy = DuplicatePolicy.REFRESH,
+        )
+
+        assertEquals(first.id, refreshed.id) // identity is the fingerprint
+        assertEquals("content://clip/second", refreshed.uri)
+        assertEquals(Access.OK, refreshed.access)
+        assertEquals("clip-second-name.mp4", refreshed.displayName)
+        assertEquals(SourceKind.ENCODED, refreshed.kind) // the name's rule
+        assertEquals(1, repo.all().size)
+    }
+
+    @Test
+    fun import_default_policy_is_refresh_for_every_legacy_caller() {
+        // The default parameter pin: every pre-existing call site and
+        // test (no policy argument) must keep TODAY's behavior — the
+        // silent refresh — until each import SURFACE opts into the ask.
+        val file = projectFile()
+        val resolver = FakeResolver("clip".toByteArray())
+        val repo = SourceRepository(resolver, file)
+        val first = repo.import("content://clip/1")
+
+        val legacy = repo.import("content://clip/2") // no policy argument
+
+        assertEquals(first.id, legacy.id)
+        assertEquals("content://clip/2", legacy.uri) // refreshed, as today
+    }
+
+    @Test
+    fun the_ask_rule_asks_only_for_an_ok_record() {
+        // The UI half's one decision, JVM-tested (the pure rule the
+        // import surfaces call): a fingerprint match with an OK record
+        // ASKS; a LOST/GONE record (the IN-16 re-link case — the pick IS
+        // the re-link, asking would be noise) and NO match import
+        // silently.
+        assertTrue(ImportDuplicateRule.shouldAsk(source(id = "ok", access = Access.OK)))
+        assertFalse(ImportDuplicateRule.shouldAsk(source(id = "lost", access = Access.LOST)))
+        assertFalse(ImportDuplicateRule.shouldAsk(source(id = "gone", access = Access.GONE)))
+        assertFalse(ImportDuplicateRule.shouldAsk(null))
+    }
+
     @Test
     fun different_files_get_different_ids() {
         val file = projectFile()

@@ -90,6 +90,18 @@
     <string name="share_multi_dialog_cancel">İptal</string>
     <string name="share_multi_cancelled">İçe aktarma iptal edildi</string>
 
+    <!-- DUP (sahip isteği 2026-11-29): kitaplıkta zaten olan bir dosyanın
+         içe aktarılması, kayıt değişmeden önce sorar — kitaplıktaki kopya
+         korunsun mu, yoksa yeni seçilen belgeden güncellensin mi? Tüm içe
+         aktarma yüzeylerinde (SAF seçici, paylaşım, klasör tek, klasör
+         toplu) sorar. -->
+    <string name="import_duplicate_title">Klip zaten kitaplıkta</string>
+    <string name="import_duplicate_body">%1$s zaten kitaplıkta. Nasıl devam edilsin?</string>
+    <string name="import_duplicate_keep">Kitaplıktaki kopyayı koru</string>
+    <string name="import_duplicate_refresh">Güncelle</string>
+    <string name="import_duplicate_kept">Zaten kitaplıkta — olduğu gibi korundu</string>
+    <string name="import_duplicate_refreshed">Klip güncellendi</string>
+
     <!-- Kitaplık araç çubuğu (araç çubuğu yeniden tasarımı
          2026-11-16): filtre çipinin açılır menüsü, sıralama menüsünün
          iki bölümü ve görünüm modu düğmesinin eylem etiketleri. -->

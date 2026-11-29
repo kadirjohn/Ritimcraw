@@ -90,6 +90,17 @@
     <string name="share_multi_dialog_cancel">Cancel</string>
     <string name="share_multi_cancelled">Import cancelled</string>
 
+    <!-- DUP (owner request 2026-11-29): importing a file that is already
+         in the library asks before the record changes — keep the library
+         copy or update it from the freshly picked document. Serves every
+         import surface (SAF picker, share, folder single, folder bulk). -->
+    <string name="import_duplicate_title">Clip already in the library</string>
+    <string name="import_duplicate_body">%1$s is already in the library. How do you want to continue?</string>
+    <string name="import_duplicate_keep">Keep the library copy</string>
+    <string name="import_duplicate_refresh">Update</string>
+    <string name="import_duplicate_kept">Already in the library — kept as is</string>
+    <string name="import_duplicate_refreshed">Clip updated</string>
+
     <!-- Library toolbar (toolbar redesign 2026-11-16): the filter chip's
          dropdown, the sort menu's two sections, and the view-mode
          toggle's action labels. -->
