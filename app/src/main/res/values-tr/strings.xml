@@ -907,6 +907,16 @@
     <string name="node_lut_reset">LUT\'u sıfırla</string>
     <string name="node_lut_empty">Henüz LUT yok. Bir .cube dosyası içe aktarın.</string>
     <string name="node_lut_limit">Bir zincirde en fazla %1$d node LUT taşıyabilir.</string>
+    <!-- F-16: pozlama keyframe şeridi (Türkçe metinler sahibin gözden geçirmesine açık) -->
+    <string name="exposure_key_add">Oynatma noktasına anahtar ekle</string>
+    <string name="exposure_key_delete">Oynatma noktasındaki anahtarı sil</string>
+    <string name="exposure_key_smooth">Sonrakine yumuşak geçiş</string>
+    <string name="exposure_key_instant">Anlık</string>
+    <string name="exposure_key_current">Oynatma noktasındaki anahtar: %1$s</string>
+    <string name="exposure_key_lane_desc">Pozlama anahtarları, taşımak için elmasları sürükleyin, seçmek için dokunun</string>
+    <string name="exposure_key_strip_desc">Pozlama anahtar şeridi</string>
+    <string name="exposure_key_none">Oynatma noktasında anahtar yok</string>
+    <string name="exposure_keys_clear">Tüm anahtarları temizle</string>
     <!-- F1-8d: Output kartı (OpenDRT) (Türkçe metinler sahibin gözden geçirmesine açık) -->
     <string name="node_output_chip">Çıktı</string>
     <string name="node_output_chip_desc">Çıktı dönüşümü</string>

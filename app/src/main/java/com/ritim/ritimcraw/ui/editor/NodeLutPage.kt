@@ -29,6 +29,12 @@ import java.util.Locale
  * through [onNodeChange]; the screen persists it like any other node edit. The chain cap (4 nodes with a LUT) is
  * stated in a hint and the unselected rows are inert once it is reached (a node that already has a LUT can always
  * change or clear its choice).
+ *
+ * F-05 (the Klipp LookPanel's own grid layout, read-only verified): when the screen feeds a THUMB RENDERER the page
+ * shows the live thumbnail grid instead of the rows — each cube's tile is the current frame developed through it
+ * ([lutThumbs], the screen's cache, keyed by the planner's identity). Null renderer (no session/frame — a failed
+ * open, the JVM preview harness) keeps the radio rows: the picker stays usable even when the picture cannot render,
+ * the honest degradation, never a grid of spinners.
  */
 @Composable
 internal fun NodeLutPage(
@@ -39,6 +45,9 @@ internal fun NodeLutPage(
     onImportLut: () -> Unit,
     onNodeChange: (GradeNodeV2) -> Unit,
     onDragActiveChange: (Boolean) -> Unit,
+    // F-05: the grid's state, ADDITIVE with defaults — the page without a
+    // renderer keeps the rows (every existing caller compiles unchanged).
+    lutThumbs: Map<String?, LutThumbPixels>? = null,
 ) {
     val node = nodes[index]
     val assignable = NodeLutOps.canAssign(nodes, index)
@@ -53,22 +62,37 @@ internal fun NodeLutPage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            NodeLutRow(
-                label = stringResource(R.string.node_lut_none),
-                summary = null,
-                selected = node.lutId == null,
-                enabled = true,
-                onClick = { onNodeChange(NodeLutOps.select(node, null)) },
-            )
-            lutEntries.forEach { lut ->
-                val selected = node.lutId == lut.id
-                NodeLutRow(
-                    label = lut.name,
-                    summary = LutInterpPresets.summaryOf(lut.interp),
-                    selected = selected,
-                    enabled = selected || assignable,
-                    onClick = { onNodeChange(NodeLutOps.select(node, lut.id)) },
+            if (lutThumbs != null) {
+                // The grid: None first, then the library in order (the
+                // planner's own row contract). Enabled keeps the cap honest
+                // on the TILES exactly as the rows carried it.
+                LutThumbGrid(
+                    tiles = LutThumbPlanner.tiles(lutEntries),
+                    thumbs = lutThumbs,
+                    selectedLutId = node.lutId,
+                    enabledFor = { lutId ->
+                        lutId == null || lutId == node.lutId || assignable
+                    },
+                    onSelect = { lutId -> onNodeChange(NodeLutOps.select(node, lutId)) },
                 )
+            } else {
+                NodeLutRow(
+                    label = stringResource(R.string.node_lut_none),
+                    summary = null,
+                    selected = node.lutId == null,
+                    enabled = true,
+                    onClick = { onNodeChange(NodeLutOps.select(node, null)) },
+                )
+                lutEntries.forEach { lut ->
+                    val selected = node.lutId == lut.id
+                    NodeLutRow(
+                        label = lut.name,
+                        summary = LutInterpPresets.summaryOf(lut.interp),
+                        selected = selected,
+                        enabled = selected || assignable,
+                        onClick = { onNodeChange(NodeLutOps.select(node, lut.id)) },
+                    )
+                }
             }
             if (!assignable) {
                 Text(

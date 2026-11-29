@@ -4,6 +4,7 @@ import com.ritim.ritimcraw.data.CropState
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.RotationState
 import com.ritim.ritimcraw.data.audio.AudioLinkState
+import com.ritim.ritimcraw.ui.editor.ExposureKeyframeUi
 import com.ritim.ritimcraw.engine.EncodedSource
 import com.ritim.ritimcraw.engine.StabilizationGate
 import com.ritim.ritimcraw.engine.WarpResolver
@@ -1600,6 +1601,16 @@ class ExportPipeline(
      * the process already answered).
      */
     private val hlgTrialCache: HevcTrialCache = HevcTrialCache(),
+    /**
+     * F-16 (AE-09, the preview/export parity rule): the SOURCE-side reader of the clip's exposure
+     * keyframe lane — the exporter resolves the lane ONCE per export (before the first frame) and
+     * folds it onto every frame develop through the SAME pure function the preview pump uses
+     * (ExposureKeyframeUi.gradeAtFrame). The default is the EMPTY lane: a caller that wires no
+     * reader (every existing construction, every JVM fake) exports the snapshot grade verbatim —
+     * byte-identical to the pre-F-16 export.
+     */
+    private val exposureKeyframesFor: () -> com.ritim.ritimcraw.data.ExposureKeyframes =
+        { com.ritim.ritimcraw.data.ExposureKeyframes() },
 ) {
 
     private fun stabPathFor(info: Mp4SessionInfo, grade: GradeK, attachedGyroPath: String?): String? {
@@ -2480,6 +2491,32 @@ class ExportPipeline(
             // native side; the flat per-field threading is gone (the old
             // door is deleted).
             val gradeParcel = GradeParcel.encode(grade)
+            // F-16 (AE-09, the parity rule "Export de aynı fonksiyonu
+            // çağırmalı"): the clip's exposure keyframe lane folds onto
+            // the per-frame develop EXACTLY as the preview pump does —
+            // ExposureKeyframeUi.gradeAtFrame, the SAME pure function, on
+            // the SAME source-time axis (rawPts, the lane's own
+            // convention). An empty lane (every pre-F-16 snapshot) keeps
+            // the grade object verbatim and the per-frame call takes the
+            // SHARED no-fold fast path below — byte-identical export. The
+            // base parcel stays the SNAPSHOT's: only the per-frame
+            // exposureEv rides the fold (the field the lane owns), every
+            // other slot of the packet is untouched.
+            val exposureLane = exposureKeyframesFor()
+            val laneNeutral = ExposureKeyframeUi.laneIsNeutral(exposureLane)
+            val framePtsArray = if (laneNeutral) null else rawPts.toLongArray()
+            fun frameGrade(frameIndex: Int): GradeK =
+                if (laneNeutral) grade
+                else ExposureKeyframeUi.gradeAtFrame(grade, exposureLane, frameIndex, framePtsArray)
+            // The GPU develop arms take the PARCEL, not the GradeK: a
+            // non-neutral lane re-encodes the folded frame's parcel ONCE
+            // per frame (the exposureEv slot is the only one that moves —
+            // the snapshot's other 39 slots ride verbatim); a neutral
+            // lane reuses the SHARED parcel (the commit-b "encoded once"
+            // rule holds for every pre-F-16 export, byte-identical).
+            fun frameParcel(frameIndex: Int): FloatArray =
+                if (laneNeutral) gradeParcel
+                else GradeParcel.encode(frameGrade(frameIndex))
             // E1f-2: the duplicate cache's slots (see the VIDEO branch's
             // reuse note) — loop-locals, so only the video branch writes
             // them and an audio block between two samples of the same
@@ -2578,7 +2615,7 @@ class ExportPipeline(
                         if (sessionSurfaceAttached) {
                             val drewSession = try {
                                 session.renderFrameToEncoder(
-                                    info.handle, s.frameIndex, s.ptsUs, grade, lutPath, effectiveChainWire, effectiveDeg,
+                                    info.handle, s.frameIndex, s.ptsUs, frameGrade(s.frameIndex), lutPath, effectiveChainWire, effectiveDeg,
                                     outputOetf = outputOetf,
                                 )
                             } catch (e: IllegalStateException) {
@@ -2610,7 +2647,7 @@ class ExportPipeline(
                             val drew = try {
                                 gpuDevelop.renderFrameToEncoderParcel(
                                     gpuSessionHandle, info.handle, s.frameIndex, s.ptsUs,
-                                    gradeParcel,
+                                    frameParcel(s.frameIndex),
                                     lutPath, grade.lutStrength / 100f,
                                     grade.lutInterp?.role?.value ?: -1,
                                     grade.lutInterp?.input?.gamut?.value ?: -1,
@@ -2690,7 +2727,7 @@ class ExportPipeline(
                             val gpu = try {
                                 gpuDevelop.renderFrameParcel(
                                     gpuSessionHandle, info.handle, s.frameIndex,
-                                    gradeParcel,
+                                    frameParcel(s.frameIndex),
                                     lutPath, grade.lutStrength / 100f,
                                     grade.lutInterp?.role?.value ?: -1,
                                     grade.lutInterp?.input?.gamut?.value ?: -1,
@@ -2709,7 +2746,7 @@ class ExportPipeline(
                                         gpuDevelop.lastDetail() ?: "gpu develop render failed"
                                     )
                                 )
-                                rgb = session.renderFrame(info.handle, s.frameIndex, grade, lutPath, gyroPath, effectiveChainWire)
+                                rgb = session.renderFrame(info.handle, s.frameIndex, frameGrade(s.frameIndex), lutPath, gyroPath, effectiveChainWire)
                                     ?: throw IllegalStateException(
                                         Mp4ExportErrors.message(
                                             session.code(), session.stage(), session.detail()
@@ -2719,7 +2756,7 @@ class ExportPipeline(
                                 rgb = gpu
                             }
                         } else {
-                            rgb = session.renderFrame(info.handle, s.frameIndex, grade, lutPath, gyroPath, effectiveChainWire)
+                            rgb = session.renderFrame(info.handle, s.frameIndex, frameGrade(s.frameIndex), lutPath, gyroPath, effectiveChainWire)
                                 ?: throw IllegalStateException(
                                     Mp4ExportErrors.message(
                                         session.code(), session.stage(), session.detail()
@@ -3260,6 +3297,16 @@ class Mp4Exporter(
      */
     private val hlgTrialCache: com.ritim.ritimcraw.export.hevc.HevcTrialCache =
         com.ritim.ritimcraw.export.hevc.HevcTrialCache(),
+    /**
+     * F-16 (AE-09, the parity rule): the job's SOURCE-side exposure-lane reader — the CLIP's lane at
+     * export time (the lane is per-clip state, not a snapshot field, exactly like lutPathFor's
+     * resolution: an edit after enqueue does NOT change a queued job's look... see [exposureLaneFor]'s
+     * own note for the parity decision). The default answers the EMPTY lane: an exporter constructed
+     * without a reader (every JVM fake, every existing call site) exports the snapshot verbatim —
+     * byte-identical to the pre-F-16 export.
+     */
+    private val exposureLaneFor: (String) -> com.ritim.ritimcraw.data.ExposureKeyframes =
+        { com.ritim.ritimcraw.data.ExposureKeyframes() },
 ) {
 
     /**
@@ -3377,6 +3424,7 @@ class Mp4Exporter(
                                     job.resolutionW, job.resolutionH, run,
                                     imageAnalysisPath, job.snapshotChainWire,
                                     sessionSurface,
+                                    exposureLaneFor(job.sourceId),
                                 )
                                 break
                             } catch (e: SurfaceInputUnavailable) {
@@ -3512,6 +3560,8 @@ class Mp4Exporter(
         imageAnalysisPath: String? = null,
         chainWire: FloatArray? = null,
         allowSessionSurface: Boolean = true,
+        exposureLane: com.ritim.ritimcraw.data.ExposureKeyframes =
+            com.ritim.ritimcraw.data.ExposureKeyframes(),
     ) {
         ExportPipeline(
             session,
@@ -3531,6 +3581,7 @@ class Mp4Exporter(
             apiLevel = { apiLevel() },
             hlgTrialRunner = hlgTrialRunner,
             hlgTrialCache = hlgTrialCache,
+            exposureKeyframesFor = { exposureLane },
         ).run(
             sourceFd, grade, outPath, lutPath, gyroPath, manualRotationDeg, onProgress
         )

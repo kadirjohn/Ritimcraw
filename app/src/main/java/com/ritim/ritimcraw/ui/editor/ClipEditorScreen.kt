@@ -1073,6 +1073,17 @@ fun ClipEditorScreen(
     // The grade's lutId -> the copied cube's path (AppNav: LutStore.pathFor).
     // Null = no LUT: stage 24 is bypassed and the old look is preserved.
     lutPathFor: (String?) -> String? = { null },
+    // ---- Exposure keyframes (F-16, AE-01) ----
+    // The clip's stored manual exposure lane (GradeStore.getV2's develop
+    // group; the EMPTY lane is the default). The screen owns no store:
+    // AppNav reads the v2 record per clip and hands the lane in; the
+    // render pump folds it per frame (ExposureKeyframeUi.gradeAtFrame —
+    // AE-09's totalEV), the strip edits it through onExposureKeysChange,
+    // and the default (an empty lane, no writer) keeps every pre-F-16
+    // caller byte-identical: the fold is a no-op on an empty lane.
+    exposureKeysFor: () -> com.ritim.ritimcraw.data.ExposureKeyframes =
+        { com.ritim.ritimcraw.data.ExposureKeyframes() },
+    onExposureKeysChange: (com.ritim.ritimcraw.data.ExposureKeyframes) -> Unit = {},
     // ---- Frame Picker (RAW-11) ----
     // Develops the transport's CURRENT frame as a photo. The screen owns
     // the transport position, so the picker sheet lives here (opened from
@@ -1556,6 +1567,16 @@ fun ClipEditorScreen(
         // persists each card edit). The render sites read the whole v2 record per request through
         // gradeV2For (which carries the output), so THIS copy only feeds the card's own page.
         var output by remember(sourceId) { mutableStateOf(outputFor()) }
+
+        // ---- Exposure keyframes (F-16, AE-01) ----
+        // The clip's manual exposure lane: read once per clip (the putExposureKeys seam persists each
+        // strip edit), MIRRORED per composition so the pump's render closures always read the CURRENT
+        // lane (the currentGradeV2/gyroPathFor rememberUpdatedState precedent — a lane edit mid-session
+        // is picked up on the very next render without restarting the pump).
+        var exposureKeys by remember(sourceId) {
+            mutableStateOf(exposureKeysFor())
+        }
+        val currentExposureKeys by rememberUpdatedState(exposureKeys)
 
         // ---- Grade undo/redo history (feature N7) ----
         // Per-open-editor, keyed to the clip like every other editor
@@ -2232,6 +2253,83 @@ fun ClipEditorScreen(
             }
         }
 
+        // ---- F-05: the LUT thumbnail grid's render pass ----
+        // One picture per cube (plus None) for the Node LUT page's grid,
+        // rendered OFF the UI thread through the SAME session seam every
+        // editor render uses (the Klipp look_preview's contract: the
+        // candidate LUT applied to the CURRENT frame by the engine, never
+        // a fabricated gradient). The cache is keyed by the planner's
+        // identity (frame + the LUT-less grade fingerprint + cube id) and
+        // lives in one map state; the effect restarts on a GRADE change
+        // (the fingerprint moves) and on a SEEK (the frame moves), and
+        // re-renders only the keys the change moved — a warm cache serves
+        // the rest unchanged.
+        var lutThumbs by remember(sourceId) {
+            mutableStateOf<Map<String?, LutThumbPixels>>(emptyMap())
+        }
+        LaunchedEffect(
+            session, lutEntries, positionFrame, renderedFrameIndex,
+            LutThumbPlanner.gradeFingerprint(grade),
+        ) {
+            val s = session ?: return@LaunchedEffect
+            if (lutEntries.isEmpty()) return@LaunchedEffect
+            // The CURRENT frame (the report's "geçerli kare"): the frame
+            // the pump last PUBLISHED for this position, so the tiles and
+            // the preview never disagree about which frame is "current".
+            val frameIndex = LutThumbPlanner.frameFor(positionFrame)
+            val fingerprint = LutThumbPlanner.gradeFingerprint(grade)
+            val produced = HashMap<String?, LutThumbPixels>(lutThumbs)
+            for (lut in lutEntries) {
+                val key = LutThumbPlanner.TileKey(sourceId, frameIndex, fingerprint, lut.id)
+                // Warm cache: the same frame + grade + cube already
+                // rendered — serve it, never re-develop.
+                if (produced.containsKey(lut.id) &&
+                    LutThumbPlanner.noneTileServesFromPublished(
+                        grade.lutId, renderedFrameIndex, frameIndex,
+                    ) && lut.id == grade.lutId
+                ) {
+                    continue
+                }
+                // The candidate's grade: the CURRENT grade with the cube
+                // swapped in (full strength, the record's own interp) —
+                // exactly what tapping the row would show.
+                val tileGrade = LutThumbPlanner.tileGrade(grade, lut)
+                val frame = s.render(
+                    frameIndex, tileGrade, LutThumbPlanner.TILE_MAX_DIM,
+                    lutPathFor(lut.id),
+                    renderClass = PreviewTiers.RenderClass.DRAG,
+                ).getOrNull() ?: continue
+                produced[lut.id] = LutThumbPixels(frame.argb, frame.width, frame.height)
+                // Publish incrementally: the grid fills tile by tile, the
+                // still-spinner tiles keep their honest busy state.
+                lutThumbs = produced
+            }
+            // The None tile: the LUT-less frame. The editor's OWN published
+            // frame already IS it (same frame, no LUT) — serve it without
+            // a second develop (one render saved on every pass).
+            if (produced.containsKey(null)) return@LaunchedEffect
+            val publishedFrame = frame
+            if (LutThumbPlanner.noneTileServesFromPublished(
+                    grade.lutId, renderedFrameIndex, frameIndex,
+                ) && publishedFrame != null
+            ) {
+                produced[null] = LutThumbPixels(
+                    publishedFrame.argb, publishedFrame.width, publishedFrame.height,
+                )
+            } else {
+                val none = s.render(
+                    frameIndex, LutThumbPlanner.noneTileGrade(grade),
+                    LutThumbPlanner.TILE_MAX_DIM,
+                    null,
+                    renderClass = PreviewTiers.RenderClass.DRAG,
+                ).getOrNull()
+                if (none != null) {
+                    produced[null] = LutThumbPixels(none.argb, none.width, none.height)
+                }
+            }
+            lutThumbs = produced
+        }
+
         // ---- Scrub frames (F2-C3 wiring over the ScrubFrames facade) ----
         // The seek drag's cached-frame path. OFF BY DEFAULT (the persisted
         // scrubFrames setting, ScrubFramesStore.DEFAULT = false): an
@@ -2310,6 +2408,25 @@ fun ClipEditorScreen(
             // below), so ONE point covers them all.
             val renderGrade =
                 if (cropOverlayActive) EditorPreviewLogic.displayGradeForCropOverlay(g) else g
+            // F-16 (AE-09): the exposure keyframe lane's term for THIS
+            // frame folds onto the request's grade — totalEV = baseEV +
+            // keyframeEV, resolved per REQUEST (the frame the user asked
+            // for, the lane the strip last wrote). An EMPTY lane keeps
+            // the grade object VERBATIM (gradeAtFrame's own identity
+            // return): every pre-F-16 render is bit-identical, and the
+            // fold costs one isEmpty check on the fast path. The fold
+            // applies to the CROP-OVERLAY display grade too (the
+            // overlay's exposure follows the lane — the crop's own
+            // grade fields are what the swap neutralizes, never the
+            // exposure animation).
+            val keyedGrade = ExposureKeyframeUi.gradeAtFrame(
+                renderGrade, currentExposureKeys,
+                // The frame's SOURCE time is resolved inside the fold (the
+                // transport's own pts math, time 0 for a missing timeline).
+                frameIndex,
+                ptsUs,
+            )
+            val effectiveGrade = keyedGrade
             // F1-6 (color model v2): the request's chain wire — null for
             // every LEGACY grade (the K2 fast path, bit-identical); the
             // TRIMMED chain's wire for a NODES/DRT grade. The reader seam
@@ -2335,7 +2452,7 @@ fun ClipEditorScreen(
             if (RenderTrace.enabled) panelAnimTrace.onRenderRequest()
             renderSeq += 1
             gate.offer(
-                RenderRequest(frameIndex, renderGrade, maxDim, renderSeq, cached, followUpMaxDim, renderClass, chainWire)
+                RenderRequest(frameIndex, effectiveGrade, maxDim, renderSeq, cached, followUpMaxDim, renderClass, chainWire)
             )
             pumpKick.trySend(Unit)
         }
@@ -2391,6 +2508,23 @@ fun ClipEditorScreen(
                 // through the cached path.
                 applyTierEvent(SliderTiers.Event.GradeEdited)
             }
+        }
+
+        /**
+         * F-16: an exposure keyframe lane edit (the strip's add/delete/move/nudge and the Smooth
+         * toggle). NOT a grade edit on the history: the lane is a separate record (AE-09's
+         * "Analiz ve grade bağımsız" — the terms stay independently resettable), so this writes the
+         * lane state, persists through [onExposureKeysChange], and re-renders the parked frame —
+         * the fold reads the lane per request, so the preview always shows the CURRENT lane at the
+         * CURRENT playhead.
+         */
+        fun applyExposureKeysEdit(lane: com.ritim.ritimcraw.data.ExposureKeyframes) {
+            exposureKeys = lane
+            onExposureKeysChange(lane)
+            requestRender(
+                positionFrame, grade, PreviewTiers.PAUSED_MAX_DIM,
+                cached = true, followUpMaxDim = PreviewTiers.SOURCE_MAX_DIM,
+            )
         }
 
         // D3 (adaptive Highlights knee, owner decision 2026-11-26): the clip's luma P85 at unit gain is measured ONCE per
@@ -5508,6 +5642,74 @@ fun ClipEditorScreen(
                         .padding(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
+            // ---- Exposure keyframe strip (F-16, AE-01) ----
+            // Under the transport, ONLY while a lane exists or the Light
+            // tab is open (the strip is the Light tab's own tool: a lane
+            // with no keys and no Light session renders nothing — the
+            // editor keeps its exact pre-F-16 geometry). The strip's
+            // actions run through applyExposureKeysEdit; the drag moves
+            // keys on the clip's own time axis (ExposureKeyframeUi's
+            // frame-grid snap).
+            if (!fullscreen && pts != null && pts.size > 1 &&
+                (exposureKeys.keys.isNotEmpty() || tab == EditorCategories.LIGHT)
+            ) {
+                val playheadTimeUs = ExposureKeyframeUi.sourceTimeUs(pts, positionFrame)
+                ExposureKeyStrip(
+                    lane = exposureKeys,
+                    ptsUs = pts,
+                    playheadFrame = positionFrame,
+                    selectedKeyId = null,
+                    onKeyTap = { /* selection is the playhead's own current key */ },
+                    onKeyDrag = { fromUs, toUs ->
+                        applyExposureKeysEdit(
+                            ExposureKeyframeUi.moveKey(exposureKeys, fromUs, toUs).lane,
+                        )
+                    },
+                )
+                ExposureKeyActions(
+                    lane = exposureKeys,
+                    playheadTimeUs = playheadTimeUs,
+                    currentEv = grade.exposureEv,
+                    onAdd = {
+                        val tUs = playheadTimeUs ?: return@ExposureKeyActions
+                        // The new key HOLDS the picture: the lane's term at
+                        // the playhead (what the frame currently shows)
+                        // rides ON TOP of the base slider as the key's
+                        // value, so the frame does not jump on Add.
+                        val lane = exposureKeys
+                        val currentTerm = ExposureKeyframeUi.evAt(lane, tUs)
+                        applyExposureKeysEdit(
+                            ExposureKeyframeUi.addAt(lane, tUs, currentTerm).lane,
+                        )
+                    },
+                    onDelete = {
+                        val tUs = playheadTimeUs ?: return@ExposureKeyActions
+                        applyExposureKeysEdit(
+                            ExposureKeyframeUi.deleteAt(exposureKeys, tUs).lane,
+                        )
+                    },
+                    onSmoothToggle = {
+                        val tUs = playheadTimeUs ?: return@ExposureKeyActions
+                        val current = ExposureKeyframeUi.keyAt(exposureKeys, tUs)
+                            ?: return@ExposureKeyActions
+                        val next: com.ritim.ritimcraw.data.ExposureKeyframe.Transition =
+                            when (val tr = current.transition) {
+                                is com.ritim.ritimcraw.data.ExposureKeyframe.Transition.Instant ->
+                                    com.ritim.ritimcraw.data.ExposureKeyframe.Transition.Smooth(
+                                        ExposureKeyframeUi.defaultSmoothRampUs(exposureKeys, current),
+                                    )
+                                is com.ritim.ritimcraw.data.ExposureKeyframe.Transition.Smooth ->
+                                    com.ritim.ritimcraw.data.ExposureKeyframe.Transition.Instant
+                            }
+                        applyExposureKeysEdit(
+                            exposureKeys.setTransition(current.id, next),
+                        )
+                    },
+                    onClear = {
+                        applyExposureKeysEdit(com.ritim.ritimcraw.data.ExposureKeyframes())
+                    },
+                )
+            }
             }
         }
 
@@ -5789,6 +5991,10 @@ fun ClipEditorScreen(
                             ),
                         )
                     },
+                    // ---- F-05: the live LUT thumbnail grid's pixels (the
+                    // render effect below fills the cache while the Node
+                    // LUT tab is the reader) ----
+                    lutThumbState = lutThumbs,
                 )
                 EditorCategories.DETAIL -> DetailPanel(
                     grade = grade,
@@ -7010,6 +7216,9 @@ private fun ColorPanel(
     cubeClipName: String = "",
     onCubeGridSelect: (com.ritim.ritimcraw.export.CubeExportPlan.Grid) -> Unit = {},
     onCubeExport: () -> Unit = {},
+    // ---- F-05: the live LUT thumbnail grid's pixels (the screen's render
+    // cache keyed by cube id; null keeps the Node LUT page's radio rows) ----
+    lutThumbState: Map<String?, LutThumbPixels>? = null,
 ) {
     when (subTab) {
         // Balance: the WB family (plan: "Balance: WB, temp, tint,
@@ -7058,6 +7267,7 @@ private fun ColorPanel(
             lutEntries = lutEntries,
             lutImportError = lutImportError,
             onImportLut = onImportLut,
+            lutThumbs = lutThumbState,
         )
         EditorCategories.COLOR_LOOK -> ColorLookBody(
             grade = grade,

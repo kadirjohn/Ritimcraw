@@ -703,6 +703,11 @@ class StaticA11yAuditTest {
         // grid) — reviewed, decorative.
         // A2 (12-parity): +1 the input-transform row's decorative light icon
         // (the row's own text carries the meaning — the pinned-inventory rule).
-        const val DECORATIVE_NULL_COUNT = 61
+        // (F-05 LUT thumbnails, 2026-11-29) +2: LutThumbGrid's tile Image
+        // (the tile's own `selectable` row carries the cube's NAME — the
+        // library row's thumbnail convention) and the KDoc occurrence in
+        // the same file (a comment line the regex counts; the reviewed
+        // pattern of the pinned inventory).
+        const val DECORATIVE_NULL_COUNT = 63
     }
 }

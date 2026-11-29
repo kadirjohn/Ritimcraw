@@ -921,6 +921,16 @@
     <string name="node_lut_reset">Reset LUT</string>
     <string name="node_lut_empty">No LUTs yet. Import a .cube file.</string>
     <string name="node_lut_limit">At most %1$d nodes of a chain can carry a LUT.</string>
+    <!-- F-16: exposure keyframe strip (Türkçe metinler sahibin gözden geçirmesine açık) -->
+    <string name="exposure_key_add">Add key at playhead</string>
+    <string name="exposure_key_delete">Delete key at playhead</string>
+    <string name="exposure_key_smooth">Smooth to next key</string>
+    <string name="exposure_key_instant">Instant</string>
+    <string name="exposure_key_current">Key at playhead: %1$s</string>
+    <string name="exposure_key_lane_desc">Exposure keyframes, drag diamonds to move, tap to select</string>
+    <string name="exposure_key_strip_desc">Exposure keyframe strip</string>
+    <string name="exposure_key_none">No key at playhead</string>
+    <string name="exposure_keys_clear">Clear all keys</string>
     <!-- F1-8d: the output card (OpenDRT) -->
     <string name="node_output_chip">Output</string>
     <string name="node_output_chip_desc">Output transform</string>
