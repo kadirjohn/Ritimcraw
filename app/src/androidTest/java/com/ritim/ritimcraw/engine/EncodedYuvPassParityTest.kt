@@ -99,6 +99,15 @@ class EncodedYuvPassParityTest {
         Case("10-bit full 2020 AppleLog2 AppleWideGamut (Apple Log 2 ProRes clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.AppleLog2, SourcePrimaries.AppleWideGamut),
         Case("8-bit limited 709 SamsungLog 709 +0.5EV warm", 8, false, SourceMatrix.BT709, SourceTransfer.SamsungLog, SourcePrimaries.BT709,
             ev = 0.5f, tempK = 6200f, tint = 8f),
+        // S1.5 (night 2026-11-29): the BUG-03 BT.2100 HDR inputs — the GLSL
+        // twins of pqDecodeNits (ST.2084 EOTF inverse, the 1.0 = 203 nit
+        // reference-white scale) and hlgDecodeScene (the ARIB STD-B67 inverse
+        // OETF, scene light, no OOTF on decode) vs the CPU oracle. Both are
+        // pow()/exp() transcendental math, so the strict 0.01% bound holds.
+        // PQ/HLG clips carry BT.2020 primaries (the BUG-03 entrance's natural
+        // pairing — see EncodedColorSpec.fromMediaFormat's ST2084/HLG arms).
+        Case("10-bit full 2020 Pq 2020 (HDR10 clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Pq, SourcePrimaries.BT2020),
+        Case("10-bit full 2020 Hlg 2020 (HLG clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Hlg, SourcePrimaries.BT2020),
     )
 
     @Test
@@ -1114,5 +1123,99 @@ class EncodedYuvPassParityTest {
 
 }
 
+    // ---- S1.5 (night 2026-11-29): the BUG-03 BT.2100 input curves' anchors ----
 
+    /**
+     * The PQ/HLG decode's ACTUAL VALUE on the device, pinned to each curve's
+     * own anchor point — the reviewer's coverage finding: BUG-03 wired the
+     * curves everywhere but androidTest never fed them a frame, so a silent
+     * ordinal mixup (8/9 swapped) or a stand-in left in place would pass the
+     * sweep's statistics unnoticed. A flat mid-grey frame pins the value
+     * POSITIVELY through the CPU oracle; the 8-bit tail costs one quantum,
+     * measured back through the exact linearToRec709/toByte pair the JNI
+     * tail runs, so the tolerance is 1e-3 working-space — 3x tighter than
+     * the adjacent 8-bit bytes, which fail the assert.
+     */
+    // The 10-bit write is the fixture's own contract, MSB-aligned: a code c
+    // is the 16-bit word c << 6 — sampleAt reads the word back >> 6 (the a2
+    // fixture lesson 29-11: a raw write reads back c >> 6 = black).
+    private fun flatGreyFrame(w: Int, h: Int, yCode: Int, cCode: Int): Fixture {
+        val f = fixture(w, h, 10, 0x5151)
+        val yWord = yCode shl (16 - 10)
+        val cWord = cCode shl (16 - 10)
+        for (i in f.y.indices step 2) {
+            f.y[i] = (yWord and 0xFF).toByte(); f.y[i + 1] = ((yWord ushr 8) and 0xFF).toByte()
+        }
+        for (i in f.c.indices step 2) {
+            f.c[i] = (cWord and 0xFF).toByte(); f.c[i + 1] = ((cWord ushr 8) and 0xFF).toByte()
+        }
+        return f
+    }
+
+    private fun bt2100Spec(transfer: SourceTransfer): EncodedColorSpec = EncodedColorSpec(
+        profile = SourceProfile(
+            primaries = SourcePrimaries.BT2020, transfer = transfer,
+            matrix = SourceMatrix.BT2020, range = SourceRange.Full, bitDepth = 10,
+            primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+            rangeProvenance = null, bitDepthProvenance = null,
+        ),
+        declaredBitDepth = 10,
+    )
+
+    // The measured working-space value behind an 8-bit develop byte: the JNI
+    // tail is linearToRec709 -> clamp -> round-ties-up x255, so the byte
+    // inverts through the exact Rec.709 inverse (the y <= 0.081 seam both
+    // linearToRec709 and its inverse share).
+    private fun workingSpaceOf(byte: Int): Double =
+        if (byte / 255.0 <= 0.081) byte / 255.0 / 4.5
+        else Math.pow((byte / 255.0 + 0.099) / 1.099, 1.0 / 0.45)
+
+    /** The CPU oracle's 8-bit R byte of pixel 0 for a flat grey frame + transfer. */
+    private fun greyDevelopByte(f: Fixture, transfer: SourceTransfer): Int {
+        val frame = YuvFrameK(f.w, f.h, true, f.y, f.c, ByteArray(0), f.stride, f.uvStride, 10)
+        val cpu = NativeEncodedDeveloper.develop(frame, bt2100Spec(transfer), 0, GradeK(), null, null)
+        assertNotNull("the CPU oracle returned null", cpu)
+        return (cpu!![2] shr 16) and 0xFF
+    }
+
+    /**
+     * PQ: the 203-nit BT.2408 reference white — PQ code 0.580689, the 10-bit
+     * full-range code 594 — MUST decode to working-space 1.0 (the 203-nit
+     * scale's defining anchor, BUG-03's Transfer.cpp:244). A stand-in decode
+     * (Rec.709 ~0.34, the HLG curve ~0.11 on this code) or a mis-scaled EOTF
+     * lands far off the byte and fails.
+     */
+    @Test
+    fun pq_reference_white_decodes_to_working_space_one() {
+        val f = flatGreyFrame(8, 2, 594, 512)   // neutral chroma 512/1023: Cb=Cr=0, R=G=B
+        val b = greyDevelopByte(f, SourceTransfer.Pq)
+        val measured = workingSpaceOf(b)
+        val diff = Math.abs(measured - 1.0)
+        Log.i("ritim-parity",
+            "s15-pq: 203-nit code 594 -> 8-bit $b -> working $measured (expected 1.0, diff $diff)")
+        assertTrue(
+            "PQ reference white decoded to $measured, expected 1.0 (diff $diff > 1e-3)",
+            diff <= 1e-3,
+        )
+    }
+
+    /**
+     * HLG: BT.2408's SDR-in-HLG diffuse white — signal 0.75, the 10-bit
+     * full-range code 767 — MUST decode to SCENE light 0.26496255978 (the
+     * Bt2100Hlg pin; scene-referred, NO OOTF on the decode leg — an OOTF
+     * smuggled in (0.265^1.2) lands 2+ bytes away and this fails).
+     */
+    @Test
+    fun hlg_diffuse_white_decodes_to_the_scene_light_anchor() {
+        val f = flatGreyFrame(8, 2, 767, 512)
+        val b = greyDevelopByte(f, SourceTransfer.Hlg)
+        val measured = workingSpaceOf(b)
+        val diff = Math.abs(measured - 0.26496255978640015)
+        Log.i("ritim-parity",
+            "s15-hlg: 0.75 signal code 767 -> 8-bit $b -> working $measured (expected 0.26496255978, diff $diff)")
+        assertTrue(
+            "HLG diffuse white decoded to $measured, expected 0.26496255978 (diff $diff > 1e-3)",
+            diff <= 1e-3,
+        )
+    }
 }
