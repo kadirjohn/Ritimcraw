@@ -197,13 +197,15 @@ data class EncodedColorSpec(
                 COLOR_TRANSFER_LINEAR -> transfer = SourceTransfer.Linear
                 COLOR_TRANSFER_ST2084 -> {
                     transfer = SourceTransfer.Pq
-                    // BUG-03: the real ST.2084 EOTF now decodes (core ordinal 6);
+                    // BUG-03: the real ST.2084 EOTF now decodes (core ordinal 8,
+                    // re-anchored past SamsungLog/AppleLog2 in the F-03 rebase);
                     // the note states the working-space scale, not a stand-in.
                     notes += "pq decoded with the st2084 eotf (1.0=203 nit reference white scale)"
                 }
                 COLOR_TRANSFER_HLG -> {
                     transfer = SourceTransfer.Hlg
-                    // BUG-03: the real inverse OETF now decodes (core ordinal 7);
+                    // BUG-03: the real inverse OOTF now decodes (core ordinal 9,
+                    // re-anchored past SamsungLog/AppleLog2 in the F-03 rebase);
                     // scene-referred — no OOTF on the decode leg (BC-2115's is
                     // the display's own).
                     notes += "hlg decoded with the inverse oetf (scene light, no ootf on decode)"
