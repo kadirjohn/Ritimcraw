@@ -622,9 +622,10 @@ class StaticA11yAuditTest {
         // before it; the row IS labelled (the file's name).
         // (S-CONF, 2026-11-29) the multi-share confirmation dialog added
         // above the row moved it again (2674 → 4623, audited: 4617 was
-        // the text lambda, the clickable is the ListItem modifier line):
-        // the same reviewed shape, renumbered to the live file.
-        "AppNav.kt:4623" to "gyro-ambiguous candidate ListItem; the headline Text(doc.displayName) follows past the window",
+        // the text lambda, the clickable is the ListItem modifier line);
+        // (TL-M1, 2026-11-29) the filmstrip seam (+8 lines at the
+        // TimelineScreen call) moved it once more (4623 → 4631).
+        "AppNav.kt:4631" to "gyro-ambiguous candidate ListItem; the headline Text(doc.displayName) follows past the window",
         // The DONE export card's two tap wirings (select-mode toggle /
         // open): the clickable rides the CARD modifier while the label —
         // the source filename headline Text — sits in the card's content
