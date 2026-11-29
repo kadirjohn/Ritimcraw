@@ -90,6 +90,15 @@ class EncodedYuvPassParityTest {
             ev = 1f, tempK = 6400f, tint = 12f),
         Case("8-bit limited 709 sRGB 709 -0.5EV cool", 8, false, SourceMatrix.BT709, SourceTransfer.Srgb, SourcePrimaries.BT709,
             ev = -0.5f, tempK = 4800f, tint = -9f),
+        // F-03 Group 1 (night 2026-11-29): the two phone-log curves'
+        // encoded entrances — the GLSL twins of samsungLogToLinear /
+        // appleLog2ToLinear vs the CPU oracle. Both curves are pure
+        // pow()/sqrt() piecewise math (the same transcendental class the
+        // MiLog leg already carries), so the strict 0.01% bound holds.
+        Case("10-bit full 2020 SamsungLog 2020 (Galaxy Log clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.SamsungLog, SourcePrimaries.BT2020),
+        Case("10-bit full 2020 AppleLog2 AppleWideGamut (Apple Log 2 ProRes clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.AppleLog2, SourcePrimaries.AppleWideGamut),
+        Case("8-bit limited 709 SamsungLog 709 +0.5EV warm", 8, false, SourceMatrix.BT709, SourceTransfer.SamsungLog, SourcePrimaries.BT709,
+            ev = 0.5f, tempK = 6200f, tint = 8f),
     )
 
     @Test

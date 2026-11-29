@@ -31,8 +31,16 @@ enum class SourcePrimaries {
     BT601,
     /** ITU-R BT.709 — the H.264/HEVC SDR convention (EncodedAdapters' untagged default). */
     BT709,
-    /** ITU-R BT.2020 — Mi-Log's native primaries (the Xiaomi DCTL) and HDR containers. */
+    /** ITU-R BT.2020 — Mi-Log's native primaries (the Xiaomi DCTL), Samsung Log's (its whitepaper p. 7) and HDR containers. */
     BT2020,
+    /**
+     * Apple Wide Gamut (F-03 Group 1, night 2026-11-29) — Apple Log 2's
+     * native primaries (Apple_Log_2_White_Paper.pdf p. 6: R 0.725/0.301,
+     * G 0.221/0.814, B 0.068/-0.076, D65). The same dataset core's
+     * GamutId::AppleWideGamut already pins (commit (e)); an input-profile
+     * choice (Samsung Log / Apple Log 2) resolves it, never the container.
+     */
+    AppleWideGamut,
 }
 
 /**
@@ -73,6 +81,22 @@ enum class SourceTransfer {
      * container's own (the truth rule).
      */
     MiLogBypass,
+    /**
+     * F-03 Group 1 (night 2026-11-29): Samsung Log — the Galaxy Log curve
+     * (Samsung Log White Paper_En.pdf pp. 5-6; two log10 pieces, the lower
+     * one a2*log10(B2 - x) + Y2). Pairs with BT2020 primaries (the paper's
+     * own Table 2, p. 7). Never container-declared on Android — only the
+     * clip's INPUT PROFILE choice resolves it.
+     */
+    SamsungLog,
+    /**
+     * F-03 Group 1: Apple Log 2 — the Apple Log 2 curve
+     * (Apple_Log_2_White_Paper.pdf pp. 4-5; log2 piece + parabola toe),
+     * the same math the LUT side's TransferId::AppleLog pins. Pairs with
+     * Apple Wide Gamut primaries (the paper's p. 6 table). Only the clip's
+     * INPUT PROFILE choice resolves it.
+     */
+    AppleLog2,
 }
 
 /** The YCbCr -> RGB matrix the decode uses. */
@@ -498,4 +522,46 @@ object SourceProfileVectors {
         0.069027617147078085f, 0.91958066688702855f, 0.011361422575400829f,
         0.016364235071680729f, 0.088017162471727015f, 0.89556497272598312f,
     )
+
+    // ---- Samsung Log (F-03 Group 1, night 2026-11-29; Samsung Log White
+    // Paper_En.pdf pp. 5-6, constants at the paper's printed precision;
+    // the equations are images — extracted by OCR at 400-600 dpi and LOCKED
+    // against the paper's Table 1 (p. 6) anchors on the core side) ----
+    // NOTE the load-bearing detail: the LOWER piece is a2*log10(B2 - x) + Y2
+    // (B2 MINUS x), the inverse B2 - 10^((y - Y2)/a2).
+    const val SAMSUNG_X0 = -0.05f
+    const val SAMSUNG_YT = 0.206561909f
+    const val SAMSUNG_A1 = 0.258984868f
+    const val SAMSUNG_B1 = 0.0003645f
+    const val SAMSUNG_Y1 = 0.720504856f
+    const val SAMSUNG_A2 = -0.20942f
+    const val SAMSUNG_B2 = 0.016904f
+    const val SAMSUNG_Y2 = -0.24597f
+
+    /** Samsung Log encoded -> scene linear (core/src/Transfer.cpp samsungLogToLinear). */
+    fun samsungLogToLinear(y: Float): Float = when {
+        y < 0.0f -> SAMSUNG_X0
+        y >= SAMSUNG_YT ->
+            Math.pow(10.0, ((y - SAMSUNG_Y1) / SAMSUNG_A1).toDouble()).toFloat() - SAMSUNG_B1
+        else -> SAMSUNG_B2 -
+            Math.pow(10.0, ((y - SAMSUNG_Y2) / SAMSUNG_A2).toDouble()).toFloat()
+    }
+
+    // ---- Apple Log 2 (F-03 Group 1; Apple_Log_2_White_Paper.pdf pp. 4-5,
+    // constants verbatim — the same math core's Color.cpp pins for the LUT
+    // side's TransferId::AppleLog) ----
+    const val APPLE2_R0 = -0.05641088f
+    const val APPLE2_C = 47.28711236f
+    const val APPLE2_BETA = 0.00964052f
+    const val APPLE2_GAMMA = 0.08550479f
+    const val APPLE2_DELTA = 0.69336945f
+    val APPLE2_PT: Float = APPLE2_C * (0.01f - APPLE2_R0) * (0.01f - APPLE2_R0)
+
+    /** Apple Log 2 encoded -> scene linear (core/src/Transfer.cpp appleLog2ToLinear). */
+    fun appleLog2ToLinear(p: Float): Float = when {
+        p < 0.0f -> APPLE2_R0
+        p >= APPLE2_PT ->
+            Math.pow(2.0, ((p - APPLE2_DELTA) / APPLE2_GAMMA).toDouble()).toFloat() - APPLE2_BETA
+        else -> Math.sqrt((p / APPLE2_C).toDouble()).toFloat() + APPLE2_R0
+    }
 }

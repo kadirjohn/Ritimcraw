@@ -60,7 +60,7 @@ data class EncodedColorSpec(
             SourceMatrix.BT2020 -> 2
         }
 
-    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass. */
+    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass, 6 SamsungLog, 7 AppleLog2. */
     val nativeTransfer: Int
         get() = when (profile.transfer) {
             SourceTransfer.MiLog -> 0
@@ -71,13 +71,23 @@ data class EncodedColorSpec(
             // A2 (12-parity): the user's Raw Log / Bypass choice — the sample
             // codes pass through to the working space (core ordinal 5).
             SourceTransfer.MiLogBypass -> 5
+            // F-03 Group 1: the phone-log curves' encoded entrances.
+            SourceTransfer.SamsungLog -> 6
+            SourceTransfer.AppleLog2 -> 7
             // HDR curves: approximated (see [approximations]).
             SourceTransfer.Hlg, SourceTransfer.Pq -> 1
         }
 
-    /** core EncodedPrimaries ordinal: 0 BT709 (the working space), 1 BT2020. */
+    /** core EncodedPrimaries ordinal: 0 BT709 (the working space), 1 BT2020, 2 AppleWideGamut. */
     val nativePrimaries: Int
-        get() = if (profile.primaries == SourcePrimaries.BT2020) 1 else 0
+        get() = when (profile.primaries) {
+            SourcePrimaries.BT2020 -> 1
+            // F-03 Group 1: Apple Log 2's own gamut — folded to the Rec.709
+            // working space in linear light by the same gamutToGamut dataset
+            // core pins (GamutId::AppleWideGamut).
+            SourcePrimaries.AppleWideGamut -> 2
+            else -> 0
+        }
 
     /** The same spec with the depth the decoder ACTUALLY produced (8 or 10). */
     fun withDecodedBitDepth(bits: Int): EncodedColorSpec {

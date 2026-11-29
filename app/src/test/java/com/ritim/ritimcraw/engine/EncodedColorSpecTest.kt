@@ -3,6 +3,7 @@ package com.ritim.ritimcraw.engine
 import com.ritim.ritimcraw.data.color.PlanStep
 import com.ritim.ritimcraw.data.color.SourceMatrix
 import com.ritim.ritimcraw.data.color.SourcePrimaries
+import com.ritim.ritimcraw.data.color.SourceProfile
 import com.ritim.ritimcraw.data.color.SourceProfileVectors
 import com.ritim.ritimcraw.data.color.SourceRange
 import com.ritim.ritimcraw.data.color.SourceTransfer
@@ -244,5 +245,68 @@ class EncodedColorSpecTest {
         // and luma is preserved: Kr*R + Kg*G + Kb*B == Y for the 2020 weights
         val luma = 0.2627f * rgb[0] + 0.6780f * rgb[1] + 0.0593f * rgb[2]
         assertEquals(y, luma, 2e-4f)
+    }
+
+    // ---- F-03 Group 1 (night 2026-11-29): the named log curves' ordinals ----
+
+    @Test
+    fun named_log_transfers_map_to_core_ordinals_6_and_7() {
+        fun specOf(transfer: com.ritim.ritimcraw.data.color.SourceTransfer) = EncodedColorSpec(
+            profile = SourceProfile(
+                primaries = SourcePrimaries.BT709, transfer = transfer, matrix = SourceMatrix.BT709,
+                range = SourceRange.Limited, bitDepth = 8,
+                primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                rangeProvenance = null, bitDepthProvenance = null,
+            ),
+            declaredBitDepth = 8,
+        )
+        // The header's own contract: 6 SamsungLog, 7 AppleLog2 (append-only —
+        // 0..5 unchanged, the pre-F-03 ordinals stay bit-identical).
+        assertEquals(6, specOf(com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog).nativeTransfer)
+        assertEquals(7, specOf(com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2).nativeTransfer)
+        assertEquals(0, specOf(com.ritim.ritimcraw.data.color.SourceTransfer.MiLog).nativeTransfer)
+        assertEquals(5, specOf(com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass).nativeTransfer)
+    }
+
+    @Test
+    fun apple_wide_gamut_maps_to_core_primaries_ordinal_2() {
+        val spec = EncodedColorSpec(
+            profile = SourceProfile(
+                primaries = SourcePrimaries.AppleWideGamut,
+                transfer = com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2,
+                matrix = SourceMatrix.BT709, range = SourceRange.Limited, bitDepth = 10,
+                primariesProvenance = null, transferProvenance = null, matrixProvenance = null,
+                rangeProvenance = null, bitDepthProvenance = null,
+            ),
+            declaredBitDepth = 10,
+        )
+        assertEquals(2, spec.nativePrimaries)
+        // The other primaries keep their own ordinals (append-only).
+        assertEquals(1, spec.copy(
+            profile = spec.profile.copy(primaries = SourcePrimaries.BT2020)).nativePrimaries)
+        assertEquals(0, spec.copy(
+            profile = spec.profile.copy(primaries = SourcePrimaries.BT709)).nativePrimaries)
+    }
+
+    @Test
+    fun samsung_log_pairs_with_bt2020_primaries_in_the_wire_shape() {
+        // The named-profile pair the UI writes: Samsung Log + BT.2020 (the
+        // whitepaper's Table 2, p. 7) — the profile-level contract the
+        // session open and the export both consume.
+        val profile = SourceProfile(
+            primaries = SourcePrimaries.BT2020,
+            transfer = com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog,
+            matrix = SourceMatrix.BT709, range = SourceRange.Full, bitDepth = 10,
+            primariesProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+            matrixProvenance = null, rangeProvenance = null, bitDepthProvenance = null,
+        )
+        val spec = EncodedColorSpec(profile = profile, declaredBitDepth = 10)
+        assertEquals(6, spec.nativeTransfer)
+        assertEquals(1, spec.nativePrimaries)
+        assertEquals(true, spec.fullRange)
+        // describe() names both legs.
+        assertTrue(spec.describe().contains("SamsungLog"))
+        assertTrue(spec.describe().contains("BT2020"))
     }
 }

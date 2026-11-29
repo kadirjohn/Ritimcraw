@@ -118,4 +118,56 @@ class ClipInputProfileStoreTest {
         assertNull(ClipInputProfile.fromName("auto"))
         assertNull(ClipInputProfile.fromName("log_bypass"))
     }
+
+    // ---- F-03 Group 1 (night 2026-11-29): the named log profiles ----
+
+    @Test
+    fun samsung_log_and_apple_log_2_persist_and_read_back() {
+        val f = tempFile()
+        val store = ClipInputProfileStore(f)
+        store.put("src-a", ClipInputProfile.SAMSUNG_LOG)
+        store.put("src-b", ClipInputProfile.APPLE_LOG_2)
+        val reread = ClipInputProfileStore(f)
+        assertEquals(ClipInputProfile.SAMSUNG_LOG, reread.get("src-a"))
+        assertEquals(ClipInputProfile.APPLE_LOG_2, reread.get("src-b"))
+        // Sibling clips stay AUTO and the wire names round-trip.
+        val text = f.readText(StandardCharsets.UTF_8)
+        assertTrue(text.contains("SAMSUNG_LOG"))
+        assertTrue(text.contains("APPLE_LOG_2"))
+    }
+
+    @Test
+    fun an_unknown_wire_name_degrades_to_auto_not_a_named_log() {
+        val f = tempFile()
+        f.parentFile?.mkdirs()
+        f.writeText(
+            "{\"version\":1,\"inputProfiles\":{\"src-x\":\"SAMSUNG_LOG\",\"src-y\":\"FUTURE_CURVE\"}}",
+            StandardCharsets.UTF_8,
+        )
+        val store = ClipInputProfileStore(f)
+        assertEquals(ClipInputProfile.SAMSUNG_LOG, store.get("src-x"))
+        // A future curve an old build does not know: AUTO (row-tolerant),
+        // never a silent named-log decode.
+        assertEquals(ClipInputProfile.AUTO, store.get("src-y"))
+    }
+
+    @Test
+    fun transfer_override_resolves_the_named_curves() {
+        // AUTO keeps the container's tags (null — today's behavior).
+        assertNull(ClipInputProfile.AUTO.transferOverride)
+        // The A2 bypass stays itself.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass,
+            ClipInputProfile.LOG_BYPASS.transferOverride,
+        )
+        // F-03: the named profiles resolve their own curves.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog,
+            ClipInputProfile.SAMSUNG_LOG.transferOverride,
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2,
+            ClipInputProfile.APPLE_LOG_2.transferOverride,
+        )
+    }
 }

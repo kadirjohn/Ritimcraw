@@ -38,8 +38,8 @@ uniform ivec2 uSrcSize;    // luma plane size
 uniform ivec2 uChromaSize; // chroma plane size (ceil(w/2), ceil(h/2))
 uniform vec4 uRange;       // offY, rangeY, offC, rangeC (code units)
 uniform vec4 uCoef;        // rV, gU, gV, bU
-uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough)
-uniform int uGamut;        // 1 = BT.2020 -> Rec.709 matrix
+uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough), 6 SamsungLog, 7 AppleLog2
+uniform int uGamut;        // 1 = BT.2020 -> Rec.709 matrix, 2 = Apple Wide Gamut -> Rec.709
 uniform mat3 uGm;          // row-major (uploaded with transpose)
 uniform vec3 uGain;        // WB/temp/tint gains
 uniform float uExposure;   // 2^ev
@@ -77,6 +77,41 @@ float mcrawProxyToLinear(float code) {
     return cutLin + linRef * (pow(2.0, s) - 1.0);
 }
 
+// F-03 Group 1 (night 2026-11-29): Samsung Log decode — core/src/Transfer.cpp
+// samsungLogToLinear, line for line. The whitepaper's lower piece is
+// a2*log10(B2 - x) + Y2 (the MINUS is the load-bearing detail), so the
+// inverse subtracts: B2 - 10^((y - Y2)/a2). Constants at the paper's
+// printed precision (Table 1 anchors reproduced by test_transfer).
+const float kSamX0 = -0.05;
+const float kSamYt = 0.206561909;
+const float kSamA1 = 0.258984868;
+const float kSamB1 = 0.0003645;
+const float kSamY1 = 0.720504856;
+const float kSamA2 = -0.20942;
+const float kSamB2 = 0.016904;
+const float kSamY2 = -0.24597;
+
+float samsungLogToLinear(float y) {
+    if (y < 0.0) return kSamX0;
+    if (y >= kSamYt) return pow(10.0, (y - kSamY1) / kSamA1) - kSamB1;
+    return kSamB2 - pow(10.0, (y - kSamY2) / kSamA2);
+}
+
+// F-03 Group 1: Apple Log 2 decode — core/src/Transfer.cpp appleLog2ToLinear
+// (the same math the LUT side's TransferId::AppleLog pins in Color.cpp).
+const float kAp2R0 = -0.05641088;
+const float kAp2C = 47.28711236;
+const float kAp2Beta = 0.00964052;
+const float kAp2Gamma = 0.08550479;
+const float kAp2Delta = 0.69336945;
+const float kAp2Pt = kAp2C * (0.01 - kAp2R0) * (0.01 - kAp2R0);
+
+float appleLog2ToLinear(float p) {
+    if (p < 0.0) return kAp2R0;
+    if (p >= kAp2Pt) return pow(2.0, (p - kAp2Delta) / kAp2Gamma) - kAp2Beta;
+    return sqrt(p / kAp2C) + kAp2R0;
+}
+
 float spowf(float x, float e) {
     return x < 0.0 ? -pow(-x, e) : pow(x, e);
 }
@@ -86,6 +121,11 @@ float decodeOne(float x) {
     if (uTransfer == 1) return x <= 0.081 ? x / 4.5 : spowf((x + 0.099) / 1.099, 1.0 / 0.45);
     if (uTransfer == 2) return x <= 0.040449936 ? x / 12.92 : spowf((x + 0.055) / 1.055, 2.4);
     if (uTransfer == 4) return mcrawProxyToLinear(x);
+    // F-03 Group 1: the two phone-log curves' encoded entrances (the same
+    // piecewise math as core, pure pow/exp — no transcendental parity risk
+    // beyond the pow the MiLog leg already carries).
+    if (uTransfer == 6) return samsungLogToLinear(x);
+    if (uTransfer == 7) return appleLog2ToLinear(x);
     // A2 (12-parity): uTransfer 5 (MiLogBypass) and 3 (Linear) both fall
     // through to the passthrough — the sample code IS the working-space value
     // (the Raw Log / Bypass input choice; Linear was always this shape).
@@ -136,7 +176,7 @@ void main() {
     g = decodeOne(g);
     b = decodeOne(b);
     vec3 rgb = vec3(r, g, b);
-    if (uGamut == 1) rgb = uGm * rgb;
+    if (uGamut == 1 || uGamut == 2) rgb = uGm * rgb;
     rgb = rgb * uGain * uExposure;
     oCol = vec4(rgb, 1.0);
 }
@@ -180,8 +220,15 @@ void setEncodedYuvUniforms(unsigned int program, const EncodedYuvPassParams& pr)
         if (pr.matrix == 0) { coef[0] = 1.402f;  coef[1] = 0.344136f; coef[2] = 0.714136f; coef[3] = 1.772f; }
         if (pr.matrix == 2) { coef[0] = 1.4746f; coef[1] = 0.164553f; coef[2] = 0.571353f; coef[3] = 1.8814f; }
         float gm[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-        const bool gamut = pr.primaries == 1;
-        if (gamut) rawedit::gamutToGamut(rawedit::GamutId::Rec2020, rawedit::GamutId::Rec709, gm);
+        const bool gamut = pr.primaries == 1 || pr.primaries == 2;
+        if (gamut) {
+            // F-03 Group 1: Apple Wide Gamut folds through the same
+            // gamutToGamut dataset Color.cpp pins (kPAppleWg).
+            const rawedit::GamutId from = pr.primaries == 2
+                ? rawedit::GamutId::AppleWideGamut
+                : rawedit::GamutId::Rec2020;
+            rawedit::gamutToGamut(from, rawedit::GamutId::Rec709, gm);
+        }
         const float t = pr.tempK - 5600.0f;
         const float gains[3] = {1.0f + t * 0.002f + pr.tint * 0.002f,
                                 1.0f - pr.tint * 0.002f,
@@ -197,7 +244,8 @@ void setEncodedYuvUniforms(unsigned int program, const EncodedYuvPassParams& pr)
         glUniform4f(glGetUniformLocation(prog, "uRange"), offY, rangeY, offC, rangeC);
         glUniform4f(glGetUniformLocation(prog, "uCoef"), coef[0], coef[1], coef[2], coef[3]);
         glUniform1i(glGetUniformLocation(prog, "uTransfer"), pr.transfer);
-        glUniform1i(glGetUniformLocation(prog, "uGamut"), gamut ? 1 : 0);
+        glUniform1i(glGetUniformLocation(prog, "uGamut"),
+                    gamut ? (pr.primaries == 2 ? 2 : 1) : 0);
         glUniformMatrix3fv(glGetUniformLocation(prog, "uGm"), 1, GL_TRUE, gm);
         glUniform3f(glGetUniformLocation(prog, "uGain"), gains[0], gains[1], gains[2]);
         glUniform1f(glGetUniformLocation(prog, "uExposure"), exposure);
