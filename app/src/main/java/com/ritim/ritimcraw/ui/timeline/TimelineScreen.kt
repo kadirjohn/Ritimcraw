@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.ui.timeline
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -45,26 +46,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.Access
@@ -99,8 +108,10 @@ import com.ritim.ritimcraw.ui.theme.RitimTheme
 import com.ritim.ritimcraw.ui.theme.Tnum
 import com.ritim.ritimcraw.util.Format
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 /**
  * The timeline editing screen (Stage C UI, spec TL-03/04/05/07/16/17) —
@@ -266,6 +277,7 @@ fun TimelineScreen(
     audio: AudioStore,
     sourceFdFor: (String) -> Int = { -1 },
     sourceMimeFor: (String) -> String? = { null },
+    sourceThumbnailAt: (String) -> String? = { null },
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -466,6 +478,38 @@ fun TimelineScreen(
             sources.associate { it.id to it.displayOrId }
         }
         val scroll = rememberScrollState()
+
+        // ---- TL-M1: the filmstrip bitmap cache ----
+        // ONE decoded thumbnail per SOURCE, decoded once and kept for
+        // the screen's life (the clips of one source share its bitmap —
+        // a repeated clip block draws the same decoded frame, never a
+        // second decode). The bound + eviction are the pure rules
+        // (ClipFilmstrip): the cache holds at most MAX entries and
+        // drops the bitmaps NO rendered clip uses anymore as soon as it
+        // is over — an in-use bitmap is never evicted.
+        // The effect keys on the ACTIVE SOURCE SET (not the project): a
+        // drag preview recomposes every drag frame, but the source set
+        // changes only when clips are actually added/removed — the set's
+        // equality absorbs the per-frame churn.
+        val filmstripCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+        // (audit F1) The screen-level in-flight decode lock: clips of the
+        // SAME source composing in the same frame share one decode.
+        val filmstripInFlight = remember { mutableSetOf<String>() }
+        val filmstripActiveSources = remember(displayProject) {
+            displayProject.clips.mapNotNull { it.sourceId }.toSet()
+        }
+        // Cache writes subscribe too (the map keys read HERE, so a decode
+        // landing re-runs the effect): the 25th bitmap's arrival evicts
+        // the stale entries immediately, never at the next clip change.
+        val filmstripCacheSize = filmstripCache.keys.size
+        LaunchedEffect(filmstripActiveSources, filmstripCacheSize) {
+            val evict = ClipFilmstrip.cacheEvictions(
+                cached = filmstripCache.keys.toSet(),
+                active = filmstripActiveSources,
+                max = ClipFilmstrip.MAX_CACHED_SOURCE_BITMAPS,
+            )
+            evict.forEach { filmstripCache.remove(it) }
+        }
 
         // Scrub (TL-07): the tapped/dragged ruler position becomes the
         // playhead frame, snapped to the project's edit points (clip
@@ -955,10 +999,14 @@ fun TimelineScreen(
                                                 displayProject,
                                                 track.id,
                                             ),
+                                            trackKind = track.kind,
                                             pxPerFrame = pxPerFrame,
                                             fps = displayProject.output.fps,
                                             selectedClipId = selectedClipId,
                                             sourceNames = sourceNames,
+                                            filmstripCache = filmstripCache,
+                                            filmstripInFlight = filmstripInFlight,
+                                            sourceThumbnailAt = sourceThumbnailAt,
                                             onSelect = { id ->
                                                 selectedClipId =
                                                     if (selectedClipId == id) null else id
@@ -1504,10 +1552,14 @@ private fun TrackHeader(kind: TrackKind) {
 @Composable
 private fun TimelineTrackLane(
     clips: List<TimelineClip>,
+    trackKind: TrackKind,
     pxPerFrame: Float,
     fps: Int,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
+    filmstripCache: SnapshotStateMap<String, ImageBitmap>,
+    filmstripInFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
     onSelect: (String) -> Unit,
     onMoveStart: (String) -> Unit,
     onMoveDrag: (String, Float) -> Unit,
@@ -1526,6 +1578,14 @@ private fun TimelineTrackLane(
                 clip = clip,
                 pxPerFrame = pxPerFrame,
                 fps = fps,
+                // The filmstrip's track gate (see ClipFilmstrip's KDoc,
+                // TL-M1): only a VIDEO block paints the source's frames.
+                // A linked pair's AUDIO half shares the video's sourceId
+                // but is not video — Klipp's Waveform lane there, the
+                // plain block here — so painting its video frames under
+                // the audio row would duplicate the video lane's look a
+                // lane below (visual noise, no information).
+                showFilmstrip = trackKind == TrackKind.VIDEO,
                 selected = clip.id == selectedClipId,
                 // Known source → its display name; a source since
                 // removed from the Library → its raw id (honest);
@@ -1533,6 +1593,9 @@ private fun TimelineTrackLane(
                 label = clip.sourceId
                     ?.let { sourceNames[it] ?: it }
                     ?: clip.id,
+                filmstripCache = filmstripCache,
+                filmstripInFlight = filmstripInFlight,
+                sourceThumbnailAt = sourceThumbnailAt,
                 onSelect = onSelect,
                 onMoveStart = onMoveStart,
                 onMoveDrag = onMoveDrag,
@@ -1555,14 +1618,43 @@ private fun TimelineTrackLane(
  * (TL-04) — they are composed AFTER the body's handlers so they win
  * the pointer dispatch, and every handler passes the clip ID, which
  * the screen resolves against the committed project per call.
+ *
+ * TL-M1 FILMSTRIP: a VIDEO track's clip whose source has a persisted
+ * library thumbnail (ThumbnailStore PNG) paints it as a TILED
+ * FILMSTRIP under the label — one decoded frame per source,
+ * center-cropped into tiles that divide the block's width
+ * (ClipFilmstrip's rules), under a surface-color scrim so the label
+ * stays readable. A source with NO thumbnail (not generated, failed
+ * decode), a TEXT track's clip, or a null sourceId renders the block
+ * exactly as before — the plain Text-only look, never a crash, never
+ * a fabricated frame. Audio clips render no filmstrip (the track gate —
+ * see TimelineTrackLane): a linked pair's audio half shares the video's
+ * sourceId, but painting the video's frames in the audio lane would
+ * duplicate the video lane one lane below; the plain look is the audio
+ * row's honest state.
+ *
+ * @param showFilmstrip the track gate: only a VIDEO lane's blocks
+ *   consult the filmstrip (see the KDoc above).
+ * @param filmstripCache the screen-level decoded-thumbnail cache (see
+ *   TimelineScreen KDoc, FILMSTRIP): ONE ImageBitmap per source id,
+ *   decoded once, shared by every clip of the source.
+ * @param filmstripInFlight the screen-level decode lock (audit F1):
+ *   the set of source ids whose decode is RUNNING right now — clips of
+ *   the same source composing in one frame share the single decode.
+ * @param sourceThumbnailAt the source's persisted thumbnail path (the
+ *   Library's thumbnailAt seam), or null when none exists.
  */
 @Composable
 private fun ClipBlock(
     clip: TimelineClip,
     pxPerFrame: Float,
     fps: Int,
+    showFilmstrip: Boolean,
     selected: Boolean,
     label: String,
+    filmstripCache: SnapshotStateMap<String, ImageBitmap>,
+    filmstripInFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
     onSelect: (String) -> Unit,
     onMoveStart: (String) -> Unit,
     onMoveDrag: (String, Float) -> Unit,
@@ -1613,6 +1705,35 @@ private fun ClipBlock(
                 )
             },
     ) {
+        // (TL-M1) The filmstrip, under everything else: the source's
+        // decoded library thumbnail tiled across the block. Composed
+        // BEFORE the cue strips and the label so they draw OVER it
+        // (z-order = composition order). The track gate first — only a
+        // video lane's blocks consult the bitmap at all.
+        val filmstrip = if (showFilmstrip) {
+            filmstripBitmapFor(
+                sourceId = clip.sourceId,
+                cache = filmstripCache,
+                inFlight = filmstripInFlight,
+                sourceThumbnailAt = sourceThumbnailAt,
+            )
+        } else {
+            null
+        }
+        if (filmstrip != null) {
+            val filmstripDescription = stringResource(R.string.timeline_filmstrip)
+            ClipFilmstripCanvas(
+                bitmap = filmstrip,
+                widthPx = with(density) { widthDp.toPx() },
+                selected = selected,
+                modifier = Modifier
+                    .matchParentSize()
+                    .testTag(TimelineFilmstripTags.filmstrip(clip.id))
+                    .semantics {
+                        contentDescription = filmstripDescription
+                    },
+            )
+        }
         // (F4-1) The cue mini-strips: every cue the clip carries shows
         // as a thin block at the top edge, positioned by the cue's OWN
         // movie time (the µs -> frame -> px chain, the same axis the
@@ -1716,6 +1837,146 @@ private fun TrimZone(
                 )
             },
     )
+}
+
+// ---------------------------------------------------------------------------
+// Clip filmstrip (TL-M1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The filmstrip's test tags (TL-M1): one per clip block that paints a
+ * filmstrip, addressed by clip id (the ExportsScreen export_info_
+ * pattern). The Canvas node carries the tag; the a11y description rides
+ * the SAME node's semantics (a decorative-at-a-glance strip, but named
+ * for screen readers — StaticA11yAuditTest's labelled-node rule).
+ */
+private object TimelineFilmstripTags {
+    fun filmstrip(clipId: String): String = "timeline-clip-filmstrip:$clipId"
+}
+
+/**
+ * The source's decoded thumbnail for a clip block (TL-M1): the
+ * screen-level cache FIRST (one decode per source, shared by every
+ * clip of that source), then the decode-and-cache miss path. A source
+ * with no persisted PNG, a failed decode, or a null sourceId (a text
+ * clip) answers null — the caller renders the plain block.
+ *
+ * The decode keys on the source id (the Library row's
+ * produceState/BitmapFactory discipline, keyed the same way): a
+ * RECOMPOSITION of the same clip never re-decodes (the cache answers),
+ * and the decode itself runs OFF the UI thread (Dispatchers.IO, the
+ * same pattern as LibraryRow) and lands in the cache when it lands.
+ */
+@Composable
+private fun filmstripBitmapFor(
+    sourceId: String?,
+    cache: SnapshotStateMap<String, ImageBitmap>,
+    inFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
+): ImageBitmap? {
+    if (sourceId == null) return null
+    val cached = cache[sourceId]
+    if (cached != null) return cached
+    // Miss: resolve the persisted PNG's path and decode once. The path
+    // read is remembered per source (a recomposition of the same source
+    // does not re-read the store), and the decode is launched only
+    // when a path exists — a missing thumbnail composes NOTHING extra.
+    val path = remember(sourceId) { sourceThumbnailAt(sourceId) }
+    if (path == null) return null
+    // One in-flight decode per source ACROSS THE SCREEN: several clips
+    // of the same source compose in the same frame (a split clip, a
+    // duplicated clip) and each clip's LaunchedEffect would otherwise
+    // launch its own decode of the SAME PNG (audit F1 — the outcome is
+    // identical but the work is duplicated). The screen-level in-flight
+    // set is the single lock: the first clip in claims the decode, the
+    // rest see the claim and compose no second one; the claim is
+    // released on every exit path (decoded, failed, cancelled) so a
+    // later recomposition retries honestly.
+    if (!inFlight.add(sourceId)) return null
+    LaunchedEffect(path) {
+        try {
+            val decoded = withContext(Dispatchers.IO) {
+                try {
+                    BitmapFactory.decodeFile(path)
+                } catch (e: Exception) {
+                    null
+                }
+            }?.asImageBitmap()
+            if (decoded != null) {
+                cache[sourceId] = decoded
+            }
+        } finally {
+            inFlight.remove(sourceId)
+        }
+    }
+    return null
+}
+
+/**
+ * The filmstrip paint (TL-M1): the source's thumbnail CENTER-CROPPED
+ * into tiles that divide the block's width, then a ONE-COLOR scrim of
+ * the block's surface color over them (the brief's label-legibility
+ * rule: the frames show through faded, the label stays readable — the
+ * M3 answer to Klipp's fixed 0.55 alpha, reusing the block's own
+ * surfaceContainerHigh / primaryContainer so selected and unselected
+ * blocks read as their own states). One Canvas paints all tiles + the
+ * scrim (the Ruler's one-pass discipline), the tile grid from
+ * [ClipFilmstrip.tileCount] / [ClipFilmstrip.tileSpan], the crop from
+ * [ClipFilmstrip.centerCropSrcRect] — every rule the pure object owns,
+ * the paint itself owner-verified on device.
+ */
+@Composable
+private fun ClipFilmstripCanvas(
+    bitmap: ImageBitmap,
+    widthPx: Float,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val tileWidthPx = ClipFilmstrip.dpToPx(ClipFilmstrip.TILE_WIDTH_DP, density.density)
+    val heightPx = with(density) { ClipHeight.toPx() }
+    val count = ClipFilmstrip.tileCount(widthPx, tileWidthPx)
+    // The scrim rides the state the block already chose: the selected
+    // block scrims with its primaryContainer, the unselected with its
+    // surfaceContainerHigh — the filmstrip never fights the selection.
+    val scrimColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    Canvas(modifier = modifier) {
+        for (i in 0 until count) {
+            val span = ClipFilmstrip.tileSpan(widthPx, count, i)
+            val src = ClipFilmstrip.centerCropSrcRect(
+                srcW = bitmap.width,
+                srcH = bitmap.height,
+                dstW = span.right - span.left,
+                dstH = heightPx,
+            ) ?: continue // degenerate bitmap: no tile for it
+            // (audit F2) +1 on the tile's dst width: the float→int
+            // truncation of adjacent spans can leave a 1px seam gap at
+            // fractional densities (Klipp pads the same way); the +1
+            // overlaps neighbors by at most a rounding pixel instead
+            // of ever leaving a hole, and the block is clipped to its
+            // own bounds so the last tile cannot bleed past the edge.
+            drawImage(
+                image = bitmap,
+                srcOffset = IntOffset(src.x, src.y),
+                srcSize = IntSize(src.width, src.height),
+                dstOffset = IntOffset(span.left.toInt(), 0),
+                dstSize = IntSize(
+                    (span.right - span.left).toInt() + 1,
+                    heightPx.toInt(),
+                ),
+            )
+        }
+        // The scrim over the tiles (see KDoc): one flat color at the
+        // documented alpha, over EVERY tile — the frames fade to the
+        // block's own surface, the label rides on top.
+        drawRect(
+            color = scrimColor.copy(alpha = 1f - ClipFilmstrip.FILMSTRIP_ALPHA),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
