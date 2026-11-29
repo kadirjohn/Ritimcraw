@@ -104,7 +104,13 @@ const float kAp2C = 47.28711236;
 const float kAp2Beta = 0.00964052;
 const float kAp2Gamma = 0.08550479;
 const float kAp2Delta = 0.69336945;
-const float kAp2Pt = kAp2C * (0.01 - kAp2R0) * (0.01 - kAp2R0);
+// The toe's top, PRE-COMPUTED: 47.28711236 * (0.01 - (-0.05641088))^2.
+// A const-from-const initializer is NOT a constant expression on every
+// driver (the Adreno of the 29-11 device tour rejected the multiplied
+// form at shader compile — "assigning non-constant to 'const float'"
+// at this line — while the JVM validator and other GPUs accept it);
+// the literal keeps the value byte-identical and every driver happy.
+const float kAp2Pt = 0.208555316;
 
 float appleLog2ToLinear(float p) {
     if (p < 0.0) return kAp2R0;
@@ -125,11 +131,16 @@ float spowf(float x, float e) {
 float pqDecodeNits(float code) {
     if (!(code >= 0.0)) return 0.0;
     if (code > 1.0) code = 1.0;
+    // LOCAL floats, never const: the initializer depends on the PARAMETER
+    // (pow(code, ...)), which is not a constant expression — the Adreno of
+    // the 29-11 device tour rejected the const form at compile ("assigning
+    // non-constant to 'const float'"); the m1/m2/c1/c2/c3 literals stay
+    // const (pure literal arithmetic), the derived values are plain floats.
     const float m1 = 2610.0 / 16384.0, m2 = 2523.0 / 32.0;
     const float c1 = 3424.0 / 4096.0, c2 = 2413.0 / 128.0, c3 = 2392.0 / 128.0;
-    const float nm = pow(code, 1.0 / m2);
-    const float num = nm - c1;
-    const float den = c2 - c3 * nm;
+    float nm = pow(code, 1.0 / m2);
+    float num = nm - c1;
+    float den = c2 - c3 * nm;
     if (num <= 0.0 || den <= 0.0) return 0.0;
     return 10000.0 * pow(num / den, 1.0 / m1);
 }
