@@ -94,6 +94,44 @@ class ShareIntentsTest {
         )
     }
 
+    // ---- S-CONF · the multi-share confirmation rule ----------------------
+
+    @Test
+    fun an_empty_uri_list_never_asks() {
+        // [collect] never hands out an empty list (it answers null), but the
+        // rule must stay honest on its own: nothing to import, no dialog.
+        assertNull(ShareIntents.multiShareConfirmation(emptyList()))
+    }
+
+    @Test
+    fun a_single_uri_share_keeps_the_existing_no_dialog_path() {
+        // One file = the current behavior: import, then the single-clip
+        // editor-or-timeline question. No pre-import confirmation.
+        assertNull(
+            ShareIntents.multiShareConfirmation(listOf("content://file/clip.mcraw")),
+        )
+    }
+
+    @Test
+    fun two_uris_ask_before_importing_with_the_count() {
+        assertEquals(
+            2,
+            ShareIntents.multiShareConfirmation(
+                listOf("content://file/a.mcraw", "content://file/b.mcraw"),
+            ),
+        )
+    }
+
+    @Test
+    fun three_uris_ask_before_importing_with_the_count() {
+        assertEquals(
+            3,
+            ShareIntents.multiShareConfirmation(
+                listOf("content://file/a.mp4", "content://file/b.mcraw", "content://file/c.dng"),
+            ),
+        )
+    }
+
     // ---- the uri collection ---------------------------------------------
 
     @Test

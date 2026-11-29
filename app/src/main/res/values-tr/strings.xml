@@ -82,6 +82,13 @@
     <string name="share_imported_partial">%1$d içe aktarıldı, %2$d içe aktarılamadı (Ritimcraw\'ın okuyabileceği klipler değil)</string>
     <string name="share_timeline_added">Klip zaman çizelgesine eklendi</string>
     <string name="share_snackbar_open">Aç</string>
+    <!-- S-CONF (sahip isteği 2026-11-29): çoklu paylaşım, içe aktarmadan
+         önce sorar; tek dosya mevcut akışta kalır. -->
+    <string name="share_multi_dialog_title">%1$d klip paylaşıldı</string>
+    <string name="share_multi_dialog_body">Kitaplığa eklensin mi?</string>
+    <string name="share_multi_dialog_confirm">Kitaplığa ekle</string>
+    <string name="share_multi_dialog_cancel">İptal</string>
+    <string name="share_multi_cancelled">İçe aktarma iptal edildi</string>
 
     <!-- Kitaplık araç çubuğu (araç çubuğu yeniden tasarımı
          2026-11-16): filtre çipinin açılır menüsü, sıralama menüsünün
