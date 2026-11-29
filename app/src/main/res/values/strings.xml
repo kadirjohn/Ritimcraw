@@ -68,6 +68,21 @@
     <string name="library_folder_delete_summary_all_failed">Delete failed: %1$d of %2$d videos could not be deleted (%3$s)</string>
     <string name="library_folder_delete_no_permission">Delete failed: no write access to the folder (%1$s). Recovery: use the change-folder button to pick the folder again.</string>
 
+    <!-- F-01 Share / "Open with" import: the single-clip dialog
+         (editor or timeline), the batch summary snackbar, and the
+         timeline-added snackbar's Open action. -->
+    <string name="share_dialog_title">Clip imported</string>
+    <string name="share_dialog_body">The clip is in the library. Where do you want to work on it?</string>
+    <string name="share_open_editor">Open in the clip editor</string>
+    <string name="share_add_to_timeline">Add to the timeline</string>
+    <string name="share_dialog_cancel">Later</string>
+    <string name="share_imported_one">1 clip imported</string>
+    <string name="share_imported_many">%1$d clips imported</string>
+    <string name="share_imported_none">Import failed: %1$d of the shared files could not be imported. They are not clips Ritimcraw can read.</string>
+    <string name="share_imported_partial">%1$d imported, %2$d could not be imported (not clips Ritimcraw can read)</string>
+    <string name="share_timeline_added">Clip added to the timeline</string>
+    <string name="share_snackbar_open">Open</string>
+
     <!-- Library toolbar (toolbar redesign 2026-11-16): the filter chip's
          dropdown, the sort menu's two sections, and the view-mode
          toggle's action labels. -->

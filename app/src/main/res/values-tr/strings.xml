@@ -68,6 +68,21 @@
     <string name="library_folder_delete_summary_all_failed">Silme başarısız: %2$d videodan %1$d tanesi silinemedi (%3$s)</string>
     <string name="library_folder_delete_no_permission">Silme başarısız: klasöre yazma izni yok (%1$s). Çözüm: klasör değiştir düğmesiyle klasörü yeniden seçin.</string>
 
+    <!-- F-01 Paylaş / "Birlikte aç" içe aktarma: tek klip diyaloğu
+         (editör veya zaman çizelgesi), toplu özet snackbar'ı ve
+         zaman çizelgesine eklendi snackbar'ının Aç eylemi. -->
+    <string name="share_dialog_title">Klip içe aktarıldı</string>
+    <string name="share_dialog_body">Klip kitaplıkta. Nerede çalışmak istersiniz?</string>
+    <string name="share_open_editor">Klip editöründe aç</string>
+    <string name="share_add_to_timeline">Zaman çizelgesine ekle</string>
+    <string name="share_dialog_cancel">Sonra</string>
+    <string name="share_imported_one">1 klip içe aktarıldı</string>
+    <string name="share_imported_many">%1$d klip içe aktarıldı</string>
+    <string name="share_imported_none">İçe aktarma başarısız: paylaşılan %1$d dosya içe aktarılamadı. Bunlar Ritimcraw\'ın okuyabileceği klipler değil.</string>
+    <string name="share_imported_partial">%1$d içe aktarıldı, %2$d içe aktarılamadı (Ritimcraw\'ın okuyabileceği klipler değil)</string>
+    <string name="share_timeline_added">Klip zaman çizelgesine eklendi</string>
+    <string name="share_snackbar_open">Aç</string>
+
     <!-- Kitaplık araç çubuğu (araç çubuğu yeniden tasarımı
          2026-11-16): filtre çipinin açılır menüsü, sıralama menüsünün
          iki bölümü ve görünüm modu düğmesinin eylem etiketleri. -->

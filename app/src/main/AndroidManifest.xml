@@ -41,6 +41,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.Ritimcraw"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
             <!-- Orientation state preservation (owner request 2026-11-11d
@@ -59,10 +60,68 @@
                  per-category scrolls, fullscreen, histogram) remain the
                  safety net for process death and the rare recreation
                  (system-initiated relaunch, don't-keep-activities). -->
+            <!-- launchMode singleTop (F-01, 2026-11-29): a share or
+                 "open with" delivery to a LIVE activity must not recreate
+                 it — onNewIntent receives the intent, the editor state,
+                 the grade and the render session all survive the share
+                 the way they survive a rotation (the configChanges
+                 contract above). -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- F-01 · Share (report F-01, research-after design [R-T8],
+                 2026-11-29): ACTION_SEND + ACTION_SEND_MULTIPLE on the
+                 claimed MIME set — video/* (every video container),
+                 image/* (a manager may spell a DNG's type either way),
+                 image/x-adobe-dng and application/octet-stream (the
+                 honest fallback managers send for extensionless RAW
+                 blobs like .mcraw). DELIBERATELY NO path/extension
+                 filter: a content:// URI does not have to carry the
+                 file name and an intent that only holds extras/ClipData
+                 (ACTION_SEND does) would never match a pathPattern —
+                 the acceptance decision is the FILE's own bytes
+                 (ShareIntents.sniff), the mime is a hint only. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="image/x-adobe-dng" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="image/x-adobe-dng" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <!-- F-01 · "Open with" ([R-T8]): a SEPARATE ACTION_VIEW
+                 filter on the content scheme + the SAME claimed MIME
+                 set — content:// only, never the file:// scheme the app
+                 has no business reading directly. pathPattern/extension
+                 matching is deliberately NOT used as the (sole) filter
+                 here either: a content:// URI often carries no file
+                 name at all, so the VIEW route would silently miss
+                 exactly the opak-URI case the V-3 matrix tests. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="content" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="image/x-adobe-dng" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
 

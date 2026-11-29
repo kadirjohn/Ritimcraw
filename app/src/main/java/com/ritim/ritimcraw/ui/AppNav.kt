@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -107,6 +108,8 @@ import com.ritim.ritimcraw.data.PreviewStatsStore
 import com.ritim.ritimcraw.data.PreviewStatsToggle
 import com.ritim.ritimcraw.data.RenderBackendStore
 import com.ritim.ritimcraw.data.ScrubFramesStore
+import com.ritim.ritimcraw.data.ShareIntents
+import com.ritim.ritimcraw.data.ShareLog
 import com.ritim.ritimcraw.data.SourceKind
 import com.ritim.ritimcraw.data.SourceRepository
 import com.ritim.ritimcraw.data.SystemMonitorStore
@@ -116,9 +119,14 @@ import com.ritim.ritimcraw.data.ThumbnailStore
 import com.ritim.ritimcraw.data.VideoTree
 import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.metadata.Field
+import com.ritim.ritimcraw.data.metadata.FieldStatus
 import com.ritim.ritimcraw.data.metadata.MetadataExtractor
 import com.ritim.ritimcraw.data.metadata.MetadataStore
+import com.ritim.ritimcraw.data.timeline.FrameRange
+import com.ritim.ritimcraw.data.timeline.TimelineClip
+import com.ritim.ritimcraw.data.timeline.TimelineIds
 import com.ritim.ritimcraw.data.timeline.TimelineStore
+import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.engine.ClipThumbnails
 import com.ritim.ritimcraw.engine.CodecMeasurer
 import com.ritim.ritimcraw.engine.CodecProbe
@@ -172,6 +180,7 @@ import com.ritim.ritimcraw.ui.theme.SystemBarIconsEffect
 import com.ritim.ritimcraw.ui.theme.SystemBars
 import com.ritim.ritimcraw.ui.theme.ThemePalettes
 import com.ritim.ritimcraw.ui.theme.ThemeSelection
+import com.ritim.ritimcraw.ui.timeline.TimelineGeometry
 import com.ritim.ritimcraw.ui.timeline.TimelineScreen
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -231,6 +240,13 @@ fun AppNav(
     onThemeModeChange: (ThemeMode) -> Unit = {},
     customThemeId: String = ThemePalettes.DEFAULT_ID,
     onCustomThemePick: (String) -> Unit = {},
+    // F-01 · the share/open intake (MainActivity hands the LATEST parsed
+    // request down): null = no share landed (every other caller —
+    // previews, tests — keeps the default and composes exactly today's
+    // screen). The kick forces the import effect to re-run on a WARM
+    // delivery even when the request object is byte-identical.
+    pendingShare: ShareIntents.Request? = null,
+    pendingShareKick: Int = 0,
 ) {
     val context = LocalContext.current
     // The system-monitor strip's visibility (Settings > Appearance),
@@ -1352,6 +1368,26 @@ fun AppNav(
     // (device-gated, exercised by the owner on device).
     var gyroFolder by remember { mutableStateOf(stores.gyroFolder.get()) }
     var gyroAmbiguous by remember { mutableStateOf<Pair<MediaSource, List<GyroTree.GcsvDocument>>?>(null) }
+    // ---- F-01 · Share / "Birlikte aç" import (report F-01, [R-T8]) ----
+    // The share-driven import rides the SAME per-file pipeline the SAF
+    // picker and the folder browser use (persistable-grant attempt +
+    // repository import with the kind from the FILE's own bytes +
+    // async thumbnail + metadata probe + gyro auto-match), with two
+    // share-specific additions: (1) the persistable grant is BEST-EFFORT
+    // (a share grant is transient by design — the SecurityException is
+    // caught, and a clip whose grant really died surfaces as the
+    // existing Access.LOST row with its re-link recovery, nothing new
+    // invented); (2) a single VIDEO clip asks the editor-or-timeline
+    // question the brief's UX names ("tek klip editörü / timeline'a
+    // ekle") — multiple clips import straight to the library (the
+    // timeline answer is per-clip from its own UI).
+    // The PENDING request + the DIALOG state: pendingShare arrives from
+    // MainActivity (cold start AND warm onNewIntent — the singleTop
+    // contract); the import effect below consumes it off the main
+    // thread (the sniff opens the shared stream); shareDialog holds the
+    // successfully imported clip awaiting the editor/timeline choice.
+    var shareDialog by remember { mutableStateOf<MediaSource?>(null) }
+    val shareOpenActionText = stringResource(R.string.share_snackbar_open)
     // The one-time folder offer: shown at most once per session, only
     // after an import that found no granted folder. rememberSaveable
     // keeps the dismissal across config changes; a fresh app start may
@@ -1649,6 +1685,237 @@ fun AppNav(
     // when neither exists. This adapter only dispatches intents — the
     // device-gated half, like MediaStorePublisher.
     val openMissingText = stringResource(R.string.exports_open_missing_body)
+
+    // ---- F-01 · the share import runner (the SAF picker's exact
+    // per-file pipeline, driven by the intent instead of the picker) ----
+    // Runs once per pendingShareKick (MainActivity bumps it on every
+    // cold-start AND warm delivery), off the main dispatcher (the sniff
+    // opens the shared stream — a binder + provider read), then lands
+    // back on the main scope for the store writes and the UI state.
+    // Per file: the persistable-grant attempt (best-effort — a share
+    // grant is transient by design; the catch is the picker paths' own
+    // contract), the byte sniff, the repository import with the sniff's
+    // own kind (never the mime hint), and the async thumbnail + probe +
+    // gyro auto-match the picker path launches. A file the sniff
+    // rejects (a photo, a text file through the octet-stream back
+    // door) is honestly counted as rejected — never imported to fail
+    // at open. V-3 evidence: every share logs its action, type,
+    // provider authority, display name, size, sniff verdict and
+    // accept decision under ritim-share (debug builds; technical
+    // fields only).
+    LaunchedEffect(pendingShareKick) {
+        val request = pendingShare ?: return@LaunchedEffect
+        val resolver = AndroidUriResolver(context)
+        var importedCount = 0
+        var rejectedCount = 0
+        var firstImported: MediaSource? = null
+        for (uri in request.uris) {
+            // The persistable grant attempt: share grants are transient,
+            // so the SecurityException is EXPECTED and caught (the
+            // LibraryScreen picker's exact contract). A grant that
+            // really is needed later surfaces as the existing
+            // Access.LOST row with its re-link recovery.
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    Uri.parse(uri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (e: SecurityException) {
+                // Non-fatal by design — see above.
+            }
+            // The byte gate: the file's own head decides, never the
+            // intent's mime hint. Provider failures read as UNKNOWN
+            // (a share the provider already refused to open is
+            // honestly rejected, never a crash).
+            val sniffed = withContext(Dispatchers.IO) {
+                try {
+                    val head = ByteArray(ShareIntents.SNIFF_HEAD_BYTES)
+                    var read = 0
+                    resolver.open(uri).use { input ->
+                        while (read < head.size) {
+                            val n = input.read(head, read, head.size - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                    }
+                    ShareIntents.sniff(head.copyOf(read), resolver.size(uri))
+                } catch (e: Throwable) {
+                    ShareIntents.Sniff.UNKNOWN
+                }
+            }
+            val name = try {
+                resolver.displayName(uri)
+            } catch (e: Throwable) {
+                null
+            }
+            val kind = ShareIntents.kindFor(sniffed)
+            val size = try {
+                resolver.size(uri)
+            } catch (e: Throwable) {
+                -1L
+            }
+            ShareLog.i(
+                "share action=${request.action} type=${request.mime ?: "-"} " +
+                    "uri=$uri name=${name ?: "-"} size=$size " +
+                    "sniff=${sniffed.name} accepted=${kind != null}",
+            )
+            if (kind == null) {
+                rejectedCount++
+                continue
+            }
+            try {
+                val imported = stores.sources.import(uri, kind)
+                sources = stores.sources.all()
+                if (firstImported == null) firstImported = imported
+                importedCount++
+                // The async pass the picker path launches (the import
+                // never blocks on the develop — owner request
+                // 2026-11-11 §1); the gyro auto-match rides the same
+                // best-effort contract.
+                scope.launch {
+                    val resolved = resolveGcsvOrientation(imported, imported.displayName)
+                    generateThumbnail(resolved)
+                }
+                scope.launch { probeMetadata(imported) }
+                scope.launch { autoMatchGyro(imported) }
+            } catch (e: Exception) {
+                // The provider refused the open mid-import (a revoked
+                // grant, a gone document): honestly rejected — the
+                // honest row exists only for files that imported.
+                rejectedCount++
+            }
+        }
+        // The announcement: ONE combined message for the whole share
+        // (the folder import's summary shape). A single successful
+        // import opens the editor-or-timeline dialog (any kind — an
+        // MCRAW burst still gets the honest question); anything else
+        // announces through the shell snackbar (the enqueue feedback's
+        // surface — it shows over whatever screen is composed).
+        val single = if (importedCount == 1 && rejectedCount == 0) firstImported else null
+        if (single != null) {
+            shareDialog = single
+        } else {
+            val total = importedCount + rejectedCount
+            val text = when {
+                importedCount == 0 ->
+                    context.getString(R.string.share_imported_none, rejectedCount)
+                importedCount == 1 && total == 1 ->
+                    context.getString(R.string.share_imported_one)
+                rejectedCount == 0 ->
+                    context.getString(R.string.share_imported_many, importedCount)
+                else ->
+                    context.getString(R.string.share_imported_partial, importedCount, rejectedCount)
+            }
+            exportSnackbar.showSnackbar(text, duration = SnackbarDuration.Short)
+        }
+    }
+
+    // F-01 · the timeline answer (the TimelineScreen.addClip rule, run
+    // from the share dialog): append the clip to the video track's end,
+    // with the audio pair gate the screen's own add path applies (the
+    // metadata record's KNOWN-present audio field with a real sample
+    // rate mints the pair — never a guess; the video half carries the
+    // linkedAudioId, the AddClipPair apply rule). Saved directly through
+    // the store (one write, no undo history: the share-added clip is a
+    // committed state the timeline's own BackHandler does not own), and
+    // the snackbar announces with the Open action routing to the
+    // timeline.
+    fun addToTimeline(source: MediaSource) {
+        val project = stores.timeline.load()
+        val trackId = project.tracks
+            .firstOrNull { it.kind == TrackKind.VIDEO }?.id
+            ?: return
+        val start = TimelineGeometry.appendStart(project, trackId)
+        val duration = TimelineGeometry.addDuration(source.frameCount)
+        val clip = TimelineClip(
+            id = TimelineIds.newId(),
+            trackId = trackId,
+            sourceId = source.id,
+            sourceRange = FrameRange(0.0, duration),
+            timelineRange = FrameRange(start, start + duration),
+        )
+        val audioTrackId = project.tracks
+            .firstOrNull { it.kind == TrackKind.AUDIO }?.id
+        val audioField = stores.metadata.get(source.id)?.audio
+        val audioSummary = audioField?.value
+        val hasAudio = audioTrackId != null &&
+            audioField?.status == FieldStatus.KNOWN &&
+            audioSummary != null &&
+            audioSummary.present &&
+            audioSummary.sampleRateHz > 0
+        val next = if (hasAudio) {
+            val audioClip = clip.copy(
+                id = TimelineIds.newId(),
+                trackId = audioTrackId,
+            )
+            // The AddClipPair apply rule: the video half carries the link.
+            project.copy(clips = project.clips + clip.copy(linkedAudioId = audioClip.id) + audioClip)
+        } else {
+            project.copy(clips = project.clips + clip)
+        }
+        stores.timeline.save(next)
+        sources = stores.sources.all()
+        destination = Destination.LIBRARY
+        val text = context.getString(R.string.share_timeline_added)
+        scope.launch {
+            if (exportSnackbar.showSnackbar(
+                    text,
+                    actionLabel = shareOpenActionText,
+                    duration = SnackbarDuration.Long,
+                ) == SnackbarResult.ActionPerformed
+            ) {
+                timelineOpen = true
+            }
+        }
+    }
+
+    // The share dialog (the brief's UX): a single video asks the
+    // editor-or-timeline question. AlertDialog over M3 (the rename
+    // dialog's shape), 48dp rows (the TimelineAddDialog row rule),
+    // dismiss = library. An MCRAW burst (≤ 30 frames, the D-F photo
+    // rule) still asks honestly — the timeline answer adds the clip,
+    // the editor answer opens whatever the record holds.
+    shareDialog?.let { shared ->
+        AlertDialog(
+            onDismissRequest = { shareDialog = null },
+            title = { Text(stringResource(R.string.share_dialog_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.share_dialog_body))
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.share_open_editor)) },
+                        supportingContent = { Text(shared.displayOrId) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable {
+                                shareDialog = null
+                                destination = Destination.LIBRARY
+                                editorSourceId = shared.id
+                            },
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.share_add_to_timeline)) },
+                        supportingContent = { Text(shared.displayOrId) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable {
+                                shareDialog = null
+                                addToTimeline(shared)
+                            },
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { shareDialog = null }) {
+                    Text(stringResource(R.string.share_dialog_cancel))
+                }
+            },
+        )
+    }
+
     val openDngNoViewerText = stringResource(R.string.exports_open_dng_body)
     val openShareText = stringResource(R.string.exports_open_share)
 
