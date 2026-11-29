@@ -1,0 +1,76 @@
+# SÜPERVİZÖR KUYRUĞU — 2026-11-29 gece (4 paralel işçi + bug-fix zinciri)
+
+## GECE SONU DURUMU (08:10 — süpervizör)
+
+**MERGE EDİLENLER (main, hash sırasıyla):** f26fe2fc (F-01 share) → 6e8af71e (E5-C ses) → c37a1a40 (F-03 Samsung/Apple Log) → 8694ee09+6bb2ec71+5c3c321d+14ef3ced+02025145 (BUG zinciri, Pq/Hlg 8/9'a re-anchor'lu rebase) → 6f2ee414+97841dd8 (F1-8d/F-16/F-05 nodelut). Merge commit'leri: 2a24b7ba, f81cd439, 6548d9ee, 1aa4facd, 9c5ddc88.
+**FİNAL KAPILAR (main @ 9c5ddc88):** app 4471 test / 0 fail / 0 ignore (gece başı 4358 → +113 yeni test); desktop 52 SUCCESS / 0 FAILURE; APK üretildi: `app/build/outputs/apk/debug/app-debug.apk` (49.5 MB, 08:07) — sabah cihaza kurulmaya hazır.
+**ORDINAL ÇARPIŞMASI ÇÖZÜLDÜ:** logcurves işçisi EncodedTransfer'a SamsungLog=6/AppleLog2=7 eklemişti; BUG-03 zinciri Pq=6/Hlg=7 kullanmıştı. Rebase'te Pq/Hlg 8/9'a kaydırıldı (enum, shader, jni x2, Kotlin nativeTransfer, test pinleri — hepsi aynı commit'te). BUG-06'nın TransferId Pq/Hlg 13/14'i ayrı enum'da, çakışmasız.
+**KALAN (gece yarısı yetmedi):** Özellik kuyruğu P1-P7 (aşağıda) hiç başlamadı — bug zinciri + merge'ler geceyi aldı. Sahibin ek talimatındaki "önce testlerle main'e, APK hazır" kısmı TAMAM; "sonra yeni özellikleri implement et" kısmı sıradaki gece/sabah işi. BUG-07b (GPU MaxRGB reduction) ayrı iş olarak tanımlı (işçi raporunda).
+
+Tek yazıcı: süpervizör. Ajanlar kuyruğu değiştirmez.
+Kurallar: 27-11 gece kuralları + JDK değişikliği + sabah cihaz turları.
+
+**⚠️ ORTAM DEĞİŞİKLİĞİ (29-11):** Android Studio JBR → Java 25.0.4.1 güncellendi; Kotlin derleyici `JavaVersion.parse` ile patlıyor. TÜM KAPILAR: `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=/Users/kc4ca/Library/Android/sdk ./gradlew --offline :app:assembleDebug :app:testDebugUnitTest --rerun`. Masaüstü: `JAVA_HOME=/opt/homebrew/opt/openjdk@17 bash tools/build-desktop.sh` (52 SUCCESS + 1 kasıtlı beklenen).
+Kapı sayı tabanı (main @ 00127f68): 274 suite / 4358 test / 0 fail.
+
+## ÇALIŞANLAR (4 paralel)
+
+| # | İş | Dal / Worktree | Brif | Durum |
+|---|---|---|---|---|
+| 1 | F-01 Share/"Birlikte aç" import | feat-share-import / night-share | report.md F-01 [R-T8] | koşuyor |
+| 2 | F-03 Grup 1 Samsung Log + Apple Log 2 | feat-log-curves / night-logcurves | report.md F-03 [R-T1] D-D | koşuyor |
+| 3 | E5-C ses export (LUFS/oran/kanal) | feat-audio-export / night-audio | KLIPP §0a.4 Dalga A-2 | ✅ BİTTİ → denetim → ACCEPT → MERGE (6e8af71e; zincir tabanda 182887b7'de bağlıymış — işçi kalan boşlukları kapattı: input ölçüm çifti raporda + LOUDNESS_OK satırı + prefs testi + CMake kayıtları; 274/4361/0) |
+| 4 | F1-8d Node LUT sayfası + F-16 keyframe UI + F-05 LUT ızgarası + Klipp araştırması | feat-node-lut-page / night-nodelut | KLIPP §0a.2 + F-05/F-16 | koşuyor |
+
+Not: 2. işçi F-03 Samsung/Apple Log yapıyor — DİŞ AĞANIN LutTransfer listesinde AppleLog/F-Log/V-Log/S-Log3/CanonLog3/Cineon zaten var (koddan doğrulandı): işçinin işi EncodedTransfer GİRİŞ tarafı + gamut'lar + profile UI (LUT tarafı değil).
+
+**⚠️ ORDINAL ÇARPIŞMASI (süpervizör, 05:25):** 2. işçi EncodedTransfer'a SamsungLog=6/AppleLog2=7 ekliyor; bug-fix zinciri BUG-03'te Pq=6/Hlg=7 kullandı (main'e önce zincir girecek). Merge sırasında logcurves rebase'inde Samsung/Apple 8/9'a kaydırılacak (enum append-only kuralı korunur; nativeTransfer eşlemeleri + EncodedColorSpec + GPU decodeOne + testlerdeki 6/7 sabitleri aynı commit'te güncellenir). Transfer.cpp fonksiyon gövdeleri çakışmaz (farklı eğriler), yalnız ordinal atamaları. Merge'i süpervizör yapar.
+
+## SIRADAKİ — BUG-FIX ZİNCİRİ (sahibin dış bug raporu, süpervizör doğrulaması yapıldı)
+
+**SÜPERVİZÖR 2. BAĞIMSIZ DOĞRULAMA (29-11 gece, kod kanıtlı):** 5 doğru bulgu teyit + 1 yeni bulgu (raporda ve 1. taramada YOK): `jni_bridge.cpp:4533` encoded-source YUV→encoder yolu `outputOetf` geçmiyor (default -1 → Rec709). Şu an ölü kod (encoded HDR planı 2369'da TenBitUnavailable duvarıyla SDR'e düşüyor) ama savunmasız dikiş — BUG-08 kapsamında sertleştirilecek. BUG-08'in "sessiz CPU 8-bit HDR" kısmı süpervizörce ÇÜRÜTÜLDÜ: drtOutput kolonu (jni:3754) OpenDRT display-coded v2 chain çıktısıdır, HDR OETF taşımaz; HDR planı GPU reddinde TenBitUnavailable→fixToEightBit ile dürüstçe SDR'e düşer.
+Zincir worktree: `.claude/worktrees/night-bugfix` / branch `night-bugfix-chain` (süpervizörün; işçiler sırayla aynı ağaçta çalışır, her halka tek atomik commit).
+| Sıra | Bug | Şiddet | Özet | Durum |
+|---|---|---|---|---|
+| 1 | **BUG-03** HLG/PQ girdi decode Rec709 inverse | KRİTİK | EncodedTransfer'a Pq=6/Hlg=7 + gerçek BT.2100 eğrileri (core+shader+jni+Kotlin, dört kapı) | ✅ 82d215f3 — süpervizör kapı doğruladı (app test 0 fail, desktop 52 SUCCESS/0 FAIL) |
+| 2 | **BUG-05** YuvConverter BT.2020 yok | YÜKSEK | Kotlin enum + core kYuvMatrixBt2020 + jni matrix==2 + NativeRgbToI420 matrix seçimi + dual-run tutarlılığı | ✅ abc236b4 — işçi 503 ile öldü, iş TAMAMDI; süpervizör kapıları koşup devraldı-commit (4369 test/0 fail, desktop 52/0) |
+| 3 | **BUG-08** jni:4533 outputOetf dikişi | ORTA | EncodedSource.renderFrameToEncoder zincirine append-only outputOetf (default -1) + Mp4Exporter geçirir; "sessiz CPU 8-bit" kısmı kapatıldı (drtOutput OpenDRT kolonu, HDR OETF taşımıyor) | ✅ 91b1c342 — süpervizör kapı doğruladı (4372/0, desktop 52/0); yeni 23-param signature lock |
+| 4 | **BUG-07** MaxCLL/MaxFALL ölçümü | ORTA | CPU export kolonundan fold + blob'a cll doldurma + clli box patch (fixMdcv deseni); GPU bacak sonrası | ✅ fea74621 — V1 sınırı dürüst: ölçüm YOK (GPU-pending ayrı iş BUG-07b), clli patch bacağı + durum notu + blob overload hazır; 4381/0, desktop 52/0 |
+| 5 | BUG-06 LUT PQ/HLG transfer | düşük | Ndir senaryo; en son | ✅ 7bbaa1f0 — TransferId/LutTransfer'a PQ(13)/HLG(14) + core + shader + UI stringler; 4383/0, desktop 52/0 |
+
+**ZİNCİR TAMAMLANDI (07:31):** 5/5 halka — BUG-03 82d215f3, BUG-05 abc236b4, BUG-08 91b1c342, BUG-07 fea74621, BUG-06 7bbaa1f0. Tüm halkalar süpervizör kapısıyla doğrulandı (app 4383 test/0 fail; desktop 52/0). Zincir main'e MERGE BEKLİYOR (sahip sabah onayı ya da gece deseni gereği süpervizör merge'i — aşağıya bakın).
+
+BUG-05 etki haritası (süpervizör): (a) Kotlin `YuvMatrix` enum'a BT2020 (Kr .2627/Kb .0593: y=[57.6113,148.6022,12.9867], cb=[-18.5289,-47.0571,64.0]... hesap: 219*coef, krom 224 ölçek — işçi derive edecek), (b) core `Yuv.h`'a `kYuvMatrixBt2020`, (c) jni:6997+7075 `matrix==2` case, (d) `NativeRgbToI420` MATRIX_BT709 hardcode'u planın `colorTags.colorStandard==6`'sına göre BT2020 seçecek şekle (Mp4Exporter'da matrix zaten plan'dan türetilebilir). NOT: HDR Surface-path'inde dönüşüm encoder'da; CPU fallback 8-bit bacağında düzeltme anlamlı — 10-bit P010 CPU yolunun BT.2020'u desteklemesi BUG-08 kapsamında değerlendirilir. blackI420 nötr (matrix-bağımsız) — dokunma.
+
+BUG-08 etki haritası (süpervizör, GÜNCELLENDİ): "sessiz" iddiası büyük ölçüde yanlış — fixToEightBit (ExportPlanRun.kt:188) HDR'yi dürüstçe SDR'e düşürüp raporluyor; jni:3754 drtOutput kolonu OpenDRT display-CODED v2 chain çıktısı (HDR OETF taşımıyor), 8-bit quantize oranın doğru işi. GERÇEK kalan tek delik: jni:4533 encoded-source YUV→encoder `outputOetf` geçmiyor (savunmasız dikiş; şu an ölü kod — encoded HDR planı 2369'da SDR'e düşürülüyor). BUG-08 işi = bu dikişi kapatmak: Kotlin EncodedSource.renderFrameToEncoder → NativeSource wrapper → jni imzasına append-only outputOetf parametresi (default -1, davranış değişmez) + Mp4Exporter'ın session.renderFrameToEncoder çağrısına outputOetf'i geçir. Dışı raporda "kısmen doğru, kapatıldı" notu.
+
+BUG-07 etki haritası (süpervizör): GPU reduction shader'ı sıfırdan yazmak yerine MEVCUT altyapı: STORE_FRAGMENT SSBO readback deseni + StatsRing async planlayıcı + MaxCllFall.foldFrame CPU fold'u hazır. Eksik olan yalnız: (a) export sırasında her frame'in MaxRGB pair'ini ölçen küçük bir reduction (STORE varyantı: SSBO'ya max/sum yaz, atomicAdd yerine 2-pass ya da SSBO atomics — GLSL ES 3.1 atomics float yok, integer packing gerekir; ALTERNATİF ve DAHA GÜVENLİ: CPU-side fold — export zaten her frame'i CPU'dan geçirmiyor... EN GERÇEKÇİ: developTex'i READ PIXELS ile okumadan, export'un mevcut RGB frame kolonundan (CPU path) fold; GPU Surface path'i için: ölçüm yapılmadı → clli 0/0 dürüst "unknown" kalır — AOSP writer'ın kendisi de yazmıyor. Karar işçiye: en düşük riskli yol = CPU export kolonundan fold + Mp4Boxes'a clli patch (fixMdcvMinLuminance deseni) + blob'a maxCll/maxFall doldur. GPU bacak sonra.
+
+BUG-03 etki haritası (süpervizör): nativeTransfer Hlg/Pq→1 dört kapıya akıyor — (a) CPU develop `nativeEncodedDevelop`→`EncodedTransfer::Rec709` (jni:7815), (b) GPU preview `jniPreviewSessionRenderYuvParcel`→shader decodeOne (EncodedYuvPass.cpp:84), (c) GPU develop session YuvParcel, (d) export. Tek merkezî nokta: EncodedTransfer enum'a Pq=6/Hlg=7 + core decode + shader case + Kotlin nativeTransfer eşlemesi. Yeni bir nativeTransfer ordinal'i mevcut 0-5 kümesini genişletir (append-only, eski çağrılar değişmez).
+
+**KAPATILAN (rapor hatalı/eskimiş):** BUG-01 (preview HDR blowout — senaryo koddan çıkmıyor; preview uOetf hep SDR), BUG-02 (developTex RGBA32F; "GL_RGB8" eski shader yorumu), BUG-04 (lutManagedPixel decode'u var; çift encode yok), BUG-09 (bilinçli tasarım, dokümante), BUG-10 (bilinçli + istatistikli; UI isteği sayılır).
+
+## CİHAZ BEKLEYENLER (sahip turu)
+- prewarm A/B (ikinci aynı-şekil proxy: preparing kısalması; take hit sonrası surfaceInputUnavailable GÖRÜLMEMELİ)
+- HDR10 export görüntüleri (98d324bc gerçek PQ + 955b8998 mdcv + 90b25b81 tek düşürme)
+- yeni ikon görünümü
+- [bug raporundan] cihazda HLG/PQ GİRDİ klip varsa: şimdi patlamalı (BUG-03 kanıtı olur)
+
+## SAHİP EK TALİMATI (29-11 ~03:40): ÖZELLİK TASLAĞI — `Ritimcraw-Ozellik-Uygulama-Taslagi.md`
+
+Sahip altı özellik taslağı verdi ve sırayı net koydu: **önce mevcut işler (4 işçi + bug-fix zinciri) testleriyle main'e, APK kurulmaya hazır hale; SONRA yeni özellikler.** Hedef: sabah "main'e merge edilmiş, APK kurulabilir, testler yeşil" durum + özellik işleri kuyrukta.
+Taslak önerdiği sıra (kullanıcıya erken fayda): 1) Toplu MP4 export 2) RAW clipping haritası 3) Rec.709 önizleme LUT'u 4) tek kare CFA DNG import+export 5) sıkıştırılmış CinemaDNG 6) düzenlenebilir pozlama normalizasyonu. MCRAW kırpma (40sn→8sn) isteğe bağlı ayrı iş.
+Notlar (süpervizör): (a) 1. madde "MCRAW'dan kırpma" — taslakta sıra listesi dışında "istenirse ayrı özellik" deniyor; kuyrukta en sona koydum. (b) Toplu export mevcut tekli iş kurulum mantığını (AppNav:2522, ExportStore:34, ExportQueue:293) genişletir — E5-C ses işçisiyle dosya çakışması olasılığı YÜKSEK (ExportQueue/ExportStore): ses işçisi bitti (6e8af71e merge bekliyor), toplu export işçisini onun ARDINDAN başlat. (c) DNG işleri DngFileModel/DngWriter tarafında — çalışan 4 işçiden hiçbiri oraya dokunmuyor, çakışmasız. (d) EV eğrisi GradeParcel/Mp4Exporter CPU+Surface yollarına dokunur — bug zinciri (BUG-05/07/08) aynı bölgede: EV eğrisi zincir BİTTİKTE sonra. (e) RAW clipping haritası jni RawStats tarafında — çakışmasız ama rawstats test altyapısı genişler.
+
+**ÖZELLİK KUYRUĞU (bug zinciri + işçi merge'lerinden sonra, sırayla):**
+| Sıra | Özellik | Taslak § | Temel dosyalar | Çakışma notu |
+|---|---|---|---|---|
+| P1 | Toplu MP4 export (kütüphane çoklu seçim) | §2 | LibraryScreen:721, AppNav:2522, ExportStore:34, ExportQueue:293 | ses işçisi sonrası — merge edilince başla |
+| P2 | RAW sensör clipping haritası (paused preview) | §3 | jni:2917 nativeRawHistogram, core RawStats.cpp:38, zebra UI | çakışmasız; GPU preview metrics hafif temas |
+| P3 | Önizleme Rec.709 monitor LUT'u | §4 | GlesPreviewSession.cpp, GlesShaderSources WINDOW_FRAGMENT:3089, CPU bitmap sunum kopyası | 2. işçi (log eğrileri) bitince — GlesShaderSources teması |
+| P4 | CFA DNG tek kare import (sıkıştırılmış dahil) | §5A | DngFileModel.kt, SourceRepository:7, lossless JPEG (libjpeg-turbo referans) | çakışmasız |
+| P5 | CFA DNG kayıpsız export + CinemaDNG sıkıştırma | §5B/C | DngWriter.cpp, DngExporter.kt, CinemaDngExporter, nativeCinemaDngExportFrame | P4'ten sonra (aynı hat) |
+| P6 | Düzenlenebilir EV eğrisi (manuel → otomatik öneri) | §6 | GradeParcel, Mp4Exporter CPU+Surface, FrameInfo, UI | bug zinciri + P1 sonrası |
+| P7 (isteğe) | MCRAW kırpma (RAW klip olarak kaydet) | §1 | motioncam Decoder.cpp/Container.hpp, yeni yazıcı | en büyük iş; sabah kararı |
+
+**APK GATE (sahip talimatı):** her özellik işi kendi testleriyle gelir (TDD), zincir bitince main'e merge + `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=... ./gradlew --offline :app:assembleDebug` APK hazır kurulum durumuna (cihaz kurulumu sabah — gece cihaz YOK kuralı).
