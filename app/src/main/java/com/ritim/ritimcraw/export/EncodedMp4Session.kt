@@ -181,6 +181,22 @@ internal class EncodedMp4Session(
         }
     }
 
+    /**
+     * BUG-07b (night 2026-11-29): the encoded session's own measurement door — the last encoder
+     * render's [measured, peakNits, averageNits], read on the SAME thread right after the render
+     * (the bridge's thread-local rule). Null = the frame was not the HDR10 PQ arm or no GPU door:
+     * the caller folds NOTHING (unknown, never a guessed number).
+     */
+    override fun lastCllSnapshot(handle: Long): DoubleArray? {
+        val s = sessions[handle] ?: return null
+        return try {
+            s.source.lastCllSnapshot()
+        } catch (e: Throwable) {
+            lastMessage = e.message ?: e.javaClass.simpleName
+            null
+        }
+    }
+
     override fun loadImageStab(
         handle: Long,
         analysisPath: String,

@@ -578,6 +578,14 @@ interface EncodedGpuDeveloper {
         ptsUs: Long, rotationDeg: Int,
         outputOetf: Int = -1,
     ): Boolean = false
+
+    /**
+     * BUG-07b (night 2026-11-29): the last developToEncoder call's MaxCLL/MaxFALL measurement —
+     * [measured, peakNits, averageNits] read right after the call on the SAME thread. measured = 0.0 or
+     * null = the frame was not the HDR10 PQ arm (SDR/HLG never arm the reduction): the caller folds
+     * NOTHING. Default null keeps every fake honest.
+     */
+    fun cllSnapshot(): DoubleArray? = null
     fun close()
 }
 
@@ -679,6 +687,18 @@ internal class NativeEncodedGpuDeveloper : EncodedGpuDeveloper {
                 ptsUs, rotationDeg, outputOetf,
             )
         } catch (_: Throwable) { false }
+    }
+
+    /**
+     * BUG-07b: the SAME develop session's CLL snapshot, read after developToEncoder on the same thread
+     * (the bridge's thread-local rule). The lazy session is the one the encoder door drew through, so the
+     * snapshot's pair belongs to the frame this source just rendered.
+     */
+    override fun cllSnapshot(): DoubleArray? {
+        if (session <= 0 || dead) return null
+        return try {
+            NativeSource.jniDevelopSessionCllSnapshot(session)
+        } catch (_: Throwable) { null }
     }
 
     override fun developRgb(
@@ -1309,6 +1329,12 @@ class EncodedSource(
 
     /** E0b-5: attach (or, with null, detach) the encoder's input Surface on the develop session. */
     fun attachEncoderSurface(surface: Any?): Boolean = gpuDeveloper?.attachEncoderSurface(surface) ?: false
+
+    /**
+     * BUG-07b: the encoded source's own measurement door — the last developToEncoder call's
+     * [measured, peakNits, averageNits] (null when no GPU developer or the frame was not the HDR10 arm).
+     */
+    fun lastCllSnapshot(): DoubleArray? = gpuDeveloper?.cllSnapshot()
 
     /** Whether the clip's grade chain can ride the GPU door at all (an OpenDRT output chain cannot, like the readback door). */
     fun chainOnGpu(grade: GradeK, chainWire: FloatArray?): Boolean {

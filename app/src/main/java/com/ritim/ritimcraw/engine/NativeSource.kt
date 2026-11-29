@@ -1298,7 +1298,28 @@ class NativeSource private constructor(
             nrLumaSource: String,
             storeFragmentSource: String,
             blitFragmentSource: String,
+            /** BUG-07b: the CLL reduction fragment (APPEND-ONLY last). */
+            cllReduceFragmentSource: String,
         ): Long
+
+        /**
+         * BUG-07b (night 2026-11-29): the develop session's CLL snapshot —
+         * [measured, peakNits, averageNits] from the LAST encoder render
+         * (the MaxCLL/MaxFALL measurement's readback). measured = 0.0
+         * means the frame was not the HDR10 PQ arm (SDR/HLG never arm the
+         * reduction; HLG is scene-referred — no static metadata): the
+         * caller folds NOTHING. Null = a bad handle (the honest absence).
+         * Read on the SAME thread as the render that produced it (the
+         * bridge's thread-local rule).
+         */
+        @JvmStatic private external fun nativeDevelopSessionCllSnapshot(
+            sessionHandle: Long,
+        ): DoubleArray?
+
+        internal fun jniDevelopSessionCllSnapshot(sessionHandle: Long): DoubleArray? {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeDevelopSessionCllSnapshot(sessionHandle)
+        }
 
         /** E1d: can this device make an RGBA1010102 + pbuffer + window + recordable ES3 EGL config? */
         @JvmStatic private external fun nativeDevelopTenBitProbe(): Boolean
@@ -1323,10 +1344,12 @@ class NativeSource private constructor(
          * Sharpness/detail port: the develop fragment is now the SPLIT
          * three-way pair (pre / pointwise post / tail) plus the four
          * unsharp fragments, the three NR fragments and the gyro warp
-         * fragment — fifteen sources total (vertex, 310 vertex, pre,
+         * fragment — sixteen sources total (vertex, 310 vertex, pre,
          * post, tail, sharpness-h, sharpness-v, detail-h, detail-v,
-         * warp, nr-chroma-h, nr-chroma-v, nr-luma, store, blit). The
-         * fused text stays the parity harness's own source.
+         * warp, nr-chroma-h, nr-chroma-v, nr-luma, store, blit, and —
+         * since BUG-07b — the CLL reduction fragment the encoder leg's
+         * MaxCLL/MaxFALL measurement draws). The fused text stays the
+         * parity harness's own source.
          */
         @JvmStatic private external fun nativeDevelopSessionOpen(
             vertexSource: String,
@@ -1344,6 +1367,8 @@ class NativeSource private constructor(
             nrLumaSource: String,
             storeFragmentSource: String,
             blitFragmentSource: String,
+            /** BUG-07b: the CLL reduction fragment (APPEND-ONLY last). */
+            cllReduceFragmentSource: String,
         ): Long
 
         /**
@@ -2789,6 +2814,7 @@ class NativeSource private constructor(
             nrLumaSource: String,
             storeFragmentSource: String,
             blitFragmentSource: String,
+            cllReduceFragmentSource: String,
         ): Long {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
@@ -2798,7 +2824,7 @@ class NativeSource private constructor(
                 tailFragmentSource, sharpnessHSource, sharpnessVSource,
                 detailHSource, detailVSource, warpFragmentSource,
                 nrChromaHSource, nrChromaVSource, nrLumaSource, storeFragmentSource,
-                blitFragmentSource)
+                blitFragmentSource, cllReduceFragmentSource)
         }
 
         /** E1d: [jniDevelopSessionOpen] on an RGBA1010102 config (see [nativeDevelopSessionOpenTenBit]). */
@@ -2818,6 +2844,7 @@ class NativeSource private constructor(
             nrLumaSource: String,
             storeFragmentSource: String,
             blitFragmentSource: String,
+            cllReduceFragmentSource: String,
         ): Long {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
@@ -2827,7 +2854,7 @@ class NativeSource private constructor(
                 tailFragmentSource, sharpnessHSource, sharpnessVSource,
                 detailHSource, detailVSource, warpFragmentSource,
                 nrChromaHSource, nrChromaVSource, nrLumaSource, storeFragmentSource,
-                blitFragmentSource)
+                blitFragmentSource, cllReduceFragmentSource)
         }
 
         /** E1d: the 10-bit EGL config probe (a throwaway context on the calling thread). */
