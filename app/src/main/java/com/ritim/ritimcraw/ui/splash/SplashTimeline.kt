@@ -10,11 +10,11 @@ import kotlin.math.min
  *  1. [PRE_ROLL_SEC] (0.16s): holds the exact `t = 0` system splash pose so
  *     the Android launcher-to-splash zoom settles before motion begins, while
  *     smoothly blending the backdrop into any custom/Monet theme color.
- *  2. [IN_DURATION_SEC] (1.58s): plays the Keynote ballistic "In" sequence
+ *  2. [IN_DURATION_SEC] (1.24s): plays the Keynote ballistic "In" sequence
  *     (6-blade aperture rolls left, R transitions/stays per theme, "ıtımcraw"
  *     springs in, red REC dot splits with liquid bridge onto the two 'ı' stems).
- *  3. [LOCKUP_HOLD_SEC] (0.14s): brief beat on the finished "Ritimcraw" mark.
- *  4. [OUT_DURATION_SEC] (0.42s): subtle approach (`1.0 -> 1.15`) + dissolve
+ *  3. [LOCKUP_HOLD_SEC] (0.06s): crisp beat on the finished "Ritimcraw" mark.
+ *  4. [OUT_DURATION_SEC] (0.36s): subtle approach (`1.0 -> 1.15`) + dissolve
  *     (`alpha 1 -> 0`) while the real Library video list scales (`0.965 -> 1.0`)
  *     and fades in (`0 -> 1`) right behind it.
  */
@@ -26,9 +26,9 @@ object SplashTimeline {
     const val IRIS_DIAMETER_STAGE: Float = 80f
 
     const val PRE_ROLL_SEC: Float = 0.16f
-    const val IN_DURATION_SEC: Float = 1.58f
-    const val LOCKUP_HOLD_SEC: Float = 0.14f
-    const val OUT_DURATION_SEC: Float = 0.42f
+    const val IN_DURATION_SEC: Float = 1.24f
+    const val LOCKUP_HOLD_SEC: Float = 0.06f
+    const val OUT_DURATION_SEC: Float = 0.36f
 
     const val OUT_START_SEC: Float = PRE_ROLL_SEC + IN_DURATION_SEC + LOCKUP_HOLD_SEC
     const val TOTAL_DURATION_SEC: Float = OUT_START_SEC + OUT_DURATION_SEC
