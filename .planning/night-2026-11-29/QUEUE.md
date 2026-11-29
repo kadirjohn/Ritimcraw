@@ -17,10 +17,10 @@ Kapı sayı tabanı (main @ 00127f68): 274 suite / 4358 test / 0 fail.
 
 | # | İş | Dal / Worktree | Brif | Durum |
 |---|---|---|---|---|
-| 1 | F-01 Share/"Birlikte aç" import | feat-share-import / night-share | report.md F-01 [R-T8] | koşuyor |
-| 2 | F-03 Grup 1 Samsung Log + Apple Log 2 | feat-log-curves / night-logcurves | report.md F-03 [R-T1] D-D | koşuyor |
+| 1 | F-01 Share/"Birlikte aç" import | feat-share-import / night-share | report.md F-01 [R-T8] | ✅ BİTTİ → MERGE (f26fe2fc) — döngü turu 1 (09:27): worktree temiz, dirty yok, kapatılabilir |
+| 2 | F-03 Grup 1 Samsung Log + Apple Log 2 | feat-log-curves / night-logcurves | report.md F-03 [R-T1] D-D | ✅ BİTTİ → MERGE (c37a1a40, Pq/Hlg 8/9 re-anchor rebase sonrası) — döngü turu 1 (09:27): worktree temiz, kapatılabilir |
 | 3 | E5-C ses export (LUFS/oran/kanal) | feat-audio-export / night-audio | KLIPP §0a.4 Dalga A-2 | ✅ BİTTİ → denetim → ACCEPT → MERGE (6e8af71e; zincir tabanda 182887b7'de bağlıymış — işçi kalan boşlukları kapattı: input ölçüm çifti raporda + LOUDNESS_OK satırı + prefs testi + CMake kayıtları; 274/4361/0) |
-| 4 | F1-8d Node LUT sayfası + F-16 keyframe UI + F-05 LUT ızgarası + Klipp araştırması | feat-node-lut-page / night-nodelut | KLIPP §0a.2 + F-05/F-16 | koşuyor |
+| 4 | F1-8d Node LUT sayfası + F-16 keyframe UI + F-05 LUT ızgarası + Klipp araştırması | feat-node-lut-page / night-nodelut | KLIPP §0a.2 + F-05/F-16 | ✅ BİTTİ → MERGE (6f2ee414 + 97841dd8 → merge 9c5ddc88) — döngü turu 1 (09:27): worktree temiz, kapatılabilir |
 
 Not: 2. işçi F-03 Samsung/Apple Log yapıyor — DİŞ AĞANIN LutTransfer listesinde AppleLog/F-Log/V-Log/S-Log3/CanonLog3/Cineon zaten var (koddan doğrulandı): işçinin işi EncodedTransfer GİRİŞ tarafı + gamut'lar + profile UI (LUT tarafı değil).
 
@@ -74,3 +74,45 @@ Notlar (süpervizör): (a) 1. madde "MCRAW'dan kırpma" — taslakta sıra liste
 | P7 (isteğe) | MCRAW kırpma (RAW klip olarak kaydet) | §1 | motioncam Decoder.cpp/Container.hpp, yeni yazıcı | en büyük iş; sabah kararı |
 
 **APK GATE (sahip talimatı):** her özellik işi kendi testleriyle gelir (TDD), zincir bitince main'e merge + `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=... ./gradlew --offline :app:assembleDebug` APK hazır kurulum durumuna (cihaz kurulumu sabah — gece cihaz YOK kuralı).
+
+---
+## SUPERVISÖR DÖNGÜ MODELİ (sahip talimatı, 09:30)
+**Kural değişikliği — kalıcı:** Kodu SÜPERVİZÖR tek başına yazmaz. Süreç:
+1. **Döngü ajanı (her 20 dk):** açık işçileri yoklar, bitenleri raporlar, takılanları işaretler, QUEUE'yu günceltir.
+2. **İşçi ajanlar:** queue'daki her iş için ayrı dal/worktree.
+3. **Denetçi ajan:** işçi bitince kodu bağımsız doğrular (sabotaj testleri), ACCEPT/REJECT.
+4. **Süpervizör (ben):** merge + kapı + cihaz; yalnız acil hotfix'lerde kendi eli (const shader bug gibi).
+
+## KALAN İŞLER (sıradaki işçilere)
+| # | İş | Not |
+|---|---|---|
+| S1 | Cihaz-kapılı test taraması: androidTest'teki TÜM sınıfları cihazda koştur (yalnız EncodedYuvPassParityTest değil) — merge'lerden sonra kırmızı var mı | sabah turu genişletilmiş |
+| S2 | BUG-07b: GPU MaxRGB reduction (MaxCllFall device bacağı) | peer'ın raporunda ayrı iş olarak tanımlı |
+| S3 | Peer'ın "P1-P7 özellik kuyruğu" — QUEUE'nun eski halindeki listeden (aşağıda) sırayla | hiç başlamadı |
+
+### Peer'ın P1-P7 listesi (devralınacak)
+- P1: node LUT sayfası — ✅ TAMAMLANDI (9c5ddc88)
+- P2-P7: peer QUEUE kaydından okunacak (78a8af7f commit'indeki tam liste)
+
+## AKTİF AJANLAR (09:35)
+| Ajan | Görev | Durum |
+|---|---|---|
+| Döngü ajanı | 20 dk işçi yoklama + QUEUE durum | koşuyor (tur 1) |
+| Denetçi ajan | bug zinciri bağımsız denetim (13 nokta + sabotaj + kapı/cihaz) | koşuyor |
+| S1 işçisi | cihaz androidTest TAM taraması (7 merge sonrası) | koşuyor |
+| S2 işçisi | BUG-07b GPU MaxRGB reduction | SIRADA — denetçi/S1 sonrası açılacak |
+| S3 işçisi | P2-P7 devralma | SIRADA |
+
+**Kural (sahip, kalıcı):** kodu süpervizör yazmaz — queue → işçi → denetçi → ACCEPT → merge (süpervizör) → kapı → cihaz. Acil cihaz hotfix'i istisna (3c452771 örneği; ihlal notu board'da).
+
+## TUR 1 SONRASI (09:40, süpervizör)
+- Döngü turu 1 işlendi: 5 worktree temizlendi (remove), dal etiketleri duruyor.
+- S2 işçisi worktree: night-maxcll (fix-maxcll-gpu) — BUG-07b GPU MaxRGB reduction. BRAF BEKLENİYOR (açılıyor).
+- S3 işçisi worktree: night-p2 (feat-raw-clipping-map) — P2 RAW clipping haritası. BRAF BEKLENİYOR (açılıyor).
+- P3 (Rec.709 monitor LUT) GlesShaderSources'a dokunuyor — S2/S3 bitene kadar beklemede.
+
+## S2/S3 İŞÇİLERİ AÇILDI (09:45, süpervizör)
+- S2 (night-maxcll / fix-maxcll-gpu): BUG-07b GPU MaxCLL/MaxFALL — koşuyor.
+- S3 (night-p2 / feat-raw-clipping-map): P2 ham sensör clipping haritası — koşuyor.
+- Denetçi (bug zinciri 13 nokta) — koşuyor. S1 (cihaz androidTest taraması) — koşuyor.
+- Döngü ajanı: tur 1 tamamlandı; tur 2 ~20 dk sonra (süpervizör resume eder).
