@@ -105,4 +105,55 @@ struct RawDiagnostics {
 
 RawDiagnostics rawDiagnostics(const uint16_t* cfa, const FrameInfo& info, const RawMeta& meta);
 
+// P2 (RAW sensor clipping map): the per-site clip verdict of ONE frame's
+// pristine CFA — the zebra's SENSOR-domain sibling. The zebra flags pixels
+// the DEVELOPED display signal clips; this map flags the SENSOR SITES that
+// saturated at the RAW white level, so a highlight-recovered window (its
+// developed tone restored) still shows its sensor saturation HERE — the
+// two domains never mix (feature N6's owner rule).
+//
+// CHANNEL BITS: one byte per site, a bit per photosite channel —
+//   bit 0 (1) = the R site clipped, bit 1 (2) = a G site clipped,
+//   bit 2 (4) = the B site clipped. A Bayer cell whose R and both Gs
+//   clipped reads 3; 7 = all four sites saturated (the classic blown
+//   window). 0 = clean. The bits answer "which CHANNEL saturated in
+//   this region" (the feature's diagnostic question: a red-tinted
+//   clipping window flags R saturation); the UI paints regions by the
+//   channel bits, never by site count.
+//
+// LEVEL RESOLUTION — the RAW histogram's own (RawStats.cpp:38's): the
+// frame's dynamic white wins, the container meta.white is the fallback;
+// per-slot black resolves all-or-nothing keyed on slot 0. NO
+// RawLevelsOverride: the sensor map describes what the SENSOR captured
+// — a user's levels calibration belongs to the develop domain, and the
+// scope's RawDiagnostics (which this feature's availability note reads)
+// resolves the same metadata way.
+struct RawClipMap {
+    static constexpr int kSites = 3;  // R, G, B bit indices
+
+    // The clip decision bits, one byte per site, row-major, w*h bytes
+    // (the CFA's own layout — the UI owns every geometric fold).
+    std::vector<uint8_t> bits;
+
+    // True when the level resolution produced a usable white (whiteUsed >
+    // 0). False = "no data" (the honest empty map; the UI shows the
+    // unavailable notice, never a fabricated clean map).
+    bool levelsValid = false;
+
+    // The levels actually used (the rawHistogramStats resolution, so the
+    // map and the histogram can never disagree about the frame's white).
+    int32_t whiteUsed = -1;
+};
+
+// One pass over the CFA: per-site clip bits against the resolved white
+// level. A site clips when raw >= whiteUsed (the exact rawHistogramStats
+// white-clip rule — the map and the histogram's whiteClips counts are the
+// same predicate, so the badge and the map can never disagree). No
+// allocation beyond the output vector; single pass.
+RawClipMap rawClipMap(const uint16_t* cfa, uint32_t w, uint32_t h,
+                      CfaPattern pattern,
+                      const int32_t black[4],
+                      const int32_t blackFallback[4],
+                      int32_t white, int32_t whiteFallback);
+
 } // namespace rawedit

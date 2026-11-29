@@ -403,6 +403,9 @@
     <string name="editor_scope_no_stats">No scope data. Turn on Settings › Preview stats readback.</string>
     <string name="editor_zebra_show">Show clipping</string>
     <string name="editor_zebra_hide">Hide clipping</string>
+    <string name="editor_raw_clip_show">Show RAW sensor clipping</string>
+    <string name="editor_raw_clip_hide">Hide RAW sensor clipping</string>
+    <string name="editor_raw_clip_no_data">RAW clipping: no level data</string>
     <string name="export_queued_snackbar">Export queued — see Exports</string>
     <string name="editor_not_loaded_title">Clip not open</string>
     <string name="editor_not_loaded_body">The clip could not be opened by the native engine in this build. Recovery: reopen the clip from the library once the engine build is enabled.</string>

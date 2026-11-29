@@ -502,6 +502,18 @@ class NativeSource private constructor(
          */
         @JvmStatic private external fun nativeRawHistogram(handle: Long, frameIndex: Int): IntArray?
 
+        /**
+         * P2 RAW sensor clipping map: the per-site channel-bits mask of the
+         * pristine CFA — the zebra's SENSOR-domain sibling. ONE byte per
+         * site (R=1, G=2, B=4 bit-packed), behind a fixed 12-byte header
+         * (levelsValid, whiteUsed int16-le, the CfaPattern ordinal, the
+         * CFA width/height int32-le — see the bridge comment for the exact
+         * layout). Null on failure (read the error accessors from the same
+         * thread). Reuses the handle's interactive CFA cache like
+         * [nativeRawHistogram]; engine thread only.
+         */
+        @JvmStatic private external fun nativeRawClipMap(handle: Long, frameIndex: Int): ByteArray?
+
         /** D3: the clip's luma P85 at unit gain (> 0), 0 = nothing measurable, -1 = error. Engine thread only. */
         @JvmStatic private external fun nativeMeasureHighlightKnee(handle: Long): Float
 
@@ -1872,6 +1884,10 @@ class NativeSource private constructor(
         /** JNI bridge: see nativeRawHistogram (engine thread only). */
         internal fun jniRawHistogram(handle: Long, frameIndex: Int): IntArray? =
             nativeRawHistogram(handle, frameIndex)
+
+        /** JNI bridge: see nativeRawClipMap (engine thread only). */
+        internal fun jniRawClipMap(handle: Long, frameIndex: Int): ByteArray? =
+            nativeRawClipMap(handle, frameIndex)
 
         /** JNI bridge: see nativeDngExport (crop fractions = RAW-09). */
         internal fun jniDngExport(

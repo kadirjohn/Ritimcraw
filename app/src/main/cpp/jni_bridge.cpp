@@ -3028,6 +3028,142 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRawHistogram(
     }
 }
 
+// P2 RAW sensor clipping map ------------------------------------------------
+//
+// The zebra's SENSOR-domain sibling (owner feature draft §3, "RAW sensör
+// clipping haritası"): ONE byte per CFA site — the channel bit(s) of the
+// photosite(s) that saturated at the RAW white level (R=1, G=2, B=4; the
+// layout, the level resolution and the >= white predicate are core
+// rawedit::rawClipMap's, RawStats.cpp). Where the zebra flags what the
+// DEVELOPED display clips, this map flags what the SENSOR captured — a
+// highlight-recovered window keeps its sensor saturation HERE (the two
+// domains never mix, the RawHistogram's own rule).
+//
+// RETURNS: the mask bytes ONLY, w*h of them in the CFA's own row-major
+// layout (the caller knows the frame's dims from the same interactive
+// cache this call serves; a length mismatch is the Kotlin layer's
+// honest rejection). The FIRST byte is a HEADER carrying the two facts
+// the Kotlin side cannot derive itself:
+//   [0] = (levelsValid ? 1 : 0) | (whiteUsed > 0x7F ? 0x7F-encoding: ...)
+// The header is TWO bytes, actually — keep it simple and NEVER pack:
+//   byte[0] = levelsValid (1) / invalid (0)
+//   byte[1..2] = whiteUsed, little-endian int16-clamped (the RAW white is
+//                <= 65535; the honest clamp keeps the wire format fixed)
+//   byte[3] = the CfaPattern ordinal (0..3) — the UI's geometric folds
+//             need the Bayer arrangement, and the Kotlin seam exposes no
+//                frameInfo for the CACHED frame
+//   byte[4..7] = the CFA width, little-endian int32 (the dims the mask
+//                describes — the stale guard the Kotlin side runs)
+//   byte[8..11] = the CFA height, little-endian int32
+//   byte[12 .. 12+w*h-1] = the per-site bits
+// The trailer is the mask proper; the header is FIXED at 12 bytes so the
+// Kotlin mapper's offsets never depend on the frame.
+//
+// CACHE REUSE: nativeRawHistogram's own discipline — the entry's
+// interactive cache serves the frame (never a second decode), the same
+// engine thread, the same error surface. A levels-invalid frame still
+// returns the header (levelsValid 0) with an EMPTY trailer: the Kotlin
+// layer surfaces "no data", never a fabricated clean map.
+//
+// Errors: the setError + null-return pattern, exactly
+// nativeRawHistogram's (the Kotlin layer reads the same accessors).
+JNIEXPORT jbyteArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeRawClipMap(
+        JNIEnv* env, jclass, jlong handle, jint frameIndex) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageFrameRead;
+    if (handle <= 0 || handle > kMaxSources) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageFrameRead,
+                 "invalid clip handle (recovery: reopen the clip)");
+        return nullptr;
+    }
+    Entry& e = gEntries[handle - 1];
+    rawedit::Source* s = sourceFor(handle);
+    if (!s) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageFrameRead, gLastError);
+        return nullptr;
+    }
+    if (frameIndex < 0 ||
+        static_cast<size_t>(frameIndex) >= s->frameCount()) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageFrameRead,
+                 std::string("rawClipMap: frame index ") +
+                     std::to_string(frameIndex) + " out of range (frameCount=" +
+                     std::to_string(s->frameCount()) +
+                     ", recovery: use the current frame index)");
+        return nullptr;
+    }
+    try {
+        // 1. The pristine CFA through the interactive cache — the same
+        //    reuse every nativeRaw* call performs.
+        if (frameIndex != e.cachedFrameIndex) {
+            const CfaBuffer buf = loadRingFrame(*s, e, frameIndex);
+            if (buf == nullptr) return nullptr; // decode failed (error set)
+            e.cachedCfa = buf;
+            e.cachedInfo = s->frameInfo(static_cast<size_t>(frameIndex));
+            e.cachedFrameIndex = frameIndex;
+        }
+        const rawedit::FrameInfo& info = e.cachedInfo;
+        const rawedit::RawMeta& meta = s->rawMeta();
+
+        // 2. The pure map pass (core/src/RawStats.cpp). The container
+        //    fallback levels widen uint16 -> int32 here, the same
+        //    widening nativeRawHistogram's call site performs.
+        const int32_t blackFallback[4] = {
+            static_cast<int32_t>(meta.black[0]),
+            static_cast<int32_t>(meta.black[1]),
+            static_cast<int32_t>(meta.black[2]),
+            static_cast<int32_t>(meta.black[3]),
+        };
+        const rawedit::RawClipMap map = rawedit::rawClipMap(
+            e.cachedCfa->data(), info.width, info.height, info.cfa,
+            info.dynamicBlack, blackFallback, info.dynamicWhite,
+            static_cast<int32_t>(meta.white));
+
+        // 3. Pack the fixed 12-byte header + the trailer. The white is
+        //    clamped to int16 range for the wire (RAW whites are <= 65535
+        //    in every container; a value above 0x7FFF is the honest
+        //    saturation of the WIRE, never of the sensor).
+        constexpr size_t kHeader = 12;
+        const size_t maskBytes =
+            map.levelsValid ? map.bits.size() : 0;
+        const size_t total = kHeader + maskBytes;
+        std::vector<jbyte> out(total, 0);
+        out[0] = map.levelsValid ? 1 : 0;
+        const int32_t whiteWire = map.whiteUsed > 0x7FFF
+            ? 0x7FFF
+            : (map.whiteUsed < 0 ? 0 : map.whiteUsed);
+        out[1] = static_cast<jbyte>(whiteWire & 0xFF);
+        out[2] = static_cast<jbyte>((whiteWire >> 8) & 0xFF);
+        out[3] = static_cast<jbyte>(static_cast<int>(info.cfa));
+        const uint32_t w = info.width, h = info.height;
+        out[4] = static_cast<jbyte>(w & 0xFF);
+        out[5] = static_cast<jbyte>((w >> 8) & 0xFF);
+        out[6] = static_cast<jbyte>((w >> 16) & 0xFF);
+        out[7] = static_cast<jbyte>((w >> 24) & 0xFF);
+        out[8] = static_cast<jbyte>(h & 0xFF);
+        out[9] = static_cast<jbyte>((h >> 8) & 0xFF);
+        out[10] = static_cast<jbyte>((h >> 16) & 0xFF);
+        out[11] = static_cast<jbyte>((h >> 24) & 0xFF);
+        for (size_t i = 0; i < maskBytes; ++i)
+            out[kHeader + i] = static_cast<jbyte>(map.bits[i]);
+        jbyteArray arr = env->NewByteArray(static_cast<jsize>(total));
+        if (arr == nullptr) return nullptr;
+        env->SetByteArrayRegion(arr, 0, static_cast<jsize>(total),
+                                out.data());
+        return arr;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageFrameRead,
+                 "rawClipMap: out of memory decoding the frame "
+                 "(recovery: free memory and retry)");
+        return nullptr;
+    } catch (const std::exception& e) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageFrameRead,
+                 std::string("rawClipMap: ") + e.what() +
+                     " (recovery: reopen the clip)");
+        return nullptr;
+    }
+}
+
 JNIEXPORT jint JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewErrorCode(JNIEnv*, jclass) {
     return gLastErrorCode;
