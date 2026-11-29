@@ -2628,14 +2628,12 @@ fun ClipEditorScreen(
             // the proxy carries the source's own codes, the same codes the
             // bypass means — an ENCODED proxy under LOG_BYPASS therefore
             // ALSO bypasses; an MCRAW proxy keeps its McrawProxy curve).
+            // F-03 Group 1: the named log profiles (Samsung Log / Apple
+            // Log 2) resolve the SAME way — the transfer override carries
+            // the whitepaper curve; the primaries ride the override's apply
+            // site (EncodedSource pins them with the curve).
             val inputTransfer: com.ritim.ritimcraw.data.color.SourceTransfer? =
-                if (inputProfile == com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS &&
-                    sourcePath == SourcePath.ENCODED
-                ) {
-                    com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
-                } else {
-                    null
-                }
+                if (sourcePath == SourcePath.ENCODED) inputProfile.transferOverride else null
             val opened = PreviewSessions.open(
                 path = sourcePath,
                 fdProvider = {
@@ -2753,10 +2751,8 @@ fun ClipEditorScreen(
                         com.ritim.ritimcraw.engine.EncodedSource(
                             readAhead = true,
                             transferOverride = proxyTransfer
-                                ?: if (inputProfile == com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS &&
-                                    sourcePath == SourcePath.ENCODED
-                                ) {
-                                    com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
+                                ?: if (sourcePath == SourcePath.ENCODED) {
+                                    inputProfile.transferOverride
                                 } else {
                                     null
                                 },

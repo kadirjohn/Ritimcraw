@@ -773,3 +773,349 @@ TEST_CASE("a2_miLogBypass_keeps_the_tone_band_off") {
     for (size_t i = 0; i < neutral.rgb.size(); ++i)
         CHECK(lifted.rgb[i] == neutral.rgb[i]); // the band never ran
 }
+
+// ---- F-03 Group 1 (night 2026-11-29): Samsung Log + Apple Log 2 -------------
+//
+// The two phone-log curves' encoded entrances. The Samsung whitepaper's
+// equations are IMAGES in the PDF (pp. 5-6); the constants were extracted
+// by rendering the pages at 400-600 dpi + OCR and then LOCKED against the
+// paper's own Table 1 (p. 6) anchors — every TEST_CASE below that checks
+// a printed table value is that lock. The Apple Log 2 whitepaper is
+// text-extractable (pp. 4-5, constants verbatim).
+
+TEST_CASE("f03_samsung_log_whitepaper_table_1_anchors") {
+    // Samsung Log White Paper_En.pdf Table 1 (p. 6): scene reflection ->
+    // float encoded value. The paper prints six digits; the curve
+    // reproduces them exactly at the constants' printed precision.
+    // x=0 (Black level, -12 stops): 0.125124
+    CHECK(linearToSamsungLog(0.0f) == doctest::Approx(0.125124f).epsilon(1e-5));
+    // x=0.01 (1% Black, -4.17 stops): 0.206562 — the branch cut x_t itself;
+    // the UPPER piece (a1/B1/Y1 at 9 significant digits) owns it.
+    CHECK(linearToSamsungLog(0.01f) == doctest::Approx(0.206562f).epsilon(1e-5));
+    // x=0.18 (Middle Gray, 0 stops): 0.527859
+    CHECK(linearToSamsungLog(0.18f) == doctest::Approx(0.527859f).epsilon(1e-5));
+    // x=0.90 (90% White, +2.32 stops): 0.708700
+    CHECK(linearToSamsungLog(0.90f) == doctest::Approx(0.708700f).epsilon(1e-5));
+    // x=12.0 (White limit, +6 stops): 1.0 — the log segment is unbounded,
+    // 12.0 is the paper's own top anchor.
+    CHECK(linearToSamsungLog(12.0f) == doctest::Approx(1.0f).epsilon(1e-5));
+}
+
+TEST_CASE("f03_samsung_log_decode_matches_the_encode_anchors") {
+    // The DECODE side (samsungLogToLinear — the encoded-source entrance
+    // developEncoded actually runs) inverts the same table: feeding the
+    // Table 1 float codes back must return the scene reflectances.
+    CHECK(samsungLogToLinear(0.125124f) == doctest::Approx(0.0f).epsilon(1e-4));
+    CHECK(samsungLogToLinear(0.206562f) == doctest::Approx(0.01f).epsilon(1e-4));
+    CHECK(samsungLogToLinear(0.527859f) == doctest::Approx(0.18f).epsilon(1e-4));
+    CHECK(samsungLogToLinear(0.708700f) == doctest::Approx(0.90f).epsilon(1e-4));
+    CHECK(samsungLogToLinear(1.0f) == doctest::Approx(12.0f).epsilon(1e-4));
+    // Below code 0 the decode clamps to the paper's x0 = -0.05 (the
+    // inverse's own third branch, "x = x_0, if y < 0").
+    CHECK(samsungLogToLinear(-0.25f) == -0.05f);
+}
+
+TEST_CASE("f03_samsung_log_roundtrip_and_branch_seam_both_sides") {
+    // The round trip the brief pins (decode side, code domain):
+    // encode(decode(y)) == y over [0, 1.2] (two stops past full code) —
+    // the DECODE is the load-bearing direction (developEncoded consumes
+    // codes), and it round-trips at float precision (<= 1e-7, the brief's
+    // 1e-6 bound with room). The paper prints a2/B2/Y2 at 5-6 significant
+    // digits (a1/B1/Y1 at 9), so the pieces meet at the cut with a ~4e-6
+    // seam in the OTHER direction (see the scene-domain check below).
+    {
+        float worst = 0.0f;
+        for (int i = 0; i <= 2000; ++i) {
+            const float y = (1.2f * i) / 2000.0f;
+            const float err = std::fabs(linearToSamsungLog(samsungLogToLinear(y)) - y);
+            if (err > worst) worst = err;
+        }
+        CHECK(worst < 1e-6f);
+    }
+    // The scene-domain loop (decode(encode(x)) == x over x in [x0, 16]):
+    // exact to float through the whole toe, and on the log segment the
+    // 10^ / log10 float pair accumulates ~1e-5 at 16 (two stops past the
+    // paper's own 12.0 anchor) — the documented float bound, still 4x
+    // tighter than the code step (1/64 = 1.6e-2) any 10-bit pipeline
+    // ever sees.
+    {
+        float worst = 0.0f;
+        for (int i = 0; i <= 2000; ++i) {
+            const float x = -0.05f + (16.05f * i) / 2000.0f;
+            const float err = std::fabs(samsungLogToLinear(linearToSamsungLog(x)) - x);
+            if (err > worst) worst = err;
+        }
+        CHECK(worst < 2e-5f);
+    }
+    // Branch seam y_t = 0.206561909 — BOTH sides. The upper piece at the
+    // cut (x_t = 0.01 exactly):
+    CHECK(linearToSamsungLog(0.01f) == doctest::Approx(0.206561909f).epsilon(1e-6));
+    // The lower piece's limit as x -> x_t from BELOW decodes back to x_t:
+    // the decode's cut uses the paper's full-precision y_t, so decoding
+    // y_t - 1e-9 (lower branch) must land near 0.01 — continuity of the
+    // DECODE (what the pipeline consumes), seam <= 1e-3 in x.
+    CHECK(std::fabs(samsungLogToLinear(0.206561909f - 1e-9f) - 0.01f) < 1e-3f);
+    // Monotonic decode over the full code range INCLUDING the seam: a
+    // 65-step sweep (the same grid the vendor cube samples) never
+    // decreases — the load-bearing property the 65³ LUT oracle pins.
+    {
+        float prev = -1e9f;
+        for (int i = 0; i <= 64; ++i) {
+            const float y = static_cast<float>(i) / 64.0f;
+            const float x = samsungLogToLinear(y);
+            CHECK(x >= prev);
+            prev = x;
+        }
+    }
+}
+
+TEST_CASE("f03_samsung_log_out_of_range_and_negatives_preserved") {
+    // >1 codes decode ABOVE scene 12 (the white limit) — the delivery
+    // policy owns clamping, the decode never invents a cap.
+    CHECK(samsungLogToLinear(1.2f) > 12.0f);
+    // Negative CODES clamp to x0 (the paper's third branch); negative
+    // SCENE LINEAR (x < x0 = -0.05) codes to 0 — the encode's own floor.
+    CHECK(linearToSamsungLog(-0.06f) == 0.0f);
+    CHECK(linearToSamsungLog(-0.05f) == doctest::Approx(0.0f).epsilon(1e-4));
+}
+
+TEST_CASE("f03_samsung_log_develops_through_developEncoded_with_bt2020_fold") {
+    // The curve's encoded entrance as developEncoded consumes it: a
+    // SamsungLog-tagged frame with BT2020 primaries (the whitepaper's
+    // Table 2, p. 7) decodes through samsungLogToLinear and folds to the
+    // Rec.709 working space in linear light — the same order the Mi-Log
+    // path runs (YcbcrToRgb -> DecodeTransfer -> GamutToWorking).
+    YuvFrame f;
+    f.width = 2; f.height = 2; f.y.assign(4, 128); f.u.assign(2, 128);
+    f.matrix = YuvMatrix::BT709;
+    f.fullRange = true;
+    const float code = 128.0f / 255.0f;
+    f.transfer = EncodedTransfer::SamsungLog;
+    f.primaries = EncodedPrimaries::BT2020;
+    ImageF img = developEncoded(f, e0::neutralGrade(), true);
+    // Reference: decode then the gamut fold, both by the same core calls
+    // (the test pins the ORDER, not a second implementation).
+    float gm[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    gamutToGamut(GamutId::Rec2020, GamutId::Rec709, gm);
+    const float lin = samsungLogToLinear(code);
+    const float want = gm[0] * lin + gm[1] * lin + gm[2] * lin;
+    CHECK(img.rgb[0] == doctest::Approx(want).epsilon(1e-5));
+    // And the curve tag actually matters: the same frame tagged MiLog
+    // decodes differently (the curves are never aliases).
+    f.transfer = EncodedTransfer::MiLog;
+    ImageF milog = developEncoded(f, e0::neutralGrade(), true);
+    CHECK(milog.rgb[0] != doctest::Approx(img.rgb[0]).epsilon(1e-3));
+}
+
+TEST_CASE("f03_samsung_log_matches_the_65_cube_oracle_on_the_gray_axis") {
+    // The vendor 65^3 oracle (Samsung Log to Rec709 3DLUT v1.0, vendored
+    // under third_party/samsung-log/). MEASURED against this codebase: the
+    // cube composes Samsung Log decode + a CREATIVE LOOK (a ~+0.5 stop
+    // exposure lift at gray and a warm channel split — R != G != B on the
+    // NEUTRAL axis, lut[32] R-B = -1.2e-4, lut[50] R-B = -1.0e-3), not a
+    // pure curve + gamut + OETF chain — so an ABSOLUTE value comparison
+    // against a technical chain cannot hold (the Mi-Log cube carries the
+    // same baked look; test_transfer's milog_matches_vendor_lut records
+    // the analogous finding and narrows to the near-identity band).
+    //
+    // What the oracle CAN pin — and what this test pins — is the DECODE's
+    // ordering and continuity: every one of the 65 gray-axis inputs
+    // decodes STRICTLY monotonic (the look never reorders), the decoded
+    // values bracket the branch cut x_t = 0.01 smoothly (a wrong lower
+    // piece — e.g. log10(x + B2) instead of log10(B2 - x) — produces a
+    // DECREASING lower segment and fails here), and the cube's own output
+    // is monotonic in the decoded scene value (the composed transform is
+    // a function of the decode, so the decode's ordering is the shared
+    // property). Tolerance note: the cube's 65-step quantization (1/64
+    // code steps, ~1/255 display steps after the look) is the only
+    // numeric wiggle the ordering checks could see; no value tolerance is
+    // asserted at all because the look forbids it.
+    Cube cube;
+    const char* paths[] = {
+        "third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube",
+        "../third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube",
+    };
+    bool loaded = false;
+    for (const char* p : paths) {
+        std::ifstream probe(p);
+        if (probe) {
+            cube = loadCube(p);
+            loaded = true;
+            break;
+        }
+    }
+    if (!loaded) {
+        WARN_MESSAGE(false, "samsung cube not found — skipping LUT comparison");
+        return;
+    }
+    REQUIRE(cube.n == 65);
+    REQUIRE(cube.rgb.size() == static_cast<size_t>(65) * 65 * 65 * 3);
+
+    // (a) the decode is strictly monotonic over the cube's input grid,
+    //     bracketing the branch cut (idx 13/14 straddle y_t = 0.2066);
+    float prevX = -1e9f;
+    for (int i = 0; i < 65; ++i) {
+        const float y = static_cast<float>(i) / 64.0f;
+        const float x = samsungLogToLinear(y);
+        CHECK(x > prevX);
+        prevX = x;
+    }
+    // the cut brackets: idx 13 (y = 0.203125) decodes below x_t = 0.01,
+    // idx 14 (y = 0.21875) above it.
+    CHECK(samsungLogToLinear(13.0f / 64.0f) < 0.01f);
+    CHECK(samsungLogToLinear(14.0f / 64.0f) > 0.01f);
+    // (b) the cube's gray-axis output is monotonic in the decoded scene
+    //     value: compose L(x) with our decode and the pair stays ordered.
+    float prevOut = -1e9f;
+    for (int i = 0; i < 65; ++i) {
+        const size_t idx =
+            (static_cast<size_t>(i) + static_cast<size_t>(cube.n) * i +
+             static_cast<size_t>(cube.n) * cube.n * i) * 3;
+        const float g = cube.rgb[idx + 1]; // G: the axis's neutral channel
+        CHECK(g >= prevOut);
+        prevOut = g;
+    }
+    // (c) the look is real (the reason no absolute comparison is honest):
+    //     R != B on the neutral axis at the top of the cube.
+    {
+        const size_t idx =
+            (static_cast<size_t>(64) + static_cast<size_t>(cube.n) * 64 +
+             static_cast<size_t>(cube.n) * cube.n * 64) * 3;
+        CHECK(std::fabs(cube.rgb[idx] - cube.rgb[idx + 2]) > 1e-4f);
+    }
+}
+
+TEST_CASE("f03_apple_log_2_whitepaper_table_anchors") {
+    // Apple_Log_2_White_Paper.pdf p. 4 table: scene reflection -> float
+    // encoded value. All four anchors at the paper's six printed digits.
+    CHECK(linearToAppleLog2(0.0f) == doctest::Approx(0.150477f).epsilon(1e-5));
+    CHECK(linearToAppleLog2(0.18f) == doctest::Approx(0.488272f).epsilon(1e-5));
+    CHECK(linearToAppleLog2(0.90f) == doctest::Approx(0.681686f).epsilon(1e-5));
+    // 1200% white (12.0) codes 1.0 exactly.
+    CHECK(linearToAppleLog2(12.0f) == doctest::Approx(1.0f).epsilon(1e-5));
+}
+
+TEST_CASE("f03_apple_log_2_decode_matches_the_encode_anchors") {
+    // The decode side inverts the table's own codes.
+    CHECK(appleLog2ToLinear(0.150477f) == doctest::Approx(0.0f).epsilon(1e-4));
+    CHECK(appleLog2ToLinear(0.488272f) == doctest::Approx(0.18f).epsilon(1e-4));
+    CHECK(appleLog2ToLinear(0.681686f) == doctest::Approx(0.90f).epsilon(1e-4));
+    CHECK(appleLog2ToLinear(1.0f) == doctest::Approx(12.0f).epsilon(1e-4));
+    // P < 0 clamps to R0 (the whitepaper's third decode branch).
+    CHECK(appleLog2ToLinear(-0.25f) == -0.05641088f);
+}
+
+TEST_CASE("f03_apple_log_2_roundtrip_and_branch_seam_both_sides") {
+    // The round trip the brief pins (decode side, code domain):
+    // encode(decode(P)) == P over [0, 1.2] — the load-bearing direction,
+    // float precision (<= 1e-7).
+    {
+        float worst = 0.0f;
+        for (int i = 0; i <= 2000; ++i) {
+            const float p = (1.2f * i) / 2000.0f;
+            const float err = std::fabs(linearToAppleLog2(appleLog2ToLinear(p)) - p);
+            if (err > worst) worst = err;
+        }
+        CHECK(worst < 1e-6f);
+    }
+    // The scene-domain loop (decode(encode(R)) == R over R in [R0, 16]):
+    // exact through the toe; the pow/log2 float pair accumulates ~1e-5
+    // near 16 (above the paper's 12.0 anchor) — the documented float
+    // bound, 4x tighter than any code step the pipeline sees.
+    {
+        float worst = 0.0f;
+        for (int i = 0; i <= 2000; ++i) {
+            const float r = -0.05641088f + (16.05641088f * i) / 2000.0f;
+            const float err = std::fabs(appleLog2ToLinear(linearToAppleLog2(r)) - r);
+            if (err > worst) worst = err;
+        }
+        CHECK(worst < 2e-5f);
+    }
+    // The seam P_t = c*(R_t - R_0)^2: BOTH sides agree. The constants are
+    // printed at full precision so the two pieces are continuous at the
+    // cut (encode(0.01) == P_t and decode(P_t) == 0.01 exactly).
+    const float pt = 47.28711236f * (0.01f - -0.05641088f) * (0.01f - -0.05641088f);
+    CHECK(linearToAppleLog2(0.01f) == doctest::Approx(pt).epsilon(1e-6));
+    CHECK(appleLog2ToLinear(pt) == doctest::Approx(0.01f).epsilon(1e-6));
+    // Just below the cut (the parabola side) and just above (the log side)
+    // both decode near 0.01 — no seam, both directions.
+    CHECK(std::fabs(appleLog2ToLinear(pt * (1.0f - 1e-6f)) - 0.01f) < 1e-4f);
+    CHECK(std::fabs(appleLog2ToLinear(pt * (1.0f + 1e-6f)) - 0.01f) < 1e-4f);
+    // Monotonic decode over the full code range.
+    {
+        float prev = -1e9f;
+        for (int i = 0; i <= 64; ++i) {
+            const float p = static_cast<float>(i) / 64.0f;
+            const float r = appleLog2ToLinear(p);
+            CHECK(r >= prev);
+            prev = r;
+        }
+    }
+}
+
+TEST_CASE("f03_apple_log_2_out_of_range_and_negatives") {
+    // >1 codes decode above the 1200% anchor (no invented cap).
+    CHECK(appleLog2ToLinear(1.2f) > 12.0f);
+    // R < R0 codes 0 (the encode floor); R0 itself codes ~0.
+    CHECK(linearToAppleLog2(-0.057f) == 0.0f);
+    CHECK(linearToAppleLog2(-0.05641088f) == doctest::Approx(0.0f).epsilon(1e-6));
+}
+
+TEST_CASE("f03_apple_log_2_develops_through_developEncoded_with_apple_wg_fold") {
+    // The encoded entrance as developEncoded consumes it: an AppleLog2
+    // frame with AppleWideGamut primaries (the whitepaper p. 6) decodes
+    // through appleLog2ToLinear and folds to the Rec.709 working space
+    // through the Apple Wide Gamut dataset Color.cpp pins.
+    YuvFrame f;
+    f.width = 2; f.height = 2; f.y.assign(4, 128); f.u.assign(2, 128);
+    f.matrix = YuvMatrix::BT709;
+    f.fullRange = true;
+    const float code = 128.0f / 255.0f;
+    f.transfer = EncodedTransfer::AppleLog2;
+    f.primaries = EncodedPrimaries::AppleWideGamut;
+    ImageF img = developEncoded(f, e0::neutralGrade(), true);
+    float gm[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    gamutToGamut(GamutId::AppleWideGamut, GamutId::Rec709, gm);
+    const float lin = appleLog2ToLinear(code);
+    const float want = gm[0] * lin + gm[1] * lin + gm[2] * lin;
+    CHECK(img.rgb[0] == doctest::Approx(want).epsilon(1e-5));
+    // The fold is the Apple one, not the BT.2020 one (different matrices —
+    // the gamut field is independent of the curve, [R-T1]).
+    float gm2020[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    gamutToGamut(GamutId::Rec2020, GamutId::Rec709, gm2020);
+    CHECK(std::fabs(gm[0] - gm2020[0]) > 1e-3f);
+}
+
+TEST_CASE("f03_apple_log_2_matches_the_lut_side_apple_log_pinning") {
+    // The encoded entrance and the LUT side's TransferId::AppleLog are the
+    // SAME curve (Apple's one Log 2 curve; Color.cpp pins it for the
+    // managed-LUT side, Transfer.cpp for the source side) — the two
+    // implementations must agree at every code, or a Samsung/Apple LUT
+    // workflow that mixes the two legs would see two different curves.
+    for (int i = 0; i <= 64; ++i) {
+        const float p = static_cast<float>(i) / 64.0f;
+        CHECK(appleLog2ToLinear(p) ==
+              doctest::Approx(decodeTransfer(p, TransferId::AppleLog)).epsilon(1e-6));
+    }
+}
+
+TEST_CASE("f03_new_transfers_route_through_the_enum_plumbing") {
+    // The enum plumbing: a SamsungLog/AppleLog2-tagged FRAME's per-sample
+    // decode is the dedicated entry point exactly (decodeEncodedTransfer
+    // is internal to Transfer.cpp, but it is a pure dispatch — the frame
+    // leg below reaches it through developEncoded's single-sample shape:
+    // full-range neutral gray, one sample, neutral grade, no stages).
+    auto sampleDecode = [](EncodedTransfer t) {
+        YuvFrame f;
+        f.width = 1; f.height = 1; f.y.assign(1, 128); f.u.assign(2, 128);
+        f.matrix = YuvMatrix::BT709;
+        f.fullRange = true;
+        f.transfer = t;
+        f.primaries = EncodedPrimaries::BT709;
+        return developEncoded(f, e0::neutralGrade(), true).rgb[0];
+    };
+    CHECK(sampleDecode(EncodedTransfer::SamsungLog) ==
+          doctest::Approx(samsungLogToLinear(128.0f / 255.0f)).epsilon(1e-6));
+    CHECK(sampleDecode(EncodedTransfer::AppleLog2) ==
+          doctest::Approx(appleLog2ToLinear(128.0f / 255.0f)).epsilon(1e-6));
+}

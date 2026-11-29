@@ -1047,6 +1047,26 @@ class EncodedSource(
                             transfer = transferOverride,
                             transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
                         )
+                    // F-03 Group 1 (night 2026-11-29): a NAMED log profile
+                    // declares the gamut too — the container's tags cannot
+                    // (Android has no Samsung/Apple log tag), so the whitepaper's
+                    // own primaries ride with the curve choice: Samsung Log ->
+                    // BT.2020 (whitepaper Table 2, p. 7), Apple Log 2 -> Apple
+                    // Wide Gamut (whitepaper p. 6). The matrix stays the
+                    // container's own read (the truth rule carries over: the
+                    // YCbCr matrix is a container fact, not a curve fact).
+                    com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog ->
+                        baseProfile.copy(
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT2020,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+                        )
+                    com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2 ->
+                        baseProfile.copy(
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.AppleWideGamut,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+                        )
                     else ->
                         baseProfile.copy(
                             transfer = transferOverride,

@@ -137,12 +137,40 @@ class ClipInputProfileStore(private val file: File) {
     }
 }
 
-/** The clip's input transform choice (A2). AUTO = today's behavior, byte-identical. */
+/** The clip's input transform choice (A2; F-03 Group 1 adds the two named log profiles). AUTO = today's behavior, byte-identical. */
 enum class ClipInputProfile(val wireName: String) {
     /** The container's own tags: untagged -> Mi-Log -> miLogToLinear + gamut + OETF (today). */
     AUTO("AUTO"),
     /** Raw Log / Flat Log: the transfer decode is skipped; the user's own LUT/CST grades the log codes. */
-    LOG_BYPASS("LOG_BYPASS");
+    LOG_BYPASS("LOG_BYPASS"),
+    /**
+     * F-03 Group 1 (night 2026-11-29): the clip is a SAMSUNG LOG source —
+     * decode through samsungLogToLinear (the Galaxy Log curve) with the
+     * BT.2020 primaries the whitepaper's Table 2 (p. 7) declares. Wire name
+     * SAMSUNG_LOG; back-compat is append-only (an old build reading it
+     * keeps AUTO via the row-tolerant parse — fromName null).
+     */
+    SAMSUNG_LOG("SAMSUNG_LOG"),
+    /**
+     * F-03 Group 1: the clip is an APPLE LOG 2 source — decode through
+     * appleLog2ToLinear with Apple Wide Gamut primaries (whitepaper p. 6).
+     */
+    APPLE_LOG_2("APPLE_LOG_2");
+
+    /**
+     * The profile's TRANSFER override (the value the session open and the
+     * export resolve to): null for AUTO — the container's own tags stand,
+     * exactly today's behavior; the named choice's [SourceTransfer]. The
+     * PRIMARIES that ride the named curves are pinned at the apply site
+     * (EncodedSource's override block) — this is the transfer leg only.
+     */
+    val transferOverride: com.ritim.ritimcraw.data.color.SourceTransfer?
+        get() = when (this) {
+            AUTO -> null
+            LOG_BYPASS -> com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
+            SAMSUNG_LOG -> com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog
+            APPLE_LOG_2 -> com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2
+        }
 
     companion object {
         /** The wire name back, or null for an unknown value (row-tolerant parse). */

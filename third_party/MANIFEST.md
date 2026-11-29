@@ -25,3 +25,6 @@ Acquired 2026-11-10 (network available this session). All paths relative to repo
 |---|---|---|
 | Android NDK | 30.0.16248370 | newer than the readiness report's 28.2 recommendation; 16 KB page alignment supported — pin ndkVersion to this |
 | SDK CMake | 4.1.2 | newer than the 3.22.1 recommendation; AGP 8.13 compatible |
+| third_party/samsung-log/Samsung_Log_White_Paper_En.pdf | 2025 | a85e7723bcdfa31b32e727c1f0a4f4053885d2dea3f3fa10148bcc30ce71065f | Samsung (redistribution per whitepaper terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
+| third_party/samsung-log/Apple_Log_2_White_Paper.pdf | September 2025 | 030d2441248bd5be2c2e7e766c08f41808ada8aa15fccd7bd5bb877657bf8688 | Apple (redistribution per whitepaper terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
+| third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube | v1.0 (65³ LUT_3D_SIZE) | 9a77cba1db1eebf39d324a74663c221a8bb01ef501f84c3476134187ff2cb696 | Samsung Log developer pack (redistribution per pack terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |

@@ -1200,10 +1200,15 @@ private fun ClipInfoSheet(
                 headlineContent = { Text(stringResource(R.string.editor_input_transform)) },
                 supportingContent = {
                     Text(
-                        if (current == com.ritim.ritimcraw.data.ClipInputProfile.AUTO) {
-                            stringResource(R.string.editor_input_transform_auto)
-                        } else {
-                            stringResource(R.string.editor_input_transform_bypass)
+                        when (current) {
+                            com.ritim.ritimcraw.data.ClipInputProfile.AUTO ->
+                                stringResource(R.string.editor_input_transform_auto)
+                            com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS ->
+                                stringResource(R.string.editor_input_transform_bypass)
+                            com.ritim.ritimcraw.data.ClipInputProfile.SAMSUNG_LOG ->
+                                stringResource(R.string.editor_input_transform_samsung_log)
+                            com.ritim.ritimcraw.data.ClipInputProfile.APPLE_LOG_2 ->
+                                stringResource(R.string.editor_input_transform_apple_log_2)
                         },
                     )
                 },
@@ -1220,15 +1225,14 @@ private fun ClipInfoSheet(
                         role = androidx.compose.ui.semantics.Role.Button,
                         enabled = info.onInputProfileChange != null,
                     ) {
-                        // The tap cycles the two choices (a two-value picker;
-                        // the row's own supporting text is the indicator).
-                        info.onInputProfileChange?.invoke(
-                            if (current == com.ritim.ritimcraw.data.ClipInputProfile.AUTO) {
-                                com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS
-                            } else {
-                                com.ritim.ritimcraw.data.ClipInputProfile.AUTO
-                            },
-                        )
+                        // The tap cycles the choices in a fixed order (Auto ->
+                        // Raw Log / Bypass -> Samsung Log -> Apple Log 2 -> Auto);
+                        // the row's own supporting text is the indicator. A
+                        // change REOPENS the session (the screen's open keys on
+                        // the profile), so the row carries the tap.
+                        val order = com.ritim.ritimcraw.data.ClipInputProfile.entries
+                        val idx = order.indexOf(current)
+                        info.onInputProfileChange?.invoke(order[(idx + 1) % order.size])
                     },
             )
         }

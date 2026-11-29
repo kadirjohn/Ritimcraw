@@ -218,6 +218,12 @@ fun sourceTransferOf(metadataTransfer: String?): com.ritim.ritimcraw.data.color.
     metadataTransfer == "st2084" -> com.ritim.ritimcraw.data.color.SourceTransfer.Pq
     metadataTransfer == "hlg" -> com.ritim.ritimcraw.data.color.SourceTransfer.Hlg
     metadataTransfer == "color-transfer-1" -> com.ritim.ritimcraw.data.color.SourceTransfer.Linear
+    // F-03 Group 1 (night 2026-11-29): the app's OWN input-profile label
+    // written back into the metadata record when the user names the clip
+    // Samsung Log / Apple Log 2 (the proxy of a named-log clip resolves the
+    // named curve — the same value its INPUT PROFILE choice carries).
+    metadataTransfer == "samsung-log" -> com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog
+    metadataTransfer == "apple-log-2" -> com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2
     metadataTransfer == null ||
         metadataTransfer == "untagged" ||
         metadataTransfer.startsWith("color-transfer-") ->

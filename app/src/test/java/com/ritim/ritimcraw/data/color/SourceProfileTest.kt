@@ -463,4 +463,76 @@ class SourceProfileTest {
         }
     }
 
+
+    // ---- F-03 Group 1 (night 2026-11-29): the two named log curves ----
+
+    @Test
+    fun samsung_log_curve_reproduces_the_whitepaper_table_1_anchors() {
+        // core/src/Transfer.cpp's samsungLogToLinear pinned against the
+        // paper's Table 1 (p. 6): the DECODE side of the printed anchors
+        // (feeding the table's float codes returns the scene reflectance).
+        assertEquals(0.0f, SourceProfileVectors.samsungLogToLinear(0.125124f), 1e-4f)
+        assertEquals(0.01f, SourceProfileVectors.samsungLogToLinear(0.206562f), 1e-4f)
+        assertEquals(0.18f, SourceProfileVectors.samsungLogToLinear(0.527859f), 1e-4f)
+        assertEquals(0.90f, SourceProfileVectors.samsungLogToLinear(0.708700f), 1e-4f)
+        assertEquals(12.0f, SourceProfileVectors.samsungLogToLinear(1.0f), 1e-4f)
+        // Below code 0: the paper's third branch (x = x_0).
+        assertEquals(-0.05f, SourceProfileVectors.samsungLogToLinear(-0.25f), 0f)
+    }
+
+    @Test
+    fun samsung_log_lower_branch_is_the_b2_minus_x_form() {
+        // The load-bearing OCR detail: the lower piece is
+        // a2*log10(B2 - x) + Y2, so the DECODE below the cut y_t RISES
+        // with y and passes through the table's black anchor exactly.
+        // A wrong form (log10(x + B2), the upper piece's shape) would
+        // DECREASE with y here — this test fails on that exact mistake.
+        val below = SourceProfileVectors.samsungLogToLinear(0.15f)
+        val black = SourceProfileVectors.samsungLogToLinear(0.125124f)
+        assertTrue(below > black) // rising, not falling
+        // Continuity across the seam: just below y_t decodes near x_t = 0.01.
+        assertEquals(0.01f, SourceProfileVectors.samsungLogToLinear(SourceProfileVectors.SAMSUNG_YT - 1e-9f), 1e-3f)
+        // Monotonic over the full code range (64 steps, the vendor cube grid).
+        var prev = -1e9f
+        for (i in 0..64) {
+            val x = SourceProfileVectors.samsungLogToLinear(i / 64.0f)
+            assertTrue(x > prev)
+            prev = x
+        }
+    }
+
+    @Test
+    fun apple_log_2_curve_reproduces_the_whitepaper_table_anchors() {
+        // Apple_Log_2_White_Paper.pdf p. 4 table (decode side).
+        assertEquals(0.0f, SourceProfileVectors.appleLog2ToLinear(0.150477f), 1e-4f)
+        assertEquals(0.18f, SourceProfileVectors.appleLog2ToLinear(0.488272f), 1e-4f)
+        assertEquals(0.90f, SourceProfileVectors.appleLog2ToLinear(0.681686f), 1e-4f)
+        assertEquals(12.0f, SourceProfileVectors.appleLog2ToLinear(1.0f), 1e-4f)
+        // P < 0: R_0 (the third decode branch).
+        assertEquals(-0.05641088f, SourceProfileVectors.appleLog2ToLinear(-0.25f), 0f)
+        // The seam P_t = c*(R_t - R_0)^2 decodes to R_t exactly (both
+        // branches meet: the constants are printed at full precision).
+        assertEquals(0.01f, SourceProfileVectors.appleLog2ToLinear(SourceProfileVectors.APPLE2_PT), 1e-6f)
+        // Monotonic over the full code range.
+        var prev = -1e9f
+        for (i in 0..64) {
+            val r = SourceProfileVectors.appleLog2ToLinear(i / 64.0f)
+            assertTrue(r > prev)
+            prev = r
+        }
+    }
+
+    @Test
+    fun the_named_log_transfers_decode_in_the_plan() {
+        // The routing model: a SamsungLog/AppleLog2 source's plan contains
+        // DecodeTransfer(the named curve) — never a silent Mi-Log inverse
+        // (the Mi-Log-unconditional bug's fix shape holds for the new
+        // curves too).
+        val samsung = planFor(miLog().copy(transfer = SourceTransfer.SamsungLog))
+        val samsungStep = samsung.decodeSteps.filterIsInstance<PlanStep.DecodeTransfer>().single()
+        assertEquals(SourceTransfer.SamsungLog, samsungStep.transfer)
+        val apple = planFor(miLog().copy(transfer = SourceTransfer.AppleLog2))
+        val appleStep = apple.decodeSteps.filterIsInstance<PlanStep.DecodeTransfer>().single()
+        assertEquals(SourceTransfer.AppleLog2, appleStep.transfer)
+    }
 }

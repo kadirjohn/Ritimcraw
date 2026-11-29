@@ -344,6 +344,8 @@
     <string name="editor_input_transform">Girdi dönüşümü</string>
     <string name="editor_input_transform_auto">Otomatik · konteyner etiketleri (Mi-Log &#8594; Rec.709)</string>
     <string name="editor_input_transform_bypass">Ham Log / Bypass · dönüşümsüz düz log</string>
+    <string name="editor_input_transform_samsung_log">Samsung Log · Galaxy eğrisi · BT.2020</string>
+    <string name="editor_input_transform_apple_log_2">Apple Log 2 · Apple Wide Gamut</string>
     <string name="editor_clip_info_unknown">Bilinmiyor</string>
     <string name="editor_rotate_left">90° sola döndür</string>
     <string name="editor_rotate_right">90° sağa döndür</string>

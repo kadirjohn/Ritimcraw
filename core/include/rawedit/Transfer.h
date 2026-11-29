@@ -26,6 +26,62 @@ namespace rawedit {
 //   x < 0 : R_0
 float miLogToLinear(float x);
 
+// ---- Samsung Log + Apple Log 2 (F-03 Group 1, night 2026-11-29) ----
+//
+// ENCODED-SOURCE curves for phone-log clips that arrive as ordinary video
+// files (Samsung Galaxy Log video, Apple Log 2 ProRes). Two functions each,
+// named profiles — the curve and the gamut stay SEPARATE fields per the
+// F-03 rules [R-T1]: Samsung Log carries BT.2020/D65 primaries (Table 2,
+// p. 7), Apple Log 2 carries Apple Wide Gamut/D65 (p. 6); both map onto
+// EncodedPrimaries below and fold to the Rec.709 working space in linear
+// light exactly like Mi-Log's BT.2020.
+//
+// Samsung Log (Samsung Log White Paper_En.pdf, "Samsung Log transfer
+// function", pp. 5-6; the equations are images in the PDF — extracted by
+// OCR and VERIFIED against the paper's own Table 1 anchors, every value
+// below reproduces Table 1 to its printed precision):
+//   forward (x = scene reflectance, y = encoded [0,1]):
+//     y = a1*log10(x + B1) + Y1   if x >= x_t
+//     y = a2*log10(B2 - x) + Y2   if x0 <= x < x_t   (NOTE: B2 MINUS x)
+//     y = 0                       if x < x0
+//   inverse (the decode this file carries):
+//     x = 10^((y - Y1)/a1) - B1   if y >= y_t
+//     x = B2 - 10^((y - Y2)/a2)   if 0 <= y < y_t
+//     x = x0                      if y < 0
+//   constants (the paper's printed precision):
+//     x0 = -0.05, x_t = 0.01, y_t = 0.206561909
+//     a1 = 0.258984868, B1 = 0.0003645, Y1 = 0.720504856
+//     a2 = -0.20942,    B2 = 0.016904,  Y2 = -0.24597
+//   Table 1 verification (p. 6): f(0)=0.125124, f(0.01)=0.206562,
+//   f(0.18)=0.527859, f(0.90)=0.708700, f(12)=1.0 — all exact to the
+//   printed digits. The a2/B2/Y2 triple is printed at 5-6 significant
+//   digits (the a1 triple at 9), so the branch values carry a ~4e-6
+//   continuity seam at y_t; the decode side is continuous and monotonic
+//   regardless (test_pinned: the 65-step sweep).
+float samsungLogToLinear(float y);
+// The forward curve (scene linear -> encoded), for the round-trip test
+// and any future Samsung Log ENCODE target. Mirrors the paper's piecewise
+// exactly; x < x0 codes 0.
+float linearToSamsungLog(float x);
+
+// Apple Log 2 (Apple_Log_2_White_Paper.pdf pp. 4-5, "Encoding function" /
+// "Decoding function" — text-extractable, constants verbatim):
+//   forward: P = gamma*log2(R + beta) + delta  if R >= R_t
+//            P = c*(R - R0)^2                  if R0 <= R < R_t
+//            P = 0                             if R < R0
+//   inverse: R = 2^((P - delta)/gamma) - beta  if P >= Pt
+//            R = sqrt(P/c) + R0                if 0 <= P < Pt
+//            R = R0                            if P < 0
+//   with Pt = c*(Rt - R0)^2.
+//   The DECODE here is the same math core's Color.cpp already pins for
+//   the LUT-side TransferId::AppleLog (commit (e)); this is the
+//   encoded-source ENTRANCE of the same curve. Table verification
+//   (p. 4): f(0)=0.150477, f(0.18)=0.488272, f(0.90)=0.681686,
+//   f(12)=1.0 (1200% white).
+float appleLog2ToLinear(float p);
+// The forward curve, for round-trip tests and a future encode target.
+float linearToAppleLog2(float r);
+
 // Scene linear -> Rec.709 display code (standard Rec.709 OETF).
 // lin < 0.018 : 4.5*lin, else 1.099 * lin^0.45 - 0.099. Output is not
 // clamped; callers clamp to [0,1] for display.
@@ -102,11 +158,29 @@ enum class EncodedTransfer : int {
     // clip's Kotlin-side input profile resolves it; matrix/range/primaries
     // stay the container's own.
     MiLogBypass = 5,
+    // F-03 Group 1 (night 2026-11-29): Samsung Log — the encoded entrance
+    // of the Galaxy Log curve (samsungLogToLinear above). BT.2020/D65
+    // primaries per the whitepaper (p. 7), so a SamsungLog frame pairs
+    // with EncodedPrimaries::BT2020. Like MiLog, never container-declared
+    // on Android (MediaFormat has no tag) — the Kotlin-side input profile
+    // resolves it.
+    SamsungLog = 6,
+    // F-03 Group 1: Apple Log 2 — the encoded entrance of the Apple Log 2
+    // curve (appleLog2ToLinear above; the same math the LUT side's
+    // TransferId::AppleLog already pins). Apple Wide Gamut/D65 primaries
+    // per the whitepaper (p. 6), so an AppleLog2 frame pairs with
+    // EncodedPrimaries::AppleWideGamut.
+    AppleLog2 = 7,
 };
 
 enum class EncodedPrimaries : int {
     BT709 = 0,    // already the working space: no gamut step
     BT2020 = 1,   // converted to the Rec.709 working space in linear light
+    // F-03 Group 1: Apple Wide Gamut (whitepaper p. 6: R 0.725/0.301,
+    // G 0.221/0.814, B 0.068/-0.076, D65) — the same GamutId::AppleWideGamut
+    // dataset Color.cpp already pins (kPAppleWg, commit (e)); folded to
+    // the Rec.709 working space in linear light exactly like BT2020.
+    AppleWideGamut = 2,
 };
 
 // One decoded frame of an encoded (Mi-Log) clip: planar or semi-planar YUV.

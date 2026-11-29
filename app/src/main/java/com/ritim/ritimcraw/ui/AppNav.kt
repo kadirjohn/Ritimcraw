@@ -504,14 +504,11 @@ fun AppNav(
                 // A2 (12-parity): the encoded job's input-profile override —
                 // LOG_BYPASS resolves MiLogBypass (the export develops the
                 // same flat log picture the preview showed), AUTO stays null.
+                // F-03 Group 1: the named log profiles resolve the same way
+                // (SAMSUNG_LOG/AppleLog2, APPLE_LOG_2/AppleLog2) so the export
+                // develops the picture the preview showed for them too.
                 encodedInputTransfer = { sourceId ->
-                    if (stores.inputProfiles.get(sourceId) ==
-                        com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS
-                    ) {
-                        com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
-                    } else {
-                        null
-                    }
+                    stores.inputProfiles.get(sourceId).transferOverride
                 },
 
                 // Export stage timing (owner request 2026-11-13): one

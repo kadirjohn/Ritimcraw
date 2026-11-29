@@ -30,6 +30,68 @@ float miLogToLinear(float x) {
     return std::sqrt(x / kC) + kR0;
 }
 
+// ---- Samsung Log + Apple Log 2 (F-03 Group 1, night 2026-11-29) ----
+// See rawedit/Transfer.h for the full provenance record (whitepaper pages,
+// the Table anchors, the OCR verification). Constants at the paper's
+// printed precision.
+namespace {
+constexpr float kSamX0 = -0.05f;
+constexpr float kSamXt = 0.01f;
+constexpr float kSamYt = 0.206561909f;
+constexpr float kSamA1 = 0.258984868f;
+constexpr float kSamB1 = 0.0003645f;
+constexpr float kSamY1 = 0.720504856f;
+constexpr float kSamA2 = -0.20942f;
+constexpr float kSamB2 = 0.016904f;
+constexpr float kSamY2 = -0.24597f;
+} // namespace
+
+float samsungLogToLinear(float y) {
+    if (y < 0.0f) return kSamX0;
+    if (y >= kSamYt) {
+        return std::pow(10.0f, (y - kSamY1) / kSamA1) - kSamB1;
+    }
+    // Below the cut the paper's second piece is a2*log10(B2 - x) + Y2 —
+    // the decode inverts to B2 - 10^((y - Y2)/a2). The subtraction (not
+    // the upper piece's addition) is what makes the lower piece RISE with
+    // x: a2 is negative and B2 - x shrinks, so the product climbs.
+    return kSamB2 - std::pow(10.0f, (y - kSamY2) / kSamA2);
+}
+
+float linearToSamsungLog(float x) {
+    if (x < kSamX0) return 0.0f;
+    if (x >= kSamXt) {
+        return kSamA1 * std::log10(x + kSamB1) + kSamY1;
+    }
+    return kSamA2 * std::log10(kSamB2 - x) + kSamY2;
+}
+
+namespace {
+constexpr float kAp2R0 = -0.05641088f;
+constexpr float kAp2Rt = 0.01f;
+constexpr float kAp2C = 47.28711236f;
+constexpr float kAp2Beta = 0.00964052f;
+constexpr float kAp2Gamma = 0.08550479f;
+constexpr float kAp2Delta = 0.69336945f;
+constexpr float kAp2Pt = kAp2C * (kAp2Rt - kAp2R0) * (kAp2Rt - kAp2R0);
+} // namespace
+
+float appleLog2ToLinear(float p) {
+    if (p < 0.0f) return kAp2R0;
+    if (p >= kAp2Pt) {
+        return std::pow(2.0f, (p - kAp2Delta) / kAp2Gamma) - kAp2Beta;
+    }
+    return std::sqrt(p / kAp2C) + kAp2R0;
+}
+
+float linearToAppleLog2(float r) {
+    if (r < kAp2R0) return 0.0f;
+    if (r >= kAp2Rt) {
+        return kAp2Gamma * std::log2(r + kAp2Beta) + kAp2Delta;
+    }
+    return kAp2C * (r - kAp2R0) * (r - kAp2R0);
+}
+
 float linearToRec709(float lin) {
     if (lin < 0.018f) return 4.5f * lin;
     return 1.099f * std::pow(lin, 0.45f) - 0.099f;
@@ -124,6 +186,9 @@ float decodeEncodedTransfer(float x, EncodedTransfer t) {
         // IS the working-space value; every later stage (the grade, the user's
         // own LUT/node CST, the tail) sees the flat log picture.
         case EncodedTransfer::MiLogBypass: return x;
+        // F-03 Group 1: the two phone-log curves' encoded entrances.
+        case EncodedTransfer::SamsungLog: return samsungLogToLinear(x);
+        case EncodedTransfer::AppleLog2: return appleLog2ToLinear(x);
     }
     return miLogToLinear(x);
 }
@@ -220,9 +285,19 @@ ImageF developEncoded(const YuvFrame& frame, const Grade& grade, bool isBt709, c
 
     // BT.2020 -> Rec.709 working space, in linear light after the transfer
     // decode (the plan order YcbcrToRgb -> DecodeTransfer -> GamutToWorking).
-    const bool gamut = frame.primaries == EncodedPrimaries::BT2020;
+    // F-03 Group 1: AppleWideGamut folds the same way — the same
+    // gamutToGamut dataset Color.cpp pins (kPAppleWg), so the [R-T1] rule
+    // (curve and gamut are separate fields, the fold happens once, after
+    // the curve) holds for every encoded gamut.
+    const bool gamut = frame.primaries == EncodedPrimaries::BT2020 ||
+                       frame.primaries == EncodedPrimaries::AppleWideGamut;
     float gm[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    if (gamut) gamutToGamut(GamutId::Rec2020, GamutId::Rec709, gm);
+    if (gamut) {
+        const GamutId from = frame.primaries == EncodedPrimaries::AppleWideGamut
+            ? GamutId::AppleWideGamut
+            : GamutId::Rec2020;
+        gamutToGamut(from, GamutId::Rec709, gm);
+    }
 
     // WB/temp/tint gains: as-shot neutral gains plus the temp/tint offsets,
     // matching the Grade semantics of the MCRAW path (gains >= 1 scale the

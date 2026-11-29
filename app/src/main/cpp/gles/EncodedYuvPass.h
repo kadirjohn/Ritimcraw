@@ -26,8 +26,8 @@ struct EncodedYuvPassParams {
     int bitDepth = 8;   // 8, or 10 = 16-bit little-endian words, value in the TOP ten bits (P010)
     bool fullRange = false;
     int matrix = 1;     // EncodedColorSpec.nativeMatrix: 0 BT601, 1 BT709, 2 BT2020
-    int transfer = 0;   // EncodedColorSpec.nativeTransfer: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass
-    int primaries = 0;  // EncodedColorSpec.nativePrimaries: 0 BT709, 1 BT2020
+    int transfer = 0;   // EncodedColorSpec.nativeTransfer: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass, 6 SamsungLog (F-03), 7 AppleLog2 (F-03)
+    int primaries = 0;  // EncodedColorSpec.nativePrimaries: 0 BT709, 1 BT2020, 2 AppleWideGamut (F-03)
     float exposureEv = 0.0f;
     float tempK = 5600.0f;
     float tint = 0.0f;

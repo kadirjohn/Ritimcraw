@@ -7817,8 +7817,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
                    : transfer == 3 ? rawedit::EncodedTransfer::Linear
                    : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
                    : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
+                   : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
+                   : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
                    : rawedit::EncodedTransfer::MiLog;
     frame.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
+                   : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut
                                      : rawedit::EncodedPrimaries::BT709;
 
     // Size check before any copy: the develop indexes y up to
@@ -8105,8 +8108,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
                    : transfer == 3 ? rawedit::EncodedTransfer::Linear
                    : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
                    : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
+                   : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
+                   : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
                    : rawedit::EncodedTransfer::MiLog;
     view.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
+                   : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut
                                    : rawedit::EncodedPrimaries::BT709;
     std::vector<uint8_t> rgbRows;
 

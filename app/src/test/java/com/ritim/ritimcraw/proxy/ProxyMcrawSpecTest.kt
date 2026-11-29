@@ -405,4 +405,19 @@ class ProxyMcrawSpecTest {
         )
         assertNull(sourceTransferOf("something-new"))
     }
+
+    @Test fun theNamedLogCurvesPinTheirOwnTransfers() {
+        // F-03 Group 1 (night 2026-11-29): the app's own input-profile label
+        // (written into the metadata record when the user names the clip
+        // Samsung Log / Apple Log 2) resolves the named curve — so a proxy of
+        // a named-log clip plays back with the same curve its original does.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog,
+            sourceTransferOf("samsung-log"),
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2,
+            sourceTransferOf("apple-log-2"),
+        )
+    }
 }
