@@ -194,6 +194,14 @@ interface Mp4Session {
         rotationDeg: Int,
         /** The MCRAW neutral proxy build: true = the TAIL applies the proxy transfer, not the Rec.709 OETF. */
         mcrawProxy: Boolean = false,
+        /**
+         * BUG-08 (night 2026-11-29): the export's HDR output OETF override — the SAME resolved value the
+         * develop-session parcel call beside it threads (HDR10 = 3 PQ, HLG = 4 HLG, -1 = the Rec.709 default,
+         * byte-identical to every pre-BUG-08 render). The encoded source's GPU door must carry it the way the
+         * RAW door already does, so the day an encoded HDR plan ships its frames draw through the right OETF
+         * instead of the silent Rec.709 tail.
+         */
+        outputOetf: Int = -1,
     ): Boolean = false
 
     /** ptsUs of frame [frameIndex] (-1 on a bad handle). */
@@ -2571,6 +2579,7 @@ class ExportPipeline(
                             val drewSession = try {
                                 session.renderFrameToEncoder(
                                     info.handle, s.frameIndex, s.ptsUs, grade, lutPath, effectiveChainWire, effectiveDeg,
+                                    outputOetf = outputOetf,
                                 )
                             } catch (e: IllegalStateException) {
                                 false

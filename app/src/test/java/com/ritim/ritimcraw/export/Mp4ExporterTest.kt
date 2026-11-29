@@ -4707,6 +4707,8 @@ class Mp4ExporterTest {
         var asked = 0
         val attaches = ArrayList<Any?>()
         val encoded = ArrayList<Triple<Int, Long, Int>>()
+        /** BUG-08: the output OETF each encoder draw carried (-99 = the interface's absent value). */
+        val encodedOetfs = ArrayList<Int>()
         override fun encoderSurfaceCapable(handle: Long, grade: GradeK, chainWire: FloatArray?, oneToOne: Boolean): Boolean {
             asked++
             return capable && oneToOne
@@ -4719,9 +4721,11 @@ class Mp4ExporterTest {
             handle: Long, frameIndex: Int, ptsUs: Long, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
             rotationDeg: Int,
             mcrawProxy: Boolean,
+            outputOetf: Int,
         ): Boolean {
             if (encoded.size >= drawsOk) return false
             encoded.add(Triple(frameIndex, ptsUs, rotationDeg))
+            encodedOetfs.add(outputOetf)
             return true
         }
     }
@@ -4757,6 +4761,32 @@ class Mp4ExporterTest {
         assertTrue(writer.sessionRequests.isEmpty())
         assertTrue(session.encoded.isEmpty())
         assertEquals(3, session.rendered.size)
+    }
+
+    /**
+     * BUG-08 (night 2026-11-29): the output OETF plumbing lock, encode-loop
+     * leg. The loop's resolved outputOetf (HDR10 = 3, HLG = 4, SDR/legacy =
+     * -1 — the same [legacy_hdr10_and_hlg_plans_thread_pq_and_hlg_oetf_overrides_into_encoder_render]
+     * pin for the RAW door) must ride the SESSION door's renderFrameToEncoder
+     * call too, not only the develop-session parcel call beside it: the
+     * encoded source's own GPU door is the seam an encoded HDR plan would
+     * one day draw through, and a door that cannot carry the OETF would
+     * encode HDR frames through the Rec.709 tail silently. Today every
+     * plan-less/SDR export rides -1 (byte-identical, the interface default)
+     * and an encoded HDR plan degrades to SDR at the plan step — this pins
+     * the dormant seam so the day the wall opens the value is already
+     * flowing.
+     */
+    @Test
+    fun encoded_surface_door_carries_the_resolved_output_oetf_on_every_draw() {
+        // A plan-less session-door export (the pre-E1 shape the
+        // session-door tests ride): outputOetf stays -1 and THAT is what
+        // the loop threads — never the interface's silent absent value.
+        val session = SurfaceDoorSession()
+        val writer = SessionSurfaceWriter()
+        ExportPipeline(session, writer).run(7, GradeK(), "/tmp/out.partial")
+        assertEquals(3, session.encoded.size)
+        assertEquals(listOf(-1, -1, -1), session.encodedOetfs)
     }
 
     @Test

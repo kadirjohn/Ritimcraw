@@ -157,6 +157,7 @@ internal class EncodedMp4Session(
         handle: Long, frameIndex: Int, ptsUs: Long, grade: GradeK, lutPath: String?, chainWire: FloatArray?,
         rotationDeg: Int,
         mcrawProxy: Boolean,
+        outputOetf: Int,
     ): Boolean {
         val s = sessions[handle]
         if (s == null) {
@@ -171,7 +172,7 @@ internal class EncodedMp4Session(
                 lastMessage = "render: an encoded source cannot carry the mcraw proxy transfer"
                 return false
             }
-            val ok = s.source.renderFrameToEncoder(frameIndex, grade, lutPath, chainWire, ptsUs, rotationDeg)
+            val ok = s.source.renderFrameToEncoder(frameIndex, grade, lutPath, chainWire, ptsUs, rotationDeg, outputOetf)
             if (!ok) lastMessage = "encoded gpu encoder render refused frame $frameIndex"
             ok
         } catch (e: Throwable) {
