@@ -6993,8 +6993,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRgbToI420(
                  "frame (recovery: re-export the clip)");
         return nullptr;
     }
+    // BUG-05: matrix is the YuvMatrix ordinal — 0 BT.601, 1 BT.709,
+    // 2 BT.2020 (an HDR container's BT.2020-tagged encode converts with
+    // its own weights, never BT.709's). The same fold the EncodedTransfer
+    // mappings below already use.
     const rawedit::RgbToYuvMatrix& m =
-        matrix == 0 ? rawedit::kYuvMatrixBt601 : rawedit::kYuvMatrixBt709;
+        matrix == 0 ? rawedit::kYuvMatrixBt601
+                    : matrix == 2 ? rawedit::kYuvMatrixBt2020
+                                  : rawedit::kYuvMatrixBt709;
     const jsize outLen = static_cast<jsize>(rawedit::i420PackedSize(width, height));
     jbyte* in = env->GetByteArrayElements(rgb, nullptr);
     if (in == nullptr) return nullptr; // OOM pending
@@ -7071,8 +7077,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRgbToI420Planes(
     planes.v = v;
     planes.vStride = vStride;
     planes.vPixelStride = vPixelStride;
+    // BUG-05: the ordinal fold of nativeRgbToI420 above (0 BT.601,
+    // 1 BT.709, 2 BT.2020).
     const rawedit::RgbToYuvMatrix& m =
-        matrix == 0 ? rawedit::kYuvMatrixBt601 : rawedit::kYuvMatrixBt709;
+        matrix == 0 ? rawedit::kYuvMatrixBt601
+                    : matrix == 2 ? rawedit::kYuvMatrixBt2020
+                                  : rawedit::kYuvMatrixBt709;
     rawedit::rgb888ToI420(
         reinterpret_cast<const uint8_t*>(in), width, height, m, planes);
     env->ReleaseByteArrayElements(rgb, in, JNI_ABORT);

@@ -369,22 +369,44 @@ internal object NativeMp4Session : Mp4Session {
  * null-return with the error state set; the Kotlin require() then fails
  * the export the same way it always did, never a silent wrong frame).
  *
- * JVM tests never touch this object: the pipeline's default is injectable
- * (ExportPipeline's converter parameter), and the fakes stay pure.
+ * (BUG-05) The MATRIX is constructor state, not a call argument: the
+ * [RgbToI420.convert] signature stays exactly what the JVM fakes speak,
+ * and the pipeline hands the converter it built through [converterFor]
+ * the plan's own color standard — BT.2020 weights for a BT.2020-tagged
+ * (HLG/HDR10) encode, BT.709 for SDR. The default constructor argument
+ * is BT.709, so a caller that never asks (every pre-BUG-05 shape) keeps
+ * byte-identical output.
+ *
+ * JVM tests still never touch the native entry (nativeAvailable false
+ * there); the Kotlin fallback runs with THIS converter's matrix, which
+ * is exactly what the factory tests assert.
  */
-object NativeRgbToI420 : RgbToI420 {
+class NativeRgbToI420(
+    /**
+     * The YuvMatrix ordinal this dispatch converts with: 0 BT.601,
+     * 1 BT.709, 2 BT.2020. Default 1 (BT.709) = the pre-BUG-05 output,
+     * byte-identical for every caller that does not choose.
+     */
+    private val matrixOrdinal: Int = MATRIX_BT709,
+) : RgbToI420 {
 
-    private const val MATRIX_BT709 = 1
+    /**
+     * The Kotlin enum of [matrixOrdinal] (the fallback's and the dual-run
+     * oracle's matrix; an unknown ordinal degrades to BT.709, never a
+     * crash mid-export).
+     */
+    val matrix: YuvMatrix = YuvMatrix.entries.firstOrNull { it.ordinal == matrixOrdinal }
+        ?: YuvMatrix.BT709
 
     override fun convert(rgb: ByteArray, width: Int, height: Int): RgbToI420Result {
         if (NativeSource.nativeAvailable) {
-            val native = NativeSource.jniRgbToI420(rgb, width, height, MATRIX_BT709)
+            val native = NativeSource.jniRgbToI420(rgb, width, height, matrixOrdinal)
             if (native != null) return RgbToI420Result(native, fromNative = true)
             // A null return with the library loaded is a malformed request
             // (empty frame / short buffer): fall through to Kotlin, whose
             // require() turns it into the export's existing failure mode.
         }
-        return RgbToI420Result(YuvConverter.toI420(rgb, width, height), fromNative = false)
+        return RgbToI420Result(YuvConverter.toI420(rgb, width, height, matrix), fromNative = false)
     }
 
     /**
@@ -404,14 +426,34 @@ object NativeRgbToI420 : RgbToI420 {
     ): RgbToI420PlanesResult? {
         if (!NativeSource.nativeAvailable) return null // packed fallback
         val ok = NativeSource.jniRgbToI420Planes(
-            rgb, width, height, MATRIX_BT709,
+            rgb, width, height, matrixOrdinal,
             planes.y, planes.yStride,
             planes.u, planes.uStride, planes.uPixelStride,
             planes.v, planes.vStride, planes.vPixelStride,
         )
         return if (ok) RgbToI420PlanesResult(fromNative = true) else null
     }
+
+    companion object {
+        /** YuvMatrix ordinals (the JNI matrix int; EncodedColorSpec shares the same numbering). */
+        const val MATRIX_BT601 = 0
+        const val MATRIX_BT709 = 1
+
+        /** (BUG-05) BT.2020 — the matrix a BT.2020-tagged HDR encode converts with. */
+        const val MATRIX_BT2020 = 2
+    }
 }
+
+/**
+ * (BUG-05) The plan -> converter fold: the resolved plan's color standard
+ * picks the YUV matrix the export converts with. COLOR_STANDARD_BT2020 (6,
+ * the HLG/HDR10 tags) selects BT.2020 weights — an HDR container must not
+ * carry BT.709-converted samples; every other standard keeps BT.709 (the
+ * SDR writer contract, byte-identical to every pre-BUG-05 export).
+ */
+fun converterFor(colorStandard: Int): RgbToI420 =
+    if (colorStandard == 6) NativeRgbToI420(NativeRgbToI420.MATRIX_BT2020)
+    else NativeRgbToI420(NativeRgbToI420.MATRIX_BT709)
 
 /**
  * The GPU develop leg's JNI seam (M3 commit b) — the [Mp4Session] pattern
@@ -1385,13 +1427,23 @@ class ExportPipeline(
      */
     private val stageLog: ((String) -> Unit)? = null,
     /**
-     * The RGB888 -> I420 conversion seam (the native YUV step): the
-     * default dispatches to the byte-exact native twin with the Kotlin
-     * YuvConverter.toI420 as fallback (see [NativeRgbToI420]); JVM tests
-     * inject a pure fake. The conversion's BYTES are identical either
+     * The RGB888 -> I420 conversion seam (the native YUV step): non-null
+     * (a JVM test's fake) wins and the pipeline never replaces it; null
+     * (the default, production) defers to [converterFactory], which the
+     * encode resolves ONCE from the verified plan's color standard after
+     * the plan exists (BUG-05: a BT.2020-tagged plan converts with
+     * BT.2020 weights, an SDR plan keeps BT.709 — byte-identical to every
+     * pre-BUG-05 export). The conversion's BYTES are identical either
      * way — that is the seam's whole contract (core/src/Yuv.cpp).
      */
-    private val converter: RgbToI420 = NativeRgbToI420,
+    private val converter: RgbToI420? = null,
+    /**
+     * (BUG-05) The plan -> converter fold, consulted only when
+     * [converter] is null (production): the verified plan's color
+     * standard picks the matrix. The default is [converterFor]; JVM
+     * tests inject a recording fake to pin the fold's inputs.
+     */
+    private val converterFactory: (Int) -> RgbToI420 = ::converterFor,
     /**
      * The render backend the export job snapshotted (GPU deliverable F
      * core, owner request 2026-11-12 §10): GPU_EXPERIMENTAL asks the writer
@@ -2081,6 +2133,13 @@ class ExportPipeline(
         // the DRT display; SDR keeps the SAME instance). The renders read
         // this — never the raw constructor field.
         var effectiveChainWire: FloatArray? = chainWire
+        // (BUG-05) The converter the encode loop runs: the constructor's
+        // injected seam when present (JVM tests — never replaced), else
+        // the factory's pick from the VERIFIED plan's color standard,
+        // resolved once the plan exists. SDR and plan-less (legacy)
+        // exports resolve BT.709 — byte-identical to every pre-BUG-05
+        // export; a BT.2020-tagged plan (HLG/HDR10) resolves BT.2020.
+        var effectiveConverter: RgbToI420 = converter ?: converterFactory(1)
         // E1d: true when the resolved plan is a 10-bit one (GPU encoder-surface only).
         var tenBit = false
         var outputOetf = -1
@@ -2178,6 +2237,11 @@ class ExportPipeline(
                 effectiveChainWire = ExportChainFold.forPq(
                     effectiveChainWire, forcePq = verified.effective.dynamicRange == ExportDynamicRange.HDR10,
                 )
+                // (BUG-05) The plan resolved: the converter now carries the
+                // plan's OWN color standard (BT.2020 weights for the
+                // BT.2020-tagged HLG/HDR10 tags — the container and the
+                // samples finally agree; BT.709 for SDR, byte-identical).
+                effectiveConverter = converter ?: converterFactory(verified.colorTags.colorStandard)
                 writer.expectVideoConfig()
                 writer.configureVideo(verified)
             }
@@ -2764,13 +2828,14 @@ class ExportPipeline(
                         val planes = writer.acquireVideoFramePlanes()
                         if (planes != null) {
                             val tAcquire = System.nanoTime() - t3
-                            val wrote = converter.convertToPlanes(scaled, frameW, frameH, planes)
+                            val wrote = effectiveConverter.convertToPlanes(scaled, frameW, frameH, planes)
                             if (wrote != null) {
                                 // The debug dual-run reads the encoder memory
                                 // back and compares against the Kotlin oracle
-                                // — proving the stride mapping too.
+                                // — proving the stride mapping too. The oracle
+                                // converts with the SAME matrix (BUG-05).
                                 if (stageLog != null && RgbToI420Verify.shouldDualRun(nativeFramesSeen, wrote.fromNative)) {
-                                    val kt = YuvConverter.toI420(scaled, frameW, frameH)
+                                    val kt = YuvConverter.toI420(scaled, frameW, frameH, dualRunMatrixOf(effectiveConverter))
                                     val got = YuvPlaneIo.readPlanesToPacked(frameW, frameH, planes)
                                     RgbToI420Verify.line(frameW, frameH, got, kt)?.let { stageLog(it) }
                                 }
@@ -2785,12 +2850,12 @@ class ExportPipeline(
                                 writer.abandonVideoFrame()
                                 // Packed fallback: identical bytes, and the
                                 // same dual-run/counter bookkeeping.
-                                val converted = convertFrame(scaled, frameW, frameH)
+                                val converted = convertFrame(effectiveConverter, scaled, frameW, frameH)
                                 timing?.mark(ExportStageTiming.STAGE_YUV, System.nanoTime() - t3 - tAcquire)
                                 writer.writeVideoFrame(s.ptsUs, converted.i420)
                             }
                         } else {
-                            val converted = convertFrame(scaled, frameW, frameH)
+                            val converted = convertFrame(effectiveConverter, scaled, frameW, frameH)
                             timing?.mark(ExportStageTiming.STAGE_YUV, System.nanoTime() - t3)
                             writer.writeVideoFrame(s.ptsUs, converted.i420)
                         }
@@ -2963,16 +3028,38 @@ class ExportPipeline(
      * Log.i under "ritim-export", DEBUG builds only — a null stageLog
      * means the dual-run never runs, so release exports pay nothing).
      * The native bytes always win: a mismatch is logged, never applied.
+     *
+     * (BUG-05) [converter] is the encode's resolved converter (the plan's
+     * color standard already folded in), and the dual-run's Kotlin oracle
+     * converts with the SAME matrix — [NativeRgbToI420]'s own, so a
+     * BT.2020 native frame is compared against a BT.2020 Kotlin frame,
+     * never a BT.709 oracle that would log a false MISMATCH. An injected
+     * fake with no matrix property falls back to BT.709, the pre-BUG-05
+     * oracle (the JVM fakes' expected bytes are BT.709's).
      */
-    private fun convertFrame(rgb: ByteArray, width: Int, height: Int): RgbToI420Result {
+    private fun convertFrame(
+        converter: RgbToI420,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+    ): RgbToI420Result {
         val traced = converter.convert(rgb, width, height)
         if (stageLog != null && RgbToI420Verify.shouldDualRun(nativeFramesSeen, traced.fromNative)) {
-            val kt = YuvConverter.toI420(rgb, width, height)
+            val kt = YuvConverter.toI420(rgb, width, height, dualRunMatrixOf(converter))
             RgbToI420Verify.line(width, height, traced.i420, kt)?.let { stageLog(it) }
         }
         if (traced.fromNative) nativeFramesSeen++
         return traced
     }
+
+    /**
+     * The dual-run oracle's matrix: the converter's own when it is the
+     * production dispatch (native and Kotlin then convert with the same
+     * weights), BT.709 for anything else (every JVM fake — their expected
+     * bytes are BT.709's, the pre-BUG-05 oracle).
+     */
+    private fun dualRunMatrixOf(converter: RgbToI420): YuvMatrix =
+        (converter as? NativeRgbToI420)?.matrix ?: YuvMatrix.BT709
 
     /** Native-produced frames so far this export (the dual-run counter). */
     private var nativeFramesSeen = 0

@@ -11,8 +11,8 @@
 //      computes for |v| < 2^24.
 //   2. the NEON path (when compiled in — arm64 hosts run it here) writes
 //      the same bytes as the scalar reference on every generated frame:
-//      sizes spanning even/odd/4K, both matrices, packed I420, strided
-//      planar, and NV12 layouts.
+//      sizes spanning even/odd/4K, all three matrices, packed I420,
+//      strided planar, and NV12 layouts.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
@@ -131,6 +131,84 @@ TEST_CASE("known values: black, white, pure red/blue BT.601, BT.709 red") {
     }
 }
 
+TEST_CASE("BUG-05: known values, BT.2020 pure red/blue; luma differs from BT.709") {
+    // The JVM suite's BT.2020 anchors (Mp4ExporterTest):
+    //   pure red  -> Y=74, U=97,  V=240 (Y = 16 + 219*0.2627 = 73.53 -> 74)
+    //   pure blue -> Y=29, U=240, V=119 (Y = 16 + 219*0.0593 = 28.99 -> 29)
+    // The luma difference vs BT.709 on pure red (63 vs 74) is the bug's
+    // own fingerprint: an HDR export tagged BT.2020 must not convert with
+    // BT.709 weights.
+    {
+        const auto rgb = solidRgb(2, 2, 255, 0, 0);
+        std::vector<uint8_t> out(rawedit::i420PackedSize(2, 2));
+        rawedit::rgb888ToI420Packed(rgb.data(), 2, 2, rawedit::kYuvMatrixBt2020, out.data());
+        CHECK(out[0] == 74);
+        CHECK(out[4] == 97);
+        CHECK(out[5] == 240);
+    }
+    {
+        const auto rgb = solidRgb(2, 2, 0, 0, 255);
+        std::vector<uint8_t> out(rawedit::i420PackedSize(2, 2));
+        rawedit::rgb888ToI420Packed(rgb.data(), 2, 2, rawedit::kYuvMatrixBt2020, out.data());
+        CHECK(out[0] == 29);
+        CHECK(out[4] == 240);
+        CHECK(out[5] == 119);
+    }
+    {
+        // BT.709 vs BT.2020 on the same pure-red frame: different luma.
+        const auto rgb = solidRgb(2, 2, 255, 0, 0);
+        std::vector<uint8_t> y709(rawedit::i420PackedSize(2, 2));
+        std::vector<uint8_t> y2020(rawedit::i420PackedSize(2, 2));
+        rawedit::rgb888ToI420Packed(rgb.data(), 2, 2, rawedit::kYuvMatrixBt709, y709.data());
+        rawedit::rgb888ToI420Packed(rgb.data(), 2, 2, rawedit::kYuvMatrixBt2020, y2020.data());
+        CHECK(y709[0] == 63);
+        CHECK(y2020[0] == 74);
+        CHECK(y709[0] != y2020[0]);
+    }
+    {
+        // Neutral gray: Kr+Kg+Kb == 1 in every matrix, so a gray frame
+        // produces the SAME luma and neutral chroma under BT.2020.
+        const auto rgb = solidRgb(2, 2, 128, 128, 128);
+        std::vector<uint8_t> g709(rawedit::i420PackedSize(2, 2));
+        std::vector<uint8_t> g2020(rawedit::i420PackedSize(2, 2));
+        rawedit::rgb888ToI420Packed(rgb.data(), 2, 2, rawedit::kYuvMatrixBt709, g709.data());
+        rawedit::rgb888ToI420Packed(rgb.data(), 2, 2, rawedit::kYuvMatrixBt2020, g2020.data());
+        CHECK(g709[0] == g2020[0]);
+        CHECK(g2020[4] == 128);
+        CHECK(g2020[5] == 128);
+    }
+    {
+        // Black/white limited-range anchors are matrix-free.
+        const auto black = solidRgb(2, 2, 0, 0, 0);
+        std::vector<uint8_t> out(rawedit::i420PackedSize(2, 2));
+        rawedit::rgb888ToI420Packed(black.data(), 2, 2, rawedit::kYuvMatrixBt2020, out.data());
+        CHECK(out[0] == 16);
+        CHECK(out[4] == 128);
+        const auto white = solidRgb(2, 2, 255, 255, 255);
+        rawedit::rgb888ToI420Packed(white.data(), 2, 2, rawedit::kYuvMatrixBt2020, out.data());
+        CHECK(out[0] == 235);
+        CHECK(out[4] == 128);
+    }
+}
+
+TEST_CASE("BUG-05: BT.2020 coefficients are the Kotlin enum's exact float bits") {
+    // The byte-exactness contract (Yuv.h): core's matrix must carry the
+    // SAME float literals as YuvConverter.kt's YuvMatrix.BT2020 — the
+    // dual-run comparison and the JNI ordinal mapping both rely on it.
+    // Derivation: Kr=0.2627, Kg=0.6780, Kb=0.0593;
+    //   y  = 219*[Kr, Kg, Kb]
+    //   cb = 224*[-Kr/(2(1-Kb)), -Kg/(2(1-Kb)), 1/2]
+    //   cr = 224*[1/2, -Kg/(2(1-Kr)), -Kb/(2(1-Kr))]
+    const float y[3] = {57.5313f, 148.482f, 12.9867f};
+    const float cb[3] = {-31.277134f, -80.722866f, 112.0f};
+    const float cr[3] = {112.0f, -102.991998f, -9.008002f};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(std::memcmp(&rawedit::kYuvMatrixBt2020.y[i], &y[i], sizeof(float)) == 0);
+        CHECK(std::memcmp(&rawedit::kYuvMatrixBt2020.cb[i], &cb[i], sizeof(float)) == 0);
+        CHECK(std::memcmp(&rawedit::kYuvMatrixBt2020.cr[i], &cr[i], sizeof(float)) == 0);
+    }
+}
+
 TEST_CASE("roundHalfUp: ties and binade edges over the reachable domain") {
     using rawedit::detail::roundHalfUp;
     // Kotlin: 15.5f.roundToInt() == 16, 16.5f == 17, 234.5f == 235.
@@ -206,9 +284,11 @@ TEST_CASE("NEON rounding kernel matches the scalar oracle on the domain") {
 #endif
 
 TEST_CASE("gray ramp: luma monotone in [16, 235], chroma neutral") {
-    // 16x16 gray ramp, both matrices.
-    for (int mi = 0; mi < 2; ++mi) {
-        const auto& m = mi == 0 ? rawedit::kYuvMatrixBt601 : rawedit::kYuvMatrixBt709;
+    // 16x16 gray ramp, all three matrices.
+    for (int mi = 0; mi < 3; ++mi) {
+        const auto& m = mi == 0 ? rawedit::kYuvMatrixBt601
+                       : mi == 1 ? rawedit::kYuvMatrixBt709
+                                 : rawedit::kYuvMatrixBt2020;
         const int w = 16, h = 16;
         std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
         for (int y = 0; y < h; ++y) {
@@ -317,6 +397,7 @@ TEST_CASE("NEON == scalar: randomized frames, sizes, matrices, layouts") {
     const rawedit::RgbToYuvMatrix* mats[] = {
         &rawedit::kYuvMatrixBt601,
         &rawedit::kYuvMatrixBt709,
+        &rawedit::kYuvMatrixBt2020,
     };
     int frames = 0;
     for (const auto& sz : sizes) {
@@ -347,7 +428,7 @@ TEST_CASE("NEON == scalar: randomized frames, sizes, matrices, layouts") {
             }
         }
     }
-    CHECK(frames == 13 * 2 * 3);
+    CHECK(frames == 13 * 3 * 3);
 
     // Strided planar (rowStride > row bytes, pixelStride 1) and NV12
     // (v == u + 1, pixelStride 2) against the scalar reference on the same
@@ -356,7 +437,10 @@ TEST_CASE("NEON == scalar: randomized frames, sizes, matrices, layouts") {
         const int w = sz[0], h = sz[1];
         const int cw = (w + 1) / 2, ch = (h + 1) / 2;
         const auto rgb = makeRgb(w, h, 4242u);
-        const rawedit::RgbToYuvMatrix& m = rawedit::kYuvMatrixBt709;
+        // BUG-05: the strided/NV12 sweep covers BT.2020 too (the matrix
+        // the HDR CPU legs convert with).
+        const rawedit::RgbToYuvMatrix& m =
+            (w + h) % 3 == 0 ? rawedit::kYuvMatrixBt2020 : rawedit::kYuvMatrixBt709;
 
         // Strided planar.
         PaddedPlanes want(w, h, w + 13, cw, ch, cw + 7, 1);

@@ -52,6 +52,8 @@ class TimelineMp4ExporterTest {
         private val width: Int = 4,
         private val height: Int = 4,
         private val orientationDeg: Int = 0,
+        /** The solid color every rendered frame carries: R, G, B bytes. */
+        private val rgb: Triple<Int, Int, Int> = Triple(128, 128, 128),
     ) : Mp4Session {
         val opened = AtomicInteger()
         val closed = AtomicInteger()
@@ -83,7 +85,13 @@ class TimelineMp4ExporterTest {
         ): ByteArray? {
             if (handle <= 0L) return null
             rendered.add(handle.toString() to frameIndex)
-            return ByteArray(width * height * 3) { 128.toByte() }
+            return ByteArray(width * height * 3) { i ->
+                when (i % 3) {
+                    0 -> rgb.first
+                    1 -> rgb.second
+                    else -> rgb.third
+                }.toByte()
+            }
         }
 
         override fun framePts(handle: Long, frameIndex: Int): Long = frameIndex * 33_333L
@@ -229,9 +237,11 @@ class TimelineMp4ExporterTest {
         frames: Map<String, Int> = mapOf("s1" to 8, "s2" to 8),
         stageLog: ((String) -> Unit)? = null,
         engine: ExecutorService = freshEngine(),
-        converter: RgbToI420 = NativeRgbToI420,
+        converter: RgbToI420? = null,
         rotateScale: RgbRotateScale = NativeRgbRotateScale,
         captionBurnIn: ((ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
+        encoderFacts: () -> List<EncoderFacts> = { emptyList() },
+        apiLevel: () -> Int = { 34 },
     ): TimelineMp4Exporter {
         val fdOf = sources.keys.withIndex().associate { (i, id) -> id to 10 + i }
         return TimelineMp4Exporter(
@@ -247,6 +257,8 @@ class TimelineMp4ExporterTest {
             converter = converter,
             rotateScale = rotateScale,
             captionBurnIn = captionBurnIn,
+            encoderFacts = encoderFacts,
+            apiLevel = apiLevel,
         )
     }
 
@@ -732,6 +744,52 @@ class TimelineMp4ExporterTest {
         val result = runBlocking { e.export(timelineJob(twoClipProject()), out) }
         assertEquals(State.DONE, result.state) // the export ran, conversion included
         assertEquals(8, writer.videoFrames)
+    }
+
+    @Test
+    fun rgb_to_i420_an_hlg_timeline_converts_with_bt2020_weights() {
+        // BUG-05: an HLG timeline (BT.2020-tagged plan, colorStandard 6)
+        // must convert its clip frames with the BT.2020 matrix — the
+        // timeline walk's factory fold, the per-clip pipeline's twin. The
+        // gate: API 35 + an encoder that lists hlg-editing (the native
+        // HLG feature), the facts-shaped fake. The fixture is PURE RED —
+        // the matrix-discriminating color (BT.2020 Y=74, BT.709 Y=63), so
+        // a hardcoded-BT.709 walk (the bug) writes 63 and this fails. On
+        // the JVM the converter's Kotlin fallback runs with the matrix;
+        // the writer's bytes are the proof.
+        val hlgFacts = listOf(
+            EncoderFacts(
+                "c2.qti.hevc.encoder", "video/hevc", hardware = true,
+                profiles = setOf(1, 2), colorFormats = setOf(0x7F000789, 54),
+                bitrateModes = setOf(1, 2), bitrateRangeBps = 1_000_000..160_000_000,
+                maxWidth = 8192, maxHeight = 8192,
+                features = setOf("hlg-editing"),
+                sizeRate = SizeRateProbe { w, h, _ -> w <= 8192 && h <= 8192 },
+            ),
+        )
+        val job = timelineJob(twoClipProject()).copy(
+            settings = ExportSettings(
+                codec = ExportCodec.HEVC, bitDepth = 10,
+                dynamicRange = ExportDynamicRange.HLG,
+            ),
+        )
+        val writer = FakeWriter()
+        val e = exporter(
+            FakeSession(rgb = Triple(255, 0, 0)), writer,
+            encoderFacts = { hlgFacts }, apiLevel = { 35 },
+        )
+        val out = File(tmp.root, "timeline.mp4")
+        val result = runBlocking { e.export(job, out) }
+        assertEquals(State.DONE, result.state)
+        // The first clip frame (identity rotate+scale at 4x4) converted
+        // with the BT.2020 weights — pure red's Y is 74, not 63.
+        val red = ByteArray(4 * 4 * 3) { if (it % 3 == 0) 255.toByte() else 0 }
+        val expected = YuvConverter.toI420(red, 4, 4, YuvMatrix.BT2020)
+        assertTrue(writer.frames[0].contentEquals(expected))
+        assertEquals(74, writer.frames[0][0].toInt() and 0xFF)
+        // The gap frames stay the matrix-free black recipe.
+        val black = TimelineMp4Exporter.blackI420(4, 4)
+        assertTrue(writer.frames[3].contentEquals(black))
     }
 
     // ---- RgbRotateScale seam: the fused rotate+scale step's dispatch + dual-run ----

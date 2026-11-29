@@ -97,6 +97,64 @@ class Mp4ExporterTest {
     }
 
     @Test
+    fun yuv_pure_red_bt2020_matches_known_values() {
+        // BUG-05: BT.2020 limited range: pure red -> Y=74, U=97, V=240.
+        // Y = 16 + 219*0.2627 = 73.5313 -> 74 (round-half-up); the chroma
+        // comes from the 219/224-scaled Kr/Kg/Kb form above with
+        // Kr=0.2627, Kg=0.6780, Kb=0.0593.
+        val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 0) 255.toByte() else 0 }
+        val yuv = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT2020)
+        assertEquals(74, yuv[0].toInt() and 0xFF)
+        assertEquals(97, yuv[4].toInt() and 0xFF)
+        assertEquals(240, yuv[5].toInt() and 0xFF)
+    }
+
+    @Test
+    fun yuv_pure_blue_bt2020_matches_known_values() {
+        // BT.2020 limited range: pure blue -> Y=29, U=240, V=119.
+        // Y = 16 + 219*0.0593 = 28.9867 -> 29.
+        val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 2) 255.toByte() else 0 }
+        val yuv = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT2020)
+        assertEquals(29, yuv[0].toInt() and 0xFF)
+        assertEquals(240, yuv[4].toInt() and 0xFF)
+        assertEquals(119, yuv[5].toInt() and 0xFF)
+    }
+
+    @Test
+    fun yuv_bt2020_luma_differs_from_bt709_on_pure_red() {
+        // The bug's own fingerprint: 709 Y=63 vs 2020 Y=74 for pure red
+        // (16 + 219*0.2126 = 62.56 vs 16 + 219*0.2627 = 73.53).
+        val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 0) 255.toByte() else 0 }
+        val y709 = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT709)
+        val y2020 = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT2020)
+        assertEquals(63, y709[0].toInt() and 0xFF)
+        assertEquals(74, y2020[0].toInt() and 0xFF)
+    }
+
+    @Test
+    fun yuv_neutral_gray_is_the_same_in_every_matrix() {
+        // Kr+Kg+Kb == 1 in all three, so neutral gray luma is matrix-free.
+        val rgb = ByteArray(2 * 2 * 3) { 128.toByte() }
+        val gray709 = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT709)[0].toInt() and 0xFF
+        val gray2020 = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT2020)[0].toInt() and 0xFF
+        assertEquals(gray709, gray2020)
+        // And chroma stays neutral: 128 everywhere.
+        val y2020 = YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT2020)
+        assertEquals(128, y2020[4].toInt() and 0xFF)
+        assertEquals(128, y2020[5].toInt() and 0xFF)
+    }
+
+    @Test
+    fun yuv_bt2020_enum_appends_after_bt709_ordinal_2() {
+        // The native bridge maps 0/1/2 by ordinal: BT2020 must be 2, and
+        // the existing ordinals must not move (the byte-exactness contract
+        // between Kotlin and core rides those numbers).
+        assertEquals(0, YuvMatrix.BT601.ordinal)
+        assertEquals(1, YuvMatrix.BT709.ordinal)
+        assertEquals(2, YuvMatrix.BT2020.ordinal)
+    }
+
+    @Test
     fun yuv_nv12_interleaves_uv() {
         val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 0) 255.toByte() else 0 }
         val nv12 = YuvConverter.toNv12(rgb, 2, 2, YuvMatrix.BT601)
@@ -149,6 +207,47 @@ class Mp4ExporterTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("too small"))
         }
+    }
+
+    // ---- NativeRgbToI420: the BUG-05 matrix plumbing (JVM: native absent) ----
+
+    @Test
+    fun native_rgb_to_i420_default_is_bt709_the_pre_bug05_contract() {
+        // The constructor default stays BT.709: every existing caller that
+        // never asks for a matrix (SDR, and the pre-BUG-05 default) gets
+        // the same bytes as before.
+        val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 0) 255.toByte() else 0 } // red
+        val got = NativeRgbToI420().convert(rgb, 2, 2)
+        assertFalse(got.fromNative) // JVM: the Kotlin fallback ran
+        assertTrue(got.i420.contentEquals(YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT709)))
+        assertEquals(63, got.i420[0].toInt() and 0xFF)
+    }
+
+    @Test
+    fun native_rgb_to_i420_bt2020_dispatch_carries_the_matrix_to_the_fallback() {
+        // A BT.2020-tagged converter (the HDR plan's choice) must convert
+        // with the BT.2020 weights on EVERY path — native on device, and
+        // the Kotlin fallback here (native unavailable in JVM tests), so
+        // the fallback bytes are the proof the matrix rode along.
+        val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 0) 255.toByte() else 0 } // red
+        val got = NativeRgbToI420(NativeRgbToI420.MATRIX_BT2020).convert(rgb, 2, 2)
+        assertFalse(got.fromNative)
+        assertTrue(got.i420.contentEquals(YuvConverter.toI420(rgb, 2, 2, YuvMatrix.BT2020)))
+        assertEquals(74, got.i420[0].toInt() and 0xFF) // not BT.709's 63
+    }
+
+    @Test
+    fun converter_factory_maps_the_color_standard_onto_the_matrix() {
+        // converterFor is the plan->converter fold: colorStandard 6
+        // (COLOR_STANDARD_BT2020, the HLG/HDR10 tags) selects BT.2020;
+        // every other standard stays BT.709 (the SDR writer contract).
+        val rgb = ByteArray(2 * 2 * 3) { if (it % 3 == 0) 255.toByte() else 0 } // red
+        val hdr = converterFor(colorStandard = 6).convert(rgb, 2, 2)
+        assertEquals(74, hdr.i420[0].toInt() and 0xFF) // BT.2020 luma for red
+        val sdr = converterFor(colorStandard = 1).convert(rgb, 2, 2) // BT709
+        assertEquals(63, sdr.i420[0].toInt() and 0xFF)
+        // SDR is the exact pre-BUG-05 default instance's bytes.
+        assertTrue(sdr.i420.contentEquals(NativeRgbToI420().convert(rgb, 2, 2).i420))
     }
 
     // ---- imageInputSize: the queueInputBuffer size (owner request 2026-11-11 §1) ----

@@ -34,6 +34,17 @@ enum class YuvMatrix(
         cb = floatArrayOf(-25.664f, -86.336f, 112.0f),
         cr = floatArrayOf(112.0f, -101.734f, -10.270f),
     ),
+    // (BUG-05) BT.2020, the matrix an HDR container (BT.2020-tagged HLG /
+    // HDR10) must convert with: 219 * 0.2627 / 0.6780 / 0.0593, then chroma
+    // scaled by 224 from the same Kr/Kg/Kb form. APPEND-ONLY: the ordinals
+    // 0/1 are the native bridge's matrix ints (0 BT.601, 1 BT.709) and must
+    // not move; BT.2020 takes ordinal 2, the same value EncodedColorSpec's
+    // nativeMatrix already uses for SourceMatrix.BT2020.
+    BT2020(
+        y = floatArrayOf(57.5313f, 148.482f, 12.9867f),
+        cb = floatArrayOf(-31.277134f, -80.722866f, 112.0f),
+        cr = floatArrayOf(112.0f, -102.991998f, -9.008002f),
+    ),
 }
 
 /**
