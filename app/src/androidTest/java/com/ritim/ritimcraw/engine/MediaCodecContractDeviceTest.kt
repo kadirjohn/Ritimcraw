@@ -5,9 +5,9 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -29,22 +29,74 @@ import org.junit.runner.RunWith
  *      must throw or drop the sample (the fake: refuses until flush).
  *  C4. signalEndOfInputStream on a BUFFER-input decoder -> the real
  *      encoder throws (the fake writer: a second finish() throws).
- *  C5. 10-bit decode: a Main10 HEVC decoder configured with
- *      COLOR_FormatYUVP010 hands back 16-bit words (pixelStride 2, format
- *      YCBCR_P010) — the fake's tenBit mode shape (StrictP010).
+ *  C5. 10-bit decode: a decoder that lists COLOR_FormatYUVP010 must accept
+ *      a P010 configure and start (the fake's tenBit mode shape,
+ *      StrictP010) — the 16-bit plane shape itself rides the existing
+ *      EncodedImageReaderProbeTest bytebuffer-p010 probe on a real clip.
  *
- * No fixture needed: C1-C4 run on any device with an AVC decoder (the
- * configure happens against a tiny 16x16 format); C5 needs a Main10 HEVC
- * DECODER and is skipped (assumeTrue) on a device without one, logging
- * the skip honestly.
+ * DEVICE FORMAT REALITY (2026-11-29, first run on the Xiaomi 15 Ultra /
+ * xuanyuan, Android 17, c2.qti stack): this class originally configured
+ * tiny hardcoded 16x16 (and P010 at 64x64) formats and every configure
+ * threw IllegalArgumentException — "CCodec: failed to configure c2 params",
+ * err 0xffffffea (EINVAL), "VQApply: minquality: 16x16 outside of shaping
+ * range" — before any scenario was reached. The vendor stack rejects
+ * csd-less configures below its quality-shaping range even though the
+ * codec DECLARES [96,8192]/[128,8192]; measured on the device, 176x144 and
+ * up configure+start fine csd-less, AVC encoder included, and a P010 HEVC
+ * decoder configure needs NO csd at a real size (320x240 start-proven).
+ * So NO size here is hardcoded: every scenario derives its frame size from
+ * the codec's OWN declared VideoCapabilities (supportedWidths/Heights
+ * ranges, snapped to the declared alignment) above a 320x240 floor (the QTI
+ * shaping range's entry — the general safe floor the brief allows; the
+ * declared range wins where it is higher).
+ *
+ * No fixture needed: C1-C4 run on any device with an AVC decoder/encoder;
+ * C5 needs a HEVC decoder that LISTS P010 and skips HONESTLY
+ * (Assume.assumeTrue -> a visible ignored test, never a silent green) on a
+ * device without one, logging the skip under "ritim-contract".
  */
 @RunWith(AndroidJUnit4::class)
 class MediaCodecContractDeviceTest {
 
     private val tag = "ritim-contract"
 
-    private fun tinyFormat(mime: String): MediaFormat =
-        MediaFormat.createVideoFormat(mime, 16, 16)
+    /** The QTI shaping range's entry: the general safe floor for a configure. */
+    private val floorWidth = 320
+    private val floorHeight = 240
+
+    /**
+     * The codec's own declared frame-size range, at/above this class's safe
+     * floor, snapped to the declared alignment — the size a configure here
+     * uses, LEARNED from the device (never guessed; see the class KDoc's
+     * device-reality note). Falls back to the 320x240 floor with a logged
+     * warning only when the capability read itself fails.
+     */
+    private fun sizeFromCapabilities(codec: MediaCodec, mime: String, label: String): Pair<Int, Int> {
+        val declared = runCatching {
+            val vc = codec.codecInfo.getCapabilitiesForType(mime).videoCapabilities
+            val wa = vc.widthAlignment.coerceAtLeast(1)
+            val ha = vc.heightAlignment.coerceAtLeast(1)
+            val w = maxOf(floorWidth, vc.supportedWidths.lower)
+                .coerceAtMost(vc.supportedWidths.upper)
+                .let { maxOf(vc.supportedWidths.lower, it - it % wa) }
+            val h = maxOf(floorHeight, vc.supportedHeights.lower)
+                .coerceAtMost(vc.supportedHeights.upper)
+                .let { maxOf(vc.supportedHeights.lower, it - it % ha) }
+            w to h
+        }.getOrNull()
+        if (declared == null) {
+            Log.w(tag, "$label: VideoCapabilities unreadable; falling back to the ${floorWidth}x$floorHeight floor")
+        }
+        val size = declared ?: (floorWidth to floorHeight)
+        Log.i(tag, "$label configure size ${size.first}x${size.second} (derived from the codec's declared ranges)")
+        return size
+    }
+
+    /** A video format at the codec's declared size (no csd — none is needed at these sizes). */
+    private fun formatAtDeclaredSize(codec: MediaCodec, mime: String, label: String): MediaFormat {
+        val (w, h) = sizeFromCapabilities(codec, mime, label)
+        return MediaFormat.createVideoFormat(mime, w, h)
+    }
 
     // ---- C1: use before configure ----
 
@@ -90,10 +142,11 @@ class MediaCodecContractDeviceTest {
     fun c2_second_configure_throws() {
         val codec = MediaCodec.createDecoderByType("video/avc")
         try {
-            codec.configure(tinyFormat("video/avc"), null, null, 0)
+            val f = formatAtDeclaredSize(codec, "video/avc", "C2")
+            codec.configure(f, null, null, 0)
             codec.start()
             val threw = try {
-                codec.configure(tinyFormat("video/avc"), null, null, 0)
+                codec.configure(f, null, null, 0)
                 Log.i(tag, "C2 FAIL: a second configure returned")
                 false
             } catch (e: IllegalStateException) {
@@ -119,7 +172,7 @@ class MediaCodecContractDeviceTest {
         // strict end (throw) — the parity this test documents.
         val codec = MediaCodec.createDecoderByType("video/avc")
         try {
-            codec.configure(tinyFormat("video/avc"), null, null, 0)
+            codec.configure(formatAtDeclaredSize(codec, "video/avc", "C3"), null, null, 0)
             codec.start()
             var eosIndex = codec.dequeueInputBuffer(1_000_000)
             assertTrue("no input buffer for EOS", eosIndex >= 0)
@@ -162,14 +215,13 @@ class MediaCodecContractDeviceTest {
         // an encoder configured WITHOUT a Surface. The real codec throws;
         // this test pins that so the fake writer's second-finish rule is a
         // documented parity, not folklore.
-        val codec = try {
-            MediaCodec.createEncoderByType("video/avc")
-        } catch (e: Exception) {
-            Log.w(tag, "C4 SKIP: no AVC encoder on this device")
-            return
-        }
+        val created = runCatching { MediaCodec.createEncoderByType("video/avc") }.getOrNull()
+        // An honest skip, not a silent green: a device with no AVC encoder
+        // cannot exercise this contract, and the report must SHOW that.
+        assumeTrue("C4 SKIP: no AVC encoder on this device — it cannot exercise this contract", created != null)
+        val codec = created!!
         try {
-            val f = MediaFormat.createVideoFormat("video/avc", 16, 16)
+            val f = formatAtDeclaredSize(codec, "video/avc", "C4")
             f.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
@@ -202,43 +254,53 @@ class MediaCodecContractDeviceTest {
         }
     }
 
-    // ---- C5: P010 planes for a 10-bit decode ----
+    // ---- C5: P010 accept for a 10-bit decode ----
 
     @Test
     fun c5_ten_bit_decoder_hands_back_16bit_p010_planes() {
-        val hasMain10Decoder = try {
-            MediaCodecListHelper.decodersFor("video/hevc").any { info ->
+        // The decoder is chosen BY NAME from MediaCodecList — the one whose
+        // listing actually promises P010 (a device may run several HEVC
+        // decoders; createDecoderByType's pick is not guaranteed to be the
+        // P010 one). A device without any P010-listing HEVC decoder cannot
+        // exercise this contract: the skip is HONEST (Assume -> a visible
+        // ignored test with this line in the report), never a silent green.
+        val p010Decoder = try {
+            MediaCodecListHelper.decodersFor("video/hevc").firstOrNull { info ->
                 runCatching {
                     info.getCapabilitiesForType("video/hevc").colorFormats
                         .contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010)
                 }.getOrDefault(false)
             }
         } catch (e: Exception) {
-            false
+            null
         }
-        if (!hasMain10Decoder) {
-            Log.w(tag, "C5 SKIP: no HEVC decoder with P010 color format on this device")
-            org.junit.Assume.assumeTrue("no P010 HEVC decoder", false)
+        if (p010Decoder == null) {
+            Log.w(tag, "C5 SKIP: no HEVC decoder lists COLOR_FormatYUVP010 on this device — this device cannot exercise the P010 decoder contract")
+            assumeTrue("no P010 HEVC decoder", false)
         }
-        val codec = MediaCodec.createDecoderByType("video/hevc")
+        val decoder = p010Decoder!!
+        val codec = MediaCodec.createByCodecName(decoder.name)
         try {
-            val f = MediaFormat.createVideoFormat("video/hevc", 64, 64)
+            // The P010 ask at the codec's own declared size, csd-less: on
+            // the Xiaomi c2 stack the configure needs no codec-specific data
+            // at a real size (the original 64x64 was rejected for its SIZE,
+            // not for the missing csd — 320x240 start-proven 2026-11-29).
+            // The configure+start itself is the contract probe here (does
+            // the P010 ask survive?); the plane shape needs real samples and
+            // rides the existing probe on a real 10-bit clip.
+            val f = formatAtDeclaredSize(codec, "video/hevc", "C5")
             f.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010,
             )
-            // A decoder cannot start without codec-specific data; the
-            // configure itself is the contract probe here (does the P010
-            // ask survive?), and the plane shape needs real samples. The
-            // full-shape check runs on a real 10-bit clip through the
-            // EncodedImageReaderProbeTest probe (bytebuffer-p010 variant).
             codec.configure(f, null, null, 0)
             codec.start()
-            Log.i(tag, "C5 REAL: HEVC decoder accepted COLOR_FormatYUVP010 and started; " +
+            Log.i(tag, "C5 REAL: ${decoder.name} accepted a csd-less COLOR_FormatYUVP010 configure and started" +
+                " (${f.getInteger(MediaFormat.KEY_WIDTH)}x${f.getInteger(MediaFormat.KEY_HEIGHT)}); " +
                 "plane shape on a real 10-bit clip: run EncodedImageReaderProbeTest -e variants bytebuffer-p010")
             assertNotNull(codec)
         } catch (e: Exception) {
-            Log.w(tag, "C5 NOTE: configure with P010 rejected: ${e.message}")
+            Log.w(tag, "C5 REAL: a decoder that LISTS P010 refused the P010 configure: ${e.message}")
             throw e
         } finally {
             codec.release()

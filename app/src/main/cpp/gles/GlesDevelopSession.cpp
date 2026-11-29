@@ -33,9 +33,11 @@
 
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // ANativeWindow_release: the surface job releases the transferred window
 // reference on the GL thread (the header's ownership contract).
@@ -230,6 +232,27 @@ struct DevelopSession::Impl {
     // window surface with the Y flip the writer's path established.
     GLint blitSrcLoc = -1, blitSizeLoc = -1, blitRotLoc = -1;
     GLuint blitProgram = 0;
+    // BUG-07b: the CLL reduction pass's own program + uniforms + SSBO +
+    // throwaway target. FULLSCREEN_VERTEX_310 + CLL_REDUCE_FRAGMENT (the
+    // Kotlin single-source-of-truth texts, host-validated), compiled ONCE
+    // at open beside the blit. The SSBO is 256 cells x 3 uints = 3072
+    // bytes — mapped back on the GL thread after the draw (the store
+    // pass's own glMapBufferRange shape, never glReadPixels). The
+    // throwaway RGBA8 1x1 FBO keeps the zero-output rule (the SSBO is the
+    // real output; a 1x1 target is enough because the pass's oCol write
+    // is never read — the viewport is the frame's own w x h so every
+    // fragment still runs the reduction body).
+    GLuint cllProgram = 0;
+    GLint cllSrcLoc = -1, cllSizeLoc = -1, cllMeasureLoc = -1;
+    GLuint cllBuf = 0;
+    GLuint cllFbo = 0;
+    GLuint cllTex = 0;
+    // The snapshot the getter serves: written under the session mutex at
+    // job completion (the GL thread holds the lock while publishing the
+    // job's result), read by lastCll*() from the export thread.
+    bool cllSnapshotMeasured = false;
+    double cllSnapshotPeakNits = 0.0;
+    double cllSnapshotAverageNits = 0.0;
     // The encoder window surface (M5). EGL_NO_SURFACE until a successful
     // setEncoderSurface attach; destroyed on the GL thread (in
     // runSurfaceJob, on detach, and in teardown). GL-thread-owned.
@@ -304,6 +327,8 @@ struct DevelopSession::Impl {
                         const std::string& nrLumaSource,
                         const std::string& storeFragmentSource,
                         const std::string& blitFragmentSource,
+                        // BUG-07b: the CLL reduction source, APPEND-ONLY.
+                        const std::string& cllReduceFragmentSource,
                         std::string* detail,
                         bool tenBit);
     // E1d: true when the session's EGL config is RGBA1010102 (the
@@ -317,6 +342,9 @@ struct DevelopSession::Impl {
     void runSurfaceJob(ANativeWindow* window, bool* ok, std::string* detail);
     void runEncoderJob(const DevelopFrameRequest& req, int64_t ptsUs,
                        int rotationDeg, DevelopFrameResult& out);
+    // BUG-07b: the CLL reduction draw + mapped fold (runEncoderJob's
+    // measurement step). False = not measured; *out stays cllMeasured=false.
+    bool drawCllReduction(uint32_t w, uint32_t h, DevelopFrameResult* out);
     void teardownOnGlThread();
     // The thread's whole life: serve jobs until close (entered on the GL
     // thread itself, right after initOnGlThread reports).
@@ -384,6 +412,20 @@ void DevelopSession::Impl::glThreadLoop() {
             healthyFlag = false;
             if (failureDetail.empty()) failureDetail = out->detail;
         }
+        // BUG-07b: the encoder job's CLL snapshot publishes with the SAME
+        // lock-held window the result itself rides (the caller reads it
+        // through lastCll*() only after renderFrameToEncoder returned —
+        // the job's cvDone handshake is the ordering).
+        if (kind == JobKind::Encoder) {
+            if (out->cllMeasured && out->cllPixels > 0) {
+                cllSnapshotMeasured = true;
+                cllSnapshotPeakNits = out->cllPeakNits;
+                cllSnapshotAverageNits =
+                    out->cllSumNits / static_cast<double>(out->cllPixels);
+            } else {
+                cllSnapshotMeasured = false;
+            }
+        }
         pendingKind = JobKind::None;
         pendingReq = nullptr;
         pendingRes = nullptr;
@@ -433,6 +475,7 @@ std::unique_ptr<DevelopSession> DevelopSession::open(
         const std::string& nrLumaSource,
         const std::string& storeFragmentSource,
         const std::string& blitFragmentSource,
+        const std::string& cllReduceFragmentSource,
         std::string* detail,
         bool tenBit) {
     std::unique_ptr<DevelopSession> session(new DevelopSession);
@@ -448,7 +491,7 @@ std::unique_ptr<DevelopSession> DevelopSession::open(
     bool initOk = false;
     std::string initDetail;
 
-    // Capture list is explicit on purpose: [impl] and the fifteen sources
+    // Capture list is explicit on purpose: [impl] and the sixteen sources
     // BY VALUE (a `[&]` would dangle — this thread outlives open()'s frame),
     // the init-handshake locals by reference (safe: each is touched
     // exactly once, before the notify, and open() does not return until
@@ -458,7 +501,7 @@ std::unique_ptr<DevelopSession> DevelopSession::open(
          postFragmentSource, tailFragmentSource, sharpnessHSource,
          sharpnessVSource, detailHSource, detailVSource, warpFragmentSource,
          nrChromaHSource, nrChromaVSource, nrLumaSource, storeFragmentSource,
-         blitFragmentSource, tenBit, &initMutex,
+         blitFragmentSource, cllReduceFragmentSource, tenBit, &initMutex,
          &initCv, &initReported, &initOk, &initDetail]() {
             std::string d;
             const bool ok = impl->initOnGlThread(
@@ -467,7 +510,8 @@ std::unique_ptr<DevelopSession> DevelopSession::open(
                 sharpnessVSource, detailHSource, detailVSource,
                 warpFragmentSource,
                 nrChromaHSource, nrChromaVSource,
-                nrLumaSource, storeFragmentSource, blitFragmentSource, &d,
+                nrLumaSource, storeFragmentSource, blitFragmentSource,
+                cllReduceFragmentSource, &d,
                 tenBit);
             // Report init's outcome to open() FIRST, then serve the loop
             // (or exit it on failure — open() joins the thread below).
@@ -532,6 +576,7 @@ bool DevelopSession::Impl::initOnGlThread(
         const std::string& nrLumaSource,
         const std::string& storeFragmentSource,
         const std::string& blitFragmentSource,
+        const std::string& cllReduceFragmentSource,
         std::string* detail,
         bool tenBit) {
     // --- EGL + capability gates (THIS context, not the probe's) ------------
@@ -620,6 +665,69 @@ bool DevelopSession::Impl::initOnGlThread(
         return false;
     }
 
+    // --- BUG-07b: the CLL reduction program + SSBO + throwaway target ------
+    // FULLSCREEN_VERTEX_310 + CLL_REDUCE_FRAGMENT (both 310 es — the SSBO
+    // atomics need 3.1). The pass reduces the develop texture's PQ codes
+    // into 256 per-cell (peak, sum, count) triples; the GL thread maps the
+    // 3072-byte SSBO back after the draw (the store pass's own
+    // glMapBufferRange shape — glReadPixels is used NOWHERE). The 1x1
+    // RGBA8 throwaway FBO keeps the zero-output rule: the pass writes
+    // oCol but nobody reads it — the VIEWPORT at draw time is the frame's
+    // own w x h so every fragment still runs the reduction body.
+    GlShader cllVertShader;
+    cllVertShader.id = compileShader(GL_VERTEX_SHADER, vertex310Source,
+                                     "cll-vertex", detail);
+    if (cllVertShader.id == 0) return false;
+    GlShader cllFragShader;
+    cllFragShader.id = compileShader(GL_FRAGMENT_SHADER, cllReduceFragmentSource,
+                                     "cll-fragment", detail);
+    if (cllFragShader.id == 0) return false;
+    cllProgram = linkProgram(cllVertShader.id, cllFragShader.id, "cll", detail);
+    if (cllProgram == 0) return false;
+    cllSrcLoc = glGetUniformLocation(cllProgram, "uSrc");
+    cllSizeLoc = glGetUniformLocation(cllProgram, "uSize");
+    cllMeasureLoc = glGetUniformLocation(cllProgram, "uMeasure");
+    if (cllSrcLoc < 0 || cllSizeLoc < 0 || cllMeasureLoc < 0) {
+        *detail = "shader-contract: missing cll uSrc/uSize/uMeasure";
+        return false;
+    }
+    glGenBuffers(1, &cllBuf);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, cllBuf);
+    // 256 cells x 3 uints, zero-filled: cellPeak starts at 0 (the
+    // monotone float-bits ordering maps uint 0 to +0.0f — the identity
+    // of the max fold), the sum/count accumulators start clean.
+    constexpr uint32_t kCllCells = 256;
+    const std::vector<uint32_t> zeros(kCllCells * 3, 0u);
+    glBufferData(GL_SHADER_STORAGE_BUFFER,
+                 static_cast<GLsizeiptr>(zeros.size() * sizeof(uint32_t)),
+                 zeros.data(), GL_STREAM_READ);
+    if (glErrorAfter("glBufferData(cll)", detail) != GL_NO_ERROR) return false;
+    // The throwaway color target (the store pass's scratch rule: NEVER a
+    // texture the pass itself reads — no feedback loop).
+    glGenTextures(1, &cllTex);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, cllTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+    if (glErrorAfter("glTexStorage2D(RGBA8 cll)", detail) != GL_NO_ERROR) return false;
+    glGenFramebuffers(1, &cllFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, cllFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           cllTex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        *detail = "cll fbo incomplete";
+        return false;
+    }
+    // The CLL pass's static texture-unit binding: unit 1, the SAME unit
+    // the store pass and the blit read the develop texture from — set
+    // once here, never moved.
+    glUseProgram(cllProgram);
+    glUniform1i(cllSrcLoc, 1);
+    glUseProgram(0);
+
     // --- presentation-time extension (M5) ------------------------------------
     // eglPresentationTimeANDROID is an EXTENSION: resolved dynamically, and
     // its ABSENCE is legal (older devices). Null is not an init failure —
@@ -643,6 +751,99 @@ bool DevelopSession::Impl::initOnGlThread(
 }
 
 // ---- the frame job ------------------------------------------------------------
+
+// BUG-07b: one frame's CLL reduction draw + mapped fold. Draws
+// CLL_REDUCE_FRAGMENT over the develop texture at the frame's own w x h
+// (the pbuffer context is current — this runs BEFORE the encoder-surface
+// make-current), zero-fills the 256 cells, barriers, maps the 3072-byte
+// SSBO (the store pass's own glMapBufferRange shape) and folds the cells
+// into the result's pair: peak = the max over cells of the
+// bit-pattern-decoded maxima; sum = the fixed-point quanta / 64 over
+// cells; pixels = the count total. Returns false on ANY GL error or an
+// inconsistent fold (a zero pixel count after a measured draw is a broken
+// reduction — refused, never a guessed mean); *out stays cllMeasured=false
+// on every failure path (the caller's honesty rule).
+bool DevelopSession::Impl::drawCllReduction(uint32_t w, uint32_t h,
+                                            DevelopFrameResult* out) {
+    constexpr uint32_t kCllCells = 256;
+    const size_t bytes = static_cast<size_t>(kCllCells) * 3 * sizeof(uint32_t);
+    // Zero the SSBO (the max fold's identity is uint 0 = +0.0f; the sum
+    // and count accumulate from clean).
+    std::vector<uint32_t> zeros(kCllCells * 3, 0u);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, cllBuf);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    static_cast<GLsizeiptr>(bytes), zeros.data());
+    if (glErrorAfter("glBufferSubData(cll)", &out->detail) != GL_NO_ERROR) {
+        while (glGetError() != GL_NO_ERROR) {}
+        return false;
+    }
+    glUseProgram(cllProgram);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, pipeline.developTex());
+    glBindFramebuffer(GL_FRAMEBUFFER, cllFbo);
+    glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+    glUniform2i(cllSizeLoc, static_cast<GLint>(w), static_cast<GLint>(h));
+    glUniform1i(cllMeasureLoc, 1);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, cllBuf);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (glErrorAfter("glDrawArrays(cll)", &out->detail) != GL_NO_ERROR) {
+        while (glGetError() != GL_NO_ERROR) {}
+        return false;
+    }
+    // The store pass's own barrier + mapped readback (glReadPixels is
+    // used NOWHERE — the recorded baseline invariant).
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    void* mapped = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0,
+                                    static_cast<GLsizeiptr>(bytes),
+                                    GL_MAP_READ_BIT);
+    if (mapped == nullptr) {
+        while (glGetError() != GL_NO_ERROR) {}
+        out->detail = "cll glMapBufferRange returned null";
+        return false;
+    }
+    const volatile uint32_t* cells =
+        static_cast<const volatile uint32_t*>(mapped);
+    // Fold the 256 cells: peak is the max of the monotone bit-pattern
+    // maxima (uintBitsToFloat of the max uint = the max float — the
+    // ordering identity for non-negative floats); the sum folds the
+    // 1/64-nit quanta; the count is the honest denominator.
+    uint32_t maxBits = 0;
+    uint64_t sumQuanta = 0;
+    uint64_t pixels = 0;
+    for (uint32_t c = 0; c < kCllCells; ++c) {
+        const uint32_t bits = cells[c * 3 + 0];
+        const uint32_t sum = cells[c * 3 + 1];
+        const uint32_t cnt = cells[c * 3 + 2];
+        if (bits > maxBits) maxBits = bits;
+        sumQuanta += sum;
+        pixels += cnt;
+    }
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    if (pixels == 0) {
+        // A measured draw that counted no pixels is a broken reduction —
+        // refused honestly (the fold never guesses a mean).
+        out->detail = "cll reduction counted no pixels (a broken reduction)";
+        return false;
+    }
+    // uint -> float, the bit-pattern copy (memcpy: the value IS the bits).
+    float peakF;
+    std::memcpy(&peakF, &maxBits, sizeof(float));
+    const double peakNits = static_cast<double>(peakF);
+    const double sumNits = static_cast<double>(sumQuanta) / 64.0;
+    // Consistency guard, the fold's own validation vocabulary: the mean
+    // cannot exceed the peak (MaxCllFall.foldFrame's rule, enforced here
+    // so the JVM fold never receives a broken pair).
+    const double meanNits = sumNits / static_cast<double>(pixels);
+    if (!(peakNits >= 0.0) || !(meanNits >= 0.0) ||
+        meanNits > peakNits + 1e-6) {
+        out->detail = "cll reduction is inconsistent (mean above peak)";
+        return false;
+    }
+    out->cllPeakNits = peakNits;
+    out->cllSumNits = sumNits;
+    out->cllPixels = static_cast<uint32_t>(pixels);
+    return true;
+}
 
 bool DevelopSession::Impl::developPass(const DevelopFrameRequest& req,
                                        DevelopFrameResult& out) {
@@ -839,6 +1040,33 @@ void DevelopSession::Impl::runEncoderJob(const DevelopFrameRequest& req,
     // differs (a blit to the window surface instead of the store pass +
     // SSBO readback).
     if (!developPass(req, out)) return;
+
+    // --- BUG-07b: the CLL reduction, BEFORE the blit leaves the pbuffer ----
+    // The HDR10 arm only: the request's resolved PQ output (the SAME
+    // resolvedOetf fold the tail draw read — mcrawProxyEncode and
+    // logBypassTail never carry PQ, so the explicit 3 is the only arm
+    // that measures). The DRT-TAIL arm writes PQ display codes for the
+    // Pq1000 display through the same texture — both tails leave the
+    // develop texture holding ST.2084 codes, which is exactly what the
+    // reduction decodes. HLG (4) and SDR (-1/1/2/0) draw the pass as a
+    // NO-OP (uMeasure = 0): HLG is scene-referred (no static metadata,
+    // the brief's own rule) and an SDR frame is 8-bit video — measuring
+    // PQ light from it would be a guess, which the wall bans.
+    //
+    // A MEASUREMENT FAILURE NEVER FAILS THE FRAME: the reduction is an
+    // observability pass riding beside the proven blit — a GL error here
+    // logs through the snapshot (cllMeasured stays false, the export
+    // reports the honest unknown) instead of latching the session and
+    // killing an otherwise healthy encode. Every GL error is drained so
+    // the blit below starts from a clean error state.
+    const bool measureCll =
+        (!req.mcrawProxyEncode && !req.logBypassTail && req.outputOetf == 3);
+    out.cllMeasured = false;
+    if (measureCll) {
+        if (drawCllReduction(w, h, &out)) {
+            out.cllMeasured = true;
+        }
+    }
 
     // --- the blit: developTex -> the encoder window surface ----------------
     // Make the ENCODER surface current (the pbuffer stays the session's
@@ -1195,6 +1423,13 @@ void DevelopSession::Impl::teardownOnGlThread() {
     // thread with this session's context still current.
     pipeline.teardown();
     if (blitProgram != 0) { glDeleteProgram(blitProgram); blitProgram = 0; }
+    // BUG-07b: the CLL reduction's own objects, in the same order the
+    // pipeline's teardown keeps (FBO, then texture, then SSBO, then the
+    // program).
+    if (cllFbo != 0) { glDeleteFramebuffers(1, &cllFbo); cllFbo = 0; }
+    if (cllTex != 0) { glDeleteTextures(1, &cllTex); cllTex = 0; }
+    if (cllBuf != 0) { glDeleteBuffers(1, &cllBuf); cllBuf = 0; }
+    if (cllProgram != 0) { glDeleteProgram(cllProgram); cllProgram = 0; }
     // The encoder window surface dies BEFORE the EGL session release (it
     // belongs to this display); the pbuffer is current, so destroying the
     // window surface is legal.
@@ -1209,6 +1444,26 @@ int64_t exportGpuNanosTotal() {
     return gExportGpuTimerOk.load(std::memory_order_relaxed)
         ? static_cast<int64_t>(gExportGpuNanos.load(std::memory_order_relaxed))
         : -1;
+}
+
+// ---- BUG-07b: the CLL snapshot getters ----------------------------------------
+
+bool DevelopSession::lastCllMeasured() const {
+    if (impl_ == nullptr) return false;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->cllSnapshotMeasured;
+}
+
+double DevelopSession::lastCllPeakNits() const {
+    if (impl_ == nullptr) return 0.0;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->cllSnapshotPeakNits;
+}
+
+double DevelopSession::lastCllAverageNits() const {
+    if (impl_ == nullptr) return 0.0;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->cllSnapshotAverageNits;
 }
 
 } // namespace gles

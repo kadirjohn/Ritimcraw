@@ -73,6 +73,7 @@ class NativeSourceDevelopSessionTest {
                 GlesShaderSources.NR_LUMA,
                 GlesShaderSources.STORE_FRAGMENT,
                 GlesShaderSources.BLIT_FRAGMENT,
+                GlesShaderSources.CLL_REDUCE_FRAGMENT,
             )
             throw AssertionError("expected IllegalStateException")
         } catch (expected: IllegalStateException) {
@@ -315,11 +316,12 @@ class NativeSourceDevelopSessionTest {
         // luma); since the sharpness/detail port the split is the
         // THREE-WAY pair (pre / pointwise post / tail) plus the four
         // unsharp fragments; since the gyro warp port the warp fragment
-        // joins between the unsharp passes and the tail — fifteen
-        // sources total. A sixteenth source would be a new program,
-        // which is a different session.
+        // joins between the unsharp passes and the tail — and since
+        // BUG-07b the CLL reduction fragment joins after the blit —
+        // SIXTEEN sources total. A seventeenth source would be a new
+        // program, which is a different session.
         val open = method("jniDevelopSessionOpen")
-        assertEquals(15, open.parameterCount)
+        assertEquals(16, open.parameterCount)
     }
 
     @Test
@@ -421,6 +423,12 @@ class NativeSourceDevelopSessionTest {
             GlesShaderValidator.validate(
                 GlesShaderSources.BLIT_FRAGMENT,
                 GlesShaderValidator.Kind.BLIT_FRAGMENT,
+            ),
+        )
+        assertTrue(
+            GlesShaderValidator.validate(
+                GlesShaderSources.CLL_REDUCE_FRAGMENT,
+                GlesShaderValidator.Kind.CLL_REDUCE_FRAGMENT,
             ),
         )
     }
