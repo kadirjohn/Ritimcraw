@@ -851,6 +851,7 @@
     <string name="settings_clear_cache_cancel">İptal</string>
     <string name="settings_clear_cache_done">%1$s temizlendi</string>
     <string name="settings_clear_cache_already_empty">Önbellek zaten boş</string>
+    <string name="splash_skip">Açılış animasyonunu geç</string>
     <string name="settings_preview_stats_hint_on">Hata ayıklama · istatistikler her karede okunuyor</string>
     <string name="settings_preview_stats_hint_off">Hata ayıklama · kapalı, kare başına maliyet yok</string>
     <string name="settings_theme_slider">Tema</string>

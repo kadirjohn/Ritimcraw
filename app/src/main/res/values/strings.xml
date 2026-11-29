@@ -831,6 +831,7 @@
     <string name="settings_clear_cache_cancel">Cancel</string>
     <string name="settings_clear_cache_done">Cleared %1$s</string>
     <string name="settings_clear_cache_already_empty">Cache is already empty</string>
+    <string name="splash_skip">Skip intro animation</string>
     <string name="settings_preview_stats_hint_on">Debug · reading stats every frame</string>
     <string name="settings_preview_stats_hint_off">Debug · off, no per-frame cost</string>
     <string name="settings_theme_slider">Theme</string>
