@@ -92,6 +92,17 @@ import kotlinx.coroutines.withContext
  * one Row with SpaceBetween: the status side wraps at its weight, the
  * badge never moves.
  *
+ * The degraded row's action (owner bug report 2026-11-29: a deleted
+ * clip's "Re-link" label rode the trailing slot, shrinking the weighted
+ * text column and dragging the MCRAW badge left — mixed lists showed a
+ * zig-zag badge column): [accessActionText] rides the SAME last line's
+ * bottom-START corner ("the badge never moves", now the component's own
+ * rule for the degraded action too — the 2026-11-28 proxy-status
+ * precedent), and a degraded row renders NOTHING in the trailing slot.
+ * The corner is single-occupancy: the action wins over [statusContent]
+ * on a degraded row (the Library passes no proxy status there — a lost
+ * record has no live proxy state).
+ *
  * The selection checkbox (owner request 2026-11-28, smooth animation):
  * the trailing slot rides one AnimatedContent keyed on the mode, so the
  * checkbox crossfades in (fade + light scale) when selection mode
@@ -112,6 +123,7 @@ fun FileListRow(
     statusContent: (@Composable () -> Unit)? = null,
     supportingFallback: (@Composable () -> Unit)? = null,
     accessLostLine: String? = null,
+    accessActionText: String? = null,
     accessLost: Boolean = false,
     selecting: Boolean = false,
     selected: Boolean = false,
@@ -192,25 +204,36 @@ fun FileListRow(
                     )
                 }
                 // The last line (owner request 2026-11-28, badge/proxy
-                // overlap): the badge at the text block's bottom-END, the
-                // status at its bottom-START — one Row whose status side
-                // takes the remaining width, so the two labels keep
-                // separate corners and never push each other. The status
-                // stays single-line (ProxyStatusLabel is one 11sp line; a
-                // too-long status clips at the weight, it never shoves the
-                // badge). Null content keeps the line badge-only; a
-                // badge-less status still renders its corner. The 4dp gap
-                // keeps the pair legible when both corners are present;
-                // bottom vertical alignment keeps the corners' baselines
-                // level.
-                if (badge != null || statusContent != null) {
+                // overlap; degraded action 2026-11-29): the badge at the
+                // text block's bottom-END, the status — or a degraded row's
+                // action ([accessActionText], the "Re-link" class) — at its
+                // bottom-START — one Row whose start side takes the
+                // remaining width, so the two labels keep separate corners
+                // and never push each other. The start side stays
+                // single-line (ProxyStatusLabel is one 11sp line, the
+                // action one labelLarge line; a too-long label clips at
+                // the weight, it never shoves the badge). Null content
+                // keeps the line badge-only; a badge-less status still
+                // renders its corner. The 4dp gap keeps the pair legible
+                // when both corners are present; bottom vertical alignment
+                // keeps the corners' baselines level.
+                if (badge != null || statusContent != null || accessActionText != null) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         Box(Modifier.weight(1f)) {
-                            statusContent?.invoke()
+                            when {
+                                accessActionText != null -> Text(
+                                    text = accessActionText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                else -> statusContent?.invoke()
+                            }
                         }
                         badge?.let { FormatBadgePill(it) }
                     }
@@ -273,7 +296,13 @@ fun FileListRow(
                         )
                     }
                 } else {
-                    trailingContent?.invoke()
+                    // A degraded row renders NOTHING here (the action rides
+                    // the last line's bottom-START corner): the trailing
+                    // slot stays empty, the weighted text column keeps its
+                    // full width, and the badge never shifts.
+                    if (!accessLost) {
+                        trailingContent?.invoke()
+                    }
                 }
             }
         }

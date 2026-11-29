@@ -1600,6 +1600,15 @@ private fun LibraryRow(
             LibraryRowModel.RowStatus.GONE -> stringResource(R.string.library_row_file_missing)
             null -> null
         },
+        // The degraded action rides the last line's bottom-START corner
+        // (owner bug 2026-11-29: as a trailing label it shrank the text
+        // column and dragged the badge left). LOST and GONE keep their
+        // distinct actions (spec IN-12).
+        accessActionText = when (status) {
+            LibraryRowModel.RowStatus.LOST -> stringResource(R.string.library_row_grant_access)
+            LibraryRowModel.RowStatus.GONE -> stringResource(R.string.library_row_relink)
+            null -> null
+        },
         selecting = selecting,
         selected = selected,
         showDivider = showDivider,
@@ -1634,30 +1643,9 @@ private fun LibraryRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
-        trailingContent = when (status) {
-            LibraryRowModel.RowStatus.LOST -> {
-                {
-                    Text(
-                        stringResource(R.string.library_row_grant_access),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            LibraryRowModel.RowStatus.GONE -> {
-                {
-                    Text(
-                        stringResource(R.string.library_row_relink),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            // Healthy rows keep the trailing slot EMPTY (the proxy status
-            // rides the text block's last line through statusContent, its
-            // own corner — see above).
-            null -> null
-        },
+        // Healthy rows keep the trailing slot EMPTY (the proxy status and
+        // the degraded action both ride the text block's last line, their
+        // own corner — see accessActionText above).
     )
 }
 
