@@ -7819,6 +7819,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
                    : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
                    : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
                    : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
+                   : transfer == 8 ? rawedit::EncodedTransfer::Pq      // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
+                   : transfer == 9 ? rawedit::EncodedTransfer::Hlg
                    : rawedit::EncodedTransfer::MiLog;
     frame.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                    : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut
@@ -8110,6 +8112,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
                    : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
                    : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
                    : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
+                   : transfer == 8 ? rawedit::EncodedTransfer::Pq      // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
+                   : transfer == 9 ? rawedit::EncodedTransfer::Hlg
                    : rawedit::EncodedTransfer::MiLog;
     view.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                    : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut

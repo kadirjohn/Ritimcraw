@@ -38,7 +38,7 @@ uniform ivec2 uSrcSize;    // luma plane size
 uniform ivec2 uChromaSize; // chroma plane size (ceil(w/2), ceil(h/2))
 uniform vec4 uRange;       // offY, rangeY, offC, rangeC (code units)
 uniform vec4 uCoef;        // rV, gU, gV, bU
-uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough), 6 SamsungLog, 7 AppleLog2
+uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough), 6 SamsungLog, 7 AppleLog2, 8 Pq (ST.2084 EOTF inverse, 1.0 = 203 nit reference white), 9 Hlg (ARIB STD-B67 inverse OETF, scene light)
 uniform int uGamut;        // 1 = BT.2020 -> Rec.709 matrix, 2 = Apple Wide Gamut -> Rec.709
 uniform mat3 uGm;          // row-major (uploaded with transpose)
 uniform vec3 uGain;        // WB/temp/tint gains
@@ -116,6 +116,32 @@ float spowf(float x, float e) {
     return x < 0.0 ? -pow(-x, e) : pow(x, e);
 }
 
+// BUG-03: the BT.2100 HDR input curves, core/src/Transfer.cpp's own math
+// (pqDecodeNits / hlgDecodeScene) in GLSL float — the constants are BT.2100
+// Table 5. PQ is the ST.2084 EOTF inverse (code -> nits) scaled into the
+// working space at 1.0 = 203 nit BT.2408 reference white; HLG is the ARIB
+// STD-B67 inverse OETF (signal -> scene light, NO OOTF — the display leg's
+// own). Negative/NaN input clamps to black in both.
+float pqDecodeNits(float code) {
+    if (!(code >= 0.0)) return 0.0;
+    if (code > 1.0) code = 1.0;
+    const float m1 = 2610.0 / 16384.0, m2 = 2523.0 / 32.0;
+    const float c1 = 3424.0 / 4096.0, c2 = 2413.0 / 128.0, c3 = 2392.0 / 128.0;
+    const float nm = pow(code, 1.0 / m2);
+    const float num = nm - c1;
+    const float den = c2 - c3 * nm;
+    if (num <= 0.0 || den <= 0.0) return 0.0;
+    return 10000.0 * pow(num / den, 1.0 / m1);
+}
+
+float hlgDecodeScene(float signal) {
+    if (!(signal >= 0.0)) return 0.0;
+    if (signal > 1.0) signal = 1.0;
+    const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
+    if (signal < 0.5) return signal * signal / 3.0;
+    return (exp((signal - c) / a) + b) / 12.0;
+}
+
 float decodeOne(float x) {
     if (uTransfer == 0) return miLogToLinear(x);
     if (uTransfer == 1) return x <= 0.081 ? x / 4.5 : spowf((x + 0.099) / 1.099, 1.0 / 0.45);
@@ -126,6 +152,11 @@ float decodeOne(float x) {
     // beyond the pow the MiLog leg already carries).
     if (uTransfer == 6) return samsungLogToLinear(x);
     if (uTransfer == 7) return appleLog2ToLinear(x);
+    // BUG-03: the real BT.2100 HDR curves — PQ scaled to the 203-nit
+    // reference-white working space, HLG the scene-light inverse OETF.
+    // Ordinals re-anchored 8/9 in the rebase onto the F-03 merge.
+    if (uTransfer == 8) return pqDecodeNits(x) / 203.0;
+    if (uTransfer == 9) return hlgDecodeScene(x);
     // A2 (12-parity): uTransfer 5 (MiLogBypass) and 3 (Linear) both fall
     // through to the passthrough — the sample code IS the working-space value
     // (the Raw Log / Bypass input choice; Linear was always this shape).

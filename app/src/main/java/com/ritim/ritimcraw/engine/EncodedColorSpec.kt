@@ -32,8 +32,11 @@ import com.ritim.ritimcraw.data.color.SourceTransfer
  *    (BT.601/SMPTE-C primaries are approximated by 709 - core has no such
  *    gamut and the difference is small; stated, not hidden).
  *  - transfer: SDR_VIDEO -> Rec.709 OETF; LINEAR -> Linear; ST2084/HLG ->
- *    a named HDR transfer that core cannot decode yet, approximated by the
- *    Rec.709 inverse and REPORTED in [approximations]; UNSPECIFIED or absent
+ *    PQ / HLG, decoded with the REAL BT.2100 curves since BUG-03 (core's
+ *    EncodedTransfer::Pq/Hlg: the ST.2084 EOTF inverse scaled to the
+ *    1.0 = 203 nit BT.2408 reference-white working space, and the ARIB
+ *    STD-B67 inverse OETF — scene-referred, no OOTF on the decode leg);
+ *    UNSPECIFIED or absent
  *    -> Mi-Log, the app's encoded default (the pre-E0 behavior for every
  *    clip). Android's MediaFormat has no constant for the Mi-Log code (254
  *    in the HEVC VUI) and reports it as unspecified, so "untagged" is the
@@ -60,7 +63,7 @@ data class EncodedColorSpec(
             SourceMatrix.BT2020 -> 2
         }
 
-    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass, 6 SamsungLog, 7 AppleLog2. */
+    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass, 6 SamsungLog, 7 AppleLog2, 8 Pq, 9 Hlg. */
     val nativeTransfer: Int
         get() = when (profile.transfer) {
             SourceTransfer.MiLog -> 0
@@ -74,8 +77,13 @@ data class EncodedColorSpec(
             // F-03 Group 1: the phone-log curves' encoded entrances.
             SourceTransfer.SamsungLog -> 6
             SourceTransfer.AppleLog2 -> 7
-            // HDR curves: approximated (see [approximations]).
-            SourceTransfer.Hlg, SourceTransfer.Pq -> 1
+            // BUG-03: the real BT.2100 curves — core's EncodedTransfer::Pq /
+            // ::Hlg decode (ST.2084 EOTF inverse at the 1.0 = 203 nit scale /
+            // the ARIB STD-B67 inverse OETF). Preview, proxy playback and
+            // export all hand this same ordinal down. Ordinals re-anchored
+            // 8/9 in the rebase onto the F-03 merge (Samsung/Apple took 6/7).
+            SourceTransfer.Pq -> 8
+            SourceTransfer.Hlg -> 9
         }
 
     /** core EncodedPrimaries ordinal: 0 BT709 (the working space), 1 BT2020, 2 AppleWideGamut. */
@@ -189,11 +197,16 @@ data class EncodedColorSpec(
                 COLOR_TRANSFER_LINEAR -> transfer = SourceTransfer.Linear
                 COLOR_TRANSFER_ST2084 -> {
                     transfer = SourceTransfer.Pq
-                    notes += "pq decoded with the rec709 inverse (no HDR decode yet)"
+                    // BUG-03: the real ST.2084 EOTF now decodes (core ordinal 6);
+                    // the note states the working-space scale, not a stand-in.
+                    notes += "pq decoded with the st2084 eotf (1.0=203 nit reference white scale)"
                 }
                 COLOR_TRANSFER_HLG -> {
                     transfer = SourceTransfer.Hlg
-                    notes += "hlg decoded with the rec709 inverse (no HDR decode yet)"
+                    // BUG-03: the real inverse OETF now decodes (core ordinal 7);
+                    // scene-referred — no OOTF on the decode leg (BC-2115's is
+                    // the display's own).
+                    notes += "hlg decoded with the inverse oetf (scene light, no ootf on decode)"
                 }
                 else -> { transfer = SourceTransfer.MiLog; transferKnown = false }
             }

@@ -103,12 +103,20 @@ class EncodedColorSpecTest {
             EncodedColorSpec.COLOR_TRANSFER_ST2084, 0x1000,
         )
         assertEquals(SourceTransfer.Pq, pq.profile.transfer)
-        assertTrue(pq.approximations.any { it.startsWith("pq") })
+        // BUG-03: PQ now decodes with the real ST.2084 EOTF — the note states
+        // the working-space scale, not a Rec.709 stand-in. Ordinal 8 after the
+        // F-03 rebase re-anchor (SamsungLog/AppleLog2 took 6/7 first).
+        assertEquals(8, pq.nativeTransfer)
+        assertTrue(pq.approximations.any { it.startsWith("pq decoded with the st2084 eotf") })
+        assertFalse(pq.approximations.any { it.contains("rec709 inverse") })
         val hlg = EncodedColorSpec.fromMediaFormat(
             "video/hevc", EncodedColorSpec.COLOR_STANDARD_BT2020, EncodedColorSpec.COLOR_RANGE_LIMITED,
             EncodedColorSpec.COLOR_TRANSFER_HLG, 2,
         )
         assertEquals(SourceTransfer.Hlg, hlg.profile.transfer)
+        assertEquals(9, hlg.nativeTransfer)
+        assertTrue(hlg.approximations.any { it.startsWith("hlg decoded with the inverse oetf") })
+        assertFalse(hlg.approximations.any { it.contains("rec709 inverse") })
         assertTrue(hlg.describe().contains("approx="))
     }
 
