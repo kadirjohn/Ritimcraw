@@ -116,3 +116,14 @@ Notlar (süpervizör): (a) 1. madde "MCRAW'dan kırpma" — taslakta sıra liste
 - S3 (night-p2 / feat-raw-clipping-map): P2 ham sensör clipping haritası — koşuyor.
 - Denetçi (bug zinciri 13 nokta) — koşuyor. S1 (cihaz androidTest taraması) — koşuyor.
 - Döngü ajanı: tur 1 tamamlandı; tur 2 ~20 dk sonra (süpervizör resume eder).
+
+## GÜN SONU DURUMU (11:45)
+- MERGE: F-01, E5-C, F-03, bugfix zinciri, F1-8d/F-16/F-05, S2 (MaxCLL), S4 (366fb859), P2 (80c0e44a), S1.5 (45e1729e).
+- main: 4499 test / 0 fail; desktop 52 SUCCESS; cihaz ParityTest 16/15 yeşil + 1 kırmızı (Pq eşiği).
+- BEKLEYEN SAHİP KARARI: PQ sweep eşiği (AgX kardeşi ~0.03) — onay → işçi tek satır sabit + test yeşil; red → vakayı strict'te tutma şekli tartışılır.
+- CİHAZ APK: güncel APK her iki paketle kurulu (11:31) — S1.5'in yeni vakaları DAHİL.
+- Döngü ajanı tur 2: işçiler bittiği için raporlandı (değişiklik yok kalıcı).
+
+## SAHİP İSTEĞİ (29-11 öğle, süpervizör notu)
+**S-CONF: Çoklu paylaşım onayı (MCRAW da dahil).** Sahip: ".mcraw dosyalarını android tanısın, open edebilsin, share edip ritimcraw seçince de algılasın. bunlar galiba zaten var, ama eğer user birden fazla .mcraw seçip share ederse bunları da add to library? diye sorsun."
+SüperVİZÖR DOĞRULAMASI: tanıma/open/share AL VAR — manifest 3 filter (SEND/SEND_MULTIPLE/VIEW, video/* + image/* + image/x-adobe-dng + application/octet-stream), ShareIntents.sniff bayt kapısı ("MOTION "+v3), AppNav:1715 import runner, tek klip dialog:1887. EKSİK: çoklu share şu an doğrudan import edip geri snackbar atıyor — onay diyaloğu YOK. İş: 2+ URI'li request'te içeri aktarma ÖNCESİ "N klip kitaplığa eklensin mi?" (Add to library / Cancel) sor; onay → mevcut import döngüsü; iptal → hiçbir şey import edilmez (sniff bile sniff-kalan log için çalışabilir ama import YOK). Tek dosya: mevcut davranış (dialog editor/timeline). 0 veya hepsi reddedilen sniff: mevcut dürüst snackbar. Ekleme yeri: AppNav.kt:1698-1820 bölgesi; pure karar fonksiyonu ShareIntents veya AppNav-level test edilebilir sınıf + JVM testleri (kabul: kaç URI "çoklu" sayılır, onay/iptal dalları, dialog metinleri). Klipp incelemesi (ayrı istek): timeline güçlü yanları not edildi — haptikler (tick/confirm/heavy, snap anları), pinch zoom + ruler scrub yavaşlatma, filmstrip kare döşeme (64dp, ≤8 decode, second-quantized cache), lasso seçim (kutu, kenar bölgesinde otomatik kaydırma), razor/bıçak jesti, fling-up silme + doom animasyonu, animasyonlu track yükseklikleri, playhead takibi, yönetilebilir dalgaformu. "Modern Androidimsi" hedefi: Klipp'in mantığı alınıp Ritimcraw'ın M3 + jest konvansiyonlarına (48dp, material motion, ripple) uyarlanmalı — birebir kopya DEĞİL. Timeline modernizasyonu ayrı özellik işleri olarak sıraya girecek (sahip "sevmiyorum" dedi ama öncelik sırasını söylemedi — S-CONF bitince sorulacak/önerilecek).
