@@ -44,6 +44,10 @@ internal fun NodesBody(
     lutEntries: List<com.ritim.ritimcraw.data.LutInfo> = emptyList(),
     lutImportError: String? = null,
     onImportLut: () -> Unit = {},
+    // F-05: the live thumbnail grid's pixels (the screen's render cache,
+    // keyed by the cube's id + null for None); null keeps the page's radio
+    // rows — the honest fallback when the pictures cannot render.
+    lutThumbs: Map<String?, LutThumbPixels>? = null,
 ) {
     val sel = if (selected >= 0) selected.coerceIn(0, (nodes.size - 1).coerceAtLeast(0)) else -1
     Column(
@@ -140,6 +144,7 @@ internal fun NodesBody(
                 onImportLut = onImportLut,
                 onNodeChange = { edit(it) },
                 onDragActiveChange = onDragActiveChange,
+                lutThumbs = lutThumbs,
             )
             return@Column
         }
