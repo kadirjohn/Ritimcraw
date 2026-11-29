@@ -8,42 +8,47 @@ import org.junit.Test
 class SplashTimelineTest {
 
     @Test
-    fun computeStartPose_matches_288_viewport_1to1_across_dpis() {
-        // 1080x2400 (3.0x density): 288dp box = 864px, stageScale = 1080/360 = 3.0.
-        val posePhone = SplashTimeline.computeStartPose(
-            handoff = SplashTimeline.Handoff(540f, 1200f, 864f),
-            canvasOriginX = 0f,
-            canvasOriginY = 0f,
-            canvasWidthPx = 1080,
-            canvasHeightPx = 2400,
-        )
-        assertEquals(180f, posePhone.x, 0.01f)
-        assertEquals(320f, posePhone.y, 0.01f)
-        assertEquals(1.0f, posePhone.s, 0.001f)
-
-        // 1440x3200 (3.5x density): 288dp box = 1008px, stageScale = 1440/360 = 4.0.
-        val poseQhd = SplashTimeline.computeStartPose(
-            handoff = SplashTimeline.Handoff(720f, 1600f, 1008f),
+    fun computeStartPose_locks_to_measured_iris_diameter_across_oems_and_dpis() {
+        // Real HyperOS 1440x3200 device log: 672x672 iconView with 282px rendered iris.
+        val poseHyperOs = SplashTimeline.computeStartPose(
+            handoff = SplashTimeline.Handoff(
+                iconCenterXInWindow = 720f,
+                iconCenterYInWindow = 1600f,
+                iconBoxSizePx = 672f,
+                renderedIrisDiameterPx = 282f,
+            ),
             canvasOriginX = 0f,
             canvasOriginY = 0f,
             canvasWidthPx = 1440,
             canvasHeightPx = 3200,
         )
-        assertEquals(180f, poseQhd.x, 0.01f)
-        assertEquals(320f, poseQhd.y, 0.01f)
-        // Drawn px = 80 * poseQhd.s * stageScale = 80 * (1008 / 288) = 280px (exact 1:1 with XML).
-        assertEquals(1008f / 288f, poseQhd.s * 4.0f, 0.001f)
+        assertEquals(180f, poseHyperOs.x, 0.01f)
+        assertEquals(320f, poseHyperOs.y, 0.01f)
+        // Drawn px = 80 * pose.s * stageScale(4.0) == 282px (0px jump).
+        assertEquals(282f, SplashTimeline.IRIS_DIAMETER_STAGE * poseHyperOs.s * 4.0f, 0.01f)
+
+        // Fallback when no BitmapDrawable measurement is available.
+        val poseFallback = SplashTimeline.computeStartPose(
+            handoff = SplashTimeline.Handoff(540f, 1200f, 864f, renderedIrisDiameterPx = 0f),
+            canvasOriginX = 0f,
+            canvasOriginY = 0f,
+            canvasWidthPx = 1080,
+            canvasHeightPx = 2400,
+        )
+        assertEquals(1.0f, poseFallback.s, 0.001f)
     }
 
     @Test
-    fun preRoll_holds_t0_calmly_before_in_animation_starts() {
+    fun preRoll_holds_t0_and_smoothly_blends_theme_backdrop() {
         val f0 = SplashTimeline.evaluate(0f)
-        val fPre = SplashTimeline.evaluate(SplashTimeline.PRE_ROLL_SEC - 0.01f)
+        val fMidPre = SplashTimeline.evaluate(SplashTimeline.PRE_ROLL_SEC * 0.5f)
+        val fEndPre = SplashTimeline.evaluate(SplashTimeline.PRE_ROLL_SEC)
         assertEquals(0f, f0.inTime, 0f)
-        assertEquals(0f, fPre.inTime, 0f)
-        assertEquals(1f, fPre.overlayAlpha, 0f)
-        assertEquals(0f, fPre.contentAlpha, 0f)
-        assertFalse(fPre.isFinished)
+        assertEquals(0f, f0.themeBlend, 0f)
+        assertTrue(fMidPre.themeBlend in 0.4f..0.6f)
+        assertEquals(1f, fEndPre.themeBlend, 0.001f)
+        assertEquals(0f, fEndPre.contentAlpha, 0f)
+        assertFalse(fEndPre.isFinished)
     }
 
     @Test

@@ -103,7 +103,7 @@
 
             <path
                 android:pathData="M 53.49,13.14 L 67.13,35.87 M 89.13,33.13 L 76.27,56.31 M 89.64,73.98 L 63.14,74.44 M 54.51,94.86 L 40.87,72.13 M 18.87,74.87 L 31.73,51.69 M 18.36,34.02 L 44.86,33.56"
-                android:strokeColor="#FF000000"
+                android:strokeColor="@color/splash_bg"
                 android:strokeWidth="2.3"
                 android:strokeLineCap="butt" />
         </group>
@@ -178,7 +178,7 @@
         <!-- Red REC dot (center 29.0, 26.8 = 54-25, 54-27.2) -->
         <path
             android:pathData="M 29.0,18.8 A 8,8 0 1,1 29.0,34.8 A 8,8 0 1,1 29.0,18.8 Z"
-            android:fillColor="#FF000000" />
+            android:fillColor="@color/splash_bg" />
         <path android:pathData="M 29.0,20.8 A 6,6 0 1,1 29.0,32.8 A 6,6 0 1,1 29.0,20.8 Z">
             <aapt:attr name="android:fillColor">
                 <gradient

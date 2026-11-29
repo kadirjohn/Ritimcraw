@@ -8,10 +8,11 @@ import kotlin.math.min
  *
  * Phases:
  *  1. [PRE_ROLL_SEC] (0.16s): holds the exact `t = 0` system splash pose so
- *     the Android launcher-to-splash zoom settles before motion begins.
+ *     the Android launcher-to-splash zoom settles before motion begins, while
+ *     smoothly blending the backdrop into any custom/Monet theme color.
  *  2. [IN_DURATION_SEC] (1.58s): plays the Keynote ballistic "In" sequence
- *     (6-blade aperture rolls left, R turns white, "ıtımcraw" springs in,
- *     red REC dot splits with liquid bridge onto the two 'ı' stems).
+ *     (6-blade aperture rolls left, R transitions/stays per theme, "ıtımcraw"
+ *     springs in, red REC dot splits with liquid bridge onto the two 'ı' stems).
  *  3. [LOCKUP_HOLD_SEC] (0.14s): brief beat on the finished "Ritimcraw" mark.
  *  4. [OUT_DURATION_SEC] (0.42s): subtle approach (`1.0 -> 1.15`) + dissolve
  *     (`alpha 1 -> 0`) while the real Library video list scales (`0.965 -> 1.0`)
@@ -22,6 +23,7 @@ object SplashTimeline {
     const val STAGE_W: Float = 360f
     const val STAGE_H: Float = 640f
     const val SPLASH_VECTOR_VIEWPORT: Float = 288f
+    const val IRIS_DIAMETER_STAGE: Float = 80f
 
     const val PRE_ROLL_SEC: Float = 0.16f
     const val IN_DURATION_SEC: Float = 1.58f
@@ -38,6 +40,8 @@ object SplashTimeline {
         val iconCenterXInWindow: Float,
         val iconCenterYInWindow: Float,
         val iconBoxSizePx: Float,
+        /** Actual rendered diameter (px) measured from the system SplashScreen icon bitmap, when available. */
+        val renderedIrisDiameterPx: Float = 0f,
     )
 
     data class StartPose(
@@ -48,6 +52,7 @@ object SplashTimeline {
 
     data class Frame(
         val inTime: Float,
+        val themeBlend: Float,
         val overlayScale: Float,
         val overlayAlpha: Float,
         val backdropAlpha: Float,
@@ -58,8 +63,8 @@ object SplashTimeline {
 
     /**
      * Converts the system SplashScreen `iconView` window coordinates into the
-     * 360x640 stage space so `t = 0` matches `ic_splash_logo.xml` at 0 px drift
-     * regardless of device DPI or aspect ratio.
+     * 360x640 stage space so `t = 0` matches the rendered system splash icon
+     * at 0 px drift regardless of device DPI, aspect ratio, or OEM cropping.
      */
     fun computeStartPose(
         handoff: Handoff?,
@@ -77,19 +82,25 @@ object SplashTimeline {
         val offsetY = (canvasHeightPx - STAGE_H * stageScale) * 0.5f
         val relX = handoff.iconCenterXInWindow - canvasOriginX
         val relY = handoff.iconCenterYInWindow - canvasOriginY
+        val s = if (handoff.renderedIrisDiameterPx > 0f) {
+            (handoff.renderedIrisDiameterPx / IRIS_DIAMETER_STAGE) / stageScale
+        } else {
+            (handoff.iconBoxSizePx / SPLASH_VECTOR_VIEWPORT) / stageScale
+        }
         return StartPose(
             x = (relX - offsetX) / stageScale,
             y = (relY - offsetY) / stageScale,
-            // ic_splash_logo.xml uses 1:1 scale inside the 288dp viewport.
-            s = (handoff.iconBoxSizePx / SPLASH_VECTOR_VIEWPORT) / stageScale,
+            s = s,
         )
     }
 
     fun evaluate(elapsedSec: Float): Frame {
         val t = max(0f, elapsedSec)
+        val themeBlend = smootherstep((t / PRE_ROLL_SEC).coerceIn(0f, 1f))
         if (t < PRE_ROLL_SEC) {
             return Frame(
                 inTime = 0f,
+                themeBlend = themeBlend,
                 overlayScale = 1f,
                 overlayAlpha = 1f,
                 backdropAlpha = 1f,
@@ -102,6 +113,7 @@ object SplashTimeline {
         if (afterPre < IN_DURATION_SEC) {
             return Frame(
                 inTime = afterPre,
+                themeBlend = 1f,
                 overlayScale = 1f,
                 overlayAlpha = 1f,
                 backdropAlpha = 1f,
@@ -113,6 +125,7 @@ object SplashTimeline {
         if (t < OUT_START_SEC) {
             return Frame(
                 inTime = IN_DURATION_SEC,
+                themeBlend = 1f,
                 overlayScale = 1f,
                 overlayAlpha = 1f,
                 backdropAlpha = 1f,
@@ -124,6 +137,7 @@ object SplashTimeline {
         if (t >= TOTAL_DURATION_SEC) {
             return Frame(
                 inTime = IN_DURATION_SEC,
+                themeBlend = 1f,
                 overlayScale = OUT_MAX_OVERLAY_SCALE,
                 overlayAlpha = 0f,
                 backdropAlpha = 0f,
@@ -140,6 +154,7 @@ object SplashTimeline {
         val contentAlpha = smootherstep(((u - 0.08f) / 0.92f).coerceIn(0f, 1f))
         return Frame(
             inTime = IN_DURATION_SEC,
+            themeBlend = 1f,
             overlayScale = 1f + (OUT_MAX_OVERLAY_SCALE - 1f) * easeOut,
             overlayAlpha = overlayAlpha,
             backdropAlpha = backdropAlpha,

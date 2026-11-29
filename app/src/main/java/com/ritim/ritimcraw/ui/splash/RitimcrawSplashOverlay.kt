@@ -30,7 +30,9 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -62,7 +64,8 @@ private const val BASELINE_Y = 338.8f
 private const val START_X = 117.6f
 private const val DOT_GAP = 6.4f
 
-private val BG_PURE_BLACK = Color(0xFF000000)
+// Rich yellow-gold used for "ıtımcraw" on light/white themes (matches original yellow R).
+private val LIGHT_WORDMARK_GOLD = Color(0xFFE0A200)
 
 private data class AperturePose(
     val x: Float,
@@ -119,15 +122,20 @@ private data class TypographyMetrics(
  * Full-screen splash overlay drawn directly above the live [AppNav] tree.
  *
  * Frame 0 locks pixel-for-pixel to [ic_splash_logo] via [handoff], settles
- * briefly ([SplashTimeline.PRE_ROLL_SEC]), plays the Keynote ballistic "In"
- * animation, then subtly drifts forward (`1.0 -> 1.15`) and dissolves while
- * reporting [onRevealProgress] so the real Library video list emerges cleanly
- * underneath.
+ * briefly ([SplashTimeline.PRE_ROLL_SEC]) while smoothly adapting the backdrop
+ * from [systemSplashBaseColor] to [targetBackdropColor] (supporting Light, Dark,
+ * System, Monet, and all custom themes like AMOLED Black / Mocha), plays the
+ * Keynote ballistic "In" animation (white wordmark on dark themes, original
+ * yellow-gold on light themes), then subtly drifts forward (`1.0 -> 1.15`) and
+ * dissolves while revealing the real Library video list underneath.
  */
 @Composable
 fun RitimcrawSplashOverlay(
     handoff: SplashTimeline.Handoff?,
     shouldStartAnimation: Boolean,
+    isDarkTheme: Boolean,
+    systemSplashBaseColor: Color,
+    targetBackdropColor: Color,
     onRevealProgress: (alpha: Float, scale: Float) -> Unit,
     onSplashFinished: () -> Unit,
     modifier: Modifier = Modifier,
@@ -154,11 +162,12 @@ fun RitimcrawSplashOverlay(
         computeBallisticSpecs(typography.targets, startPose)
     }
 
-    val letterPaint = remember(typography) {
+    val wordmarkBaseColor = if (isDarkTheme) Color.White else LIGHT_WORDMARK_GOLD
+    val letterPaint = remember(typography, wordmarkBaseColor) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = typography.typeface
             textSize = FONT_SIZE_STAGE
-            color = android.graphics.Color.WHITE
+            color = wordmarkBaseColor.toArgb()
             isSubpixelText = true
         }
     }
@@ -209,6 +218,7 @@ fun RitimcrawSplashOverlay(
 
     val frame = SplashTimeline.evaluate(elapsedSeconds)
     val skipLabel = stringResource(R.string.splash_skip)
+    val backdropColor = lerp(systemSplashBaseColor, targetBackdropColor, frame.themeBlend)
 
     Canvas(
         modifier = modifier
@@ -228,7 +238,7 @@ fun RitimcrawSplashOverlay(
             },
     ) {
         if (frame.backdropAlpha > 0.002f) {
-            drawRect(color = BG_PURE_BLACK, alpha = frame.backdropAlpha)
+            drawRect(color = backdropColor, alpha = frame.backdropAlpha)
         }
         if (frame.overlayAlpha <= 0.002f) return@Canvas
 
@@ -250,6 +260,8 @@ fun RitimcrawSplashOverlay(
             drawRitimcrawFrame(
                 t = frame.inTime,
                 globalAlpha = frame.overlayAlpha,
+                isDarkTheme = isDarkTheme,
+                backdropColor = backdropColor,
                 startPose = startPose,
                 geometry = geometry,
                 typography = typography,
@@ -655,6 +667,8 @@ private class SplashGeometryCache {
 private fun DrawScope.drawRitimcrawFrame(
     t: Float,
     globalAlpha: Float,
+    isDarkTheme: Boolean,
+    backdropColor: Color,
     startPose: SplashTimeline.StartPose,
     geometry: SplashGeometryCache,
     typography: TypographyMetrics,
@@ -683,7 +697,7 @@ private fun DrawScope.drawRitimcrawFrame(
                 }
                 geometry.bladeGaps.forEach { (p1, p2) ->
                     drawLine(
-                        color = BG_PURE_BLACK,
+                        color = backdropColor,
                         start = p1,
                         end = p2,
                         strokeWidth = 2.3f,
@@ -709,8 +723,8 @@ private fun DrawScope.drawRitimcrawFrame(
         )
     }
 
-    // Layer 2: Italic R
-    val whiteU = smooth(t, 0.16f, 0.66f)
+    // Layer 2: Italic R (transitions to white on dark themes; stays yellow-gold on light themes)
+    val whiteU = if (isDarkTheme) smooth(t, 0.16f, 0.66f) else 0f
     val rBrush = Brush.linearGradient(
         colorStops = arrayOf(
             0.00f to mixRgbToWhite(255, 232, 102, whiteU),
@@ -885,7 +899,7 @@ private fun DrawScope.drawRitimcrawFrame(
             }) {
                 if (rimOpacity > 0.005f) {
                     drawCircle(
-                        color = BG_PURE_BLACK,
+                        color = backdropColor,
                         radius = 8f,
                         center = Offset.Zero,
                         alpha = rimOpacity * dotAlpha,
