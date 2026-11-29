@@ -62,19 +62,33 @@ class EncodedYuvPassParityTest {
         val name: String, val bits: Int, val full: Boolean,
         val matrix: SourceMatrix, val transfer: SourceTransfer, val primaries: SourcePrimaries,
         val ev: Float = 0f, val tempK: Float = 5600f, val tint: Float = 0f,
+        /** The PQ input look carries its own AgX-class bound: see [PQ_MISMATCH_BOUND_PCT]. */
+        val pq: Boolean = false,
     )
 
     private companion object {
         /**
          * The mismatch bound for the AgX chain cases ONLY (owner decision 2026-11-25), every other case
-         * keeps 0.01%. Both bounds are at most 1 LSB. Why it exists: the AgX GPU shader is a verbatim
-         * transcription of the CPU stage, but each channel runs log2 and two pow() calls, and the
-         * hardware and std:: implementations of those differ in the last bit, so a rare sample lands on
-         * the other side of an 8-bit rounding boundary. Measured on the noise fixture: AgX alone 0.0255%,
-         * AgX with exposure and tint 0.0301% (all exactly 1 LSB); ACES, which has no transcendental, is
-         * 0. The owner accepted about 0.03%; 0.035% leaves room for the 0.0301% observed here.
+         * keeps 0.01% — the PQ input case alone carries its own AgX-class twin,
+         * [PQ_MISMATCH_BOUND_PCT] below. All bounds are at most 1 LSB. Why it exists: the AgX GPU
+         * shader is a verbatim transcription of the CPU stage, but each channel runs log2 and two
+         * pow() calls, and the hardware and std:: implementations of those differ in the last bit,
+         * so a rare sample lands on the other side of an 8-bit rounding boundary. Measured on the
+         * noise fixture: AgX alone 0.0255%, AgX with exposure and tint 0.0301% (all exactly 1 LSB);
+         * ACES, which has no transcendental, is 0. The owner accepted about 0.03%; 0.035% leaves
+         * room for the 0.0301% observed here.
          */
         const val AGX_MISMATCH_BOUND_PCT = 0.035
+        /**
+         * The PQ input look (transfer 8, BUG-03) carries the AgX-class bound: the EOTF inverse runs
+         * two pow() calls per channel (exponents 32/2523 ≈ 0.013 and 16384/2610 ≈ 6.28) whose
+         * last-bit hardware-vs-std:: differences land a rare sample on the other side of an 8-bit
+         * rounding boundary — the same transcendental class the owner accepted for AgX on
+         * 2026-11-25 (0.035). Owner decision 2026-11-29 #1: the strict bound's AgX-class sibling
+         * at 0.03. Device-measured 2026-11-29: every sample is EXACTLY 1 LSB (over1 = 0.0000%),
+         * mismatch 0.0266% < 0.03.
+         */
+        const val PQ_MISMATCH_BOUND_PCT = 0.03
         const val STRICT_MISMATCH_BOUND_PCT = 0.01
     }
 
@@ -102,17 +116,22 @@ class EncodedYuvPassParityTest {
         // S1.5 (night 2026-11-29): the BUG-03 BT.2100 HDR inputs — the GLSL
         // twins of pqDecodeNits (ST.2084 EOTF inverse, the 1.0 = 203 nit
         // reference-white scale) and hlgDecodeScene (the ARIB STD-B67 inverse
-        // OETF, scene light, no OOTF on decode) vs the CPU oracle. Both are
-        // pow()/exp() transcendental math, so the strict 0.01% bound holds.
+        // OETF, scene light, no OOTF on decode) vs the CPU oracle.
         // PQ/HLG clips carry BT.2020 primaries (the BUG-03 entrance's natural
         // pairing — see EncodedColorSpec.fromMediaFormat's ST2084/HLG arms).
-        Case("10-bit full 2020 Pq 2020 (HDR10 clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Pq, SourcePrimaries.BT2020),
+        // The Pq case carries the PQ bound (PQ_MISMATCH_BOUND_PCT, the AgX
+        // class's twin, owner decision 2026-11-29 #1): its EOTF inverse runs
+        // two pow() calls per channel, so a rare sample rides an 8-bit
+        // rounding boundary — the Hlg case (one exp, no far-range pow pair)
+        // keeps the strict bound.
+        Case("10-bit full 2020 Pq 2020 (HDR10 clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Pq, SourcePrimaries.BT2020, pq = true),
         Case("10-bit full 2020 Hlg 2020 (HLG clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Hlg, SourcePrimaries.BT2020),
     )
 
     @Test
     fun the_gpu_pass_matches_the_cpu_oracle() {
         val lines = ArrayList<String>()
+        val failures = ArrayList<String>()
         var worst = 0
         var worstPct = 0.0
         for ((i, k) in cases.withIndex()) {
@@ -148,10 +167,14 @@ class EncodedYuvPassParityTest {
             lines += line
             if (stats.maxDiffLsb > worst) worst = stats.maxDiffLsb
             if (stats.mismatchPct > worstPct) worstPct = stats.mismatchPct
+            // The Pq case alone carries the AgX-class twin bound (owner decision
+            // 2026-11-29 #1); every other case keeps the strict 0.01%.
+            val bound = if (k.pq) PQ_MISMATCH_BOUND_PCT else STRICT_MISMATCH_BOUND_PCT
+            if (stats.mismatchPct > bound) failures += "${k.name}: ${stats.mismatchPct}% > $bound%"
         }
         assertTrue(
-            "GPU YUV pass vs CPU oracle: worst maxDiffLsb=$worst mismatch=$worstPct%\n" + lines.joinToString("\n"),
-            worst <= 1 && worstPct <= 0.01,
+            "GPU YUV pass vs CPU oracle: worst maxDiffLsb=$worst mismatch=$worstPct%, over-bound cases=$failures\n" + lines.joinToString("\n"),
+            worst <= 1 && failures.isEmpty(),
         )
     }
 
