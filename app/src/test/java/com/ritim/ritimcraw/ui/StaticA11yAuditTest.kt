@@ -708,6 +708,9 @@ class StaticA11yAuditTest {
         // library row's thumbnail convention) and the KDoc occurrence in
         // the same file (a comment line the regex counts; the reviewed
         // pattern of the pinned inventory).
-        const val DECORATIVE_NULL_COUNT = 63
+        // (P2 RAW sensor clip map, 2026-11-29) +1: RawClipToggleButton's
+        // glyph (the toggle's semantics block carries the description —
+        // the ZebraToggleButton's own convention).
+        const val DECORATIVE_NULL_COUNT = 64
     }
 }

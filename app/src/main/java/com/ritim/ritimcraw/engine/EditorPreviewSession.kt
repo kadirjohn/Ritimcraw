@@ -139,6 +139,24 @@ interface EditorPreviewSession : AutoCloseable {
         )
 
     /**
+     * P2 — the RAW SENSOR CLIPPING MAP of frame [frameIndex]: the
+     * per-site channel-bits mask of the pristine CFA (see [RawClipMap])
+     * — the zebra's sensor-domain sibling. Same cache discipline as
+     * [rawHistogram] (the interactive CFA cache, never a second decode),
+     * same engine thread, same honest failure shape. The DEFAULT is the
+     * rawHistogram precedent: an encoded clip has no RAW sensor domain,
+     * so [EncodedPreviewSession] needs no override and the overlay stays
+     * honestly unavailable there.
+     */
+    suspend fun rawClipMap(frameIndex: Int): Result<RawClipMap> =
+        Result.failure(
+            PreviewRenderer.Companion.PreviewRenderException(
+                "RAW clip map unavailable (stage: open): clip has no RAW sensor data — " +
+                    "recovery: open an MCRAW clip"
+            )
+        )
+
+    /**
      * D3 (adaptive Highlights knee): the clip's luma P85 at unit gain, measured ONCE per clip over
      * 8 sample frames (the value stored in `GradeK.highlightKneeRef`). The DEFAULT is an honest
      * failure: an encoded clip's Highlights stage keeps the legacy knee (it has no RAW develop).

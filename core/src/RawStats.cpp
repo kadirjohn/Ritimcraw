@@ -97,6 +97,54 @@ RawHistogramStats rawHistogramStats(const uint16_t* cfa, uint32_t w, uint32_t h,
     return out;
 }
 
+// P2 (RAW sensor clipping map): the zebra's sensor-domain sibling —
+// per-site clip bits against the SAME level resolution and the SAME
+// >= white predicate rawHistogramStats' whiteClips counts, so the map,
+// the RAW histogram's clip badges and the scope's RawDiagnostics read
+// one answer. The bits are the channel bits (R=1, G=2, B=4); the black
+// levels resolve exactly like the histogram pass (kept in the signature
+// so the resolution is shared, not duplicated — the map itself only
+// thresholds against white, but the resolution of the SENTINELS must
+// stay the one function's).
+RawClipMap rawClipMap(const uint16_t* cfa, uint32_t w, uint32_t h,
+                      CfaPattern pattern,
+                      const int32_t black[4],
+                      const int32_t blackFallback[4],
+                      int32_t white, int32_t whiteFallback) {
+    RawClipMap out;
+    if (cfa == nullptr || w == 0 || h == 0) return out;
+
+    // Level resolution: rawHistogramStats' own white rule (the dynamic
+    // white wins, the container fallback otherwise). The map thresholds
+    // against whiteUsed only — the per-slot blacks resolve inside the
+    // histogram pass, not here (a site at/above white clips whatever its
+    // black; the black arrays ride the signature so the RESOLUTION stays
+    // this one function's, never a private copy).
+    const int32_t whiteUsed = white > 0 ? white : whiteFallback;
+    out.whiteUsed = whiteUsed;
+    // No usable white: NO site clips and levelsValid stays false — the
+    // honest empty map (the UI's "no data" notice, never a fabricated
+    // clean one and never a frame-wide clip).
+    if (whiteUsed <= 0) return out;
+    out.levelsValid = true;
+
+    const CfaLayout layout = layoutFor(pattern);
+    out.bits.assign(static_cast<size_t>(w) * h, 0);
+    static constexpr uint8_t kChannelBit[3] = {1, 2, 4};  // R, G, B
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint32_t row = y * w;
+        const int cellY = static_cast<int>(y & 1u);
+        for (uint32_t x = 0; x < w; ++x) {
+            const int cellX = static_cast<int>(x & 1u);
+            const int ch = layout.cell[cellY][cellX];
+            const uint16_t raw = cfa[row + x];
+            if (static_cast<int32_t>(raw) >= whiteUsed)
+                out.bits[row + x] = kChannelBit[ch];
+        }
+    }
+    return out;
+}
+
 RawDiagnostics rawDiagnostics(const uint16_t* cfa, const FrameInfo& info, const RawMeta& meta) {
     RawDiagnostics d;
     const uint32_t w = info.width, h = info.height;

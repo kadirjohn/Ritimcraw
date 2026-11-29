@@ -1,0 +1,41 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- RAW sensor clipping map's toggle (P2, owner feature draft §3).
+         A 2x2 photosite grid with one filled site (top-left, the R
+         position of an RGGB cell) and three outlined sites: the Bayer
+         cell is the feature's own unit (the map answers which CHANNEL
+         of which cell saturated), so the glyph IS the cell — the zebra
+         toggle's diagonal stripes say "display clip warning"; this
+         grid says "sensor sites". Sibling stroke style of ic_zebra
+         (2dp round caps) so the two corner controls read as one group.
+         48dp touch target comes from the IconButton; Compose's Icon
+         tints it via LocalContentColor. Vendored stroke path
+         (material-icons-core 1.7.3 has no Bayer glyph). -->
+    <path
+        android:pathData="M4,4 h6 v6 h-6 z"
+        android:fillColor="@android:color/white"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M14,4 h6 v6 h-6 z"
+        android:fillColor="#00000000"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M4,14 h6 v6 h-6 z"
+        android:fillColor="#00000000"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M14,14 h6 v6 h-6 z"
+        android:fillColor="#00000000"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.5"
+        android:strokeLineJoin="round" />
+</vector>

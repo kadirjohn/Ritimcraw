@@ -152,6 +152,7 @@ import com.ritim.ritimcraw.engine.PreviewQuality
 import com.ritim.ritimcraw.engine.PreviewStatsMode
 import com.ritim.ritimcraw.engine.PreviewTiers
 import com.ritim.ritimcraw.engine.RawHistogram
+import com.ritim.ritimcraw.engine.RawClipMap
 import com.ritim.ritimcraw.engine.SourcePath
 import com.ritim.ritimcraw.engine.SourcePathDecision
 import com.ritim.ritimcraw.engine.PtsTimeline
@@ -1442,6 +1443,17 @@ fun ClipEditorScreen(
         // frame either way (the zebra never contaminates the scope).
         var zebraOn by rememberSaveable { mutableStateOf(false) }
         var zebraFrame by remember(sourceId) { mutableStateOf<PreviewFrame?>(null) }
+        // ---- RAW sensor clipping map state (P2, owner feature draft §3)
+        // ---- The zebra's SENSOR-domain sibling: the flag is saveable
+        // like the zebra's (off by default — an analysis tool is opt-in);
+        // the map itself is fetched per published frame (the
+        // rawHistogram fetch effect's own discipline) and the tinted
+        // DISPLAY copy is derived off the UI thread exactly like
+        // zebraFrame — the same one-swap display line, the same CLEAN
+        // scope guarantee (the paint never modifies the input).
+        var rawClipOn by rememberSaveable { mutableStateOf(false) }
+        var rawClipMap by remember(sourceId) { mutableStateOf<RawClipMap?>(null) }
+        var rawClipFrame by remember(sourceId) { mutableStateOf<PreviewFrame?>(null) }
         // Measurement (spec §7: "~10 scope updates/sec during playback,
         // tuned with measured cost"): every compute records into the
         // clip's ScopeRateMeter and logs one line to logcat tag
@@ -4312,6 +4324,7 @@ fun ClipEditorScreen(
                     histogram = FrameHistogram.of(null)
                     waveformRendered = null
                     rawHistogram = null
+                    rawClipMap = null
                 } else {
                     histogram = withContext(Dispatchers.Default) {
                         FrameHistogram.of(f.argb)
@@ -4429,6 +4442,81 @@ fun ClipEditorScreen(
                 } else {
                     withContext(Dispatchers.Default) {
                         val painted = ZebraOverlay.paint(f.argb, f.width, f.height)
+                        if (painted == null) null else PreviewFrame(f.width, f.height, painted)
+                    }
+                }
+            }
+        }
+
+        // P2 — THE RAW SENSOR CLIP MAP FETCH (owner feature draft §3): the
+        // sensor-domain mask of the frame ON SCREEN, fetched through the
+        // session seam exactly like the RAW histogram's own fetch (the
+        // bridge reuses the interactive CFA cache — never a second decode;
+        // the same engine thread as the renders). PAUSED-ONLY by the fetch's
+        // own key: the map is fetched when the toggle is on AND playback is
+        // parked, never during playback (the draft's "V1'i duraklatılmış
+        // MCRAW preview'da açmak... preview performansı için küçük bir ilk
+        // teslim" — the honest scope, measured cost deferred). The stale
+        // guard is the RAW fetch's own: the index asked is the pump's OWN
+        // publish (renderedFrameIndex), re-checked before the write, so a
+        // fetch that lands for a frame the screen has moved past is
+        // dropped, never drawn. A failure (or an encoded clip — the seam's
+        // honest default) leaves the map null: the overlay shows NOTHING,
+        // never a fabricated mask (the RAW mode's own empty rule).
+        LaunchedEffect(rawClipOn, isPlaying, sourceId) {
+            if (!rawClipOn || isPlaying) {
+                rawClipMap = null
+                return@LaunchedEffect
+            }
+            snapshotFlow { renderedFrameIndex }.collectLatest { asked ->
+                if (asked < 0) {
+                    rawClipMap = null
+                    return@collectLatest
+                }
+                val s = session
+                val outcome = s?.rawClipMap(asked)
+                // The fetch suspends over the engine executor; a
+                // cancellation lands at this check, before any write.
+                currentCoroutineContext().ensureActive()
+                if (renderedFrameIndex == asked) {
+                    rawClipMap = outcome?.getOrNull()
+                }
+            }
+        }
+
+        // P2 — THE RAW CLIP PAINT: derives the tinted DISPLAY copy of the
+        // published frame, OFF the UI thread (the zebra paint's own
+        // pattern, one line over the same snapshotFlow pair). Gated on the
+        // toggle AND playback parked — the map fetch's own key, so the two
+        // effects never disagree about when the feature runs. While the GPU
+        // window serves the paint is SKIPPED (rawClipFrame kept null): the
+        // A3 zebra's own rule — a tinted 256-px pack copy would be wasted
+        // CPU work AND blocky through the Image. A levels-invalid map (the
+        // honest no-data case) paints nothing — the clean frame keeps
+        // serving and the badge alone names the state.
+        LaunchedEffect(rawClipOn, isPlaying, sourceId) {
+            if (!rawClipOn || isPlaying) {
+                rawClipFrame = null
+                return@LaunchedEffect
+            }
+            snapshotFlow { Triple(frame, gpuWindowLive, rawClipMap) }.collectLatest {
+                (f, gpuLive, map) ->
+                rawClipFrame = if (f == null || gpuLive || map == null) {
+                    null
+                } else {
+                    withContext(Dispatchers.Default) {
+                        // The paint's own inputs: the DISPLAY grade's crop
+                        // rect in effective-upright fractions (the published
+                        // pixels are the cropped region), the container
+                        // orientation the develop rotated by, and the tier
+                        // the publish rendered at (the paused tier — the
+                        // progressive settle replaces the pack before this
+                        // paint's frame ever reaches the Image).
+                        val painted = RawClipOverlay.paint(
+                            f.argb, f.width, f.height, map,
+                            containerOrientationDeg,
+                            CropState.RectF(grade.cropX, grade.cropY, grade.cropW, grade.cropH),
+                        )
                         if (painted == null) null else PreviewFrame(f.width, f.height, painted)
                     }
                 }
@@ -4831,6 +4919,18 @@ fun ClipEditorScreen(
                 PreviewSurface(
                     frame = when {
                         zebraOn -> zebraFrame ?: frame
+                        // P2 RAW sensor clip map (owner feature draft §3):
+                        // the same one-swap display line the zebra rides —
+                        // the toggle's tinted copy replaces the published
+                        // frame while the feature is on and parked; the
+                        // paint's own gpuLive/map nulls keep this falling
+                        // through to the clean frame everywhere the map is
+                        // honestly unavailable (an encoded clip, a
+                        // levels-invalid frame, playback, the GPU window).
+                        // Zebra outranks it when both are on (the zebra is
+                        // the more specific per-pixel warning; the two
+                        // analyses never composite).
+                        rawClipOn -> rawClipFrame ?: frame
                         scrubPreviewFrame != null -> scrubPreviewFrame
                         else -> frame
                     },
@@ -5250,6 +5350,19 @@ fun ClipEditorScreen(
                             ZebraToggleButton(
                                 on = zebraOn,
                                 onToggle = { zebraOn = !zebraOn },
+                            )
+                            // P2 RAW sensor clip map toggle (owner feature
+                            // draft §3): the zebra's SENSOR-domain sibling
+                            // in the same scrimmed corner group — the third
+                            // analysis tool beside the scope and the zebra.
+                            // Same 48dp IconButton target, vendored
+                            // Bayer-cell glyph, same translucent scrim; the
+                            // 8dp spacer keeps the 48dp targets apart
+                            // without hardcoding any position.
+                            Spacer(Modifier.height(8.dp))
+                            RawClipToggleButton(
+                                on = rawClipOn,
+                                onToggle = { rawClipOn = !rawClipOn },
                             )
                         }
                         // THE MINI SCOPE OVERLAY (owner request 2026-11-12

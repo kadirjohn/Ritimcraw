@@ -232,3 +232,113 @@ TEST_CASE("degenerate_inputs_return_an_empty_result") {
         cfa.data(), 8, 0, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
     CHECK(s1.samples[0] == 0);
 }
+
+// ---- P2: the RAW sensor clipping map (owner feature draft §3) ----
+// The zebra's sensor-domain sibling: per-site channel bits against the
+// SAME level resolution and the SAME >= white predicate the histogram's
+// whiteClips counts, so the map and the badge can never disagree.
+
+TEST_CASE("clip_map_flags_only_the_sites_at_or_above_white") {
+    // Left half saturated at white, right half mid-gray: only the left
+    // half's sites carry their channel's bit.
+    std::vector<uint16_t> cfa = synthetic(CfaPattern::RGGB, 544, 544, 544);
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 4; ++x)
+            cfa[static_cast<size_t>(y) * 8 + x] = 1024;
+    const RawClipMap m = rawClipMap(
+        cfa.data(), 8, 8, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
+    REQUIRE(m.levelsValid);
+    REQUIRE(m.bits.size() == 64);
+    CHECK(m.whiteUsed == 1024);
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; ++x) {
+            const int site = siteAt(CfaPattern::RGGB, x, y);
+            const uint8_t expected = x < 4
+                ? static_cast<uint8_t>(site == 0 ? 1 : (site == 1 ? 2 : 4))
+                : 0;
+            CHECK(m.bits[y * 8 + x] == expected);
+        }
+}
+
+TEST_CASE("clip_map_agrees_with_the_histogram_white_counts") {
+    // The same predicate: a site the histogram counts in whiteClips
+    // carries its bit; a site it does not is 0. Sweep a spread of raw
+    // values across the boundary (1023/1024 under white 1024).
+    std::vector<uint16_t> cfa = synthetic(CfaPattern::RGGB, 544, 544, 544);
+    uint32_t i = 0;
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; ++x, ++i)
+            cfa[i] = static_cast<uint16_t>(1020 + (x + y) % 6);
+    const RawHistogramStats s = rawHistogramStats(
+        cfa.data(), 8, 8, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
+    const RawClipMap m = rawClipMap(
+        cfa.data(), 8, 8, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
+    // Per-channel agreement: every site at/above white carries its bit.
+    for (int ch = 0; ch < 3; ++ch)
+        CHECK(s.whiteClips[ch] > 0);  // the fixture clips somewhere
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; ++x) {
+            const int site = siteAt(CfaPattern::RGGB, x, y);
+            const bool clipped = cfa[y * 8 + x] >= 1024;
+            const uint8_t bit = static_cast<uint8_t>(
+                site == 0 ? 1 : (site == 1 ? 2 : 4));
+            CHECK((m.bits[y * 8 + x] != 0) == clipped);
+            if (clipped) CHECK(m.bits[y * 8 + x] == bit);
+        }
+}
+
+TEST_CASE("clip_map_every_cfa_pattern_carries_the_right_channel_bits") {
+    // A fully saturated frame under each arrangement: R sites read 1,
+    // G sites 2, B sites 4 (the draft's four-Bayer acceptance, the pure
+    // form — a wrong layout table would swap the channels).
+    for (auto p : {CfaPattern::RGGB, CfaPattern::GRBG,
+                   CfaPattern::GBRG, CfaPattern::BGGR}) {
+        const auto cfa = synthetic(p, 1024, 1024, 1024);
+        const RawClipMap m = rawClipMap(
+            cfa.data(), 8, 8, p, kBlack64, kBlack64, 1024, 1023);
+        CAPTURE(static_cast<int>(p));
+        REQUIRE(m.levelsValid);
+        for (uint32_t y = 0; y < 8; ++y)
+            for (uint32_t x = 0; x < 8; ++x) {
+                const int site = siteAt(p, x, y);
+                const uint8_t expected = static_cast<uint8_t>(
+                    site == 0 ? 1 : (site == 1 ? 2 : 4));
+                CHECK(m.bits[y * 8 + x] == expected);
+            }
+    }
+}
+
+TEST_CASE("clip_map_without_a_usable_white_is_the_honest_empty_map") {
+    // No level resolved (white <= 0 and fallback 0): levelsValid false,
+    // an empty bits vector — never a frame-wide clip and never a
+    // fabricated clean map (the draft's "geçersiz seviyede işaretleme
+    // 'veri yok' verir").
+    const auto cfa = synthetic(CfaPattern::RGGB, 1024, 1024, 1024);
+    const int32_t noBlack[4] = {-1, -1, -1, -1};
+    const RawClipMap m = rawClipMap(
+        cfa.data(), 8, 8, CfaPattern::RGGB, noBlack, kBlack64, -1, 0);
+    CHECK_FALSE(m.levelsValid);
+    CHECK(m.bits.empty());
+    CHECK(m.whiteUsed == 0);
+    // The FRAME white wins over the fallback (the histogram's own rule):
+    // the same frame with the frame's white carries the full map.
+    const RawClipMap ok = rawClipMap(
+        cfa.data(), 8, 8, CfaPattern::RGGB, kBlack64, kBlack64, 512, 0);
+    CHECK(ok.levelsValid);
+    CHECK(ok.whiteUsed == 512);
+    CHECK(ok.bits.size() == 64);
+}
+
+TEST_CASE("clip_map_degenerate_inputs_stay_empty") {
+    const RawClipMap null = rawClipMap(
+        nullptr, 8, 8, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
+    CHECK_FALSE(null.levelsValid);
+    CHECK(null.bits.empty());
+    const auto cfa = synthetic(CfaPattern::RGGB, 544, 544, 544);
+    const RawClipMap zeroW = rawClipMap(
+        cfa.data(), 0, 8, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
+    CHECK(zeroW.bits.empty());
+    const RawClipMap zeroH = rawClipMap(
+        cfa.data(), 8, 0, CfaPattern::RGGB, kBlack64, kBlack64, 1024, 1023);
+    CHECK(zeroH.bits.empty());
+}

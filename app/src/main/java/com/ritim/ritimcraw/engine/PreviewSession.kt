@@ -442,6 +442,88 @@ class PreviewSession private constructor(
         return Result.success(stats)
     }
 
+    /**
+     * P2 — the RAW sensor clipping map of frame [frameIndex]: the
+     * per-site channel-bits mask of the pristine CFA. The rawHistogram
+     * own discipline: the SAME engine thread, the SAME interactive cache
+     * (nativeRawClipMap mirrors renderCached's cache rule), the same
+     * error mapping (null buffer reads the bridge's stage + cause +
+     * recovery; a malformed buffer is a failure, never a fabricated
+     * mask).
+     */
+    override suspend fun rawClipMap(frameIndex: Int): Result<RawClipMap> {
+        if (!SessionRules.isActive(opened = true, closed = closed.get())) {
+            return Result.failure(
+                PreviewRenderer.Companion.PreviewRenderException(
+                    "Preview failed (stage: open): session closed — recovery: reopen the clip"
+                )
+            )
+        }
+        if (frameIndex < 0 || (frameCount > 0 && frameIndex >= frameCount)) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "frameIndex $frameIndex out of range (frameCount=$frameCount)"
+                )
+            )
+        }
+        return suspendCoroutine { cont ->
+            try {
+                engine.execute {
+                    val outcome: Result<RawClipMap> = try {
+                        if (closed.get()) {
+                            // Closed while queued: never touch the dead handle.
+                            Result.failure(
+                                PreviewRenderer.Companion.PreviewRenderException(
+                                    "Preview failed (stage: open): session closed — " +
+                                        "recovery: reopen the clip"
+                                )
+                            )
+                        } else {
+                            rawClipMapBlocking(frameIndex)
+                        }
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+                    cont.resume(outcome)
+                }
+            } catch (e: RejectedExecutionException) {
+                cont.resume(
+                    Result.failure(
+                        PreviewRenderer.Companion.PreviewRenderException(
+                            "Preview failed (stage: open): preview engine unavailable — " +
+                                "recovery: reopen the clip"
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    /** Blocking RAW map call; MUST run on the engine thread. */
+    private fun rawClipMapBlocking(frameIndex: Int): Result<RawClipMap> {
+        val out = NativeSource.jniRawClipMap(handle, frameIndex)
+        if (out == null) {
+            val code = NativeSource.jniPreviewErrorCode()
+            val stage = NativeSource.jniPreviewErrorStage()
+            val detail = NativeSource.previewLastError()
+            return Result.failure(
+                PreviewRenderer.Companion.PreviewRenderException(
+                    PreviewErrors.message(code, stage, detail)
+                )
+            )
+        }
+        val map = RawClipMap.fromJni(out, frameIndex)
+        if (map == null) {
+            return Result.failure(
+                PreviewRenderer.Companion.PreviewRenderException(
+                    "RAW clip map failed (stage: develop): malformed mask buffer — " +
+                        "recovery: reopen the clip"
+                )
+            )
+        }
+        return Result.success(map)
+    }
+
     /** Blocking cached render; MUST run on the engine thread. */
     private fun renderArray(out: IntArray?): Result<PreviewFrame> {
         if (out == null || out.size < 2) {
