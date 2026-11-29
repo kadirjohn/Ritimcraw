@@ -11,7 +11,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.ritim.ritimcraw"
+        applicationId = "com.kadirjohn.ritimcraw"
         minSdk = 34
         targetSdk = 36
         versionCode = 2
@@ -38,6 +38,9 @@ android {
     ndkVersion = "30.0.16248370"
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             // E5 release-readiness branch: R8 minification is ON for the
             // first time (main keeps isMinifyEnabled = false; merging this
@@ -58,14 +61,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-        // Release-identical (R8 + shrink, same keep rules, BuildConfig.DEBUG
-        // false) but debug-signed and installable beside debug.
-        create("staging") {
-            initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
-            applicationIdSuffix = ".staging"
-            matchingFallbacks += "release"
         }
     }
     // Offline builds: the release lint-vital task needs lint jars that are

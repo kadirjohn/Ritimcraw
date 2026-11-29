@@ -841,6 +841,16 @@
     <string name="settings_scrub_frames_hint_on">Sürüklerken küçük önbellek kareleri anında görünür</string>
     <string name="settings_scrub_frames_hint_off">Sürüklerken her kare ayrıca işlenir</string>
     <string name="settings_gyro_folder_not_set">Ayarlanmadı</string>
+    <string name="settings_clear_cache">Önbelleği temizle</string>
+    <string name="settings_clear_cache_hint">%1$s önbellek</string>
+    <string name="settings_clear_cache_empty">Önbellek boş</string>
+    <string name="settings_clear_cache_clearing">Önbellek temizleniyor…</string>
+    <string name="settings_clear_cache_confirm_title">Önbellek temizlensin mi?</string>
+    <string name="settings_clear_cache_confirm_body">Geçici dosyalar, stabilizasyon önbelleği, küçük resimler ve yedek dışa aktarma kopyaları (%1$s) silinir. Klipleriniz, renk ayarlarınız, projeleriniz ve galeriye kaydedilen dışa aktarmalar korunur.</string>
+    <string name="settings_clear_cache_confirm_action">Temizle</string>
+    <string name="settings_clear_cache_cancel">İptal</string>
+    <string name="settings_clear_cache_done">%1$s temizlendi</string>
+    <string name="settings_clear_cache_already_empty">Önbellek zaten boş</string>
     <string name="settings_preview_stats_hint_on">Hata ayıklama · istatistikler her karede okunuyor</string>
     <string name="settings_preview_stats_hint_off">Hata ayıklama · kapalı, kare başına maliyet yok</string>
     <string name="settings_theme_slider">Tema</string>

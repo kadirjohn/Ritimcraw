@@ -555,12 +555,16 @@ class ExportQueue(
 
         // A finished export is ALSO published to the system media store
         // (owner finding 2026-11-10: exports were invisible outside the
-        // app). Best-effort and AFTER the terminal write: the internal
-        // copy is the source of truth, a publish failure never fails or
-        // wedges the job, and the queue keeps moving either way.
+        // app). Best-effort and AFTER the terminal write: if publishing
+        // fails, the internal copy stays as the open-path fallback; once
+        // publishedUri is durably persisted on the DONE row, Effective
+        // Move prunes the redundant internal copy (while keeping any .srt
+        // sidecar) so exports never consume 2x storage.
         if (result.state == State.DONE) {
+            val outFile = io.outputFile(result, result.target)
+            var publishedOk = false
             try {
-                val uri = publisher.publish(result, io.outputFile(result, result.target))
+                val uri = publisher.publish(result, outFile)
                 if (uri != null) {
                     // DONE rows open on tap (owner request 2026-11-11 §1):
                     // store the published row's URI on the job — but only if
@@ -573,6 +577,7 @@ class ExportQueue(
                     if (current != null && current.state == State.DONE) {
                         store.update(current.copy(publishedUri = uri))
                         publishRevision()
+                        publishedOk = store.all().firstOrNull { it.id == result.id }?.publishedUri == uri
                     }
                 }
             } catch (e: Throwable) {
@@ -589,13 +594,15 @@ class ExportQueue(
                 try {
                     val cues = timelineCuesOf(result)
                     if (cues.isNotEmpty()) {
-                        val movie = io.outputFile(result, result.target)
-                        val srt = File(movie.parentFile, movie.nameWithoutExtension + ".srt")
+                        val srt = File(outFile.parentFile, outFile.nameWithoutExtension + ".srt")
                         SubtitleBurnIn.writeSrtSidecar(cues, srt)
                     }
                 } catch (e: Throwable) {
                     // Never propagate: the side-car is additive.
                 }
+            }
+            if (publishedOk) {
+                runCatching { ExportStorageCleanup.prunePublishedOutput(result, outFile) }
             }
         }
     }

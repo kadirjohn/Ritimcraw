@@ -652,10 +652,12 @@ class StaticA11yAuditTest {
         // rows once more (781/783 → 825/827, 907/909 → 951/953,
         // 1246 → 1290): the same reviewed shapes, renumbered to the live
         // file.
-        "ExportsScreen.kt:825" to "DONE export card, select-mode toggle branch: the card's filename headline Text (content lambda) labels the merged row focus",
-        "ExportsScreen.kt:827" to "DONE export card, open branch: the card's filename headline Text (content lambda) labels the merged row focus",
-        "ExportsScreen.kt:951" to "DONE export card (thumbnail shape), select-mode toggle branch: the card's filename headline Text labels the merged row focus",
-        "ExportsScreen.kt:953" to "DONE export card (thumbnail shape), open branch: the card's filename headline Text labels the merged row focus",
+        // (HorizontalPager, 2026-11-29) adding isActivePage to ExportsScreen
+        // shifted the reviewed lines by +1 (825/827 -> 826/828, 951/953 -> 952/954).
+        "ExportsScreen.kt:826" to "DONE export card, select-mode toggle branch: the card's filename headline Text (content lambda) labels the merged row focus",
+        "ExportsScreen.kt:828" to "DONE export card, open branch: the card's filename headline Text (content lambda) labels the merged row focus",
+        "ExportsScreen.kt:952" to "DONE export card (thumbnail shape), select-mode toggle branch: the card's filename headline Text labels the merged row focus",
+        "ExportsScreen.kt:954" to "DONE export card (thumbnail shape), open branch: the card's filename headline Text labels the merged row focus",
         "ExportsScreen.kt:1290" to "FAILED export card, select-mode toggle branch: the card's filename headline Text labels the merged row focus (same reviewed pattern)",
     )
 

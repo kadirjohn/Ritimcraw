@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +68,8 @@ import com.ritim.ritimcraw.ui.components.SettingRowExpandable
 import com.ritim.ritimcraw.ui.components.SettingRowNavigation
 import com.ritim.ritimcraw.ui.components.SettingRowSwitch
 import com.ritim.ritimcraw.ui.components.ThemeSlider
+import com.ritim.ritimcraw.ui.components.Trash
+import com.ritim.ritimcraw.util.AppCacheCleaner
 
 /**
  * Settings screen (owner spec 2026-11-14, target_layout; v2 polish
@@ -230,8 +234,13 @@ fun SettingsScreen(
     proxyNameFor: (String) -> String? = { null },
     onDeleteProxyClip: ((String) -> Unit)? = null,
     onClearProxyAll: (() -> Unit)? = null,
+    // ---- App cache clear ----
+    cacheBytes: Long = 0L,
+    clearingCache: Boolean = false,
+    onClearCache: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var confirmClearCache by remember { mutableStateOf(false) }
     // The Device report row's navigation: AppNav owns the route flag
     // (deviceReportOpen) and the full screen; this screen only forwards.
     Column(
@@ -405,7 +414,7 @@ fun SettingsScreen(
                 hint = stringResource(R.string.settings_sources_hint),
                 onClick = onOpenSources,
                 index = 0,
-                count = 4,
+                count = 5,
             )
             SettingRowNavigation(
                 icon = Folder,
@@ -417,14 +426,14 @@ fun SettingsScreen(
                     ?: stringResource(R.string.settings_gyro_folder_not_set),
                 onClick = onPickGyroFolder,
                 index = 1,
-                count = 4,
+                count = 5,
             )
             if (reports.isEmpty()) {
                 // The probe's empty placeholder keeps its designed
                 // wording and no false affordance (the pre-probe
                 // contract): no chevron, no click — the report
                 // screen would have nothing to show.
-                SettingsGroupItem(index = 2, count = 4) {
+                SettingsGroupItem(index = 2, count = 5) {
                     SettingRowBase(
                         icon = Report,
                         title = stringResource(R.string.settings_device_report),
@@ -445,7 +454,7 @@ fun SettingsScreen(
                     ),
                     onClick = onOpenDeviceReport,
                     index = 2,
-                    count = 4,
+                    count = 5,
                 )
             }
             SettingRowNavigation(
@@ -454,7 +463,68 @@ fun SettingsScreen(
                 hint = stringResource(R.string.settings_licenses_hint),
                 onClick = onOpenLicenses,
                 index = 3,
-                count = 4,
+                count = 5,
+            )
+            SettingsGroupItem(
+                index = 4,
+                count = 5,
+                onClick = if (clearingCache) {
+                    null
+                } else {
+                    {
+                        if (cacheBytes > 0L) {
+                            confirmClearCache = true
+                        } else {
+                            onClearCache()
+                        }
+                    }
+                },
+            ) {
+                SettingRowBase(
+                    icon = Trash,
+                    title = stringResource(R.string.settings_clear_cache),
+                    hint = when {
+                        clearingCache -> stringResource(R.string.settings_clear_cache_clearing)
+                        cacheBytes > 0L -> stringResource(
+                            R.string.settings_clear_cache_hint,
+                            AppCacheCleaner.formatSize(cacheBytes),
+                        )
+                        else -> stringResource(R.string.settings_clear_cache_empty)
+                    },
+                    verticalPadding = 16.dp,
+                )
+            }
+        }
+        if (confirmClearCache) {
+            AlertDialog(
+                onDismissRequest = { confirmClearCache = false },
+                title = { Text(stringResource(R.string.settings_clear_cache_confirm_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.settings_clear_cache_confirm_body,
+                            AppCacheCleaner.formatSize(cacheBytes),
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmClearCache = false
+                            onClearCache()
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_clear_cache_confirm_action),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClearCache = false }) {
+                        Text(stringResource(R.string.settings_clear_cache_cancel))
+                    }
+                },
             )
         }
         // ---- Proxy storage (G3, plan section 6 / P4) ----

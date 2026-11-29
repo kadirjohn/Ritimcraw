@@ -327,6 +327,7 @@ fun LibraryScreen(
     proxyMenuVisible: Boolean = false,
     onCreateProxy: (ids: List<String>) -> Unit = {},
     onDeleteProxy: (ids: List<String>) -> Unit = {},
+    isActivePage: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // The screen's REAL content width (owner request 2026-11-26: the grid
@@ -373,6 +374,7 @@ fun LibraryScreen(
             proxyMenuVisible = proxyMenuVisible,
             onCreateProxy = onCreateProxy,
             onDeleteProxy = onDeleteProxy,
+            isActivePage = isActivePage,
         )
     }
 }
@@ -414,6 +416,7 @@ private fun LibraryScreenContent(
     proxyMenuVisible: Boolean,
     onCreateProxy: (ids: List<String>) -> Unit,
     onDeleteProxy: (ids: List<String>) -> Unit,
+    isActivePage: Boolean,
 ) {
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     // The visible list: filter first (the chips' unchanged rule), then the
@@ -484,7 +487,7 @@ private fun LibraryScreenContent(
     // exactly while selection mode is active (the pure
     // [LibrarySelection.onBack] rule); with no selection the handler is
     // disabled and back keeps its system default.
-    BackHandler(enabled = selecting) {
+    BackHandler(enabled = isActivePage && selecting) {
         selectedIds = LibrarySelection.onBack(selectedIds)
     }
 
@@ -663,6 +666,7 @@ private fun LibraryScreenContent(
             // re-enumerates in place on the new tree.
             onChangeFolder = { folderPicker.launch(null) },
             onClose = { folderUri = null },
+            isActivePage = isActivePage,
             modifier = Modifier.fillMaxSize(),
         )
         return

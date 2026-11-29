@@ -12,20 +12,12 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -38,6 +30,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -64,16 +59,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.ritim.ritimcraw.BuildConfig
@@ -154,6 +145,7 @@ import com.ritim.ritimcraw.export.ExportQueue
 import com.ritim.ritimcraw.export.ExportSettingsPrefs
 import com.ritim.ritimcraw.export.ExportSheetModel
 import com.ritim.ritimcraw.export.ExportStageTiming
+import com.ritim.ritimcraw.export.ExportStorageCleanup
 import com.ritim.ritimcraw.export.ExportStore
 import com.ritim.ritimcraw.export.MediaPublish
 import com.ritim.ritimcraw.export.MediaStorePublisher
@@ -164,6 +156,7 @@ import com.ritim.ritimcraw.export.State
 import com.ritim.ritimcraw.export.Target
 import com.ritim.ritimcraw.export.TimelineMp4Exporter
 import com.ritim.ritimcraw.export.TimelineRef
+import com.ritim.ritimcraw.util.AppCacheCleaner
 import com.ritim.ritimcraw.ui.components.NavExports
 import com.ritim.ritimcraw.ui.components.NavLibrary
 import com.ritim.ritimcraw.ui.components.NavProjects
@@ -1189,6 +1182,17 @@ fun AppNav(
     // uses (Bitmap.compress); the generation pass runs entirely on the
     // shared preview engine thread through the editor's session seam.
     val thumbnailDir = remember { File(context.filesDir, "thumbnails").apply { mkdirs() } }
+    val appCacheTargets = remember {
+        AppCacheCleaner.Targets(
+            cacheDirs = listOfNotNull(context.cacheDir, context.externalCacheDir).distinct(),
+            imageStabDir = com.ritim.ritimcraw.engine.ImageStabAndroid.cacheDir(context.filesDir),
+            thumbnailDir = thumbnailDir,
+            exportDir = exportDir,
+        )
+    }
+    var appCacheBytes by remember { mutableStateOf(0L) }
+    var clearingAppCache by remember { mutableStateOf(false) }
+    var appCacheKick by remember { mutableStateOf(0) }
     val thumbnailStore = remember { ThumbnailStore(thumbnailDir) }
     val thumbnails = remember {
         ClipThumbnails(
@@ -2543,8 +2547,14 @@ fun AppNav(
                             Log.i("ritim-trace", "export delete-from-disk ${job.id}: internal copy ${file.name} removed")
                         }
                     }
+                    // Also remove the per-job directory (e.g. .srt sidecar or empty dir).
+                    val jobDir = File(exportDir, job.id)
+                    if (jobDir.isDirectory) {
+                        jobDir.deleteRecursively()
+                    }
                 }
             }
+            appCacheKick += 1
         }
     }
 
@@ -2556,6 +2566,21 @@ fun AppNav(
     LaunchedEffect(Unit) {
         if (queue.recoverInterrupted() > 0) {
             exportJobs = stores.exports.all()
+        }
+        // Orphan sweep + Effective Move backfill: remove stale/already-published
+        // internal export copies while leaving live and unpublished fallback jobs intact.
+        withContext(Dispatchers.IO) {
+            ExportStorageCleanup.cleanup(exportDir, stores.exports.all())
+        }
+        appCacheKick += 1
+    }
+
+    LaunchedEffect(destination, exportJobs, appCacheKick) {
+        if (destination == Destination.SETTINGS) {
+            val jobs = exportJobs
+            appCacheBytes = withContext(Dispatchers.IO) {
+                AppCacheCleaner.totalBytes(appCacheTargets, jobs)
+            }
         }
     }
 
@@ -3946,356 +3971,71 @@ fun AppNav(
                     )
                 }
             } else {
-                // Tab swipe (owner request 2026-11-26 D3, "like
-                // Telegram's folder switch"): a horizontal drag anywhere
-                // on the browse content flips to the adjacent tab. The
-                // gesture sits on the TRANSITION CONTAINER (a parent to
-                // every screen's content), so children — rows, buttons,
-                // chips, the vertical scroll bodies — see every event
-                // first and consume what they want; only drags no child
-                // claims flip the tab (see tabSwipeGesture's doc for
-                // the verified foundation dispatch order). This branch
-                // is the browse-only scope: the editor, timeline and
-                // Device report routes sit ABOVE it and are untouched.
-                //
-                // SMOOTHNESS REWORK (owner request 2026-11-27, "geçiş
-                // ve smoothness güzel olup page durmamalı"): the old
-                // wiring wrote the drag-follow offset STRAIGHT into the
-                // graphicsLayer and reset it to zero in the same frame
-                // the 220ms Crossfade fade began — the page hard-stopped
-                // at its 15% nudge, then a plain fade played over an
-                // already-frozen page (the owner's "animasyon duruyor,
-                // sonra geçiliyor"). Two changes, both on this container:
-                // (1) the follow offset is an [Animatable] — live finger
-                // deltas SNAP it (the finger owns the frame), and the
-                // gesture's release reset ANIMATES it back with the
-                // critically-damped spring (the PanelSheet settle
-                // precedent: no overshoot, no hard stop); (2) the flip
-                // itself is an [AnimatedContent] shared-axis-X slide
-                // (DESIGN.md Motion: "shared axis X (tool tabs)" —
-                // slide + fade toward the target's display order), so
-                // the release's spring and the slide run TOGETHER: the
-                // page keeps moving through the whole transition.
-                //
-                // SMOOTHNESS v2 (owner request 2026-11-27 second round,
-                // "biraz daha smooth olabilir") — three residual root
-                // causes, verified against Compose animation-core 1.7.6
-                // sources (the jars this app compiles against):
-                // (a) the settle spring NEVER inherited the finger's
-                // velocity — every live delta goes through
-                // Animatable.snapTo, whose endAnimation() resets the
-                // stored velocityVector, so the release always started
-                // from a standstill and the page PARKED before easing
-                // (the residual "duruyor" feel; the v1 comment claimed
-                // the opposite). The gesture's onRelease now carries the
-                // measured release velocity, and the settle takes it as
-                // animateTo's initialVelocity
-                // (TabSwipe.settleInitialVelocityDpPerS pins the
-                // pass-through): a fast fling release settles
-                // proportionally faster — the finger's momentum
-                // survives the hand-off.
-                // (b) the settle always targeted 0f — on a flip the page
-                // had been dragged one way and the spring yanked it BACK
-                // (a visible reversal into the slide: the
-                // jerk-then-transition). On a flip the settle now flies
-                // the page in the SLIDE's exit direction
-                // (TabSwipe.exitTravelSign → settleTargetFraction:
-                // ±60% of the width, past the 15% follow cap, NOT inside
-                // the slide's 1/3 travel — 0.6 > 0.333, the earlier
-                // "inside the travel" wording was arithmetically wrong;
-                // what actually bounds the overshoot is
-                // AnimatedContent's clipToBounds, the ContentTransform
-                // default SizeTransform(clip = true)), so the nudge
-                // hand-off and the slide push the page the SAME way —
-                // including the fling-back flip, where the exit
-                // direction is the fling's, not the stale nudge's; a
-                // no-flip release still returns home to 0.
-                // (c) the nudge layer lived INSIDE the AnimatedContent
-                // content, so the settle moved BOTH pages — the ENTERING
-                // page got yanked backward too as the spring collapsed.
-                // The drag-follow now runs on a layer OUTSIDE the
-                // AnimatedContent (it applies to the current page, which
-                // is the page the finger is on), and the depart settle
-                // runs on a WRAPPING Box INSIDE the content whose
-                // graphicsLayer is applied ONLY on the copy whose state
-                // is not the container's destination — the old page's
-                // copy. The flip-release continuity chain (the wiring
-                // fix for the supervisor's RED): the outer drag layer
-                // still snaps to 0 on the flip frame (the entering page
-                // is born still), but the LEAVING page is drawn by the
-                // depart layer, which the release had snapped to the
-                // DRAWN drag offset in the same frame — so the visible
-                // page never teleports between layers; the depart settle
-                // starts exactly where the finger left the page.
-                //
-                // DEVICE CHECKLIST (the swipe v2 wiring fix's
-                // morning-verify list — 8 items, ONE place; visuals are
-                // device-only, night agents render blind):
-                //  1. Flip-release continuity: the frame the finger
-                //     lifts, the leaving page does NOT jump/teleport —
-                //     it departs smoothly from where it was.
-                //  2. Momentum home-return: a no-flip release settles
-                //     home carrying the finger's velocity (a fast fling
-                //     back returns fast, no parking stop).
-                //  3. Depart direction matches the fling: a
-                //     drag-left-then-fling-right release exits the old
-                //     page to the RIGHT (the fling's side), never the
-                //     drag's stale side.
-                //  4. Edge-tab no-wrap: a right-swipe on LIBRARY or a
-                //     left-swipe on SETTINGS is a settled no-op (returns
-                //     home, never wraps around).
-                //  5. Vertical never flips: scrolling the lists/grids
-                //     never triggers a tab flip.
-                //  6. Child gestures never flip: a drag on a row/button/
-                //     slider (Settings' theme row) does not flip the tab.
-                //  7. Entering page born still: the incoming tab does
-                //     not yank backward while the old one departs.
-                //  8. Wide-nav density: on a wide/landscape layout the
-                //     drag-follow and depart distances scale with the
-                //     container width (15% / 60% fractions), not fixed
-                //     dp — same feel at any width.
-                val tabFollowDp = remember { Animatable(0f) }
-                // The departing page's settle offset — SEPARATE from the
-                // live drag so the two animations never fight over one
-                // value: the release hands the drag's value to the
-                // depart (snapped once) and settles it while the drag
-                // Animatable resets for the next gesture.
-                val tabDepartDp = remember { Animatable(0f) }
-                // The container's width in dp, captured at layout — the
-                // settle target needs an absolute dp value while the
-                // pure rule is a fraction of the width.
-                var tabWidthDp by remember { mutableStateOf(0f) }
-                val screenDensity = LocalDensity.current
-                val scope = rememberCoroutineScope()
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .onSizeChanged { tabWidthDp = it.width / screenDensity.density }
-                        // The DRAG-follow layer: OUTSIDE the
-                        // AnimatedContent, so only the composed page the
-                        // finger is dragging (the current target) moves
-                        // — the entering page is born still (root cause
-                        // (c)).
-                        .graphicsLayer {
-                            translationX =
-                                TabSwipe.followOffsetFraction(
-                                    tabFollowDp.value,
-                                    size.width / density,
-                                ) * size.width
+                // Real HorizontalPager for the four browse tabs (Library,
+                // Projects, Exports, Settings):
+                //  - beyondViewportPageCount = 1 keeps adjacent pages
+                //    already composed and laid out so dragging never
+                //    hitches on frame 0;
+                //  - 1:1 finger tracking with both pages moving together
+                //    and zero cross-fade ghosting;
+                //  - critically damped spring fling settle + smooth
+                //    FastOutSlowInEasing scroll on bottom-bar/rail taps;
+                //  - child horizontal gestures (Exports' SwipeToDismissBox,
+                //    Settings' ThemeSlider) win bottom-up in Compose's
+                //    Main pass before the pager claims horizontal drags.
+                val pagerState = rememberPagerState(
+                    initialPage = Destination.entries.indexOf(destination).coerceAtLeast(0),
+                ) { Destination.entries.size }
+                var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
+
+                LaunchedEffect(pagerState) {
+                    snapshotFlow { pagerState.currentPage }
+                        .collect { page ->
+                            if (programmaticTargetPage == null) {
+                                val pageDest = Destination.entries.getOrNull(page)
+                                if (pageDest != null && pageDest != destination) {
+                                    destination = pageDest
+                                }
+                            }
                         }
-                        .tabSwipeGesture(
-                            currentTab = { destination },
-                            onFlip = { destination = it },
-                            onDragDeltaDp = { delta ->
-                                if (TabSwipe.isReleaseReset(delta)) {
-                                    // The gesture's end signal on a
-                                    // CANCELED gesture (a finger LIFT
-                                    // fires onRelease first): settle
-                                    // home from a standstill (canceled
-                                    // by the next gesture's snap — the
-                                    // Animatable's own mutation rule).
-                                    scope.launch {
-                                        tabFollowDp.animateTo(0f, tabSwipeSettleSpec())
-                                    }
-                                } else {
-                                    // A live finger delta: the finger
-                                    // owns the frame — snap, no easing.
-                                    // The same snap re-arms the DEPART
-                                    // layer at rest for this gesture's
-                                    // eventual release (the previous
-                                    // gesture's depart may still be
-                                    // travelling; the finger owns the
-                                    // frame now).
-                                    scope.launch {
-                                        tabFollowDp.snapTo(delta)
-                                        tabDepartDp.snapTo(0f)
-                                    }
-                                }
-                            },
-                            onRelease = { velocityX, willFlip ->
-                                // The finger's LIFT (v2): the settle
-                                // inherits the finger's velocity (a)
-                                // and, on a flip, departs in the slide's
-                                // exit direction instead of reversing
-                                // (b). The pure halves are pinned in
-                                // TabSwipeTest; the nudge hand-off value
-                                // comes from the live Animatable (the
-                                // finger's last position, snapped
-                                // frame-by-frame), handed to the depart
-                                // as the DRAWN (capped) offset — see the
-                                // snap below.
-                                val dxDp = tabFollowDp.value
-                                val settleVelocity =
-                                    TabSwipe.settleInitialVelocityDpPerS(velocityX, dxDp)
-                                if (willFlip) {
-                                    // Depart in the SLIDE's exit
-                                    // direction: the gesture's flip
-                                    // target decides it (the same
-                                    // velocity-decides convention the
-                                    // flip itself uses, so a fling-back
-                                    // flip departs with the fling — the
-                                    // slide already reversed with it).
-                                    val departSign = TabSwipe.exitTravelSign(
-                                        current = destination,
-                                        target = TabSwipe.target(
-                                            current = destination,
-                                            dxDp = dxDp,
-                                            dyDp = 0f,
-                                            velocityX = velocityX,
-                                        ),
-                                    )
-                                    val targetDp =
-                                        TabSwipe.settleTargetFraction(departSign) * tabWidthDp
-                                    // The hand-off snaps the depart to the
-                                    // DRAWN offset, not the raw drag: the
-                                    // outer layer renders
-                                    // followOffsetFraction(dxDp) (the 15%
-                                    // cap), so a long drag whose finger
-                                    // travel exceeds the cap must hand the
-                                    // depart the offset the eye is actually
-                                    // looking at — snapping the RAW dxDp
-                                    // would teleport the leaving page from
-                                    // the capped 15% to the raw finger
-                                    // travel in one frame (a v1-heritage
-                                    // nuiance, the same cap at the same
-                                    // seam).
-                                    val drawnDepartDp =
-                                        TabSwipe.followOffsetFraction(dxDp, tabWidthDp) *
-                                            tabWidthDp
-                                    scope.launch {
-                                        tabDepartDp.snapTo(drawnDepartDp)
-                                        tabDepartDp.animateTo(
-                                            targetDp,
-                                            tabSwipeSettleSpec(),
-                                            settleVelocity,
-                                        )
-                                    }
-                                    // The live drag resets immediately
-                                    // (the next page starts still); the
-                                    // settle home is a no-velocity
-                                    // snap-then-done for the NEXT page.
-                                    scope.launch { tabFollowDp.snapTo(0f) }
-                                } else {
-                                    // No flip: the same page returns
-                                    // home, momentum carried over.
-                                    scope.launch {
-                                        tabFollowDp.animateTo(
-                                            0f,
-                                            tabSwipeSettleSpec(),
-                                            settleVelocity,
-                                        )
-                                    }
-                                }
-                            },
-                        ),
-                ) {
-                    AnimatedContent(
-                        targetState = destination,
-                        transitionSpec = {
-                            val from = Destination.entries.indexOf(initialState)
-                            val to = Destination.entries.indexOf(targetState)
-                            val forward = to > from
-                            // Shared axis X (DESIGN.md Motion): the new
-                            // page enters from the side it lives on in
-                            // display order, the old page exits toward
-                            // the opposite side, both with a fade. The
-                            // slide distance is a fraction of the width
-                            // (the ExportSettingsPanel page-slide
-                            // precedent, it / 3) — a full-width slide
-                            // would drag both pages across the nav bar.
-                            // v2: pinned tween specs, not the spring
-                            // defaults. Two reasons: (1) DESIGN.md
-                            // Motion asks for "M3 standard easing and
-                            // durations" — the shared-axis-X standard
-                            // curve is LinearOutSlowInEasing on the
-                            // ENTER (decelerating, no slow-in start: the
-                            // page is already moving when it appears,
-                            // which kills the "arrives late" feel a
-                            // spring's open-ended tail produces) and
-                            // FastOutLinearInEasing on the EXIT (the
-                            // leaving page accelerates away — shared
-                            // axis fades the exit fast); (2) a fixed
-                            // 240ms duration keeps the settle spring and
-                            // the slide in a known race: the settle's
-                            // critically-damped 1500-stiffness spring
-                            // from ±15% with real finger velocity
-                            // finishes well inside 240ms, so the page
-                            // departs WHILE the slide still carries it,
-                            // never after.
-                            if (forward) {
-                                (slideInHorizontally(
-                                    animationSpec = tabSwipeSlideInSpec(),
-                                ) { it / 3 } + fadeIn(tabSwipeFadeInSpec())) togetherWith
-                                    (slideOutHorizontally(
-                                        animationSpec = tabSwipeSlideOutSpec(),
-                                    ) { -it / 3 } + fadeOut(tabSwipeFadeOutSpec()))
-                            } else {
-                                (slideInHorizontally(
-                                    animationSpec = tabSwipeSlideInSpec(),
-                                ) { -it / 3 } + fadeIn(tabSwipeFadeInSpec())) togetherWith
-                                    (slideOutHorizontally(
-                                        animationSpec = tabSwipeSlideOutSpec(),
-                                    ) { it / 3 } + fadeOut(tabSwipeFadeOutSpec()))
+                }
+
+                LaunchedEffect(destination) {
+                    val targetPage = Destination.entries.indexOf(destination)
+                    if (targetPage >= 0 &&
+                        pagerState.targetPage != targetPage &&
+                        pagerState.currentPage != targetPage
+                    ) {
+                        programmaticTargetPage = targetPage
+                        try {
+                            pagerState.animateScrollToPage(
+                                page = targetPage,
+                                animationSpec = tabPagerScrollSpec(),
+                            )
+                        } finally {
+                            if (programmaticTargetPage == targetPage) {
+                                programmaticTargetPage = null
                             }
-                        },
-                        label = "browse",
-                    ) { d ->
-                        // The DEPART layer: INSIDE the AnimatedContent
-                        // content, a WRAPPING Box around each page, with
-                        // its graphicsLayer applied ONLY on the copy
-                        // whose state is NOT the container's current
-                        // destination — during a flip that is exactly the
-                        // EXITING page (the entering and resting page's
-                        // d == the destination, so their copy composes
-                        // the identity modifier and is born STILL; the
-                        // finger's live drag already ran on the outer
-                        // layer). The departing page WRAPS its content in
-                        // the depart layer, so translationX moves the
-                        // whole screen — the settle flies it toward the
-                        // depart target while the slide sends it out:
-                        // both animations push the page the SAME
-                        // direction, the settle never yanks it back.
-                        // FLIP-RELEASE CONTINUITY (the v2 wiring fix):
-                        // the outer drag layer still snaps to 0 on the
-                        // flip frame (the entering page must be born
-                        // still), but that snap can no longer teleport
-                        // anything VISIBLE — the leaving page is drawn
-                        // by THIS layer, whose Animatable was snapped to
-                        // the departing offset in the same release, so
-                        // the page the eye follows never jumps between
-                        // layers: the frame the finger lifts is the
-                        // frame the depart settle starts from.
-                        // NOTE: the depart offset draws RAW (dp→px),
-                        // NOT through followOffsetFraction — the 15%
-                        // follow cap is the LIVE drag's affordance
-                        // limit (pinned in TabSwipeTest); the depart is
-                        // a fly-through toward ±60% of the width
-                        // (TabSwipe.FOLLOW_DEPART_FRACTION) that must
-                        // NOT clamp mid-flight, or the leaving page
-                        // would visibly stick at 15% while the slide
-                        // un-clipped it — a twitch, not a departure.
-                        // What clips the overshoot is NOT the ±60%
-                        // target being "inside the slide's 1/3 travel"
-                        // (0.6 > 0.333 — it is NOT inside it, and the
-                        // arithmetic was never the reason); it is
-                        // AnimatedContent's clipToBounds (the
-                        // ContentTransform default SizeTransform(clip =
-                        // true)): the page may fly past the slide's own
-                        // 1/3-width travel and be clipped at the
-                        // container's edge while the fade takes it out.
-                        Box(
-                            if (d != destination) {
-                                Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        translationX = tabDepartDp.value * density
-                                    }
-                            } else {
-                                Modifier
-                            }
-                        ) {
-                            when (d) {
+                        }
+                    }
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    flingBehavior = PagerDefaults.flingBehavior(
+                        state = pagerState,
+                        snapPositionalThreshold = 0.35f,
+                        snapAnimationSpec = tabPagerFlingSpec(),
+                    ),
+                    key = { Destination.entries[it].name },
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val d = Destination.entries[page]
+                    val isActivePage = d == destination
+                    when (d) {
                             Destination.LIBRARY -> LibraryScreen(
+                                isActivePage = isActivePage,
                                 sources = sources,
                                 // The toolbar's persisted sort + view state
                                 // (library toolbar redesign, 2026-11-16):
@@ -4686,6 +4426,7 @@ fun AppNav(
                                 onOpenTimeline = { timelineOpen = true },
                             )
                             Destination.EXPORTS -> ExportsScreen(
+                                isActivePage = isActivePage,
                                 jobs = exportJobs,
                                 // M10 (owner request 2026-11-27): the
                                 // delete-from-disk checkbox's memory — the
@@ -4713,7 +4454,14 @@ fun AppNav(
                                 },
                                 onClear = {
                                     stores.exports.clear()
-                                    exportJobs = stores.exports.all()
+                                    val jobsAfter = stores.exports.all()
+                                    exportJobs = jobsAfter
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            ExportStorageCleanup.cleanup(exportDir, jobsAfter)
+                                        }
+                                        appCacheKick += 1
+                                    }
                                 },
                                 onOpen = ::openExport,
                                 // Cancel (owner request 2026-11-13): the queue
@@ -4915,9 +4663,36 @@ fun AppNav(
                                 onThemeModeChange = onThemeModeChange,
                                 customThemeId = customThemeId,
                                 onCustomThemePick = onCustomThemePick,
+                                cacheBytes = appCacheBytes,
+                                clearingCache = clearingAppCache,
+                                onClearCache = {
+                                    if (!clearingAppCache) {
+                                        clearingAppCache = true
+                                        scope.launch {
+                                            val (result, remainingBytes) = try {
+                                                withContext(Dispatchers.IO) {
+                                                    val jobs = stores.exports.all()
+                                                    val res = AppCacheCleaner.clear(appCacheTargets, jobs)
+                                                    val rem = AppCacheCleaner.totalBytes(appCacheTargets, jobs)
+                                                    res to rem
+                                                }
+                                            } finally {
+                                                clearingAppCache = false
+                                            }
+                                            appCacheBytes = remainingBytes
+                                            val msg = if (result.bytesFreed > 0L || result.filesRemoved > 0) {
+                                                context.getString(
+                                                    R.string.settings_clear_cache_done,
+                                                    AppCacheCleaner.formatSize(result.bytesFreed),
+                                                )
+                                            } else {
+                                                context.getString(R.string.settings_clear_cache_already_empty)
+                                            }
+                                            exportSnackbar.showSnackbar(msg, duration = SnackbarDuration.Short)
+                                        }
+                                    }
+                                },
                             )
-                            }
-                        }
                     }
                 }
             }
@@ -5005,56 +4780,15 @@ fun AppNav(
 private const val WIDE_NAV_MIN_WIDTH_DP = 600
 
 /**
- * The tab-swipe release settle (owner request 2026-11-27, "animasyon
- * duruyor, sonra geçiliyor" — the release must not hard-stop): a
- * critically damped spring (no overshoot — the PanelSheet settle
- * precedent, dampingRatio 1f) at MEDIUM stiffness, so the page's 15%
- * nudge eases out while the flip's slide is still running. A spring,
- * not a tween: the gesture may end mid-motion, and the spring takes the
- * finger's real release velocity as initialVelocity (v2 —
- * [TabSwipe.settleInitialVelocityDpPerS]; the v1 wiring relied on the
- * Animatable's OWN velocity, which every snapTo delta had just reset,
- * so a fast release settled no faster than a slow one — the page
- * parked). StiffnessMedium (1500, critically damped) rather than
- * MediumLow: the settle must FINISH inside the slide's 240ms — a
- * slower spring would still be visibly travelling when the slide cut,
- * which reads as a stutter — while 15% width at 1500/stiffness still
- * shows ~8-10 frames of ease, enough to feel continuous, not instant.
+ * Critically damped spring for HorizontalPager swipe snap/fling: zero overshoot
+ * and natural release-velocity carry-over without a hard stop.
  */
-private fun tabSwipeSettleSpec(): FiniteAnimationSpec<Float> =
-    spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
+private fun tabPagerFlingSpec(): FiniteAnimationSpec<Float> =
+    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
 
-/**
- * The flip slide's ENTER spec (v2): a 240ms tween with
- * LinearOutSlowInEasing — the shared-axis-X standard curve. Why these
- * values: LinearOutSlowInEasing starts at FULL velocity (the page is
- * already moving the moment it appears — the "arrives late" feel of a
- * spring's ease-in tail was the owner's "page duruyor" complaint) and
- * decelerates into place; 240ms is M3's standard duration band for
- * medium transitions, and paired with the settle's ~120ms spring the
- * page departs while the slide still carries it. Type is IntOffset:
- * slideInHorizontally animates pixel offsets.
- */
-private fun tabSwipeSlideInSpec(): FiniteAnimationSpec<IntOffset> =
-    tween(240, easing = LinearOutSlowInEasing)
-
-/**
- * The flip slide's EXIT spec (v2): 180ms with FastOutLinearInEasing —
- * the leaving page accelerates away and the shared-axis fade takes it
- * out fast. Shorter than the enter (180 < 240) so the old page is GONE
- * before the new one finishes arriving: no two-page pile-up at the
- * settle's clip edge, the exit never outlives the enter.
- */
-private fun tabSwipeSlideOutSpec(): FiniteAnimationSpec<IntOffset> =
-    tween(180, easing = FastOutLinearInEasing)
-
-/** The entering page's fade: matched to the slide-in (240ms, same curve family, 0→1 alpha). */
-private fun tabSwipeFadeInSpec(): FiniteAnimationSpec<Float> =
-    tween(240, easing = LinearOutSlowInEasing)
-
-/** The exiting page's fade: matched to the slide-out (180ms, 1→0 alpha). */
-private fun tabSwipeFadeOutSpec(): FiniteAnimationSpec<Float> =
-    tween(180, easing = FastOutLinearInEasing)
+/** Smooth deterministic glide when switching tabs via NavigationBar / NavigationRail. */
+private fun tabPagerScrollSpec(): FiniteAnimationSpec<Float> =
+    tween(durationMillis = 280, easing = FastOutSlowInEasing)
 
 private class Stores(
     val sources: SourceRepository,

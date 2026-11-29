@@ -821,6 +821,16 @@
     <string name="settings_scrub_frames_hint_on">Seek drags show small cached frames instantly</string>
     <string name="settings_scrub_frames_hint_off">Seek drags render each frame</string>
     <string name="settings_gyro_folder_not_set">Not set</string>
+    <string name="settings_clear_cache">Clear cache</string>
+    <string name="settings_clear_cache_hint">%1$s cached</string>
+    <string name="settings_clear_cache_empty">No cached data</string>
+    <string name="settings_clear_cache_clearing">Clearing cache…</string>
+    <string name="settings_clear_cache_confirm_title">Clear app cache?</string>
+    <string name="settings_clear_cache_confirm_body">Removes temporary files, stabilization cache, clip thumbnails, and redundant export copies (%1$s). Your clips, grades, projects, and gallery exports are kept.</string>
+    <string name="settings_clear_cache_confirm_action">Clear</string>
+    <string name="settings_clear_cache_cancel">Cancel</string>
+    <string name="settings_clear_cache_done">Cleared %1$s</string>
+    <string name="settings_clear_cache_already_empty">Cache is already empty</string>
     <string name="settings_preview_stats_hint_on">Debug · reading stats every frame</string>
     <string name="settings_preview_stats_hint_off">Debug · off, no per-frame cost</string>
     <string name="settings_theme_slider">Theme</string>

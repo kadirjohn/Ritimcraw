@@ -357,3 +357,15 @@ val Check: ImageVector = strokeIcon(
     name = "Check",
     paths = listOf("M5 12.5l4.5 4.5L19 7.5"),
 )
+
+/** trash (Settings clear cache action). */
+val Trash: ImageVector = strokeIcon(
+    name = "Trash",
+    paths = listOf(
+        "M3 6h18",
+        "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2",
+        "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6",
+        "M10 11v6",
+        "M14 11v6",
+    ),
+)

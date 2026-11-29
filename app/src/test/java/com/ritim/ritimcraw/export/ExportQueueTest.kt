@@ -903,15 +903,15 @@ class ExportQueueTest {
         val ran = queue.runAll()
         assertEquals(2, ran)
         val jobs = store.all()
-        // j1: the publisher threw — the job is still DONE and the queue
-        // moved on to j2, which published normally.
+        // j1: the publisher threw — the job is still DONE, its internal copy
+        // stays as the open-path fallback, and the queue moved on to j2.
         assertEquals(State.DONE, jobs[0].state)
         assertEquals(State.DONE, jobs[1].state)
         assertEquals(listOf("j2" to "clip2-dng.dng"), published)
-        // The published file is the job's own internal output (the source
-        // of truth stays files/exports; the MediaStore copy is additive).
+        // j1 (publish threw -> null URI) keeps its internal copy;
+        // j2 (publish succeeded -> URI persisted) pruned its redundant internal copy (Effective Move).
         assertTrue(File(tmp.root, "clip1-dng.dng").exists())
-        assertTrue(File(tmp.root, "clip2-dng.dng").exists())
+        assertFalse(File(tmp.root, "clip2-dng.dng").exists())
     }
 
     @Test
@@ -1727,5 +1727,94 @@ class ExportQueueTest {
         ).runAll()
         assertEquals(State.DONE, store2.all().single().state)
         assertTrue(!File(tmp.root, "Plain.srt").exists())
+    }
+
+    @Test
+    fun timeline_done_keeps_srt_sidecar_when_effective_move_prunes_published_movie() = runBlocking {
+        val store = store()
+        val exportDir = tmp.newFolder("exports-effective-move")
+        val cues = listOf(
+            com.ritim.ritimcraw.data.text.StyledCue(
+                com.ritim.ritimcraw.data.text.TextCue(0, 1_000_000, "Caption", "Caption"),
+            ),
+        )
+        val project = TimelineProject(
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(
+                TimelineClip(
+                    "a", "v", "s1",
+                    FrameRange(0.0, 3.0),
+                    FrameRange(0.0, 3.0),
+                    subtitleCues = cues,
+                ),
+            ),
+        )
+        store.add(
+            job("j1", target = Target.MP4).copy(
+                outputName = "Trip.mp4",
+                timeline = TimelineRef.capture("My Timeline", project),
+            ),
+        )
+        val perJobIo = object : ExportIo {
+            override fun sourceFd(job: ExportJob): Int = 5
+            override fun closeFd(fd: Int) {}
+            override fun outputFile(job: ExportJob, target: Target): File {
+                val dir = File(exportDir, job.id).apply { mkdirs() }
+                return File(dir, job.fileName)
+            }
+        }
+        val publisher = object : ExportPublisher {
+            override suspend fun publish(job: ExportJob, output: File): String =
+                "content://media/external/video/media/99"
+        }
+        val queue = ExportQueue(
+            store,
+            DngExporter(FakeDngRender(mutableListOf()), freshEngine()),
+            Mp4Exporter(FakeMp4Session(mutableListOf()), { FakeWriter() }, freshEngine()),
+            PhotoExporter(FakeMp4Session(mutableListOf()), FakePngWriter(mutableListOf()), freshEngine()),
+            perJobIo,
+            publisher,
+            timeline = TimelineMp4Exporter(
+                session = object : Mp4Session {
+                    override fun open(fd: Int): Mp4SessionInfo =
+                        Mp4SessionInfo(fd.toLong(), 3, 4, 4, 0, 0)
+                    override fun renderFrame(
+                        handle: Long, frameIndex: Int, grade: GradeK,
+                        lutPath: String?, gyroPath: String?, chainWire: FloatArray?,
+                    ): ByteArray = ByteArray(4 * 4 * 3)
+                    override fun framePts(handle: Long, frameIndex: Int): Long = frameIndex * 1_000_000L
+                    override fun audioInfo(handle: Long): IntArray? = null
+                    override fun readAudio(handle: Long): ShortArray? = null
+                    override fun close(handle: Long) {}
+                    override fun code(): Int = 0
+                    override fun stage(): Int = 0
+                    override fun detail(): String? = null
+                },
+                writerFactory = { FakeWriter() },
+                engine = freshEngine(),
+                sourceFdFor = { 5 },
+                sources = {
+                    mapOf(
+                        "s1" to com.ritim.ritimcraw.data.MediaSource(
+                            id = "s1", uri = "content://x/s1", fingerprint = "f1",
+                            kind = com.ritim.ritimcraw.data.SourceKind.MCRAW,
+                            access = com.ritim.ritimcraw.data.Access.OK,
+                        ),
+                    )
+                },
+                fpsMeasured = { 30.0 },
+                frameCount = { 3 },
+                gradeFor = { GradeK() },
+            ),
+        )
+
+        queue.runAll()
+        val done = store.all().single()
+        assertEquals(State.DONE, done.state)
+        assertEquals("content://media/external/video/media/99", done.publishedUri)
+
+        val jobDir = File(exportDir, "j1")
+        assertFalse("published internal movie must be pruned", File(jobDir, "Trip.mp4").exists())
+        assertTrue("srt sidecar must survive Effective Move", File(jobDir, "Trip.srt").exists())
     }
 }

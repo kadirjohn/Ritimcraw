@@ -179,6 +179,7 @@ fun ExportsScreen(
     // (finished MP4 frames) and the library's thumbnail store (DNG/photo).
     exportDir: File? = null,
     thumbnailStore: ThumbnailStore? = null,
+    isActivePage: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // Multi-select state (owner request 2026-11-26: "select videos"):
@@ -247,7 +248,7 @@ fun ExportsScreen(
 
     // Back (the LibrarySelection.onBack rule): back while rows are
     // checked exits SELECTION mode — the screen stays.
-    BackHandler(enabled = selecting) {
+    BackHandler(enabled = isActivePage && selecting) {
         selectedIds = ExportsSelection.onBack(selectedIds)
     }
 

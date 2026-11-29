@@ -257,6 +257,7 @@ fun FolderImportBrowser(
     // produceState re-enumerates in place, selection prunes itself.
     onChangeFolder: () -> Unit = {},
     onClose: () -> Unit,
+    isActivePage: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -350,8 +351,8 @@ fun FolderImportBrowser(
     // Back (the E6 rule shape): rows selected -> back exits SELECTION;
     // no selection -> back closes the browser to the library. The
     // selection handler registers LAST, so it wins while active.
-    BackHandler { onClose() }
-    BackHandler(enabled = selecting) {
+    BackHandler(enabled = isActivePage) { onClose() }
+    BackHandler(enabled = isActivePage && selecting) {
         selectedUris = LibrarySelection.onBack(selectedUris)
     }
 
