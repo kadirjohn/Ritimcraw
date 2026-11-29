@@ -132,6 +132,7 @@ Sahip 3 bulgu bildirdi: (1) timeline'da görüntü blokları görünmüyor, hâl
 
 ## TL-M2 (AÇILDI, 29-11 ~17:00)
 İş: (a) op satırı taşma düzeltmesi — kısa etiketler (tr "Böl", en "Split"), tam anlam contentDescription'a, satır dar ekranda dürüst davranış; (b) Klipp'ten haptik disiplini (M3 diliyle): snap anında tick (drag/scrub), scrub sırasında playhead klip kenarı geçince tick — ThemeSlider'ın LocalHapticFeedback deseni. Pure tetik kuralı + JVM testi zorunlu. Kapılar + atomik commit + rapor.
+**DURUM (işçi bitti, ~17:3x):** commit b609266d worktree t3-af9b7a81 — 8 dosya +356/−8 (TimelineHaptics.kt saf kurallar 58 satır, TimelineGeometry.snapAppliedTo +25, TimelineScreen +92: 4dp gap/padding + OperationButton contentDescription + haptik bağlantıları, strings kısaltma + timeline_split_at, 16 yeni test). Kapılar: app 4537/0 (4521+16), desktop 52 SUCCESS. İşçi kararları: FlowRow YOK (ikinci satıra düşer), trim'e haptik YOK (Ritimcraw modelinde trim snap adayı yoktur — ölü kod), haptik tipi TextHandleMove (Compose 1.7.3'te SegmentTick yok — ThemeSlider zinciri), scrub yön kuralı Klipp'in >lo/<=hi'si. base=main TEPESİ (1801444d) — rebase gereksiz. DENETÇİ AÇILDI (8 nokta) — ACCEPT → merge + İKİ cihaza kurulum (Xiaomi + Pixel 9, ikisinin lastUpdateTime'ı doğrulanacak).
 
 ## SAHİP İSTEĞİ (29-11 öğle, süpervizör notu)
 **S-CONF: Çoklu paylaşım onayı (MCRAW da dahil).** Sahip: ".mcraw dosyalarını android tanısın, open edebilsin, share edip ritimcraw seçince de algılasın. bunlar galiba zaten var, ama eğer user birden fazla .mcraw seçip share ederse bunları da add to library? diye sorsun."
@@ -142,3 +143,7 @@ SüperVİZÖR DOĞRULAMASI: tanıma/open/share AL VAR — manifest 3 filter (SEN
 
 ## SAHİP TALİMATI (12:15): S-CONF DIŞ ORTAMDA
 S-CONF (çoklu paylaşım onay diyaloğu) sahibin DAHA ÖNCE farklı bir ortamdaki işçiye verdiği iş — BU OTURUMDA AÇILMAYACAK (çift iş riski). Peer'ın tanımı referans olarak kalır; o işçi bitirince sahibin onayıyla main'e alınır. Bu oturumun işçi kuyruğu: BOŞ — yeni iş sahibin talimatını bekler.
+
+## DUP-ASK İŞÇİSİ AÇILDI (17:10)
+- night-dupask / feat-import-duplicate-ask: aynı dosya import → skip/overwrite DİYALOGU (sahip isteği).
+- Bilgi: peer süpervizör TL-M2 (timeline op satırı) açmış — AppNav.kt ortak dosya; merge sırası: önce gelen merge edilir, ikinci rebase. Süpervizör çözer.
