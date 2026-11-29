@@ -81,6 +81,8 @@ import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.Access
 import com.ritim.ritimcraw.data.AndroidSourceFileRenamer
 import com.ritim.ritimcraw.data.AndroidUriResolver
+import com.ritim.ritimcraw.data.DuplicatePolicy
+import com.ritim.ritimcraw.data.ImportDuplicateRule
 import com.ritim.ritimcraw.data.RenameStatus
 import com.ritim.ritimcraw.data.AutoHidePlayerBarStore
 import com.ritim.ritimcraw.data.CollectionRefresh
@@ -1403,6 +1405,24 @@ fun AppNav(
     var pendingMultiShare by remember { mutableStateOf<ShareIntents.Request?>(null) }
     val shareOpenActionText = stringResource(R.string.share_snackbar_open)
     val shareMultiCancelledText = stringResource(R.string.share_multi_cancelled)
+    // ---- DUP · the duplicate-ask dialog (owner request 2026-11-29) ----
+    // The same file imported twice must ASK, never silently refresh: the
+    // record's row stays as the user left it (skip) or refreshes from
+    // the freshly picked document (overwrite). ONE dialog state serves
+    // every import surface (SAF picker, share intake, folder single,
+    // folder bulk): the pending import is parked as a LAMBDA, so each
+    // surface writes its own continuation (thumbnail/probe/gyro/toast)
+    // and the dialog just decides WHICH policy runs it. A degraded
+    // (LOST/GONE) record never reaches this state — the caller imports
+    // silently, the pick IS the re-link (spec IN-16, the fingerprint
+    // match is that flow's own identity check). The plain remember
+    // shape of shareDialog: forgettable across process death (the pick
+    // itself would have to be re-made anyway).
+    var pendingDuplicate by remember {
+        mutableStateOf<Pair<MediaSource, (DuplicatePolicy) -> Unit>?>(null)
+    }
+    val duplicateKeptText = stringResource(R.string.import_duplicate_kept)
+    val duplicateRefreshedText = stringResource(R.string.import_duplicate_refreshed)
     // The one-time folder offer: shown at most once per session, only
     // after an import that found no granted folder. rememberSaveable
     // keeps the dismissal across config changes; a fresh app start may
@@ -1701,6 +1721,260 @@ fun AppNav(
     // device-gated half, like MediaStorePublisher.
     val openMissingText = stringResource(R.string.exports_open_missing_body)
 
+    // ---- DUP · the duplicate gate (owner request 2026-11-29) ----
+    // Every import surface runs the SAME rule before its repository
+    // import: fingerprint the picked document (IO — the repository's own
+    // identity, SHA-256 of the first 1 MiB + size) and look for an
+    // existing record.
+    //  - No match, or the document cannot be read: null — the caller
+    //    imports plainly (the import itself reports a failure honestly).
+    //  - A DEGRADED match (LOST/GONE): non-null, and the caller imports
+    //    SILENTLY with today's refresh behavior; the pick IS the re-link
+    //    (spec IN-16: the fingerprint match is that flow's own identity
+    //    check, so asking "keep or overwrite" for a row the user is
+    //    actively repairing would be noise, and the answer would always
+    //    be "re-link me").
+    //  - An OK match: non-null — the caller parks the RECORD in
+    //    [pendingDuplicate] and the dialog asks. The fingerprint pass is
+    //    charged on the IO dispatcher (a 1 MiB provider read — the same
+    //    cost the import itself pays seconds later, never on the main
+    //    thread).
+    suspend fun findDuplicateOnIo(uri: String): MediaSource? =
+        withContext(Dispatchers.IO) { stores.sources.findDuplicate(uri) }
+
+    // ---- DUP · the SAF picker's import runner (the duplicate-ask
+    // continuation, owner request 2026-11-29) ----
+    // The single-file picker's whole import pipeline, factored so the
+    // duplicate dialog's answer runs the EXACT code the pick always ran:
+    // repository import, then the async thumbnail + metadata probe +
+    // the combined import toast. [policy] null = the non-ask case (the
+    // default REFRESH, today's behavior); REFRESH = the user's
+    // "Update" answer; KEEP = the user's "keep the library copy" — a
+    // pure no-op on the record (no import call at all, so no thumbnail
+    // regeneration, no probe, no "imported" toast: the dialog's own
+    // "Already in the library" snackbar is the whole answer). The
+    // result is the callback's own contract (the screen shows only the
+    // FAILURE — the success toast is this path's own, the 2026-11-12
+    // rule that rides the gyro answer).
+    fun importPickedClip(uri: String, policy: DuplicatePolicy?): Result<MediaSource> {
+        return try {
+            if (policy == DuplicatePolicy.KEEP) {
+                // The record as it stands: the skip answer changed nothing.
+                val kept = stores.sources.findDuplicate(uri)
+                return if (kept != null) Result.success(kept) else Result.failure(
+                    IllegalStateException("duplicate vanished"),
+                )
+            }
+            val imported = if (policy == null) {
+                stores.sources.import(uri)
+            } else {
+                stores.sources.import(uri, SourceKind.MCRAW, policy)
+            }
+            sources = stores.sources.all()
+            scope.launch {
+                val resolved = resolveGcsvOrientation(imported, imported.displayName)
+                generateThumbnail(resolved)
+            }
+            // IN-13: the metadata probe runs after the import, alongside
+            // the thumbnail — it never blocks the import announcement
+            // and persists its own section.
+            scope.launch { probeMetadata(imported) }
+            // Import success is a system TOAST, not a snackbar (owner
+            // request 2026-11-12): a plain confirmation needs no tap and
+            // no layout space, and firing it HERE — after the auto-match
+            // resolves — lets ONE combined message name the gyro data
+            // when it attached.
+            scope.launch {
+                val withGyro = autoMatchGyro(imported)
+                Toast.makeText(
+                    context,
+                    if (withGyro) gyroImportedWithText else importDoneText,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            Result.success(imported)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ---- DUP · the folder single-file import runner (the duplicate-ask
+    // continuation, owner request 2026-11-29) ----
+    // The folder browser's single-file pipeline, factored the same way
+    // [importPickedClip] factors the picker's: the repository import,
+    // the pre-import preview cleanup, the edited-name rename LAST (the
+    // surviving-name contract), then the async thumbnail + probe + the
+    // combined import toast. [policy] KEEP is the user's "keep the
+    // library copy" — a pure no-op (no import, no rename, no preview
+    // cleanup, no async work: the record keeps the user's edits).
+    fun importFolderClip(
+        uri: String,
+        kind: SourceKind,
+        editedName: String?,
+        policy: DuplicatePolicy?,
+    ): Result<MediaSource> {
+        return try {
+            if (policy == DuplicatePolicy.KEEP) {
+                // The record as it stands: the skip answer changed nothing
+                // (not even the user's rename — the library copy IS the
+                // answer).
+                val kept = stores.sources.findDuplicate(uri)
+                return if (kept != null) Result.success(kept) else Result.failure(
+                    IllegalStateException("duplicate vanished"),
+                )
+            }
+            val imported = if (policy == null) {
+                stores.sources.import(uri, kind)
+            } else {
+                stores.sources.import(uri, kind, policy)
+            }
+            val matchName = imported.displayName
+            thumbnailStore.removeFolder(uri)
+            if (editedName != null) {
+                // App name ONLY, deliberately not the file rename: the
+                // gcsv orientation and gyro matches below look the .gcsv
+                // up by the file name AS IMPORTED, and renaming the file
+                // (and its sidecar) here would race those lookups and
+                // the probes that still hold the old uri.
+                stores.sources.rename(imported.id, editedName)
+            }
+            sources = stores.sources.all()
+            val current = stores.sources.get(imported.id) ?: imported
+            scope.launch {
+                val resolved = resolveGcsvOrientation(current, matchName)
+                generateThumbnail(resolved)
+            }
+            scope.launch { probeMetadata(imported) }
+            scope.launch {
+                val withGyro = autoMatchGyro(imported)
+                Toast.makeText(
+                    context,
+                    if (withGyro) gyroImportedWithText else importDoneText,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            Result.success(imported)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ---- DUP · the folder BULK import runner (the duplicate-ask
+    // continuation, owner request 2026-11-29) ----
+    // The folder browser's batch pipeline, factored so a duplicate ASK
+    // can park the REST of the batch behind the dialog: the first
+    // OK-record fingerprint match stops the loop, and the answer's
+    // continuation re-runs this runner on the REMAINING docs with the
+    // chosen policy folded into the batch's own counters (the outcome
+    // the browser summarizes is always the WHOLE batch's). A degraded
+    // match (the re-link case) and no match import straight away — the
+    // per-file honest-failure contract is untouched. [policy] is the
+    // answer for the PARKED document only; null = this invocation is
+    // not a parked continuation (every doc decides for itself).
+    fun runBulkFolderImport(
+        docs: List<VideoTree.VideoDocument>,
+        policy: DuplicatePolicy?,
+    ): BulkImportOutcome {
+        var importedCount = 0
+        var failedCount = 0
+        var firstError: Throwable? = null
+        val batchGcsvLogs: List<GyroTree.GcsvDocument>? =
+            GcsvOrientation.candidateFolders(importFolder, gyroFolder)
+                .flatMap { folder ->
+                    try {
+                        GyroTree.listGcsv(context, folder)
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+                .distinctBy { it.displayName }
+                .takeIf { it.isNotEmpty() }
+        for (doc in docs) {
+            try {
+                // The per-file persistable grant: the clip survives
+                // reboots even if the tree grant is later revoked. A
+                // SecurityException is non-fatal (the collection refresh
+                // surfaces a lost row if the grant really is needed) —
+                // the import attempt still runs.
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        Uri.parse(doc.uri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                } catch (e: SecurityException) {
+                    // Non-fatal: same contract as the single-file picker.
+                }
+                // DUP: the parked document's answer rides [policy]; the
+                // docs AFTER it ask again only when they are their own
+                // duplicates (one question at a time, the batch waits).
+                val duplicate =
+                    if (policy == null) stores.sources.findDuplicate(doc.uri) else null
+                if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
+                    val index = docs.indexOf(doc)
+                    pendingDuplicate = duplicate to
+                        { answer ->
+                            val outcome =
+                                runBulkFolderImport(listOf(doc), answer)
+                            importedCount += outcome.imported
+                            failedCount += outcome.failed
+                            if (firstError == null) firstError = outcome.firstError
+                            // The batch continues after the answer —
+                            // the browser's ONE summary shows once.
+                            val rest = runBulkFolderImport(
+                                docs.drop(index + 1),
+                                null,
+                            )
+                            importedCount += rest.imported
+                            failedCount += rest.failed
+                            if (firstError == null) firstError = rest.firstError
+                        }
+                    // The parked batch returns its progress so far — the
+                    // browser's summary lands once the whole batch
+                    // (including the parked remainder) is done; the
+                    // returned outcome is provisional until then, which is
+                    // fine: the browser shows the summary snackbar, the
+                    // counts only grow.
+                    return BulkImportOutcome(importedCount, failedCount, firstError)
+                }
+                if (policy == DuplicatePolicy.KEEP) {
+                    // The skip answer: the record stays as it stands —
+                    // no import call (so nothing moves), no async work,
+                    // no preview cleanup, and the file does not count as
+                    // imported (the batch's summary stays honest).
+                    continue
+                }
+                val imported = stores.sources.import(
+                    doc.uri,
+                    VideoTree.kindFor(doc.displayName),
+                    policy ?: DuplicatePolicy.REFRESH,
+                )
+                // The success cleanup: the id-keyed icon supersedes the
+                // pre-import preview (no-op when none existed).
+                thumbnailStore.removeFolder(doc.uri)
+                sources = stores.sources.all()
+                val docName = doc.displayName
+                scope.launch {
+                    val resolved = resolveGcsvOrientation(
+                        imported,
+                        docName,
+                        prelistedLogs = batchGcsvLogs,
+                    )
+                    generateThumbnail(resolved)
+                }
+                scope.launch { probeMetadata(imported) }
+                // Quiet per-file: the gyro match still runs (it attaches
+                // whatever it finds without a toast); the browser's ONE
+                // summary names the batch's verdict.
+                scope.launch { autoMatchGyro(imported) }
+                importedCount++
+            } catch (e: Exception) {
+                failedCount++
+                if (firstError == null) firstError = e
+            }
+        }
+        return BulkImportOutcome(importedCount, failedCount, firstError)
+    }
+
     // ---- F-01 · the share import runner (the SAF picker's exact
     // per-file pipeline, driven by the intent instead of the picker) ----
     // Runs once per pendingShareKick (MainActivity bumps it on every
@@ -1783,6 +2057,85 @@ fun AppNav(
             if (kind == null) {
                 rejectedCount++
                 continue
+            }
+            // DUP (owner request 2026-11-29): an OK-record fingerprint
+            // match parks THIS file's import behind the duplicate dialog
+            // (the user answers keep-or-overwrite); a degraded match
+            // (the re-link case) and no match import straight away. The
+            // parked continuation runs this file's whole per-file
+            // pipeline and then the REMAINING files as a fresh share
+            // request (which brings its own announcement) — the parked
+            // file's count lives inside the continuation's own scope,
+            // so the outer loop's announcement is skipped entirely (the
+            // return below): one question at a time, one honest
+            // announcement per request, the S-CONF confirmation's own
+            // one-dialog-at-a-time state.
+            val duplicate = findDuplicateOnIo(uri)
+            if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
+                val remaining = request.uris.drop(request.uris.indexOf(uri) + 1)
+                pendingDuplicate = duplicate to
+                    { policy ->
+                        scope.launch {
+                            // The skip answer is a pure no-op on the record
+                            // (no import call — nothing moves, no async
+                            // work); the refresh answer runs this file's
+                            // whole per-file pipeline. BOTH answers let the
+                            // remaining files continue as a fresh request
+                            // (which brings its own announcement).
+                            if (policy != DuplicatePolicy.KEEP) {
+                                try {
+                                    val imported = stores.sources.import(uri, kind, policy)
+                                    sources = stores.sources.all()
+                                    scope.launch {
+                                        val resolved =
+                                            resolveGcsvOrientation(
+                                                imported,
+                                                imported.displayName,
+                                            )
+                                        generateThumbnail(resolved)
+                                    }
+                                    scope.launch { probeMetadata(imported) }
+                                    scope.launch { autoMatchGyro(imported) }
+                                    // The parked file's OWN announcement:
+                                    // the last file of the share gets the
+                                    // editor-or-timeline question on
+                                    // overwrite (the single-import shape).
+                                    if (remaining.isEmpty() &&
+                                        policy == DuplicatePolicy.REFRESH
+                                    ) {
+                                        shareDialog = imported
+                                    }
+                                } catch (e: Exception) {
+                                    // The provider refused the open
+                                    // mid-import (a revoked grant, a gone
+                                    // document): honestly rejected — the
+                                    // honest row exists only for files
+                                    // that imported.
+                                    if (remaining.isEmpty()) {
+                                        exportSnackbar.showSnackbar(
+                                            context.getString(
+                                                R.string.share_imported_none, 1,
+                                            ),
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                    }
+                                }
+                            }
+                            // The remaining files continue after EITHER
+                            // answer (and after a refresh failure) — a
+                            // skipped duplicate never strands the batch.
+                            if (remaining.isNotEmpty()) {
+                                runShareImport(
+                                    ShareIntents.Request(
+                                        action = request.action,
+                                        mime = request.mime,
+                                        uris = remaining,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                return@runShareImport
             }
             try {
                 val imported = stores.sources.import(uri, kind)
@@ -2006,6 +2359,56 @@ fun AppNav(
                     }
                 }) {
                     Text(stringResource(R.string.share_multi_dialog_cancel))
+                }
+            },
+        )
+    }
+
+    // DUP · the duplicate-ask dialog (owner request 2026-11-29): "This
+    // clip is already in the library: <name>. How to continue?" — the
+    // multi-share confirmation's exact M3 shape (AlertDialog, the
+    // 48dp-body-row rule), the record's own display name in the body.
+    // BOTH answers run the parked continuation — the continuation IS the
+    // import surface's own code, and it must run for the batch paths to
+    // continue with their remaining files: KEEP is answered with
+    // [DuplicatePolicy.KEEP] (each surface's continuation treats KEEP as
+    // a no-op on the record: no import, no thumbnail/probe/toast), and
+    // REFRESH with [DuplicatePolicy.REFRESH] (the record updates). The
+    // snackbars answer the surface-independent half: "Already in the
+    // library — kept as is" / "Clip updated". Dismiss (back press /
+    // outside tap) is the SAME answer as Keep: one dialog, two escapes,
+    // one honest outcome each — the conservative choice is always
+    // reachable without reading.
+    pendingDuplicate?.let { (record, runImport) ->
+        fun answer(policy: DuplicatePolicy, kept: Boolean) {
+            pendingDuplicate = null
+            ShareLog.i(
+                "duplicate ${if (kept) "kept" else "refreshed"} id=${record.id}",
+            )
+            runImport(policy)
+            scope.launch {
+                exportSnackbar.showSnackbar(
+                    if (kept) duplicateKeptText else duplicateRefreshedText,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { answer(DuplicatePolicy.KEEP, kept = true) },
+            title = { Text(stringResource(R.string.import_duplicate_title)) },
+            text = {
+                Text(stringResource(R.string.import_duplicate_body, record.displayOrId))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    answer(DuplicatePolicy.REFRESH, kept = false)
+                }) {
+                    Text(stringResource(R.string.import_duplicate_refresh))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { answer(DuplicatePolicy.KEEP, kept = true) }) {
+                    Text(stringResource(R.string.import_duplicate_keep))
                 }
             },
         )
@@ -3939,46 +4342,27 @@ fun AppNav(
                                     // develop (owner request 2026-11-11 §1). The gyro
                                     // auto-match (G1) runs after the import succeeds;
                                     // it is best-effort and never fails the import.
-                                    try {
-                                        val imported = stores.sources.import(uri)
-                                        sources = stores.sources.all()
-                                        scope.launch {
-                                            val resolved = resolveGcsvOrientation(imported, imported.displayName)
-                                            generateThumbnail(resolved)
-                                        }
-                                        // IN-13: the metadata probe runs after the
-                                        // import, alongside the thumbnail — it
-                                        // never blocks the import announcement and
-                                        // persists its own section.
-                                        scope.launch { probeMetadata(imported) }
-                                        // The auto-match runs AFTER the import
-                                        // returns: the import announcement never
-                                        // waits on the tree query + copy + probe.
-                                        // The scope is the main dispatcher, so
-                                        // the store access stays single-threaded
-                                        // like every other store call.
-                                        //
-                                        // Import success is a system TOAST, not
-                                        // a snackbar (owner request 2026-11-12):
-                                        // a plain confirmation needs no tap and
-                                        // no layout space, and firing it HERE —
-                                        // after the auto-match resolves — lets
-                                        // ONE combined message name the gyro
-                                        // data when it attached. The attach
-                                        // state is known at toast time in this
-                                        // flow; it is threaded out of
-                                        // autoMatchGyro's return.
-                                        scope.launch {
-                                            val withGyro = autoMatchGyro(imported)
-                                            Toast.makeText(
-                                                context,
-                                                if (withGyro) gyroImportedWithText else importDoneText,
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                        Result.success(imported)
-                                    } catch (e: Exception) {
-                                        Result.failure(e)
+                                    // DUP (owner request 2026-11-29): an OK-record
+                                    // fingerprint match parks the whole import
+                                    // behind the duplicate dialog — the picker
+                                    // surface asks too (the user may be picking
+                                    // the same file on purpose, and that intent
+                                    // is exactly what the answer settles). A
+                                    // degraded match is the IN-16 re-link case:
+                                    // silent refresh, no dialog (the pick IS the
+                                    // re-link). The parked continuation runs the
+                                    // picked clip's own runner with the chosen
+                                    // policy, so the answer runs the same code
+                                    // path this pick always ran.
+                                    val duplicate = stores.sources.findDuplicate(uri)
+                                    if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
+                                        pendingDuplicate = duplicate to
+                                            { policy ->
+                                                importPickedClip(uri, policy)
+                                            }
+                                        Result.success(duplicate)
+                                    } else {
+                                        importPickedClip(uri, null)
                                     }
                                 },
                                 // Re-link (spec IN-16): the degraded row's SAF pick
@@ -4150,38 +4534,24 @@ fun AppNav(
                                 // preview is redundant — deleted (a no-op when
                                 // none existed).
                                 onImportFromFolder = { uri, kind, editedName ->
-                                    try {
-                                        val imported = stores.sources.import(uri, kind)
-                                        val matchName = imported.displayName
-                                        thumbnailStore.removeFolder(uri)
-                                        if (editedName != null) {
-                                            // App name ONLY, deliberately not the
-                                            // file rename: the gcsv orientation and
-                                            // gyro matches below look the .gcsv up by
-                                            // the file name AS IMPORTED, and renaming
-                                            // the file (and its sidecar) here would
-                                            // race those lookups and the probes that
-                                            // still hold the old uri.
-                                            stores.sources.rename(imported.id, editedName)
-                                        }
-                                        sources = stores.sources.all()
-                                        val current = stores.sources.get(imported.id) ?: imported
-                                        scope.launch {
-                                            val resolved = resolveGcsvOrientation(current, matchName)
-                                            generateThumbnail(resolved)
-                                        }
-                                        scope.launch { probeMetadata(imported) }
-                                        scope.launch {
-                                            val withGyro = autoMatchGyro(imported)
-                                            Toast.makeText(
-                                                context,
-                                                if (withGyro) gyroImportedWithText else importDoneText,
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                        Result.success(imported)
-                                    } catch (e: Exception) {
-                                        Result.failure(e)
+                                    // DUP (owner request 2026-11-29): the single-file
+                                    // folder flow asks too (an OK-record fingerprint
+                                    // match parks the import behind the duplicate
+                                    // dialog; a degraded match is the silent
+                                    // re-link). The parked continuation re-runs this
+                                    // callback's own body with the chosen policy, so
+                                    // the dialog answer runs the exact folder
+                                    // pipeline — including the rename, which lands
+                                    // LAST and wins either way.
+                                    val duplicate = stores.sources.findDuplicate(uri)
+                                    if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
+                                        pendingDuplicate = duplicate to
+                                            { policy ->
+                                                importFolderClip(uri, kind, editedName, policy)
+                                            }
+                                        Result.success(duplicate)
+                                    } else {
+                                        importFolderClip(uri, kind, editedName, null)
                                     }
                                 },
                                 // Folder import, bulk: each document rides the
@@ -4200,69 +4570,7 @@ fun AppNav(
                                 // (the browser's confirm click); each file's
                                 // async work is already on the main scope.
                                 onImportManyFromFolder = { docs ->
-                                    var importedCount = 0
-                                    var failedCount = 0
-                                    var firstError: Throwable? = null
-                                    val batchGcsvLogs: List<GyroTree.GcsvDocument>? =
-                                        GcsvOrientation.candidateFolders(importFolder, gyroFolder)
-                                            .flatMap { folder ->
-                                                try {
-                                                    GyroTree.listGcsv(context, folder)
-                                                } catch (_: Exception) {
-                                                    emptyList()
-                                                }
-                                            }
-                                            .distinctBy { it.displayName }
-                                            .takeIf { it.isNotEmpty() }
-                                    for (doc in docs) {
-                                        try {
-                                            // The per-file persistable grant: the
-                                            // clip survives reboots even if the
-                                            // tree grant is later revoked. A
-                                            // SecurityException is non-fatal (the
-                                            // collection refresh surfaces a lost
-                                            // row if the grant really is needed) —
-                                            // the import attempt still runs.
-                                            try {
-                                                context.contentResolver.takePersistableUriPermission(
-                                                    Uri.parse(doc.uri),
-                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                                                )
-                                            } catch (e: SecurityException) {
-                                                // Non-fatal: same contract as the
-                                                // single-file picker.
-                                            }
-                                            val imported = stores.sources.import(
-                                                doc.uri,
-                                                VideoTree.kindFor(doc.displayName),
-                                            )
-                                            // The success cleanup: the id-keyed
-                                            // icon supersedes the pre-import
-                                            // preview (no-op when none existed).
-                                            thumbnailStore.removeFolder(doc.uri)
-                                            sources = stores.sources.all()
-                                            val docName = doc.displayName
-                                            scope.launch {
-                                                val resolved = resolveGcsvOrientation(
-                                                    imported,
-                                                    docName,
-                                                    prelistedLogs = batchGcsvLogs,
-                                                )
-                                                generateThumbnail(resolved)
-                                            }
-                                            scope.launch { probeMetadata(imported) }
-                                            // Quiet per-file: the gyro match still
-                                            // runs (it attaches whatever it finds
-                                            // without a toast); the browser's ONE
-                                            // summary names the batch's verdict.
-                                            scope.launch { autoMatchGyro(imported) }
-                                            importedCount++
-                                        } catch (e: Exception) {
-                                            failedCount++
-                                            if (firstError == null) firstError = e
-                                        }
-                                    }
-                                    BulkImportOutcome(importedCount, failedCount, firstError)
+                                    runBulkFolderImport(docs, null)
                                 },
                                 // The remembered folder (owner request 2026-11-16):
                                 // the toolbar's folder button routes on this value —

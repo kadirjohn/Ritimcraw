@@ -154,6 +154,42 @@ interface UriResolver {
 enum class DocumentProbe { AVAILABLE, PERMISSION, GONE }
 
 /**
+ * What an import does when its fingerprint matches a record already in
+ * the catalog (the duplicate-ask feature, owner request 2026-11-29):
+ *
+ *  - [REFRESH] — TODAY's behavior, the DEFAULT: the existing record's
+ *    uri/name/kind/access are refreshed from the picked document (the
+ *    id and grade always stay — the fingerprint is the identity).
+ *    Kept as the default so every pre-existing caller and test keeps
+ *    its exact contract; the duplicate-ASKING surfaces choose it
+ *    explicitly after the user answered "Overwrite".
+ *  - [KEEP] — SKIP: the existing record is returned UNCHANGED, and
+ *    project.json is not rewritten at all (the record never even goes
+ *    through a copy(): a byte-identical write would still touch the
+ *    file's mtime, and the skip contract is "nothing changes").
+ */
+enum class DuplicatePolicy { REFRESH, KEEP }
+
+/**
+ * The duplicate-ASK gate rule (owner request 2026-11-29), pure and
+ * JVM-testable — the UI half's one decision: given the record a
+ * fingerprint match found, does this import ASK the user?
+ *
+ * The rule's one exception (the IN-16 re-link contract): a DEGRADED
+ * record (LOST/GONE) never asks — the pick IS the re-link, the
+ * fingerprint match is that flow's own identity check, and asking
+ * "keep or overwrite" for a row the user is actively repairing would be
+ * noise (the answer would always be "re-link me"). An OK record asks.
+ * A null record (no match, or the document could not be read) never
+ * asks — the import runs plainly.
+ */
+object ImportDuplicateRule {
+    /** True when the import surface must ASK before importing. */
+    fun shouldAsk(existing: MediaSource?): Boolean =
+        existing != null && existing.access == Access.OK
+}
+
+/**
  * The re-link identity check failed (spec IN-16): the picked document's
  * fingerprint does not match the missing source's. The repository changes
  * NOTHING in this case — the UI reports the mismatch honestly and the
@@ -245,8 +281,43 @@ class SourceRepository(
 ) {
 
     /**
+     * Looks up whether importing [uri] would DUPLICATE a record already in
+     * the catalog (owner request 2026-11-29: the same file imported twice
+     * must ASK, never silently refresh). Computes the picked document's
+     * fingerprint — the SAME identity import trusts (SHA-256 of the first
+     * 1 MiB plus the size; an IO pass) — and returns the matching record
+     * as it stands, or null when the file is new.
+     *
+     * The CALLER decides from the record's [MediaSource.access] what to do
+     * with the answer: a degraded record (LOST/GONE) is the re-link
+     * contract's own case — the caller imports (REFRESH) silently, the
+     * re-link is already wanted (spec IN-16, the fingerprint match IS the
+     * re-link identity); an OK record is the honest duplicate-ask moment.
+     * Never throws for an unreadable document: a file the resolver cannot
+     * open has no fingerprint, so it cannot be a duplicate — null, and the
+     * import path reports the failure itself.
+     */
+    fun findDuplicate(uri: String): MediaSource? {
+        val fingerprint = try {
+            fingerprintOf(uri)
+        } catch (e: Exception) {
+            return null
+        }
+        return load().find { it.fingerprint == fingerprint }
+    }
+
+    /**
      * Imports a clip into the catalog (fingerprint dedupe: the same bytes
      * keep their id and grade).
+     *
+     * DUPLICATE POLICY (owner request 2026-11-29): [policy] decides what
+     * a fingerprint match with an existing record does — [DuplicatePolicy.
+     * REFRESH] (the default, today's exact behavior) refreshes the record
+     * from the picked document; [DuplicatePolicy.KEEP] skips the refresh
+     * entirely and returns the record unchanged with NO project.json
+     * rewrite (the user answered "keep the library copy"). The asking
+     * itself is the UI's job (AppNav's dialog); the repository stays a
+     * pure policy executor.
      *
      * KIND (owner request 2026-11-27, M1): the classification routes on the
      * FILE's own name — [VideoTree.kindFor] of the display name the
@@ -262,7 +333,11 @@ class SourceRepository(
      * imported before this fix re-classifies itself on re-import, without
      * any project.json format change.
      */
-    fun import(uri: String, kind: SourceKind = SourceKind.MCRAW): MediaSource {
+    fun import(
+        uri: String,
+        kind: SourceKind = SourceKind.MCRAW,
+        policy: DuplicatePolicy = DuplicatePolicy.REFRESH,
+    ): MediaSource {
         val fingerprint = fingerprintOf(uri)
         // The clip's real file name (owner request 2026-11-11 §2b): null when
         // the resolver cannot name it — the id is the display fallback.
@@ -276,6 +351,11 @@ class SourceRepository(
         val sources = load().toMutableList()
         val existing = sources.find { it.fingerprint == fingerprint }
         if (existing != null) {
+            // SKIP (owner request 2026-11-29): the user chose to keep the
+            // library copy — NOTHING changes, not even a byte-identical
+            // project.json rewrite (the no-op guard below would not fire
+            // anyway: the refresh fields are not applied here).
+            if (policy == DuplicatePolicy.KEEP) return existing
             // Same file: keep the id (and its grade); refresh the uri in case
             // the picker returned a different document id for the same bytes.
             // A fresh display name backfills records imported before §2b,

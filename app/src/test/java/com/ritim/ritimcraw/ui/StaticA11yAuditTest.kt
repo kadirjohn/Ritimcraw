@@ -625,7 +625,13 @@ class StaticA11yAuditTest {
         // the text lambda, the clickable is the ListItem modifier line);
         // (TL-M1, 2026-11-29) the filmstrip seam (+8 lines at the
         // TimelineScreen call) moved it once more (4623 → 4631).
-        "AppNav.kt:4631" to "gyro-ambiguous candidate ListItem; the headline Text(doc.displayName) follows past the window",
+        // (DUP, 2026-11-29) the duplicate-ask dialog's additions moved
+        // the row to 4938 — RE-AUDITED: the headline Text(doc.displayName)
+        // now sits INSIDE the -8/+16 window (the row above the clickable),
+        // so the live scan passes WITHOUT this entry; it stays for the
+        // history and the next move (a future shift may push the label
+        // past the window again).
+        "AppNav.kt:4938" to "gyro-ambiguous candidate ListItem; re-audited 2026-11-29: the headline Text(doc.displayName) is INSIDE the window (entry inert, kept for history)",
         // The DONE export card's two tap wirings (select-mode toggle /
         // open): the clickable rides the CARD modifier while the label —
         // the source filename headline Text — sits in the card's content
