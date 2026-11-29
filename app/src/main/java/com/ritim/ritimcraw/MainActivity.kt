@@ -1,15 +1,18 @@
 package com.ritim.ritimcraw
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.ritim.ritimcraw.data.ProjectFile
+import com.ritim.ritimcraw.data.ShareIntents
 import com.ritim.ritimcraw.data.ThemeMode
 import com.ritim.ritimcraw.data.ThemeStore
 import com.ritim.ritimcraw.ui.theme.ThemeSelection
@@ -38,8 +41,30 @@ import java.io.File
  * for every instance, the RenderBackendStore contract) — because the
  * store must be readable BEFORE AppNav (and its Stores block) composes:
  * the theme wraps it.
+ *
+ * F-01 (2026-11-29) · the share/open intake: this activity is the
+ * manifest's single exported component, so every ACTION_SEND /
+ * SEND_MULTIPLE / VIEW delivery lands here — a COLD start through the
+ * launch intent, a WARM delivery through [onNewIntent] (the manifest
+ * sets singleTop, so a live activity receives the share there, never a
+ * recreate — the editor state survives the way it survives a
+ * rotation). The parsed request lives in Compose state so a WARM
+ * delivery RECOMPOSES the composition with the new value: writing a
+ * plain field would leave the composition reading the stale one (a
+ * share landing on a live editor would silently do nothing).
  */
 class MainActivity : ComponentActivity() {
+
+    /**
+     * F-01 · the share intake slot: the LATEST parsed share request plus
+     * the kick counter that forces AppNav's import effect to re-run on
+     * every delivery (byte-identical requests included — re-sharing the
+     * same clip re-imports it, and the import is idempotent by
+     * fingerprint). Compose state, so onNewIntent's write recomposes.
+     */
+    private var pendingShare by mutableStateOf<ShareIntents.Request?>(null)
+    private var pendingShareKick by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Owner request 2026-11-24: the screen stays on while Ritimcraw is in front (long exports, playback
@@ -47,6 +72,9 @@ class MainActivity : ComponentActivity() {
         // this activity is visible; it is released the moment the app goes to the background.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
+        // F-01: a share that COLD-STARTS the app rides the launch intent
+        // (parsed before the composition, handed to it below).
+        acceptShareFrom(intent)
         // The single entry gate (color model v2 plan §6.4, F1-2): project.json
         // is read ONCE here, before any store touches it. Newer-than-build =>
         // the process goes read-only (every store write becomes an observable
@@ -85,9 +113,34 @@ class MainActivity : ComponentActivity() {
                             themeStore.put(mode)
                             themeMode = mode
                         },
+                        // F-01: the share intake slot — the live Compose
+                        // state reads, so a WARM onNewIntent delivery
+                        // recomposes AppNav with the new request + kick.
+                        pendingShare = pendingShare,
+                        pendingShareKick = pendingShareKick,
                     )
                 }
             }
         }
+    }
+
+    /**
+     * F-01 · a WARM share delivery: singleTop means the live activity
+     * receives ACTION_SEND/SEND_MULTIPLE/VIEW here instead of a
+     * recreate. The intent is set as current (the platform contract)
+     * and handed to the composition through the same slot; the kick
+     * forces the import effect's re-run.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptShareFrom(intent)
+    }
+
+    /** Parses the intent's share content into the slot (no-op when the intent carries none). */
+    private fun acceptShareFrom(intent: Intent?) {
+        val request = intent?.let { ShareIntents.fromIntent(it) } ?: return
+        pendingShare = request
+        pendingShareKick += 1
     }
 }
