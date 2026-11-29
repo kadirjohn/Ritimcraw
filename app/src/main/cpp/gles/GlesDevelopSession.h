@@ -201,6 +201,18 @@ struct DevelopFrameResult {
     uint32_t width = 0;
     uint32_t height = 0;
     std::string detail;
+    // BUG-07b (night 2026-11-29): the encoder leg's MaxCLL/MaxFALL
+    // reduction — the frame's peak/mean MaxRGB in ABSOLUTE nits, folded on
+    // the GL thread from the reduction SSBO's 256 cells. Valid only when
+    // [cllMeasured] is true (the HDR10 PQ arm set it; every SDR/HLG
+    // frame draws the pass as a no-op and stays false — HLG is
+    // scene-referred, no static metadata, the brief's own rule). The
+    // caller folds these into MaxCllFall.Fold.foldFrame; 0/negative sum
+    // never happens (the reduction only counts pixels it measured).
+    bool cllMeasured = false;
+    double cllPeakNits = 0.0;
+    double cllSumNits = 0.0;
+    uint32_t cllPixels = 0;
 };
 
 class DevelopSession {
@@ -236,6 +248,10 @@ public:
         const std::string& nrLumaSource,
         const std::string& storeFragmentSource,
         const std::string& blitFragmentSource,
+        // BUG-07b (night 2026-11-29): the CLL reduction fragment
+        // (GlesShaderSources.CLL_REDUCE_FRAGMENT), APPEND-ONLY last —
+        // the MaxCLL/MaxFALL measurement pass the encoder leg draws.
+        const std::string& cllReduceFragmentSource,
         std::string* detail,
         // E1d: open the session on an RGBA1010102 + window + recordable
         // EGL config (chosen by query, see EglSession::open). False =
@@ -335,6 +351,20 @@ public:
                    GpuDevelopPipeline::NodesLimits* limits, std::string* detail);
     bool setColorModelChain(const rawedit::GradeNode* nodes, int nodeCount, int outputMode,
                             const float* drtUniforms, uint64_t chainHash, std::string* detail);
+
+    // ---- BUG-07b (night 2026-11-29): the MaxCLL/MaxFALL reduction's snapshot ----
+    //
+    // The LAST encoder render's measured pair, read AFTER renderFrameToEncoder
+    // returned (the same thread — the snapshot is written under the session
+    // mutex when the job completes). False = the frame was not the HDR10 PQ
+    // arm (SDR/HLG: the pass never armed) or no encoder render ran — the
+    // caller then folds NOTHING (unknown, never a guessed number). The
+    // values are ABSOLUTE nits, the exact units MaxCllFall.Fold.foldFrame
+    // validates; the pair stays live until the next encoder render
+    // overwrites it.
+    bool lastCllMeasured() const;
+    double lastCllPeakNits() const;
+    double lastCllAverageNits() const;
 
     // See the destructor. Callable from the owning thread.
     void close();

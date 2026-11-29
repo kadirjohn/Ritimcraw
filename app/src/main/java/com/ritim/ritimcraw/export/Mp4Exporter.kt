@@ -205,6 +205,18 @@ interface Mp4Session {
         outputOetf: Int = -1,
     ): Boolean = false
 
+    /**
+     * BUG-07b (night 2026-11-29): the ENCODED session's last encoder
+     * render's MaxCLL/MaxFALL measurement — [measured, peakNits,
+     * averageNits], the same shape [GpuDevelop.cllSnapshot] serves, read
+     * right after a successful [renderFrameToEncoder] on the same thread.
+     * measured = 0.0 or null = the frame was not the HDR10 PQ arm: the
+     * caller folds NOTHING (unknown, never a guessed number). Default
+     * null keeps every fake honest (an encoded source's GPU leg is the
+     * only writer of this door).
+     */
+    fun lastCllSnapshot(handle: Long): DoubleArray? = null
+
     /** ptsUs of frame [frameIndex] (-1 on a bad handle). */
     fun framePts(handle: Long, frameIndex: Int): Long
 
@@ -533,6 +545,20 @@ interface GpuDevelop {
     fun closeSession(sessionHandle: Long)
 
     /**
+     * BUG-07b (night 2026-11-29): the LAST encoder render's
+     * MaxCLL/MaxFALL measurement — [measured, peakNits, averageNits] as
+     * the JNI seam's own shape, read AFTER [renderFrameToEncoderParcel]
+     * returned on the SAME thread. measured = 0.0 (the first slot) or
+     * null means the frame was not the HDR10 PQ arm (SDR/HLG never arm
+     * the reduction — HLG is scene-referred, no static metadata): the
+     * caller folds NOTHING and the finalize leaves the CTA codes at 0
+     * (unknown), never a guessed number. Default null keeps every fake
+     * honest (a fake that does not override it never fabricates a
+     * measurement).
+     */
+    fun cllSnapshot(sessionHandle: Long): DoubleArray? = null
+
+    /**
      * Renders one frame; null on failure (the session latches unhealthy).
      * GRADE PARCEL (commit b): the 30 scalar grade fields cross as ONE
      * flat FloatArray — GradeParcel.encode(grade), the GENERATED slot
@@ -723,6 +749,7 @@ internal object NativeGpuDevelop : GpuDevelop {
         GlesShaderSources.NR_LUMA,
         GlesShaderSources.STORE_FRAGMENT,
         GlesShaderSources.BLIT_FRAGMENT,
+        GlesShaderSources.CLL_REDUCE_FRAGMENT,
     )
 
     override fun openSessionTenBit(): Long = NativeSource.jniDevelopSessionOpenTenBit(
@@ -741,6 +768,7 @@ internal object NativeGpuDevelop : GpuDevelop {
         GlesShaderSources.NR_LUMA,
         GlesShaderSources.STORE_FRAGMENT,
         GlesShaderSources.BLIT_FRAGMENT,
+        GlesShaderSources.CLL_REDUCE_FRAGMENT,
     )
 
     // One probe per process: the EGL config set does not change while the app runs.
@@ -781,6 +809,14 @@ internal object NativeGpuDevelop : GpuDevelop {
 
     override fun setEncoderSurface(sessionHandle: Long, surface: Any?): Boolean =
         NativeSource.jniDevelopSessionSetEncoderSurface(sessionHandle, surface)
+
+    /**
+     * BUG-07b: the REAL CLL snapshot door — the JNI seam's own shape
+     * ([measured, peak, average]). The JVM fake's default null is the
+     * honest no-override (never a fabricated measurement).
+     */
+    override fun cllSnapshot(sessionHandle: Long): DoubleArray? =
+        NativeSource.jniDevelopSessionCllSnapshot(sessionHandle)
 
     /**
      * GRADE PARCEL (commit b): the REAL encoder parcel door — the JNI seam
@@ -2517,6 +2553,20 @@ class ExportPipeline(
             fun frameParcel(frameIndex: Int): FloatArray =
                 if (laneNeutral) gradeParcel
                 else GradeParcel.encode(frameGrade(frameIndex))
+            // BUG-07b (night 2026-11-29): the export's MaxCLL/MaxFALL
+            // fold — the JVM half of the GPU measurement. EVERY frame the
+            // GPU encoder leg drew folds its reduction in (the HDR10 arm
+            // armed the pass; an SDR/HLG frame measured nothing and folds
+            // NOTHING — the fold stays honestly unmeasured then, and the
+            // finalize leaves the CTA codes at 0). A mid-export CPU
+            // fallback stops the folding (the CPU leg is 8-bit SDR video;
+            // measuring PQ light from it would be a guess, which the wall
+            // bans) — the fold then holds the frames the GPU DID draw,
+            // and only a fold that saw EVERY frame patches the clli box
+            // (the all-frames rule below).
+            val cllFold = MaxCllFall.Fold()
+            var cllFramesDrawn = 0
+            var cllFramesMeasured = 0
             // E1f-2: the duplicate cache's slots (see the VIDEO branch's
             // reuse note) — loop-locals, so only the video branch writes
             // them and an audio block between two samples of the same
@@ -2622,6 +2672,34 @@ class ExportPipeline(
                                 false
                             }
                             if (drewSession) {
+                                // BUG-07b: the ENCODED session's own
+                                // measurement door — read on THIS thread,
+                                // right after the render (the bridge's
+                                // thread-local rule). A null/0-measured
+                                // answer (SDR/HLG frame, a fake) folds
+                                // nothing; an inconsistent pair (mean
+                                // above peak) throws the fold's own named
+                                // error — a broken reduction never
+                                // silently half-measures. activePixels 1:
+                                // the pair arrives PRE-reduced (the
+                                // session already divided by its own
+                                // pixel count), so the fold's slot is the
+                                // validation's own > 0 witness, never a
+                                // fabricated count.
+                                cllFramesDrawn++
+                                session.lastCllSnapshot(info.handle)?.let { snap ->
+                                    if (snap.size == 3 && snap[0] > 0.0) {
+                                        cllFold.foldFrame(
+                                            s.frameIndex,
+                                            MaxCllFall.FrameReduction(
+                                                peakNits = snap[1],
+                                                averageNits = snap[2],
+                                                activePixels = 1,
+                                            ),
+                                        )
+                                        cllFramesMeasured++
+                                    }
+                                }
                                 writer.drainEncoderInput()
                                 timing?.endFrame()
                                 done++
@@ -2662,6 +2740,31 @@ class ExportPipeline(
                                 false // no .so mid-export: latch below
                             }
                             if (drew) {
+                                // BUG-07b: the RAW develop session's
+                                // measurement door — the same fold, read
+                                // after the parcel render on this thread.
+                                // A null/0-measured answer folds nothing
+                                // (SDR/HLG frame — the pass never armed).
+                                cllFramesDrawn++
+                                try {
+                                    gpuDevelop.cllSnapshot(gpuSessionHandle)?.let { snap ->
+                                        if (snap.size == 3 && snap[0] > 0.0) {
+                                            cllFold.foldFrame(
+                                                s.frameIndex,
+                                                MaxCllFall.FrameReduction(
+                                                    peakNits = snap[1],
+                                                    averageNits = snap[2],
+                                                    activePixels = 1,
+                                                ),
+                                            )
+                                            cllFramesMeasured++
+                                        }
+                                    }
+                                } catch (e: IllegalStateException) {
+                                    // No .so mid-export: nothing to fold
+                                    // (the render above drew the frame;
+                                    // the measurement is observability).
+                                }
                                 writer.drainEncoderInput()
                                 timing?.endFrame()
                                 done++
@@ -2937,20 +3040,65 @@ class ExportPipeline(
                         planRun?.note("mdcv: patched ROM 10000x minLuminance to ${com.ritim.ritimcraw.export.hevc.HdrStaticMetadata.MIN_LUMINANCE_INDUSTRY_CODE}")
                     }
                 }
+                // BUG-07b (night 2026-11-29): the clli PATCH leg — the
+                // GPU half of the measurement landed, so the fold's pair
+                // crosses into the file's own clli box (fea74621's
+                // patchClli, the same seek walk the mdcv patch rides).
+                // The ALL-FRAMES rule: a measurement that saw every
+                // video sample drawn AND measured patches; anything less
+                // (a mid-export CPU fallback, a refused frame, a
+                // measurement error on one frame) leaves the box at the
+                // muxer's own pair — the honest unknown, never a pair
+                // computed from a subset of the program. patchClli's own
+                // require() (the u16 range) is the honest ceiling: the
+                // fold already clamps to CLL_MAX_CODE, so a legal pair
+                // never throws here. A file whose muxer wrote NO clli
+                // box answers false (V1 never inserts) — the note below
+                // reports the file's own state, never a constant.
+                val allFramesOnGpu =
+                    cllFramesDrawn == videoSamples.size && cllFramesMeasured == cllFramesDrawn
+                val measured = if (allFramesOnGpu) cllFold.contentLightLevel() else null
+                if (measured != null) {
+                    runCatching {
+                        val patched = Mp4Boxes.patchClli(
+                            File(outPath),
+                            maxCll = measured.maxCll,
+                            maxFall = measured.maxFall,
+                        )
+                        if (patched) {
+                            planRun?.note(
+                                "clli patch: maxCll=${measured.maxCll} maxFall=${measured.maxFall} " +
+                                    "frames=${cllFramesMeasured}/${videoSamples.size} (the GPU reduction's fold)"
+                            )
+                        } else {
+                            planRun?.note(
+                                "clli patch: no clli box to patch (the muxer wrote none; the measured pair " +
+                                    "maxCll=${measured.maxCll} maxFall=${measured.maxFall} could not cross)"
+                            )
+                        }
+                    }
+                } else if (cllFramesDrawn > 0) {
+                    planRun?.note(
+                        "clli patch: skipped (measured ${cllFramesMeasured} of ${videoSamples.size} frames " +
+                            "on the GPU; a partial measurement is not the program's pair — the box keeps the muxer's own)"
+                    )
+                }
                 // BUG-07 (night 2026-11-29): the clli state line — the
                 // finalize READS what the muxer actually wrote (the same
                 // source-independent walk the mdcv patch rides) and puts
                 // the honest pair on the trail. 0/0 is CTA-861.3's
-                // "unknown": the MaxRGB measurement leg is GPU-pending
-                // (a CPU-path frame is 8-bit SDR — measuring PQ light
-                // from it would be a guess, which the wall bans), so the
-                // line names the pending state instead of inventing a
-                // number. A file whose muxer wrote no clli box (the
-                // SEI-only x265/ffmpeg shape) reports present=false —
-                // the honest absence, never a silent skip. The read
-                // failing at all (a truncated tree the reader refuses
-                // to guess at) rides the same runCatching honesty: no
-                // line, never a fabricated one.
+                // "unknown": a CPU-path frame is 8-bit SDR — measuring
+                // PQ light from it would be a guess, which the wall
+                // bans — so the line names the pending state instead of
+                // inventing a number. A file whose muxer wrote no clli
+                // box (the SEI-only x265/ffmpeg shape) reports
+                // present=false — the honest absence, never a silent
+                // skip. The read failing at all (a truncated tree the
+                // reader refuses to guess at) rides the same
+                // runCatching honesty: no line, never a fabricated one.
+                // BUG-07b: after the patch leg the READ reports the
+                // file's own bytes — patched pair, muxer pair, or the
+                // honest absence — the single source of the trail.
                 runCatching {
                     val clli = Mp4Boxes.readClli(File(outPath))
                     if (clli != null) {

@@ -84,6 +84,9 @@ object GlesShaderValidator {
         /** STORE_FRAGMENT — GLSL ES 3.10 fragment (SSBO write), readback. */
         STORE_FRAGMENT("#version 310 es"),
 
+        /** CLL_REDUCE_FRAGMENT — GLSL ES 3.10 fragment (SSBO atomics), the MaxCLL/MaxFALL reduction (BUG-07b). */
+        CLL_REDUCE_FRAGMENT("#version 310 es"),
+
         /** BLIT_FRAGMENT — GLSL ES 3.00 fragment, the encoder-Surface blit. */
         BLIT_FRAGMENT("#version 300 es"),
 
@@ -180,6 +183,7 @@ object GlesShaderValidator {
             Kind.NR_LUMA -> nrLumaProblems(stripped, out)
             Kind.GLITTER_ENCODE -> glitterEncodeProblems(stripped, out)
             Kind.STORE_FRAGMENT -> storeFragmentProblems(stripped, out)
+            Kind.CLL_REDUCE_FRAGMENT -> cllReduceProblems(stripped, out)
             Kind.BLIT_FRAGMENT -> blitFragmentProblems(stripped, out)
             Kind.WINDOW_FRAGMENT -> windowFragmentProblems(stripped, out)
             Kind.NODES -> nodesProblems(stripped, out)
@@ -2632,6 +2636,71 @@ object GlesShaderValidator {
         // The throwaway color output keeps the pass legal on drivers that
         // dislike zero-output fragment shaders (the SSBO is the real
         // output; the RGBA8 target is never read).
+        if (!s.contains("out vec4 oCol;")) {
+            out += "missing `out vec4 oCol;` (the throwaway color output — " +
+                "the SSBO is the real output, but the pass must still write " +
+                "a legal fragment output)"
+        }
+    }
+
+    /**
+     * CLL_REDUCE_FRAGMENT's contract (BUG-07b, the GPU MaxCLL/MaxFALL
+     * half): the reduction is a FULL-RESOLUTION pass over the develop
+     * texture writing 256 per-cell triples through integer buffer
+     * atomics — every token below names the break it guards against
+     * (a dropped decode makes the metric codes-not-nits; a dropped gate
+     * makes SDR/HLG exports pay; a dropped atomic makes the fold a
+     * guess, which the brief bans).
+     */
+    private fun cllReduceProblems(s: String, out: MutableList<String>) {
+        if (!s.contains("layout(std430, binding = 0) buffer CllBuf")) {
+            out += "missing `layout(std430, binding = 0) buffer CllBuf` " +
+                "(the session attaches the reduction SSBO to binding point 0 " +
+                "with glBindBufferBase and assumes std430 tight uint packing)"
+        }
+        if (!s.contains("uniform highp sampler2D uSrc;")) {
+            out += "missing `uniform highp sampler2D uSrc;` (the session " +
+                "attaches the develop texture)"
+        }
+        if (!s.contains("uniform ivec2 uSize;")) {
+            out += "missing `uniform ivec2 uSize;` (the session sets it)"
+        }
+        if (!s.contains("uniform int uMeasure;")) {
+            out += "missing `uniform int uMeasure;` (the HDR10-only gate — " +
+                "0 is the no-op draw every SDR/HLG frame takes)"
+        }
+        if (!s.contains("pqDecodeNits")) {
+            out += "missing the `pqDecodeNits` ST.2084 EOTF decode " +
+                "(the metric is ABSOLUTE nits — the PQ CODE arithmetic mean " +
+                "the brief bans would read a fraction of the true light)"
+        }
+        if (!s.contains("floatBitsToUint(nits)")) {
+            out += "missing the `floatBitsToUint(nits)` monotone float-bits " +
+                "trick (integer-only atomics need the bit pattern; exact for " +
+                "the non-negative light domain)"
+        }
+        if (!s.contains("atomicMax(cellPeak[cell], bits)")) {
+            out += "missing the `atomicMax(cellPeak[cell], bits)` peak fold " +
+                "(the per-cell max is the reduction's own MaxCLL candidate)"
+        }
+        if (!s.contains("atomicAdd(cellSum[cell], quanta)")) {
+            out += "missing the `atomicAdd(cellSum[cell], quanta)` sum fold " +
+                "(the per-cell fixed-point sum is MaxFALL's candidate)"
+        }
+        if (!s.contains("atomicAdd(cellCount[cell], 1u)")) {
+            out += "missing the `atomicAdd(cellCount[cell], 1u)` count fold " +
+                "(the honest denominator of the frame mean, never a guessed " +
+                "pixel count)"
+        }
+        if (!s.contains("if (uMeasure != 1)")) {
+            out += "missing the `if (uMeasure != 1)` gate arm (a frame the " +
+                "session did not arm must write NOTHING — never a zero, " +
+                "never a partial fold)"
+        }
+        if (!s.contains("texelFetch(uSrc, g, 0)")) {
+            out += "missing the `texelFetch(uSrc, g, 0)` fetch " +
+                "(integer texel fetch — no sampling filters are involved)"
+        }
         if (!s.contains("out vec4 oCol;")) {
             out += "missing `out vec4 oCol;` (the throwaway color output — " +
                 "the SSBO is the real output, but the pass must still write " +
