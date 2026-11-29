@@ -124,6 +124,15 @@ Notlar (süpervizör): (a) 1. madde "MCRAW'dan kırpma" — taslakta sıra liste
 - CİHAZ APK: güncel APK her iki paketle kurulu (11:31) — S1.5'in yeni vakaları DAHİL.
 - Döngü ajanı tur 2: işçiler bittiği için raporlandı (değişiklik yok kalıcı).
 
+## SAHİP CİHAZ TESTİ DÖNÜŞÜ (29-11 ~16:30, süpervizör teşhisi)
+Sahip 3 bulgu bildirdi: (1) timeline'da görüntü blokları görünmüyor, hâlâ dosya adı yazıyor; (2) "Split at" buton satırı ekrana sığmıyor; (3) timeline özellikleri Klipp kadar güçlü değil.
+- (1) TEŞHİS: sahibin telefonu (Xiaomi 25010PN30G, adb-c828102d) 12:02 APK'sındaydı — TL-M1 (15:45 merge) o cihaza hiç gitmemişti; kurulumlar Pixel 9'a (o an bağlı tek cihaz) yapılmış. Süpervizör 16:56'da güncel APK'yı Xiaomi'ye kurdu. Cihazda timeline'daki 3 klibin 3'nün PNG'si mevcut (b11bc1f5…, 6ea489df…, 7783a422…) — filmstrip veriyle çalışacak. Sahip uygulamayı yeniden açacak.
+- (2) TEŞHİS: OperationButton satırı 5×weight(1f) buton ~360dp ekranda buton başına ~68dp; tr "Oynatma başında böl" ~100dp, maxLines=1 kırpma → taşma görünümü. GERÇEK BUG → TL-M2 işçisi.
+- (3) Yol haritası: TL-M2 (op satırı + haptikler) → TL-M3 (pinch zoom) → TL-M4 (razor/bıçak jesti + fling-yukarı silme) → TL-M5 (lasso) → TL-M6 (animasyonlu track + playhead takibi). Sıra TimelineScreen.kt yoğunluğundan SERİ (paralel işçi çakışır).
+
+## TL-M2 (AÇILDI, 29-11 ~17:00)
+İş: (a) op satırı taşma düzeltmesi — kısa etiketler (tr "Böl", en "Split"), tam anlam contentDescription'a, satır dar ekranda dürüst davranış; (b) Klipp'ten haptik disiplini (M3 diliyle): snap anında tick (drag/scrub), scrub sırasında playhead klip kenarı geçince tick — ThemeSlider'ın LocalHapticFeedback deseni. Pure tetik kuralı + JVM testi zorunlu. Kapılar + atomik commit + rapor.
+
 ## SAHİP İSTEĞİ (29-11 öğle, süpervizör notu)
 **S-CONF: Çoklu paylaşım onayı (MCRAW da dahil).** Sahip: ".mcraw dosyalarını android tanısın, open edebilsin, share edip ritimcraw seçince de algılasın. bunlar galiba zaten var, ama eğer user birden fazla .mcraw seçip share ederse bunları da add to library? diye sorsun."
 **DURUM (DENETİM ACCEPT + MERGE + APK, 29-11 14:5x):** işçi commit'i 51716818 idi; denetçi 8 noktayı bağımsız doğruladı → **ACCEPT** (tek bulgu F-1 NİT: a11y pin'i 4617'de `text = {` satırını işaret ediyordu, gerçek clickable 4623'te — süpervizör 1 satır düzeltip commit'i amend etti → **9584a997**). Kapılar (amend sonrası, worktree'de): app 4503/0, desktop 52 SUCCESS. **MERGE: 37ae3b21** (`merge: multi-share confirmation (S-CONF ...)`), main ağaç temiz. APK main'den yeniden üretildi (45.9 MB, 14:54) ve cihaza kuruldu (Pixel 9, adb-4B170DLAQ0012C, Success, lastUpdateTime 14:54:55). Denetçi öne çıkanları: onaysız import kaçışı YOK (gate 2 çağrı noktasıyla kapalı; MainActivity pendingShare'i kick'ten ÖNCE yazar — yarış yok), iptal 3 yoldan sıfır-byte (sniff/grant/import yok), tek-dosya yolu runShareImport ile VERBATIM birebir, kapılar kendi koşumlarıyla aynı (4503/0 + 52). Cihaz testi sahibin sabah listesi: 2+ .mcraw share → onay dialog → Kitaplığa ekle/İptal/Geri; tek .mcraw share → mevcut tek-klip dialog.
