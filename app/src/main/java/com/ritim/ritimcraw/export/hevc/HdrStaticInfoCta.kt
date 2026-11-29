@@ -132,6 +132,18 @@ object HdrStaticInfoCta {
             return out
         }
 
+        /**
+         * BUG-07 (night 2026-11-29): the measurement-day seam — the SAME
+         * blob with the CONTENT half (MaxCLL/MaxFALL) replaced by the
+         * MEASURED pair. The canonical instances stay 0/0 (unknown — a
+         * guessed number is banned); the day the MaxRGB reduction
+         * produces real values, this overload builds the encoder's blob
+         * from them in one call. Everything outside offsets 21..24 is
+         * byte-identical to [blob] (the static half never re-derives).
+         */
+        fun blob(display: MasteringDisplayCta, maxCll: Int, maxFall: Int): ByteArray =
+            copy(maxCll = maxCll, maxFall = maxFall).blob(display)
+
         companion object {
             /**
              * Parse the 25-byte Type 1 block's STATIC half (the

@@ -2900,6 +2900,32 @@ class ExportPipeline(
                         planRun?.note("mdcv: patched ROM 10000x minLuminance to ${com.ritim.ritimcraw.export.hevc.HdrStaticMetadata.MIN_LUMINANCE_INDUSTRY_CODE}")
                     }
                 }
+                // BUG-07 (night 2026-11-29): the clli state line — the
+                // finalize READS what the muxer actually wrote (the same
+                // source-independent walk the mdcv patch rides) and puts
+                // the honest pair on the trail. 0/0 is CTA-861.3's
+                // "unknown": the MaxRGB measurement leg is GPU-pending
+                // (a CPU-path frame is 8-bit SDR — measuring PQ light
+                // from it would be a guess, which the wall bans), so the
+                // line names the pending state instead of inventing a
+                // number. A file whose muxer wrote no clli box (the
+                // SEI-only x265/ffmpeg shape) reports present=false —
+                // the honest absence, never a silent skip. The read
+                // failing at all (a truncated tree the reader refuses
+                // to guess at) rides the same runCatching honesty: no
+                // line, never a fabricated one.
+                runCatching {
+                    val clli = Mp4Boxes.readClli(File(outPath))
+                    if (clli != null) {
+                        val unknown = clli.maxCll == 0 && clli.maxFall == 0
+                        planRun?.note(
+                            "clli: present=true maxCll=${clli.maxCll} maxFall=${clli.maxFall}" +
+                                (if (unknown) " (unknown-when-0; the measurement leg is GPU-pending)" else ""),
+                        )
+                    } else {
+                        planRun?.note("clli: present=false (the muxer wrote no clli box)")
+                    }
+                }
             }
             timing?.close(
                 sourceW = info.width,

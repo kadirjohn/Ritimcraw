@@ -146,6 +146,37 @@ class HdrStaticInfoCtaTest {
         assertArrayEquals(unknown, measured)
     }
 
+    // ---- BUG-07 (night 2026-11-29): the measured-CLL blob leg ----
+
+    @Test
+    fun the_measured_cll_pair_rewrites_only_the_content_half_of_the_blob() {
+        // The measurement-day seam: the canonical instance keeps its
+        // 0/0 unknown pair (the constant stays untouched — a guessed
+        // number is banned), and the MEASURED pair rides a copy. The
+        // blob's static half (display, luminances) is byte-identical;
+        // only offsets 21..24 change — the CTA content half.
+        val unknown = HdrStaticInfoCta.P3_D65_1000NITS.blob(HdrStaticInfoCta.P3_D65)
+        val measured = HdrStaticInfoCta.P3_D65_1000NITS.blob(
+            HdrStaticInfoCta.P3_D65,
+            maxCll = 1000, maxFall = 400,
+        )
+        assertEquals(HdrStaticInfoCta.TYPE1_BYTES, measured.size)
+        assertEquals(unknown.size, measured.size)
+        var diff = 0
+        for (i in unknown.indices) if (unknown[i] != measured[i]) diff++
+        assertEquals(4, diff)
+        // The measured pair lands at 21/23, LITTLE-ENDIAN u16.
+        fun u16le(i: Int) = (measured[i].toInt() and 0xFF) or ((measured[i + 1].toInt() and 0xFF) shl 8)
+        assertEquals(1000, u16le(21))
+        assertEquals(400, u16le(23))
+        assertEquals(0xE8, measured[21].toInt() and 0xFF)  // 1000 LE low byte
+        assertEquals(0x03, measured[22].toInt() and 0xFF)  // 1000 LE high byte
+        assertEquals(0x90, measured[23].toInt() and 0xFF)  // 400 LE low byte
+        assertEquals(0x01, measured[24].toInt() and 0xFF)  // 400 LE high byte
+        // The static half is the canonical blob's own bytes.
+        for (i in 1..20) assertEquals(unknown[i], measured[i])
+    }
+
     // ---- the encode helpers (float -> code, half-up) ----
 
     @Test
