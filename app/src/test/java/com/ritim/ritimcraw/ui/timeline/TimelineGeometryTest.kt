@@ -226,6 +226,50 @@ class TimelineGeometryTest {
         assertFalse(history.canRedo)
     }
 
+    // ---- TL-M2: which snap point a drag position landed on ----
+
+    @Test
+    fun snap_applied_to_returns_the_point_it_landed_on() {
+        // The haptic tick's data source (TL-M2): the SAME snap rule the
+        // drag preview uses (TimelineOps.snap), exposed as "WHICH point
+        // did this raw position stick to" — 89 is within 2 of 90, so it
+        // stuck to 90.
+        assertEquals(90.0, TimelineGeometry.snapAppliedTo(89.0, listOf(0.0, 90.0), 2.0)!!, 0.0)
+        // The exact hit: the raw position IS the point.
+        assertEquals(90.0, TimelineGeometry.snapAppliedTo(90.0, listOf(0.0, 90.0), 2.0)!!, 0.0)
+    }
+
+    @Test
+    fun snap_applied_to_returns_null_when_nothing_is_near() {
+        // 50 is farther than 2 from every candidate: the drag position
+        // floats free — no snap, no tick (null is "no landing").
+        assertNull(TimelineGeometry.snapAppliedTo(50.0, listOf(0.0, 90.0), 2.0))
+        // Empty candidates: nothing to land on, honestly.
+        assertNull(TimelineGeometry.snapAppliedTo(50.0, emptyList(), 2.0))
+    }
+
+    @Test
+    fun snap_applied_to_agrees_with_move_drag_start_snap() {
+        // The load-bearing agreement (TL-M2): moveDragStart SNAPS through
+        // TimelineOps.snap, so the tick's view of the landing and the
+        // PREVIEW's view of the position can never disagree — the finger
+        // ticks exactly when the block it watches sticks.
+        val c = clip(start = 0.0, end = 90.0)
+        val p = project(c)
+        val candidates = TimelineOps.snapCandidates(p)
+        for (delta in listOf(-30.0, -2.0, 0.0, 1.9, 2.0, 88.0, 89.0, 200.0)) {
+            val raw = c.timelineRange.start + delta
+            val start = TimelineGeometry.moveDragStart(c, delta, candidates, 2.0)
+            val landed = TimelineGeometry.snapAppliedTo(raw, candidates, 2.0)
+            // When the drag clamps at 0 or floats free (no snap), there
+            // is no distinct landing to announce; when it stuck to a
+            // candidate, the candidate IS the start the preview shows.
+            if (landed != null && landed >= 0.0) {
+                assertEquals(landed, start, 0.0)
+            }
+        }
+    }
+
     // ---- the edits a drag commits (the no-op guards) ----
 
     @Test
