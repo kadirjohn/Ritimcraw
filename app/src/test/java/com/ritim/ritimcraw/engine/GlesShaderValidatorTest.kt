@@ -161,6 +161,35 @@ class GlesShaderValidatorTest {
         )
     }
 
+    // ---- WINDOW_FRAGMENT's present filter (GPU preview blit fix,
+    // 2026-11-30): the window draw's filtered resample is text-pinned like
+    // the crop block; the real-GPU behaviour is WindowFilterHostGpuTest.
+
+    @Test
+    fun window_fragment_carries_the_gated_present_filter() {
+        val src = GlesShaderSources.WINDOW_FRAGMENT
+        assertTrue(src.contains("uniform int uFilter;"))
+        assertTrue(src.contains("uFilter == 1"))
+        assertTrue(src.contains("c = filteredSample(st);"))
+        // The stats draw's legacy read stays (uFilter 0): the pack is byte-identical.
+        assertTrue(src.contains("c = texture(uSrc, st).rgb;"))
+        // texelFetch only: no LINEAR sampler state on the RGBA32F texture (the white-window pin).
+        assertTrue(!src.contains("textureLod") && !src.contains("textureGrad"))
+    }
+
+    @Test
+    fun a_window_fragment_with_the_present_filter_dropped_is_reported() {
+        val src = GlesShaderSources.WINDOW_FRAGMENT
+            .replace("c = filteredSample(st);", "c = texture(uSrc, st).rgb;")
+        val problems = GlesShaderValidator.problems(src, GlesShaderValidator.Kind.WINDOW_FRAGMENT)
+        assertTrue("expected a present-filter problem, got: $problems", problems.any { it.contains("filteredSample") })
+        val noUniform = GlesShaderSources.WINDOW_FRAGMENT.replace("uniform int uFilter;", "uniform int uFilterX;")
+        assertTrue(
+            GlesShaderValidator.problems(noUniform, GlesShaderValidator.Kind.WINDOW_FRAGMENT)
+                .any { it.contains("uFilter") },
+        )
+    }
+
     // ---- WINDOW_FRAGMENT's zebra uniforms (A3 GPU zebra, owner request
     // 2026-11-23, guide §A3). The zebra block is text-pinned exactly like
     // the crop block above: the four uniforms, the byte-exact decision

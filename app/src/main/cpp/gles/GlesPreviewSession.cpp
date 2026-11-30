@@ -291,6 +291,10 @@ struct PreviewSession::Impl {
     // scopes stay CLEAN.
     GLint windowZebraOnLoc = -1, windowZebraThresholdLoc = -1,
           windowZebraPeriodLoc = -1, windowZebraAlphaLoc = -1;
+    // The present filter (GPU preview blit fix, 2026-11-30): 1 on the
+    // window draw (WINDOW_FRAGMENT's filteredSample), 0 on the stats draw
+    // (the NEAREST read, the pack stays byte-identical).
+    GLint windowFilterLoc = -1;
 
     // The stats pack's resources (the ONLY readback on this path):
     // statsTex is the window pass's stats target; statsScratchTex is the
@@ -885,12 +889,14 @@ bool PreviewSession::Impl::initOnGlThread(
     windowZebraThresholdLoc = glGetUniformLocation(windowProgram, "uZebraThreshold");
     windowZebraPeriodLoc = glGetUniformLocation(windowProgram, "uZebraPeriod");
     windowZebraAlphaLoc = glGetUniformLocation(windowProgram, "uZebraAlpha");
+    windowFilterLoc = glGetUniformLocation(windowProgram, "uFilter");
     if (windowSrcLoc < 0 || windowSrcSizeLoc < 0 || windowRectLoc < 0 ||
         windowOrientationLoc < 0 ||
         windowCropOnLoc < 0 || windowCropRectLoc < 0 || windowCropOutLoc < 0 ||
         windowCropZoomLoc < 0 || windowCropCosLoc < 0 || windowCropSinLoc < 0 ||
         windowZebraOnLoc < 0 || windowZebraThresholdLoc < 0 ||
-        windowZebraPeriodLoc < 0 || windowZebraAlphaLoc < 0) {
+        windowZebraPeriodLoc < 0 || windowZebraAlphaLoc < 0 ||
+        windowFilterLoc < 0) {
         *detail = "shader-contract: missing a window uniform";
         return false;
     }
@@ -1372,6 +1378,12 @@ void PreviewSession::Impl::runJob(const PreviewFrameRequest& req,
                 glUniform1i(windowZebraThresholdLoc, req.zebraThreshold);
                 glUniform1i(windowZebraPeriodLoc, req.zebraPeriod);
                 glUniform1f(windowZebraAlphaLoc, req.zebraAlpha);
+                // THE PRESENT FILTER (GPU preview blit fix, 2026-11-30):
+                // the window draw resamples with manual bilinear (and a
+                // footprint grid when minifying) instead of the NEAREST
+                // read that stair-stepped the GPU preview next to the CPU
+                // Image's bilinear draw of the SAME-size frame.
+                glUniform1i(windowFilterLoc, 1);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 // The draw's own error check runs FIRST — the probe below
                 // drains GL errors (its own), and a drain before this
@@ -1869,6 +1881,9 @@ void PreviewSession::Impl::runJob(const PreviewFrameRequest& req,
     glUniform1i(windowZebraThresholdLoc, req.zebraThreshold);
     glUniform1i(windowZebraPeriodLoc, req.zebraPeriod);
     glUniform1f(windowZebraAlphaLoc, req.zebraAlpha);
+    // The stats draw keeps the legacy NEAREST read (uFilter 0): the pack
+    // the scopes and the parity sweeps consume stays byte-identical.
+    glUniform1i(windowFilterLoc, 0);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (glErrorAfter("glDrawArrays(stats window)", &out.detail) != GL_NO_ERROR) return;
 

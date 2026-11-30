@@ -216,7 +216,14 @@ if [[ "$(uname)" == "Darwin" ]]; then
   # GPU vs reconstructHighlightsCfa, driven by app/src/main/cpp/gles/HlrPasses.h. Run by HlrHostGpuParityTest.
   "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -I"$ROOT/app/src/main/cpp/gles" "$ROOT/core/tests/hlr_gpu_parity.cpp" \
     "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -framework OpenGL -o "$BUILD/hlr_gpu_parity"
+  # window_filter_gpu <shader dir> — the GPU preview's window present (WINDOW_FRAGMENT, uFilter 1) on the host GPU
+  # vs its documented filter (GPU preview blit fix, 2026-11-30). Run by WindowFilterHostGpuTest; macOS only.
+  "$CXX" "${FLAGS[@]}" "$ROOT/core/tests/window_filter_gpu.cpp" -framework OpenGL -o "$BUILD/window_filter_gpu"
 fi
+# test_preview_dims: the GPU preview develops at exactly the CPU preview tier's size
+# (app/src/main/cpp/gles/PreviewDims.h vs real developThumbnail runs).
+"$CXX" "${FLAGS[@]}" -I"$ROOT/app/src/main/cpp/gles" "${INCLUDES[@]}" "$ROOT/core/tests/test_preview_dims.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_preview_dims"
 
 # hr_measure <clip.mcraw> <frame> — highlight-recovery M0 (docs/HIGHLIGHT_RECOVERY_PLAN.md): where the sensor
 # channels really clip (raw code pile-up vs metadata white, stage-3 detection hits/misses) on a real frame.
@@ -522,6 +529,8 @@ echo "== running test_opendrt =="
 (cd "$ROOT" && "$BUILD/test_opendrt")
 echo "== running test_opendrt_async =="
 "$BUILD/test_opendrt_async"
+echo "== running test_preview_dims =="
+"$BUILD/test_preview_dims"
 echo "== running test_gpu_nodes_logic =="
 "$BUILD/test_gpu_nodes_logic"
 echo "== running test_node_chain_wire =="

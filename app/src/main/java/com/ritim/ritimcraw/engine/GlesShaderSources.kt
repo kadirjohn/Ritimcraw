@@ -3553,7 +3553,20 @@ void main() {
      * HALF-TEXEL CLAMP: uSrcSize exists for the clamp (an unused uniform
      * would be optimized out and the session's all-uniforms lookup would
      * fail loudly) — normalized st never crosses the source's edge
-     * texel centers.
+     * texel centers. Since the blit fix (below) this branch serves ONLY the
+     * stats draw.
+     *
+     * THE PRESENT FILTER (GPU preview blit fix, 2026-11-30): uFilter = 1 on
+     * the WINDOW draw replaces the uncropped texture() read with
+     * filteredSample — manual bilinear (4x texelFetch, taps clamped to
+     * [0,1] like the CPU Image's 8-bit bitmap) when magnifying or minifying
+     * up to 2:1, an n x n grid of such taps over the pixel footprint past
+     * 2:1. Owner report: GPU preview stair-stepped (curtain lines) while
+     * the CPU preview looked smooth — the cause was this pass's NEAREST
+     * read of the same-size develop frame (the render dims are identical
+     * on both backends), not a lower tier. The stats draw passes uFilter
+     * = 0 and keeps the NEAREST read, so the stats pack (scopes, parity
+     * sweeps) is byte-identical to the pre-fix pass.
      *
      * Input: uSrc — the session's RGBA32F develop texture (top-row-first)
      * for BOTH the window and stats draws, sampled NEAREST — the NEAREST
@@ -3686,12 +3699,67 @@ uniform int uZebraOn;          // 1 = the zebra decisions run (the gate)
 uniform int uZebraThreshold;   // the clip value, luma8 >= this stripes
 uniform int uZebraPeriod;      // the stripe period in window pixels
 uniform float uZebraAlpha;     // [0,1]: the black blend fraction
+// The present filter (GPU preview blit fix, 2026-11-30): 1 = the WINDOW draw's
+// filtered resample (manual bilinear, supersampled when minifying), 0 = the
+// legacy NEAREST texture() read the STATS draw keeps (its pack stays
+// byte-identical). See filteredSample below.
+uniform int uFilter;
 
 out vec4 oCol;
 
 // The 8-bit level of a float color: clamp [0,1], round-ties-up x255 (toByte's shape).
 vec3 q8(vec3 v) {
     return floor(clamp(v, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+}
+
+// One manual bilinear tap at SOURCE pixel position sp (texel centers at
+// i + 0.5): 4x texelFetch with per-axis index clamping, the crop branch's
+// tap geometry. Each tap is clamped to [0,1] first -- the CPU preview's
+// Compose Image interpolates the already clamped 8-bit bitmap, so a
+// clipped highlight (> 1.0 in this float texture) must not bleed into its
+// neighbours. texelFetch only: the RGBA32F develop texture stays NEAREST
+// (the white-window pin), no LINEAR sampler state is ever read.
+vec3 bilinearTap(vec2 sp) {
+    ivec2 p0 = clamp(ivec2(floor(sp - 0.5)), ivec2(0), uSrcSize - ivec2(1));
+    ivec2 p1 = min(p0 + 1, uSrcSize - 1);
+    vec2 f = clamp(sp - 0.5 - vec2(p0), 0.0, 1.0);
+    vec3 c00 = clamp(texelFetch(uSrc, p0, 0).rgb, 0.0, 1.0);
+    vec3 c10 = clamp(texelFetch(uSrc, ivec2(p1.x, p0.y), 0).rgb, 0.0, 1.0);
+    vec3 c01 = clamp(texelFetch(uSrc, ivec2(p0.x, p1.y), 0).rgb, 0.0, 1.0);
+    vec3 c11 = clamp(texelFetch(uSrc, p1, 0).rgb, 0.0, 1.0);
+    vec3 t = c00 + (c10 - c00) * f.x;
+    vec3 b = c01 + (c11 - c01) * f.x;
+    return t + (b - t) * f.y;
+}
+
+// The window present's resample (GPU preview blit fix, 2026-11-30). Before
+// this the window draw read the NEAREST-pinned develop texture with
+// texture(): a 960x540 paused-tier frame drawn into a 1432x802 window
+// duplicated every other texel (stair-stepped curtain lines), and the
+// full-res settle frame drawn smaller dropped texels (aliasing), while the
+// CPU backend's Compose Image filters bilinearly. fp is the footprint of
+// one window pixel in SOURCE texels per source axis (the 90/270 fold swaps
+// which window axis feeds which source axis). Magnifying (fp <= 2): one
+// bilinear tap at the pixel centre -- the CPU Image's own filter.
+// Minifying past 2:1: an n x n grid of bilinear taps spread over the
+// footprint (n = ceil(fp / 2), at most 4), so every source texel under the
+// pixel contributes (a box-like filter) instead of being skipped.
+vec3 filteredSample(vec2 st) {
+    vec2 sp = st * vec2(uSrcSize);
+    // (% 180: the 90/270 arms, spelled apart from the fold's own token,
+    // which the compose-order pin locates by its first occurrence.)
+    vec2 fp = (uOrientation % 180 == 90)
+        ? vec2(uSrcSize) / uRect.wz : vec2(uSrcSize) / uRect.zw;
+    ivec2 n = clamp(ivec2(ceil(fp * 0.5)), ivec2(1), ivec2(4));
+    if (n.x == 1 && n.y == 1) return bilinearTap(sp);
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < n.y; ++j) {
+        for (int i = 0; i < n.x; ++i) {
+            vec2 o = (vec2(float(i), float(j)) + 0.5) / vec2(n) - 0.5;
+            acc += bilinearTap(sp + o * fp);
+        }
+    }
+    return acc / float(n.x * n.y);
 }
 
 void main() {
@@ -3775,7 +3843,11 @@ void main() {
         vec3 topo = c00 + (c10 - c00) * f.x;
         vec3 bottom = c01 + (c11 - c01) * f.x;
         c = topo + (bottom - topo) * f.y;
+    } else if (uFilter == 1) {
+        // The window present (uncropped): the filtered resample above.
+        c = filteredSample(st);
     } else {
+        // The stats draw (uFilter 0), byte-identical to the pre-fix pass.
         // Half-texel clamp: normalized sampling never crosses the source's
         // edge texel centers (bilinear would blend against the clamp border
         // otherwise). This line is why uSrcSize exists.
