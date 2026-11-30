@@ -482,7 +482,8 @@ TEST_CASE("developCpu_golden_hashes_unchanged_without_lut") {
         g.highlights = -55.0f;
         auto img = developCpu(s.cfa.data(), s.info, s.meta, g);
         // Re-baselined 2026-11-30 (round 2), same reason as fixture B (this one has Highlights -55).
-        CHECK(fnv1a(img) == 0x2c673308caaacd83ULL);
+        // Round 3 re-baseline (2026-11-30): own-pixel clip proximity, P^2 damping of darker detail, clipped-colour move.
+        CHECK(fnv1a(img) == 0x9f2df16e2924cd83ULL);
     }
 }
 

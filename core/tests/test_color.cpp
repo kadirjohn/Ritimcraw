@@ -1279,7 +1279,8 @@ TEST_CASE("router: nullptr binding is byte-identical to the legacy pair") {
         g.exposureEv = 2.1f;
         g.highlights = -55.0f;
         auto img = rawedit::developCpu(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(img) == 0x2c673308caaacd83ULL);
+        // Round 3 re-baseline (2026-11-30): own-pixel clip proximity, P^2 damping of darker detail, clipped-colour move.
+        CHECK(fnv1a(img) == 0x9f2df16e2924cd83ULL);
     }
     // The ACES golden anchor of test_develop.cpp (the tonemap path through
     // the router): 0.18 flat + tonemap 1 lands on 0.26581848.

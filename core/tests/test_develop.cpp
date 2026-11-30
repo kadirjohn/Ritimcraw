@@ -525,7 +525,9 @@ TEST_CASE("neutral_tone_grade_is_bit_identical_to_old_pipeline") {
         g.highlights = -55.0f;
         auto img = developCpu(s.cfa.data(), s.info, s.meta, g);
         // Re-baselined 2026-11-30 (round 2), same reason as fixture B (this one has Highlights -55).
-        CHECK(fnv1a(img) == 0x2c673308caaacd83ULL);
+        // Re-baselined again 2026-11-30 (round 3): clip proximity is the pixel's OWN (no 5x5 dilation), darker-than-base
+        // detail is damped by P^2, the clipped-colour move replaced the hot-pixel chroma cleanup. Centre pixel unchanged.
+        CHECK(fnv1a(img) == 0x9f2df16e2924cd83ULL);
         CHECK(centerPx(img, 0) == 0x1.0c213ap+1f);
     }
 }
@@ -1631,7 +1633,7 @@ TEST_CASE("develop_cpu_serial_vs_parallel_all_grade_permutations") {
         g.highlights = -55.0f;
         ImageF par = developCpu(s.cfa.data(), s.info, s.meta, g);
         ImageF ser = developSerial(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(par) == 0x2c673308caaacd83ULL);
+        CHECK(fnv1a(par) == 0x9f2df16e2924cd83ULL);  // round 3 re-baseline (see fixture C above)
         CHECK(byteEqual(ser, par));
     }
 
