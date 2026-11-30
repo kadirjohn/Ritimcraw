@@ -3592,8 +3592,8 @@ vec3 bilinearTap(vec2 sp) {
 // pixel contributes (a box-like filter) instead of being skipped.
 vec3 filteredSample(vec2 st) {
     vec2 sp = st * vec2(uSrcSize);
-    // (uOrientation % 180 == 90: the 90/270 arms, spelled apart from the
-    // fold's own `uOrientation == 90` token the compose-order pin locates.)
+    // (% 180: the 90/270 arms, spelled apart from the fold's own token,
+    // which the compose-order pin locates by its first occurrence.)
     vec2 fp = (uOrientation % 180 == 90)
         ? vec2(uSrcSize) / uRect.wz : vec2(uSrcSize) / uRect.zw;
     ivec2 n = clamp(ivec2(ceil(fp * 0.5)), ivec2(1), ivec2(4));
