@@ -104,6 +104,7 @@ void directChain(const CubeExportSpec& spec, const float in[3], float out[3]) {
     grade.noiseReduction = 0.0f;
     grade.sharpness = 0.0f;
     grade.detail = 0.0f;
+    grade.highlights = 0.0f; // local since 2026-11-30: not bakeable, excluded from the cube (CubeExport.cpp)
     ImageF px;
     px.w = 1; px.h = 1;
     px.rgb = {in[0], in[1], in[2]};

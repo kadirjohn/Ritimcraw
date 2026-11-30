@@ -72,6 +72,9 @@ CubeExportTable bakeGradeCube(const CubeExportSpec& spec, int n) {
     grade.noiseReduction = 0.0f;
     grade.sharpness = 0.0f;
     grade.detail = 0.0f;
+    // Highlights is a LOCAL tone map since 2026-11-30 (it reads a neighbourhood), so a 3D LUT lattice cannot
+    // carry it; the bake leaves it out (the pointwise stages 9-14 and 16-20 are still baked).
+    grade.highlights = 0.0f;
 
     // The DRT transform, built once per bake (the OpenDrt constructor
     // resolves the presets and the tonescale constants).

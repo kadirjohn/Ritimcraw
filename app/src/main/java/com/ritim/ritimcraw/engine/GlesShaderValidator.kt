@@ -78,6 +78,9 @@ object GlesShaderValidator {
         /** NR_LUMA — GLSL ES 3.00 fragment, the spatial luma bilateral (stage 8). */
         NR_LUMA("#version 300 es"),
 
+        /** HIGHLIGHTS_BASE - GLSL ES 3.00 fragment, the local Highlights stage's five low-res base-layer passes (stage 15). */
+        HIGHLIGHTS_BASE("#version 300 es"),
+
         /** GLITTER_ENCODE - GLSL ES 3.00 fragment, glitter suppression's one-OETF-per-pixel chroma encode (stage 8b, pass 1 of 2). */
         GLITTER_ENCODE("#version 300 es"),
 
@@ -182,6 +185,7 @@ object GlesShaderValidator {
             Kind.NR_CHROMA_V -> nrChromaVProblems(stripped, out)
             Kind.NR_LUMA -> nrLumaProblems(stripped, out)
             Kind.GLITTER_ENCODE -> glitterEncodeProblems(stripped, out)
+            Kind.HIGHLIGHTS_BASE -> highlightsBaseProblems(stripped, out)
             Kind.STORE_FRAGMENT -> storeFragmentProblems(stripped, out)
             Kind.CLL_REDUCE_FRAGMENT -> cllReduceProblems(stripped, out)
             Kind.BLIT_FRAGMENT -> blitFragmentProblems(stripped, out)
@@ -689,59 +693,6 @@ object GlesShaderValidator {
                 "the whole stage, exactly like the CPU's own " +
                 "`if (grade.highlights != 0.0f)`)"
         }
-        if (!s.contains("const float knee = 0.18;")) {
-            out += "missing the stage-15 knee " +
-                "(`const float knee = 0.18;` — the shoulder keeps the legacy 0.18 on the clip-normalised max)"
-        }
-        if (!s.contains("const float span = 1.0 - knee;")) {
-            out += "missing the stage-15 span " +
-                "(`const float span = 1.0 - knee;` — the CPU's 1 - knee)"
-        }
-        if (!s.contains(
-                "float kScale = uHighlightKneeRef > 0.0\n" +
-                    "            ? 0.18 / clamp(uHighlightKneeRef * uExposure, 0.02, 0.18) : 1.0;",
-            )
-        ) {
-            out += "missing the stage-15 clip scale " +
-                "(`float kScale = uHighlightKneeRef > 0.0 ? 0.18 / clamp(uHighlightKneeRef * uExposure, " +
-                "0.02, 0.18) : 1.0;` — core: kScale = kHighlightKneeMax / highlightKnee(ref, gainScale); " +
-                "unmeasured is a literal 1.0)"
-        }
-        if (!s.contains("float s = -uHighlights / 100.0;")) {
-            out += "missing the stage-15 strength " +
-                "(`float s = -uHighlights / 100.0;` — the SIGN is the " +
-                "recovery/lift direction; a dropped minus flips recovery " +
-                "into lift)"
-        }
-        if (!s.contains("float mx = kScale * max(c.r, max(c.g, c.b));")) {
-            out += "missing the stage-15 max " +
-                "(`float mx = kScale * max(c.r, max(c.g, c.b));` — the CPU's per-pixel " +
-                "channel max on the clip-normalised scale)"
-        }
-        if (!s.contains("if (mx > knee) {")) {
-            out += "missing the stage-15 knee test " +
-                "(`if (mx > knee) {` — the CPU skips pixels with mx <= knee)"
-        }
-        if (!s.contains("float shoulder = knee + span * (t / (1.0 + t));")) {
-            out += "missing the stage-15 monotone shoulder " +
-                "(`float shoulder = knee + span * (t / (1.0 + t));` — bounded, " +
-                "order-preserving for all t, the CPU's exact form)"
-        }
-        if (!s.contains("float newMx = mx + s * (shoulder - mx);")) {
-            out += "missing the stage-15 blend " +
-                "(`float newMx = mx + s * (shoulder - mx);` — original blended " +
-                "toward the shoulder by strength, s in [-1, 1])"
-        }
-        if (!s.contains("float gain = mx > 0.0 ? newMx / mx : 1.0;")) {
-            out += "missing the stage-15 gain guard " +
-                "(`float gain = mx > 0.0 ? newMx / mx : 1.0;` — the mx==0 " +
-                "fallback keeps black at exactly 0)"
-        }
-        if (!s.contains("c *= gain;")) {
-            out += "missing the stage-15 gain multiply " +
-                "(`c *= gain;` — the uniform per-pixel gain, neutrals stay " +
-                "neutral)"
-        }
         // Stages 16-20: the CPU pointwise color grade loop, verbatim. The
         // 16/17 asShot gate is hoisted to the CPU-computed int uWbManual
         // and the 19 split gate to uSplitActive (the GLSL default of an
@@ -918,7 +869,8 @@ object GlesShaderValidator {
             s.contains("const float mx") || s.contains("const float over") ||
             s.contains("const float t =") || s.contains("const float shoulder") ||
             s.contains("const float newMx") || s.contains("const float gain") ||
-            s.contains("const float luma")
+            s.contains("const float luma") || s.contains("const float d =") ||
+            s.contains("const float dNew") || s.contains("const float hotThr")
         ) {
             out += "a pointwise-stage local uses `const` " +
                 "with a non-constant initializer (GLSL ES 3.00 requires " +
@@ -1356,6 +1308,7 @@ object GlesShaderValidator {
                 "baked into the intermediate)"
         }
         checkGlitterStageText(s, out)
+        checkHighlightsLocalStageText(s, out)
         checkDevelopPointwiseStageText(s, out)
         // The boundary honesty: NO pre-stage uniform may appear in the
         // POST pass. A leaked declaration would mean the cut landed
@@ -1391,6 +1344,111 @@ object GlesShaderValidator {
             out += "the demosaic kernel leaked into the POST pass " +
                 "(the kDx offsets are PRE-text; POST's input is the " +
                 "intermediate texel, not the CFA)"
+        }
+    }
+
+    /**
+     * Stage 15 (highlights) as LOCAL tone mapping, POST-only (rawedit::applyHighlightsLocal, core/src/Develop.cpp):
+     * the base-layer texture read, the pivot, the strength sign, the shoulder/lift, the gain, the desaturation and
+     * the clip-edge cleanup are pinned so a silent edit of either twin is loud.
+     */
+    private fun checkHighlightsLocalStageText(s: String, out: MutableList<String>) {
+        val pins = listOf(
+            "uniform highp sampler2D uHlBase;",
+            "uniform ivec2 uHlLow;",
+            "uniform float uHlPivot;",
+            "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
+            "const float kHlShoulderEv = ${GlesShaderSources.HL_SHOULDER_EV};",
+            "const float kHlLiftEv = ${GlesShaderSources.HL_LIFT_EV};",
+            "const float kHlDesatMax = ${GlesShaderSources.HL_DESAT_MAX};",
+            "const float kHlDesatDropEv = ${GlesShaderSources.HL_DESAT_DROP_EV};",
+            "const float kHlHotLevel = ${GlesShaderSources.HL_HOT_LEVEL};",
+            "float s = -uHighlights / 100.0;",
+            "float hotThr = kHlHotLevel * uExposure;",
+            "if (max(v.r, max(v.g, v.b)) >= hotThr) nearHot = true;",
+            "m += v / max(hlNorm(v), 1e-6);",
+            "m *= (1.0 / 9.0);",
+            "float f = max(hlNorm(c), 0.0) / max(hlNorm(m), 1e-6);",
+            "c = c + s * (m * f - c);",
+            "float L = log2(max(hlNorm(c), 1e-6));",
+            "float d = hlBaseQ(g, L) - uHlPivot;",
+            "if (d > 0.0) {",
+            "float dNew = hlShoulderEv(d, s);",
+            "c *= exp2(dNew - d);",
+            "float f = 1.0 - kHlDesatMax * min((d - dNew) / kHlDesatDropEv, 1.0);",
+            "float sh = d * kHlShoulderEv / (kHlShoulderEv + d);",
+            "return d + s * (sh - d);",
+            "return d + t * (d * kHlLiftEv / (d + kHlLiftEv));",
+            "vec2 f = min(max((vec2(g) + 0.5) * 0.125 - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));",
+            "float gi = texelFetch(uHlGuide, q, 0).r;",
+            "float dl = L - gi;",
+            "float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);",
+            "num += wgt * (ab.x * gi + ab.y);",
+            "return num / den;",
+            "const float kHlUpSigmaEv = ${GlesShaderSources.HL_UP_SIGMA_EV};",
+            "uniform highp sampler2D uHlGuide;",
+            "return hlBand914(texelFetch(uSrc, q, 0).rgb);",
+        )
+        for (pin in pins) {
+            if (!s.contains(pin)) {
+                out += "missing the local-highlights pin `$pin` (stage 15 must stay the CPU applyHighlightsLocal's " +
+                    "twin: base-layer bilinear read, pivot, shoulder/lift on the BASE only, gain 2^(base'-base), " +
+                    "capped desaturation, hot-pixel chroma cleanup)"
+            }
+        }
+        if (s.contains("float kScale") || s.contains("float shoulder = knee")) {
+            out += "the legacy global shoulder is back in the POST pass (stage 15 is local tone mapping now)"
+        }
+        // The band function must be the SAME text as the inline stage 9-14 block (the base pass and the cleanup
+        // read post-stage-14 samples through it).
+        if (!s.contains("vec3 hlBand914(vec3 c) {")) {
+            out += "missing the hlBand914 function (the base layer / cleanup run stages 9-14 per sample)"
+        }
+    }
+
+    /**
+     * HIGHLIGHTS_BASE's contract: the C++ pipeline binds uSrc (unit 1) / uSize / uLow / uRadius /
+     * uMode and the six stage 9-14 uniforms, draws five passes into the low-res grid. The maths is the CPU
+     * highlightsBaseLayer's: block mean of the post-stage-14 norm, log2, clamped box means with their own count,
+     * a = var/(var+eps), b = mean*(1-a), q = mean(a)*I + mean(b).
+     */
+    private fun highlightsBaseProblems(s: String, out: MutableList<String>) {
+        val pins = listOf(
+            "uniform highp sampler2D uSrc;",
+            "uniform ivec2 uSize;",
+            "uniform ivec2 uLow;",
+            "uniform int uRadius;",
+            "uniform int uMode;",
+            "out vec4 oCol;",
+            "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
+            "vec3 hlBand914(vec3 c) {",
+            "float hlNorm(vec3 v) {",
+            "float y = 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;",
+            "return 0.5 * (y + m);",
+            "ivec2 b0 = g * 8;",
+            "ivec2 b1 = min(b0 + ivec2(8), uSize);",
+            "sum += hlNorm(hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb));",
+            "float mean = sum / float((b1.x - b0.x) * (b1.y - b0.y));",
+            "oCol = vec4(log2(max(mean, 1e-6)), 0.0, 0.0, 1.0);",
+            "int lo = max(pos - uRadius, 0);",
+            "int hi = min(pos + uRadius, n - 1);",
+            "s1 += v.r * v.r;",
+            "float cnt = float(hi - lo + 1);",
+            "float var = max(s1 - s0 * s0, 0.0);",
+            "float a = var / (var + kHlGuideEps);",
+            "oCol = vec4(a, s0 - a * s0, 0.0, 1.0);",
+            "oCol = vec4(s0, s1, 0.0, 1.0);",
+        )
+        for (pin in pins) {
+            if (!s.contains(pin)) {
+                out += "missing the highlights-base pin `$pin` (the base pass is the CPU highlightsBaseLayer's twin)"
+            }
+        }
+        if (s.contains("uHighlights") && s.contains("hlShoulderEv")) {
+            out += "the base pass carries the stage-15 shoulder (it only builds the base layer)"
+        }
+        if (s.contains("uCfa") || s.contains("uCam2rgb") || s.contains("uTonemap") || s.contains("uOetf")) {
+            out += "a PRE or TAIL uniform leaked into the highlights-base pass"
         }
     }
 
@@ -1454,7 +1512,8 @@ object GlesShaderValidator {
         }
         val fetchIdx = s.indexOf("vec3 c = texelFetch(uSrc, g, 0).rgb;")
         val glitterIdx = s.indexOf("if (uGlitter == 1) {")
-        val blackIdx = s.indexOf("if (uBlackPoint != 0.0) {")
+        // POST also carries stages 9-14 inside hlBand914 (helpers, before main): the main-body stage 9 is the LAST one.
+        val blackIdx = s.lastIndexOf("if (uBlackPoint != 0.0) {")
         if (fetchIdx < 0 || glitterIdx < 0 || blackIdx < 0 ||
             !(fetchIdx < glitterIdx && glitterIdx < blackIdx)) {
             out += "the glitter block is mispositioned (stage 8b runs on the " +

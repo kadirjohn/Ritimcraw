@@ -136,6 +136,8 @@ class NativeSource private constructor(
                 )
                 // Glitter suppression's encode pass (compiled lazily on the first glitter frame).
                 nativeRegisterGlitterShader(GlesShaderSources.GLITTER_ENCODE)
+                // Highlights local tone map's base-layer passes (compiled lazily on the first Highlights frame).
+                nativeRegisterHighlightsShader(GlesShaderSources.HIGHLIGHTS_BASE)
                 // Export sub-stage timing (commit (d)): same gate — debug
                 // builds collect the six nativeExportFrameParcel sub-stage slots
                 // (decode/temporal/develop/warp/oetf/copy) so the export
@@ -231,6 +233,7 @@ class NativeSource private constructor(
             pre: String, block0: String, blockUp: String, composite: String,
         )
         @JvmStatic private external fun nativeRegisterGlitterShader(encode: String)
+        @JvmStatic private external fun nativeRegisterHighlightsShader(base: String)
 
         /**
          * Toggles the export sub-stage timing collection (commit (d)):

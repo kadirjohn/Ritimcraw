@@ -92,6 +92,10 @@ void setRecoveryShaderSources(const std::string& pre, const std::string& block0,
 // side; pipelines compile it lazily on the first glitter frame (no session open signature changes).
 void setGlitterShaderSource(const std::string& encode);
 
+// Highlights local tone map's base-layer program text (GlesShaderSources.HIGHLIGHTS_BASE), registered once per
+// process; pipelines compile it lazily on the first frame with Highlights != 0.
+void setHighlightsShaderSource(const std::string& base);
+
 // DEBUG probe helpers (2026-11-23, owner report: the GPU preview shows no
 // change when a develop slider moves). gradeProbeSummary renders the develop
 // controls of a request as one compact "ev=.. hi=.. ..." string for the

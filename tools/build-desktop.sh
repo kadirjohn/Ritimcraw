@@ -193,6 +193,11 @@ echo "== building tests =="
 #     real fixtures; run by hand from the repo root, not a test.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/bp_measure.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/bp_measure"
+# hl_measure <clip.mcraw> <frame> <prefix> [highlights] — Highlights local tone mapping measurement
+# (lamp/curtain EV drop + local contrast + stage cost; see core/tests/hl_measure.cpp).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hl_measure.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/hl_measure"
+
 # hr_measure <clip.mcraw> <frame> — highlight-recovery M0 (docs/HIGHLIGHT_RECOVERY_PLAN.md): where the sensor
 # channels really clip (raw code pile-up vs metadata white, stage-3 detection hits/misses) on a real frame.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hr_measure.cpp" \
@@ -421,6 +426,10 @@ fi
 
 echo "== running test_source =="
 "$BUILD/test_source"
+# test_highlights_local: Highlights as local tone mapping (monotone, CPU == GLSL twin <= 1 LSB, halo, bypass).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_highlights_local.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_highlights_local"
+
 echo "== running test_develop =="
 "$BUILD/test_develop"
 echo "== running test_noise =="
@@ -501,6 +510,9 @@ echo "== running test_audio_normalize =="
 "$BUILD/test_audio_normalize"
 echo "== running test_audio_reshape =="
 "$BUILD/test_audio_reshape"
+echo "== running test_highlights_local =="
+"$BUILD/test_highlights_local"
+
 echo "== running test_develop_stripes =="
 "$BUILD/test_develop_stripes"
 echo "== running test_glitter =="

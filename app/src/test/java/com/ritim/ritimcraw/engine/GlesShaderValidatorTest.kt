@@ -1328,58 +1328,19 @@ class GlesShaderValidatorTest {
     // per-pixel gain ----
 
     @Test
-    fun develop_fragment_carries_the_cpu_stage15_shoulder() {
-        val src = GlesShaderSources.DEVELOP_FRAGMENT
-        // The CPU stage-15 shoulder, verbatim: the gate (0.0 = the CPU's
-        // own `if (grade.highlights != 0.0f)` skip), the knee, the
-        // strength SIGN (recovery -> +, lift -> -), the max-channel test,
-        // the monotone shoulder, the blend and the uniform gain.
-        assertTrue(
-            "stage-15 gate missing",
-            src.contains("if (uHighlights != 0.0) {"),
-        )
-        assertTrue(
-            "knee missing",
-            src.contains("const float knee = 0.18;"),
-        )
-        assertTrue(
-            "span missing",
-            src.contains("const float span = 1.0 - knee;"),
-        )
-        assertTrue(
-            "clip scale missing (D3: unmeasured -> 1.0, measured -> 0.18 / clamp(P85 * gainScale, 0.02, 0.18))",
-            src.contains(
-                "float kScale = uHighlightKneeRef > 0.0\n" +
-                    "            ? 0.18 / clamp(uHighlightKneeRef * uExposure, 0.02, 0.18) : 1.0;",
-            ),
-        )
-        assertTrue(
-            "strength sign missing (recovery -> +, lift -> -)",
-            src.contains("float s = -uHighlights / 100.0;"),
-        )
-        assertTrue(
-            "max channel missing",
-            src.contains("float mx = kScale * max(c.r, max(c.g, c.b));"),
-        )
-        assertTrue(
-            "knee test missing",
-            src.contains("if (mx > knee) {"),
-        )
-        assertTrue(
-            "monotone shoulder missing",
-            src.contains("float shoulder = knee + span * (t / (1.0 + t));"),
-        )
-        assertTrue(
-            "blend missing",
-            src.contains("float newMx = mx + s * (shoulder - mx);"),
-        )
-        assertTrue(
-            "gain missing",
-            src.contains("float gain = mx > 0.0 ? newMx / mx : 1.0;"),
-        )
-        assertTrue(
-            "gain application missing",
-            src.contains("c *= gain;"),
+    fun develop_fragment_stage15_is_a_gate_only_stub_and_post_carries_the_local_stage() {
+        // Highlights is LOCAL tone mapping since 2026-11-30 and needs POST's base-layer texture: the frozen fused
+        // parity pass keeps only the gate (its harness pins uHighlights = 0.0), POST carries the stage.
+        val fused = GlesShaderSources.DEVELOP_FRAGMENT
+        assertTrue("stage-15 gate missing", fused.contains("if (uHighlights != 0.0) {"))
+        assertFalse("fused pass must not read the base layer", fused.contains("uHlBase"))
+        assertFalse("legacy shoulder must be gone", fused.contains("float shoulder = knee"))
+        val post = GlesShaderSources.DEVELOP_FRAGMENT_POST
+        assertTrue(post.contains("float d = hlBaseQ(g, L) - uHlPivot;"))
+        assertEquals(emptyList<String>(), GlesShaderValidator.problems(post, GlesShaderValidator.Kind.DEVELOP_FRAGMENT_POST))
+        assertEquals(
+            emptyList<String>(),
+            GlesShaderValidator.problems(GlesShaderSources.HIGHLIGHTS_BASE, GlesShaderValidator.Kind.HIGHLIGHTS_BASE),
         )
     }
 
@@ -1647,31 +1608,19 @@ class GlesShaderValidatorTest {
     // and the application point are load-bearing — a rewrite that changes
     // any of them changes the owner's routine recovery shape ---
 
+    private fun postProblems(src: String) =
+        GlesShaderValidator.problems(src, GlesShaderValidator.Kind.DEVELOP_FRAGMENT_POST)
+
     @Test
     fun a_stage15_strength_sign_flip_is_reported() {
-        // s = -uHighlights / 100.0 is the CPU's exact sign convention
-        // (recovery -> +, lift -> -). Flipping it turns recovery into lift
-        // and back — byte-identical source shape, opposite grade.
-        val mutated = GlesShaderSources.DEVELOP_FRAGMENT
-            .replace("float s = -uHighlights / 100.0;",
-                     "float s = uHighlights / 100.0;")
-        assertTrue(
-            "mutation must apply (source text changed)",
-            mutated != GlesShaderSources.DEVELOP_FRAGMENT,
-        )
-        assertTrue(
-            GlesShaderValidator.problems(mutated, GlesShaderValidator.Kind.DEVELOP_FRAGMENT)
-                .any { it.contains("stage-15 strength") },
-        )
+        val mutated = GlesShaderSources.DEVELOP_FRAGMENT_POST
+            .replace("float s = -uHighlights / 100.0;", "float s = uHighlights / 100.0;")
+        assertTrue("mutation must apply", mutated != GlesShaderSources.DEVELOP_FRAGMENT_POST)
+        assertTrue(postProblems(mutated).any { it.contains("local-highlights pin") })
     }
 
     @Test
     fun a_stage15_gate_removed_is_reported() {
-        // Dropping the `!= 0.0` gate (running the shoulder unconditionally)
-        // changes nothing at uHighlights=0 numerically EXCEPT through the
-        // mx > knee branch — but it deletes the CPU's own skip, and a
-        // rewired gate (`!= 1.0` etc.) would leave the default grade
-        // shouldered. The validator locks the gate text.
         val mutated = GlesShaderSources.DEVELOP_FRAGMENT
             .replace("if (uHighlights != 0.0) {", "if (uHighlights != 1.0) {")
         assertTrue(
@@ -1682,15 +1631,62 @@ class GlesShaderValidatorTest {
 
     @Test
     fun a_stage15_local_with_const_initializer_is_reported() {
-        // Same GLSL ES 3.00 rule the tonemap locals ride: a reintroduced
-        // `const` on the uniform-derived strength is a device compile error.
-        val mutated = GlesShaderSources.DEVELOP_FRAGMENT
-            .replace("float s = -uHighlights / 100.0;",
-                     "const float s = -uHighlights / 100.0;")
-        assertTrue(
-            GlesShaderValidator.problems(mutated, GlesShaderValidator.Kind.DEVELOP_FRAGMENT)
-                .any { it.contains("non-constant") },
+        val mutated = GlesShaderSources.DEVELOP_FRAGMENT_POST
+            .replace("float d = hlBaseQ(g, L) - uHlPivot;", "const float d = hlBaseQ(g, L) - uHlPivot;")
+        assertTrue("mutation must apply", mutated != GlesShaderSources.DEVELOP_FRAGMENT_POST)
+        assertTrue(postProblems(mutated).any { it.contains("non-constant") })
+    }
+
+    @Test
+    fun local_highlights_mutations_are_each_reported() {
+        val src = GlesShaderSources.DEVELOP_FRAGMENT_POST
+        val muts = listOf(
+            "float dNew = hlShoulderEv(d, s);" to "float dNew = d;",
+            "c *= exp2(dNew - d);" to "c *= exp2(d - dNew);",
+            "if (d > 0.0) {" to "if (d > 1.0) {",
+            "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};" to "const float kHlGuideEps = 0.5;",
+            "m *= (1.0 / 9.0);" to "m *= 0.5;",
+            "return hlBand914(texelFetch(uSrc, q, 0).rgb);" to "return texelFetch(uSrc, q, 0).rgb;",
+            "vec2(uHlLow - ivec2(1))" to "vec2(uHlLow)",
+            "float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);" to "float wgt = bw;",
         )
+        for ((from, to) in muts) {
+            val mutated = src.replace(from, to)
+            assertTrue("mutation must apply: $from", mutated != src)
+            assertTrue("not reported: $from", postProblems(mutated).any { it.contains("local-highlights pin") })
+        }
+        val base = GlesShaderSources.HIGHLIGHTS_BASE
+        val baseMuts = listOf(
+            "float a = var / (var + kHlGuideEps);" to "float a = var;",
+            "ivec2 b0 = g * 8;" to "ivec2 b0 = g * 4;",
+            "int hi = min(pos + uRadius, n - 1);" to "int hi = pos + uRadius;",
+            "oCol = vec4(s0, s1, 0.0, 1.0);" to "oCol = vec4(s1, s0, 0.0, 1.0);",
+        )
+        for ((from, to) in baseMuts) {
+            val mutated = base.replace(from, to)
+            assertTrue("mutation must apply: $from", mutated != base)
+            assertTrue(
+                "not reported: $from",
+                GlesShaderValidator.problems(mutated, GlesShaderValidator.Kind.HIGHLIGHTS_BASE)
+                    .any { it.contains("highlights-base pin") },
+            )
+        }
+    }
+
+    @Test
+    fun the_hl_constants_equal_the_core_header() {
+        val header = listOf("../core/include/rawedit/Develop.h", "core/include/rawedit/Develop.h")
+            .map { java.io.File(it) }.first { it.exists() }.readText()
+        fun c(name: String) = Regex("""constexpr float $name = ([0-9.]+)f;""").find(header)!!.groupValues[1].toFloat()
+        assertEquals(c("kHlGuideEps"), GlesShaderSources.HL_GUIDE_EPS, 0.0f)
+        assertEquals(c("kHlUpSigmaEv"), GlesShaderSources.HL_UP_SIGMA_EV, 0.0f)
+        assertEquals(c("kHlShoulderEv"), GlesShaderSources.HL_SHOULDER_EV, 0.0f)
+        assertEquals(c("kHlLiftEv"), GlesShaderSources.HL_LIFT_EV, 0.0f)
+        assertEquals(c("kHlDesatMax"), GlesShaderSources.HL_DESAT_MAX, 0.0f)
+        assertEquals(c("kHlDesatDropEv"), GlesShaderSources.HL_DESAT_DROP_EV, 0.0f)
+        assertEquals(c("kHlHotLevel"), GlesShaderSources.HL_HOT_LEVEL, 0.0f)
+        assertTrue(header.contains("constexpr uint32_t kHlBaseDiv = 8;"))
+        assertTrue(header.contains("constexpr int kHlCleanRadius = 2;"))
     }
 
     @Test
@@ -1895,7 +1891,7 @@ class GlesShaderValidatorTest {
     fun the_glitter_block_moved_after_stage_9_is_reported() {
         val src = GlesShaderSources.DEVELOP_FRAGMENT_POST
         val start = src.indexOf("    // Stage 8b: glitter suppression")
-        val end = src.indexOf("    // Stage 9: black point")
+        val end = src.lastIndexOf("    // Stage 9: black point")
         assertTrue(start in 0 until end)
         val block = src.substring(start, end)
         val mutated = src.removeRange(start, end).replace("    oCol = vec4(c, 1.0);", block + "    oCol = vec4(c, 1.0);")
@@ -2557,115 +2553,7 @@ class GlesShaderValidatorTest {
         )
     }
 
-    // ---- stage-15 host numeric parity: the CPU loop's Kotlin
-    // transcription vs the shipped GLSL block's Kotlin transcription,
-    // compared after the readback quantize (the toByte tail: clamp
-    // [0,1], then v*255+0.5). HONESTY: this locks that the two shipped
-    // TEXTS evaluate identically over the shoulder's every branch — it
-    // is NOT a device parity claim (no GLSL compiler runs here; the
-    // device harness's cases still ride uHighlights=0.0, and the owner's
-    // covered-grade export is the production proof) ----
-
-    private fun cpuStage15(
-        r: Float,
-        g: Float,
-        b: Float,
-        highlights: Float,
-    ): Triple<Float, Float, Float> {
-        // core/src/Develop.cpp stage 15, transcribed verbatim (the
-        // byte-exact definition the GLSL matches).
-        if (highlights != 0.0f) {
-            val knee = 0.18f
-            val span = 1.0f - knee
-            val s = -highlights / 100.0f // recovery -> +1, lift -> -1
-            val mx = maxOf(r, maxOf(g, b))
-            if (mx <= knee) return Triple(r, g, b)
-            val over = mx - knee
-            val t = over / span // 0..1+ above the knee
-            // Monotone shoulder: bounded, order-preserving for all t.
-            val shoulder = knee + span * (t / (1.0f + t))
-            // Blend original -> shoulder by strength (s in [-1, 1]).
-            val newMx = mx + s * (shoulder - mx)
-            val gain = if (mx > 0.0f) newMx / mx else 1.0f
-            return Triple(r * gain, g * gain, b * gain)
-        }
-        return Triple(r, g, b)
-    }
-
-    private fun glslStage15(
-        r: Float,
-        g: Float,
-        b: Float,
-        uHighlights: Float,
-    ): Triple<Float, Float, Float> {
-        // The shipped GLSL block, transcribed verbatim (the uHighlights
-        // != 0.0 gate, the mx > knee branch — the CPU skip's complement).
-        if (uHighlights != 0.0f) {
-            val knee = 0.18f
-            val span = 1.0f - knee
-            val s = -uHighlights / 100.0f
-            val mx = maxOf(r, maxOf(g, b))
-            if (mx > knee) {
-                val over = mx - knee
-                val t = over / span
-                val shoulder = knee + span * (t / (1.0f + t))
-                val newMx = mx + s * (shoulder - mx)
-                val gain = if (mx > 0.0f) newMx / mx else 1.0f
-                return Triple(r * gain, g * gain, b * gain)
-            }
-        }
-        return Triple(r, g, b)
-    }
-
     private fun toByte(v: Float): Int = (v.coerceIn(0.0f, 1.0f) * 255.0f + 0.5f).toInt()
-
-    @Test
-    fun stage15_host_parity_the_glsl_block_matches_the_cpu_loop() {
-        // Representative pixels — every branch of the shoulder: mx==0
-        // (the gain guard), mx<knee (skip), mx==knee (skip, the boundary),
-        // slightly>knee, mx==1, mx>1 (post-exposure headroom), a neutral
-        // above the knee (neutrals stay neutral — the uniform gain), a
-        // saturated single channel, a near-tie max and a lone red above
-        // the knee.
-        val pixels = listOf(
-            Triple(0.0f, 0.0f, 0.0f),
-            Triple(0.5f, 0.25f, 0.1f),
-            Triple(0.75f, 0.3f, 0.6f),
-            Triple(0.18f, 0.2f, 0.1f),
-            Triple(0.76f, 0.4f, 0.2f),
-            Triple(1.0f, 0.9f, 0.85f),
-            Triple(1.2f, 0.7f, 0.3f),
-            Triple(0.9f, 0.9f, 0.9f),
-            Triple(0.3f, 1.1f, 0.05f),
-            Triple(0.8f, 0.8000001f, 0.1f),
-            Triple(0.85f, 0.0f, 0.0f),
-        )
-        // recovery -55, lift +55, and 0 — the fast path: both
-        // transcriptions skip the whole stage, so the bytes are
-        // identical to the pre-stage-15 render (the unset uniform's 0.0
-        // default is exactly the CPU's own skip).
-        listOf(-55f, 55f, 0f).forEach { highlights ->
-            var mismatches = 0
-            var maxLsb = 0
-            pixels.forEach { (r, g, b) ->
-                val cpu = cpuStage15(r, g, b, highlights)
-                val glsl = glslStage15(r, g, b, highlights)
-                val cpuBytes = intArrayOf(
-                    toByte(cpu.first), toByte(cpu.second), toByte(cpu.third),
-                )
-                val glslBytes = intArrayOf(
-                    toByte(glsl.first), toByte(glsl.second), toByte(glsl.third),
-                )
-                for (c in 0..2) {
-                    val lsb = Math.abs(cpuBytes[c] - glslBytes[c])
-                    if (lsb > 0) mismatches++
-                    if (lsb > maxLsb) maxLsb = lsb
-                }
-            }
-            assertEquals("highlights $highlights: mismatched bytes", 0, mismatches)
-            assertEquals("highlights $highlights: max LSB", 0, maxLsb)
-        }
-    }
 
     // ---- pointwise host numeric parity: the same TEXT-parity discipline
     // as the stage-15 case above, one case per ported stage (9-13, 16-20).

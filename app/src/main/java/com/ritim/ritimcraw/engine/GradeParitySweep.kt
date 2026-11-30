@@ -174,6 +174,14 @@ object GradeParitySweep {
         // Glitter suppression (stage 8b, POST-pass median block): the device parity gate covers it with the same bounds.
         add("glitter", "on", GradeK(glitterSuppress = true))
         add("glitter", "on+nr", GradeK(glitterSuppress = true, chromaDenoise = 40f, noiseReduction = 30f))
+        // Highlights is LOCAL tone mapping (stage 15: the five low-res base passes + POST's joint-bilateral read +
+        // the clip-edge cleanup). The alone cases above cover +-50/+-100; these add the interactions that change
+        // what the passes read: exposure (the base pass runs stages 9-14 per sample), Recovery (values > 1) and
+        // glitter (the base reads the pre-glitter chain texture).
+        add("highlights-local", "-100+1EV", GradeK(highlights = -100f, exposureEv = 1f))
+        add("highlights-local", "-100+recovery", GradeK(highlights = -100f, highlightRecovery = true))
+        add("highlights-local", "-60+glitter", GradeK(highlights = -60f, glitterSuppress = true))
+        add("highlights-local", "+60+knee", GradeK(highlights = 60f, highlightKneeRef = 0.08f))
         return out
     }
 

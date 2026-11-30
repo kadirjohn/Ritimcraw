@@ -14,7 +14,7 @@ class GradeParitySweepTest {
         val cases = GradeParitySweep.cases()
         // 4 exposure + 11 percent controls x 4 + 3 tonemap + 1 lut + 1 combined + 3 warp
         // + 3 recovery / stage-3 cases + 2 glitter-suppression cases.
-        assertEquals(4 + 11 * 4 + 3 + 1 + 1 + 3 + 3 + 2, cases.size)
+        assertEquals(4 + 11 * 4 + 3 + 1 + 1 + 3 + 3 + 2 + 4, cases.size)
         val controls = cases.map { it.control }.toSet()
         for (c in listOf(
             "exposure", "highlights", "blackPoint", "whitePoint", "shadows", "midtones",

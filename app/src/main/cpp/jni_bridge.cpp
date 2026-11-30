@@ -2445,6 +2445,17 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterGlitterShader(
     gles::setGlitterShaderSource(text);
 }
 
+// Highlights local tone map's base-layer shader text (GlesShaderSources.HIGHLIGHTS_BASE), registered once from the
+// companion init; the GPU pipelines compile it lazily on the first Highlights frame.
+JNIEXPORT void JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterHighlightsShader(
+        JNIEnv* env, jclass, jstring base) {
+    const char* c = env->GetStringUTFChars(base, nullptr);
+    const std::string text = c != nullptr ? c : "";
+    if (c != nullptr) env->ReleaseStringUTFChars(base, c);
+    gles::setHighlightsShaderSource(text);
+}
+
 // Export sub-stage timing toggle (commit (d)): same companion-init pattern
 // as nativeSetStabDebugLog — the gate flips on only in debug builds, and a
 // release build reads it once per boundary as a relaxed load.

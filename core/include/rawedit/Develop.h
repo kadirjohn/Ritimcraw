@@ -393,7 +393,55 @@ void tonemapFrame(ImageF& img, int mode);
 // not per-pixel pure and a 3D LUT cannot carry them. developCpu calls this
 // at the stage 9-20 position, so its pixels are bit-identical (the golden
 // hashes in test_develop lock that).
-void applyToneColorStagesCpu(ImageF& img, const Grade& grade);
+//
+// Stage 15 (highlights) is LOCAL since 2026-11-30 (see applyHighlightsLocal): it reads
+// neighbours, so it is NOT a pure per-pixel op any more. Callers that run this on a
+// real frame get it; the .cube bake (a lattice, not a picture) zeroes grade.highlights
+// first (CubeExport.cpp). stage15Source (optional) is the stage-15 neighbourhood source
+// image BEFORE stages 9-14 when it differs from img's own state (glitter suppression
+// rewrites img first, but the GPU's base pass reads the pre-glitter chain texture):
+// pass the pre-8b copy, or nullptr when img is that state.
+void applyToneColorStagesCpu(ImageF& img, const Grade& grade, const ImageF* stage15Source = nullptr);
+
+// ---- Stage 15: highlights as LOCAL tone mapping (Lightroom style) ----
+// Contract (CPU reference; GlesShaderSources.HIGHLIGHTS_BASE + the POST stage-15 block are the GLSL twin):
+//  norm  = 0.5 * (Rec.709 luma + max channel) of the post-stage-14 pixel; L = log2(norm).
+//  base  = edge-aware smooth of L: a self-guided guided filter run on a LOW-RES grid (box-mean of norm over
+//          kHlBaseDiv x kHlBaseDiv blocks, log2 after; radius = kHlRadiusFrac of the low-res width, eps =
+//          kHlGuideEps EV^2). Its (a, b) coefficients are sampled back with a JOINT-BILATERAL bilinear upsample (each of the 4
+//          neighbouring cells votes with its bilinear weight times exp(-(L - I_cell)^2/(2 sigma^2)), L the
+//          FULL-res pixel's own log norm, so a dark cell never votes for a bright pixel) and the base at a pixel is
+//          q = sum w_i (a_i I_i + b_i) / sum w_i: smooth (texture-free) yet snapped to edges (no halo).
+//          Radius and grid scale with the frame width, so a preview tier and the export look the same.
+//  detail = L - base is never touched: only the base moves, the pixel is multiplied by 2^(base' - base).
+//  pivot  = log2(highlightKnee(highlightKneeRef, 2^ev)): the clip-level P85 knee (once per clip, no flicker).
+//  Below the pivot nothing changes. Above it, d = base - pivot (EV) maps through a soft log-domain shoulder
+//  (recovery) or a bounded lift (positive), both monotone and C1 at the pivot.
+constexpr uint32_t kHlBaseDiv = 8;
+constexpr float kHlRadiusFrac = 0.03f;
+constexpr float kHlGuideEps = 0.1f;
+constexpr float kHlUpSigmaEv = 1.5f;   // joint-bilateral upsample: a cell votes with exp(-(L - I_cell)^2 / (2 sigma^2))
+constexpr float kHlShoulderEv = 0.15f;  // recovery asymptote: d' = d*A/(A+d) -> A (EV above the pivot)
+constexpr float kHlLiftEv = 1.0f;       // lift: + t * d*B/(d+B) -> at most +t*B EV
+constexpr float kHlDesatMax = 0.30f;    // max saturation reduction at kHlDesatDropEv of recovery
+constexpr float kHlDesatDropEv = 2.5f;
+constexpr float kHlHotLevel = 0.9f;     // clip-edge cleanup: "hot" = max channel >= this * gain scale
+constexpr int kHlCleanRadius = 2;       // px around a hot pixel whose chroma is smoothed (3x3 mean)
+
+struct HighlightsGeometry {
+    uint32_t lw = 0, lh = 0;  // low-res grid
+    int radius = 1;           // box radius on the low-res grid
+};
+HighlightsGeometry highlightsGeometry(uint32_t w, uint32_t h);
+// log2 of the clip-follow knee: the pivot in EV.
+float highlightsPivotLog2(float kneeRef, float gainScale);
+// New base EV above the pivot for old d (> 0) and strength s = -highlights/100 in [-1, 1].
+float highlightsShoulderEv(float d, float s);
+// The post-stage-14 image's low-res guided-filter coefficients (mean a, mean b) per cell, lw*lh*2 floats.
+// guide = the low-res guide plane I (log2 of the block-mean norm), lw*lh floats.
+void highlightsBaseLayer(const ImageF& post14, std::vector<float>& base, std::vector<float>& guide, HighlightsGeometry* geo);
+// Stage 15 on a post-stage-14 image. src14 = the neighbourhood source with stages 9-14 applied (nullptr = img).
+void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14);
 
 // Develops one CFA frame into linear RGB.
 //   cfa: width*height uint16 samples, row-major, 2x2 repeating pattern

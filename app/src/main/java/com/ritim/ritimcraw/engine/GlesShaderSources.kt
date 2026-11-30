@@ -1125,7 +1125,7 @@ vec3 lutManagedPixel(vec3 px) {
      * pointwise pass appends [kDevelopWriteOut]; the fused pass continues
      * straight into [kDevelopTailBody].
      */
-    private const val kDevelopPointwiseBody: String = """    // Stage 9: black point - the CPU stage-9 endpoint remap, verbatim
+    private const val kDevelopStages9to14Body: String = """    // Stage 9: black point - the CPU stage-9 endpoint remap, verbatim
     // (core/src/Develop.cpp). uBlackPoint carries the RAW grade.blackPoint
     // value; 0.0 skips the whole stage exactly like the CPU's `if
     // (grade.blackPoint != 0.0f)`. lift is uniform-derived so it must NOT
@@ -1174,35 +1174,65 @@ vec3 lutManagedPixel(vec3 px) {
         c = pivot + (c - pivot) * slope;
     }
     c *= uExposure;
-    // Stage 15: highlights - the CPU stage-15 shoulder, verbatim (core/src/
-    // Develop.cpp). uHighlights carries the RAW grade.highlights value; 0.0
-    // skips the whole stage exactly like the CPU's `if (grade.highlights
-    // != 0.0f)`. knee/span are literal-only so they keep const; s/mx/over/
-    // t/shoulder/newMx/gain are uniform-derived and must NOT (GLSL ES 3.00).
+"""
+
+    /**
+     * Stage 15 in the FUSED parity pass: a no-op placeholder. Highlights is a LOCAL (neighbourhood) tone map
+     * since 2026-11-30 and needs the POST chain's low-res base layer, which the frozen single-pass harness has
+     * no texture for; the harness cases pin uHighlights = 0.0 (the gate stays so the stage order check holds).
+     */
+    private const val kDevelopStage15FusedStub: String = """    // Stage 15: highlights - LOCAL tone mapping lives in the POST chain only (it reads a base layer
+    // texture); the fused parity harness pins uHighlights = 0.0, so this gate is a no-op here.
     if (uHighlights != 0.0) {
-        // D3 adaptive knee (core highlightKnee): the clip knee is clamp(P85 * gainScale, 0.02, 0.18)
-        // (uExposure IS the gain scale 2^ev stage 14 multiplied by). The shoulder keeps the legacy
-        // shape (knee 0.18) but runs on the clip-normalised max channel mx * kScale, kScale = 0.18 /
-        // clip knee >= 1, so a dark clip is treated as if its own P85 sat at 0.18. Unmeasured ->
-        // kScale = 1.0 literally (no 0.18/0.18 division), the legacy stage bit for bit.
-        const float knee = 0.18;
-        const float span = 1.0 - knee;
-        float kScale = uHighlightKneeRef > 0.0
-            ? 0.18 / clamp(uHighlightKneeRef * uExposure, 0.02, 0.18) : 1.0;
+    }
+"""
+
+    /**
+     * Stage 15 in the POST pass: highlights as local tone mapping, the GLSL twin of rawedit::applyHighlightsLocal
+     * (core/src/Develop.cpp, contract in Develop.h). uHlBase (unit 7) is the low-res base layer q the
+     * HIGHLIGHTS_BASE passes wrote this frame; uHlPivot is log2 of the clip-follow knee (CPU-computed).
+     */
+    private const val kDevelopStage15Body: String = """    // Stage 15: highlights - LOCAL tone mapping (CPU applyHighlightsLocal). 0.0 skips the stage exactly.
+    if (uHighlights != 0.0) {
         float s = -uHighlights / 100.0;  // recovery -> +1, lift -> -1
-        float mx = kScale * max(c.r, max(c.g, c.b));
-        if (mx > knee) {
-            float over = mx - knee;
-            float t = over / span;               // 0..1+ above the knee
-            // Monotone shoulder: bounded, order-preserving for all t.
-            float shoulder = knee + span * (t / (1.0 + t));
-            // Blend original -> shoulder by strength (s in [-1, 1]).
-            float newMx = mx + s * (shoulder - mx);
-            float gain = mx > 0.0 ? newMx / mx : 1.0;
-            c *= gain;
+        float L = log2(max(hlNorm(c), 1e-6));  // the pre-cleanup pixel's own log norm (the guide of the base model)
+        if (s > 0.0) {
+            // Clip-edge cleanup: chroma within 2 px of a hot pixel is smoothed over the 3x3 mean colour ratio.
+            float hotThr = kHlHotLevel * uExposure;
+            bool nearHot = false;
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    vec3 v = hlSrc(g + ivec2(dx, dy));
+                    if (max(v.r, max(v.g, v.b)) >= hotThr) nearHot = true;
+                }
+            }
+            if (nearHot) {
+                vec3 m = vec3(0.0);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        vec3 v = hlSrc(g + ivec2(dx, dy));
+                        m += v / max(hlNorm(v), 1e-6);
+                    }
+                }
+                m *= (1.0 / 9.0);
+                float f = max(hlNorm(c), 0.0) / max(hlNorm(m), 1e-6);
+                c = c + s * (m * f - c);
+            }
+        }
+        float d = hlBaseQ(g, L) - uHlPivot;
+        if (d > 0.0) {
+            float dNew = hlShoulderEv(d, s);
+            c *= exp2(dNew - d);
+            if (s > 0.0) {
+                float f = 1.0 - kHlDesatMax * min((d - dNew) / kHlDesatDropEv, 1.0);
+                float y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                c = y + (c - y) * f;
+            }
         }
     }
-    // Stage 16: temperature - the CPU stage-16 warm/cool diagonal gain,
+"""
+
+    private const val kDevelopStages16to20Body: String = """    // Stage 16: temperature - the CPU stage-16 warm/cool diagonal gain,
     // verbatim (core/src/Develop.cpp). uWbManual carries the CPU-computed
     // !grade.asShot gate (0 = as-shot: skip both 16 and 17 exactly like
     // the CPU's `if (!grade.asShot)`); uTempK carries the RAW grade.tempK
@@ -1292,6 +1322,158 @@ vec3 lutManagedPixel(vec3 px) {
         c = luma + (c - luma) * f;
     }
 """
+
+    /** The fused pass's pointwise body: stages 9-14, the stage-15 placeholder, 16-20. */
+    private const val kDevelopPointwiseBody: String =
+        kDevelopStages9to14Body + kDevelopStage15FusedStub + kDevelopStages16to20Body
+
+    /** The POST pass's pointwise body: stages 9-14, the LOCAL stage 15, 16-20. */
+    private const val kDevelopPostPointwiseBody: String =
+        kDevelopStages9to14Body + kDevelopStage15Body + kDevelopStages16to20Body
+
+    // Highlights local-tone-map constants: the CPU's kHl* (core/include/rawedit/Develop.h), pinned equal by
+    // GlesShaderValidatorTest (it reads the header).
+    const val HL_GUIDE_EPS: Float = 0.1f
+    const val HL_UP_SIGMA_EV: Float = 1.5f
+    const val HL_SHOULDER_EV: Float = 0.15f
+    const val HL_LIFT_EV: Float = 1.0f
+    const val HL_DESAT_MAX: Float = 0.3f
+    const val HL_DESAT_DROP_EV: Float = 2.5f
+    const val HL_HOT_LEVEL: Float = 0.9f
+
+    private const val kHlConstDecl: String =
+        "const float kHlGuideEps = ${HL_GUIDE_EPS};      // rawedit::kHlGuideEps\n" +
+            "const float kHlUpSigmaEv = ${HL_UP_SIGMA_EV};    // rawedit::kHlUpSigmaEv\n" +
+            "const float kHlShoulderEv = ${HL_SHOULDER_EV};   // rawedit::kHlShoulderEv\n" +
+            "const float kHlLiftEv = ${HL_LIFT_EV};        // rawedit::kHlLiftEv\n" +
+            "const float kHlDesatMax = ${HL_DESAT_MAX};     // rawedit::kHlDesatMax\n" +
+            "const float kHlDesatDropEv = ${HL_DESAT_DROP_EV};  // rawedit::kHlDesatDropEv\n" +
+            "const float kHlHotLevel = ${HL_HOT_LEVEL};     // rawedit::kHlHotLevel\n"
+
+    /** The stage 9-14 band as a function (the base pass runs it per sample; POST keeps its inline copy). */
+    private const val kHlBandFunction: String =
+        "// Stages 9-14 of the grade on one pixel (the SAME text POST runs inline), for the highlights base layer\n" +
+            "// and the clip-edge cleanup, whose neighbourhood samples must see the post-stage-14 values.\n" +
+            "vec3 hlBand914(vec3 c) {\n" + kDevelopStages9to14Body + "    return c;\n}\n" +
+            "// rawedit hlNorm: the norm of the local tone map, half luma and half max channel.\n" +
+            "float hlNorm(vec3 v) {\n" +
+            "    float y = 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;\n" +
+            "    float m = max(v.r, max(v.g, v.b));\n" +
+            "    return 0.5 * (y + m);\n}\n"
+
+    /** POST-only: the uniforms of the local stage 15. */
+    private const val kDevelopHighlightsDecl: String =
+        "uniform highp sampler2D uHlBase;  // low-res guided-filter coefficients (mean a, mean b), unit 7\n" +
+            "uniform highp sampler2D uHlGuide; // low-res guide plane I = log2(block-mean norm), unit 8\n" +
+            "uniform ivec2 uHlLow;            // the base layer's size (CPU highlightsGeometry)\n" +
+            "uniform float uHlPivot;          // log2(highlightKnee(ref, 2^ev)), CPU-computed\n"
+
+    private const val kDevelopHighlightsHelpers: String = """// Highlights helpers (rawedit::applyHighlightsLocal, core/src/Develop.cpp).
+vec3 hlSrc(ivec2 q) {
+    q = clamp(q, ivec2(0), uSize - ivec2(1));
+    return hlBand914(texelFetch(uSrc, q, 0).rgb);
+}
+// The base at a pixel: the 4 neighbouring low-res cells' filtered values q_i = a_i * I_i + b_i (a, b from uHlBase,
+// the guide I from uHlGuide), bilinear weights times a range weight exp(-(L - I)^2 / (2 sigma^2)) (joint
+// bilateral upsampling, so a dark cell never votes for a bright pixel). Explicit fetches: RGBA32F is not
+// filterable in ES 3.0.
+float hlBaseQ(ivec2 g, float L) {
+    vec2 f = min(max((vec2(g) + 0.5) * 0.125 - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));
+    ivec2 i0 = ivec2(floor(f));
+    vec2 t = f - vec2(i0);
+    ivec2 i1 = min(i0 + ivec2(1), uHlLow - ivec2(1));
+    float num = 0.0;
+    float den = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        ivec2 q = ivec2((k & 1) == 0 ? i0.x : i1.x, (k & 2) == 0 ? i0.y : i1.y);
+        float bw = ((k & 1) == 0 ? 1.0 - t.x : t.x) * ((k & 2) == 0 ? 1.0 - t.y : t.y);
+        float gi = texelFetch(uHlGuide, q, 0).r;
+        float dl = L - gi;
+        float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);
+        vec2 ab = texelFetch(uHlBase, q, 0).rg;
+        num += wgt * (ab.x * gi + ab.y);
+        den += wgt;
+    }
+    return num / den;
+}
+// rawedit::highlightsShoulderEv: new EV above the pivot for old d > 0, strength s = -highlights/100.
+float hlShoulderEv(float d, float s) {
+    if (s >= 0.0) {
+        float sh = d * kHlShoulderEv / (kHlShoulderEv + d);
+        return d + s * (sh - d);
+    }
+    float t = -s;
+    return d + t * (d * kHlLiftEv / (d + kHlLiftEv));
+}
+"""
+
+    /**
+     * HIGHLIGHTS_BASE: the five low-res passes of the local Highlights stage, ONE program selected by uMode
+     * (registered once with the native side, compiled lazily on the first Highlights frame). The viewport is
+     * the low-res grid (uLow), the passes ping-pong three RGBA32F textures (the third ends holding (ma, mb)):
+     *   0  block mean of norm(stages 9-14 of uSrc) over 8x8 -> I = log2(mean)          (reads the chain texture)
+     *   1  horizontal box (radius uRadius, window clamped, own count): (mean I, mean I^2)
+     *   2  vertical box -> var = max(mean I^2 - mean I^2, 0); a = var/(var+eps); b = mean I (1 - a)  -> (a, b)
+     *   3  horizontal box of (a, b)
+     *   4  vertical box of (a, b) -> (mean a, mean b), the coefficients POST samples; the base at a full-res
+     *      pixel is q = mean(a) * L + mean(b) with L that pixel's own log norm (fast guided filter)
+     * Sums run in ascending order exactly like the CPU (highlightsBaseLayer) so the two agree to float noise.
+     */
+    const val HIGHLIGHTS_BASE: String =
+        "#version 300 es\n\n// Highlights local tone map: low-res base layer (guided filter on log luminance).\n\n" +
+            "precision highp float;\nprecision highp int;\n\n" +
+            "uniform highp sampler2D uSrc;    // mode 0: the chain intermediate (full res); else the previous low-res pass\n" +
+            "uniform ivec2 uSize;             // full-res dims of the chain intermediate\n" +
+            "uniform ivec2 uLow;              // low-res grid dims (the viewport)\n" +
+            "uniform int uRadius;             // box radius on the low-res grid\n" +
+            "uniform int uMode;               // 0..4, see above\n" +
+            kDevelopPointwiseUniforms + kDevelopOutDecl + "\n" + kHlConstDecl + "\n" +
+            kDevelopPointwiseHelpers + "\n" + kHlBandFunction + "\n" + """void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    if (g.x >= uLow.x || g.y >= uLow.y) discard;
+    if (uMode == 0) {
+        ivec2 b0 = g * 8;
+        ivec2 b1 = min(b0 + ivec2(8), uSize);
+        float sum = 0.0;
+        for (int y = b0.y; y < b1.y; ++y) {
+            for (int x = b0.x; x < b1.x; ++x) {
+                sum += hlNorm(hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb));
+            }
+        }
+        float mean = sum / float((b1.x - b0.x) * (b1.y - b0.y));
+        oCol = vec4(log2(max(mean, 1e-6)), 0.0, 0.0, 1.0);
+        return;
+    }
+    bool horiz = (uMode == 1 || uMode == 3);
+    int pos = horiz ? g.x : g.y;
+    int n = horiz ? uLow.x : uLow.y;
+    int lo = max(pos - uRadius, 0);
+    int hi = min(pos + uRadius, n - 1);
+    float s0 = 0.0;
+    float s1 = 0.0;
+    for (int i = lo; i <= hi; ++i) {
+        vec2 v = texelFetch(uSrc, horiz ? ivec2(i, g.y) : ivec2(g.x, i), 0).rg;
+        if (uMode == 1) {
+            s0 += v.r;
+            s1 += v.r * v.r;
+        } else {
+            s0 += v.r;
+            s1 += v.g;
+        }
+    }
+    float cnt = float(hi - lo + 1);
+    s0 /= cnt;
+    s1 /= cnt;
+    if (uMode == 2) {
+        float var = max(s1 - s0 * s0, 0.0);
+        float a = var / (var + kHlGuideEps);
+        oCol = vec4(a, s0 - a * s0, 0.0, 1.0);
+    } else {
+        oCol = vec4(s0, s1, 0.0, 1.0);
+    }
+}
+"""
+
 
     /**
      * main()'s TAIL body: the stage-24 LUT block, the tonemap, the OETF and
@@ -1884,9 +2066,11 @@ void main() {
         "#version 300 es\n\n" + kDevelopPostBanner + "\n" +
             "uniform highp sampler2D uSrc;  // the chain's RGBA32F intermediate: the pre pass's or the NR passes' output\n" +
             "uniform ivec2 uSize;            // width/height in pixels (the intermediate; same dims as the CFA)\n" +
-            kDevelopPointwiseUniforms + kDevelopGlitterDecl + "\n" + kGlitterConstDecl + kDevelopOutDecl + "\n" +
-            kDevelopPointwiseHelpers + "\n" + kDevelopGlitterHelpers + "\n" + kDevelopMainHead +
-            kDevelopPostFetch + kDevelopGlitterBody + kDevelopPointwiseBody + kDevelopWriteOut
+            kDevelopPointwiseUniforms + kDevelopGlitterDecl + kDevelopHighlightsDecl + "\n" + kGlitterConstDecl +
+            kHlConstDecl + kDevelopOutDecl + "\n" +
+            kDevelopPointwiseHelpers + "\n" + kHlBandFunction + "\n" + kDevelopHighlightsHelpers + "\n" +
+            kDevelopGlitterHelpers + "\n" + kDevelopMainHead +
+            kDevelopPostFetch + kDevelopGlitterBody + kDevelopPostPointwiseBody + kDevelopWriteOut
 
     /**
      * The develop chain's TAIL pass (the sharpness/detail port's 20/23
