@@ -69,6 +69,8 @@
 #include <rawedit/Develop.h>
 #include <mutex>
 #include <sys/system_properties.h>
+#include <sys/stat.h>
+#include "HighlightsPasses.h"
 
 namespace gles {
 namespace {
@@ -543,9 +545,14 @@ struct GpuDevelopPipeline::Impl {
     GLuint hlTex[3] = {0, 0, 0};
     GLuint hlFbo[3] = {0, 0, 0};
     uint32_t hlLowW = 0, hlLowH = 0;
-    GLint hlBaseLoc = -1, hlGuideLoc = -1, hlLowPostLoc = -1, hlPivotLoc = -1, hlBlockPostLoc = -1, hlStepPostLoc = -1;  // POST's stage-15 uniforms
+    GLint hlBaseLoc = -1, hlGuideLoc = -1, hlLowPostLoc = -1, hlPivotLoc = -1, hlBlockPostLoc = -1;  // POST's stage-15 uniforms
     bool ensureHighlights(uint32_t lw, uint32_t lh, std::string* detail);
     void highlightsRelease();
+    // DEBUG (setprop debug.ritim.hldump 1): one-shot dump of POST's input and output + the grade, for the host
+    // CPU-vs-GPU check (core/tests/hl_dump_check.cpp). Compiled out of release builds.
+    void hlDebugDump(const DevelopFrameRequest& req, uint32_t w, uint32_t h, const rawedit::HighlightsGeometry& geo,
+                     GLuint inFbo, GLuint outFbo);
+    bool hlDumpArmed = true;
     bool recoveryDraw(const DevelopFrameRequest& req, const rawedit::RecoveryClipLevels& levels, uint32_t w, uint32_t h, const float* black,
                       const float* range, const float* invNeutral, const int* cell, bool applyShading,
                       const float* cam2rgb, bool hasProfile, std::string* detail);
@@ -990,8 +997,7 @@ bool GpuDevelopPipeline::Impl::init(
     hlLowPostLoc = glGetUniformLocation(postProgram, "uHlLow");
     hlPivotLoc = glGetUniformLocation(postProgram, "uHlPivot");
     hlBlockPostLoc = glGetUniformLocation(postProgram, "uHlBlock");
-    hlStepPostLoc = glGetUniformLocation(postProgram, "uHlStep");
-    if (hlBaseLoc < 0 || hlGuideLoc < 0 || hlLowPostLoc < 0 || hlPivotLoc < 0 || hlBlockPostLoc < 0 || hlStepPostLoc < 0) {
+    if (hlBaseLoc < 0 || hlGuideLoc < 0 || hlLowPostLoc < 0 || hlPivotLoc < 0 || hlBlockPostLoc < 0) {
         *detail = "shader-contract: missing a develop-post highlights uniform";
         return false;
     }
@@ -2145,32 +2151,20 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
         hlGeo = rawedit::highlightsGeometry(w, h);
         if (!ensureHighlights(hlGeo.lw, hlGeo.lh, &r.detail)) return r;
         glUseProgram(hlProgram);
-        glUniform2i(hlSizeLoc, static_cast<GLint>(w), static_cast<GLint>(h));
-        glUniform2i(hlLowLoc, static_cast<GLint>(hlGeo.lw), static_cast<GLint>(hlGeo.lh));
-        glUniform1i(hlRadiusLoc, hlGeo.radius);
-        glUniform1i(hlBlockLoc, hlGeo.block);
+        // The band uniforms (stages 9-14 run per sample in the base pass); the pass loop and its own uniforms live
+        // in HighlightsPasses.h, shared with the desktop GPU harness (core/tests/hl_gpu_parity.cpp).
         glUniform1f(hlExposureLoc, exposure);
         glUniform1f(hlBlackLoc, req.blackPoint);
         glUniform1f(hlWhiteLoc, req.whitePoint);
         glUniform1f(hlShadowsLoc, req.shadows);
         glUniform1f(hlMidtonesLoc, req.midtones);
         glUniform1f(hlContrastLoc, req.contrast);
-        // mode, source texture, destination index, guide index (-1 none)
-        const struct { int mode; GLuint src; int dst; int guide; } hlPasses[5] = {
-            {0, postSrc, 0, -1}, {1, hlTex[0], 1, -1}, {2, hlTex[1], 2, -1}, {3, hlTex[2], 1, -1}, {4, hlTex[1], 2, -1}};
-        for (const auto& hp : hlPasses) {
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, hp.src);
-            if (hp.guide >= 0) {
-                glActiveTexture(GL_TEXTURE4);
-                glBindTexture(GL_TEXTURE_2D, hlTex[hp.guide]);
-            }
-            glBindFramebuffer(GL_FRAMEBUFFER, hlFbo[hp.dst]);
-            glViewport(0, 0, static_cast<GLsizei>(hlGeo.lw), static_cast<GLsizei>(hlGeo.lh));
-            glUniform1i(hlModeLoc, hp.mode);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            if (glErrorAfter("glDrawArrays(highlights-base)", &r.detail) != GL_NO_ERROR) return r;
-        }
+        gles::HlBaseLocs bl;
+        bl.size = hlSizeLoc; bl.low = hlLowLoc; bl.radius = hlRadiusLoc; bl.block = hlBlockLoc; bl.mode = hlModeLoc;
+        const bool hlOk = gles::hlDrawBasePasses(bl, hlGeo, w, h, postSrc, hlTex, hlFbo, [&](int) {
+            return glErrorAfter("glDrawArrays(highlights-base)", &r.detail) == GL_NO_ERROR;
+        });
+        if (!hlOk) return r;
     }
     glUseProgram(postProgram);
     glActiveTexture(GL_TEXTURE1);
@@ -2205,18 +2199,14 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     glUniform1f(saturationLoc, req.saturation);
     glUniform1i(glitterLoc, req.glitterSuppress ? 1 : 0);  // stage 8b, the POST pass's own median block
     if (req.highlights != 0.0f) {
-        glUniform2i(hlLowPostLoc, static_cast<GLint>(hlGeo.lw), static_cast<GLint>(hlGeo.lh));
-        glUniform1f(hlPivotLoc, rawedit::highlightsPivotLog2(req.highlightKneeRef, exposure));
-        glUniform1i(hlBlockPostLoc, hlGeo.block);
-        glUniform1i(hlStepPostLoc, hlGeo.step);
-        glActiveTexture(GL_TEXTURE7);
-        glBindTexture(GL_TEXTURE_2D, hlTex[2]);
-        glActiveTexture(GL_TEXTURE8);
-        glBindTexture(GL_TEXTURE_2D, hlTex[0]);
+        gles::HlPostLocs pl;
+        pl.low = hlLowPostLoc; pl.pivot = hlPivotLoc; pl.block = hlBlockPostLoc;
+        gles::hlBindPost(pl, hlGeo, req.highlightKneeRef, exposure, hlTex);
     }
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (glErrorAfter("glDrawArrays(post)", &r.detail) != GL_NO_ERROR) return r;
     probePass("post", postDst);
+    if (req.highlights != 0.0f) hlDebugDump(req, w, h, hlGeo, slotFbo[postPlan.in], slotFbo[postPlan.out]);
     chainTex = postDst;
 
     // --- draws 6-9: the unsharp passes (stages 21/22), gated per grade ------
@@ -2992,6 +2982,60 @@ bool GpuDevelopPipeline::Impl::ensureHighlights(uint32_t lw, uint32_t lh, std::s
         hlLowH = lh;
     }
     return true;
+}
+
+void GpuDevelopPipeline::Impl::hlDebugDump(const DevelopFrameRequest& req, uint32_t w, uint32_t h,
+                                           const rawedit::HighlightsGeometry& geo, GLuint inFbo, GLuint outFbo) {
+#ifdef NDEBUG
+    (void)req; (void)w; (void)h; (void)geo; (void)inFbo; (void)outFbo;
+#else
+    // One shot per arming: setprop debug.ritim.hldump 1 dumps the NEXT Highlights frame, then nothing until the
+    // property is set to 0 and back to 1. Files land in the app's cache dir (debug builds only):
+    //   hldump/params.txt  (w h + every POST grade value + the geometry), hldump/in.f32, hldump/out.f32 (RGB float,
+    //   row 0 = GL row 0 = image row 0: the chain textures are written in image order).
+    if (!debugPropOn("debug.ritim.hldump")) { hlDumpArmed = true; return; }
+    if (!hlDumpArmed) return;
+    hlDumpArmed = false;
+    char dir[PROP_VALUE_MAX] = {0};
+    std::string base = "/data/data/com.kadirjohn.ritimcraw.debug/cache";  // the debug applicationId (dump is debug-only)
+    if (__system_property_get("debug.ritim.hldump.dir", dir) > 0) base = dir;
+    const std::string out = base + "/hldump";
+    ::mkdir(out.c_str(), 0770);
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<float> rgba(n * 4), rgb(n * 3);
+    auto dumpFbo = [&](GLuint fbo, const char* name) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        glReadPixels(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RGBA, GL_FLOAT, rgba.data());
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        if (glGetError() != GL_NO_ERROR) return false;
+        for (size_t i = 0; i < n; ++i) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2]; }
+        FILE* f = std::fopen((out + "/" + name).c_str(), "wb");
+        if (!f) return false;
+        const bool ok = std::fwrite(rgb.data(), sizeof(float), rgb.size(), f) == rgb.size();
+        std::fclose(f);
+        return ok;
+    };
+    const bool okIn = dumpFbo(inFbo, "in.f32");
+    const bool okOut = dumpFbo(outFbo, "out.f32");
+    FILE* f = std::fopen((out + "/params.txt").c_str(), "w");
+    if (f) {
+        std::fprintf(f, "w %u\nh %u\nexposureEv %.9g\nhighlights %.9g\nhighlightKneeRef %.9g\nblackPoint %.9g\n"
+                        "whitePoint %.9g\nshadows %.9g\nmidtones %.9g\ncontrast %.9g\nasShot %d\ntempK %.9g\ntint %.9g\n"
+                        "wheelShadowX %.9g\nwheelShadowY %.9g\nwheelMidX %.9g\nwheelMidY %.9g\nwheelHighX %.9g\n"
+                        "wheelHighY %.9g\nsplitShadowHue %.9g\nsplitHighlightHue %.9g\nsplitBalance %.9g\nsaturation %.9g\n"
+                        "glitterSuppress %d\nhighlightRecovery %d\nhighlightReconstruction %d\nblock %d\nlw %u\nlh %u\nradius %d\n",
+                     w, h, req.exposureEv, req.highlights, req.highlightKneeRef, req.blackPoint, req.whitePoint, req.shadows,
+                     req.midtones, req.contrast, req.asShot ? 1 : 0, req.tempK, req.tint, req.wheelShadowX, req.wheelShadowY,
+                     req.wheelMidX, req.wheelMidY, req.wheelHighX, req.wheelHighY, req.splitShadowHue, req.splitHighlightHue,
+                     req.splitBalance, req.saturation, req.glitterSuppress ? 1 : 0, req.highlightRecovery ? 1 : 0,
+                     req.highlightReconstruction ? 1 : 0, geo.block, geo.lw, geo.lh, geo.radius);
+        std::fclose(f);
+    }
+    __android_log_print(ANDROID_LOG_INFO, "ritim-hl",
+                        "hldump %s: %ux%u block %d grid %ux%u radius %d highlights %.1f ev %.3f recovery %d (in %d out %d)",
+                        out.c_str(), w, h, geo.block, geo.lw, geo.lh, geo.radius, static_cast<double>(req.highlights),
+                        static_cast<double>(req.exposureEv), req.highlightRecovery ? 1 : 0, okIn ? 1 : 0, okOut ? 1 : 0);
+#endif
 }
 
 void GpuDevelopPipeline::Impl::highlightsRelease() {

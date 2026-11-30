@@ -415,14 +415,22 @@ void applyToneColorStagesCpu(ImageF& img, const Grade& grade, const ImageF* stag
 //          Radius and grid scale with the frame width, so a preview tier and the export look the same.
 //  Pure LUMINANCE GAIN (round 2): the pixel is multiplied by one scalar on all three channels, so the RGB ratios (hue AND
 //  saturation) are untouched; Lightroom's Highlights does not desaturate either (that happens later, Whites / tone curve).
-//  detail = L - base rides along, except near clipping: within the clipped-edge band the detail weight falls smoothly
-//  from 1 to kHlDetailMin (recovery direction), so the noise at clipped boundaries is not amplified (no "deep fry").
+//  detail = L - base rides along, except near clipping (recovery direction): the detail weight falls 1 -> kHlDetailMin
+//  with the pixel's OWN clip proximity P = smoothstep(kHlClipLo, kHlClipHi, max channel / gain scale), so the noise of a
+//  clipped boundary is not amplified (no "deep fry"). Darker-than-base detail is damped by P^2 only, so a bright but
+//  unclipped pixel next to a lamp (a lit curtain) is never lifted toward the lamp's base (round 3: no spill).
 //  pivot  = log2(highlightKnee(highlightKneeRef, 2^ev)): the clip-level P99.5 knee, capped at 0.8 (once per clip, no flicker).
 //  Below the pivot nothing changes. Above it, d = base - pivot (EV) maps through a log-domain shoulder
 //  d' = d - s*(1-r)*(sqrt(d^2+w^2) - w) (recovery: slope r above the knee, C1 at the pivot) or a bounded lift (positive).
+//  Clipped colour (round 3, recovery direction): a pixel at the clip carries no usable chroma (Recovery OFF: cream/white;
+//  Recovery ON: a block-scale ratio estimate that can read salmon). Its OKLab chroma-per-lightness (a/L, b/L) is moved,
+//  by s * P * confidence, toward the chroma of the RELIABLE neighbourhood: per low-res cell the base pass also stores the
+//  weighted mean a/L, b/L of its unclipped, reasonably bright pixels (weight (1 - P) * smoothstep(kHlChromaLo, kHlChromaHi,
+//  max channel / gain)), and the pixel gathers the SAME 4 cells, with the same bilinear weights, as its base (smooth: no
+//  block steps; reach ~1 cell: a wider reach was measured to drag the lamp's orange onto a clipped curtain glow). OKLab lightness is kept (constant-hue blend, no Abney shift to salmon); a result with a negative channel
+//  is pulled back toward grey along the same hue. Only pixels that are themselves near the clip move.
 //  Resolution independence: every spatial constant scales with the frame width. The low-res grid is ~kHlGridCells cells
-//  wide (block = max(kHlBlockMin, round(W / kHlGridCells)) px), the box radius is a fraction of that grid, and the
-//  clipped-edge taps are spaced block/kHlBlockMin px apart (1 px at 640 wide, 4 px at 2560).
+//  wide (block = max(kHlBlockMin, round(W / kHlGridCells)) px); the box radius and the chroma gather are in cells.
 constexpr uint32_t kHlBlockMin = 4;
 constexpr uint32_t kHlGridCells = 160;
 constexpr float kHlRadiusFrac = 0.03f;
@@ -431,16 +439,17 @@ constexpr float kHlUpSigmaEv = 1.5f;   // joint-bilateral upsample: a cell votes
 constexpr float kHlRecoverSlope = 0.12f; // recovery: slope of the base above the knee (1 = no compression)
 constexpr float kHlRecoverSoft = 0.4f;   // recovery: EV width of the knee's roll-in
 constexpr float kHlLiftEv = 1.0f;       // lift: + t * d*B/(d+B) -> at most +t*B EV
-constexpr float kHlHotLevel = 0.9f;     // clip-edge chroma cleanup: "hot" = max channel >= this * gain scale
-constexpr float kHlClipLo = 0.75f;      // detail damping: clip proximity ramps over [kHlClipLo, kHlClipHi] * gain scale
+constexpr float kHlClipLo = 0.9f;       // clip proximity P ramps over [kHlClipLo, kHlClipHi] * gain scale (own pixel)
 constexpr float kHlClipHi = 1.0f;
 constexpr float kHlDetailMin = 0.4f;    // detail weight at full clip proximity (recovery at -100)
+constexpr float kHlChromaLo = 0.15f;    // reliable-neighbour brightness ramp [lo, hi] * gain scale (dark = noisy chroma)
+constexpr float kHlChromaHi = 0.5f;
+constexpr float kHlChromaConf = 0.05f;  // neighbourhood reliable-weight density for the full chroma move
 
 struct HighlightsGeometry {
     uint32_t lw = 0, lh = 0;  // low-res grid
     int radius = 1;           // box radius on the low-res grid
     int block = 8;            // full-res px per low-res cell (>= kHlBlockMin)
-    int step = 2;             // full-res px between clipped-edge taps (block / kHlBlockMin)
 };
 HighlightsGeometry highlightsGeometry(uint32_t w, uint32_t h);
 // log2 of the clip-follow knee: the pivot in EV.
@@ -449,7 +458,10 @@ float highlightsPivotLog2(float kneeRef, float gainScale);
 float highlightsShoulderEv(float d, float s);
 // The post-stage-14 image's low-res guided-filter coefficients (mean a, mean b) per cell, lw*lh*2 floats.
 // guide = the low-res guide plane I (log2 of the block-mean norm), lw*lh floats.
-void highlightsBaseLayer(const ImageF& post14, std::vector<float>& base, std::vector<float>& guide, HighlightsGeometry* geo);
+// chroma (optional, gainScale needed): per cell (sum w*a/L, sum w*b/L, sum w) / block pixel count of the reliable
+// (unclipped, bright enough) pixels, lw*lh*3 floats (the GPU's mode-0 .gba).
+void highlightsBaseLayer(const ImageF& post14, std::vector<float>& base, std::vector<float>& guide, HighlightsGeometry* geo,
+                         std::vector<float>* chroma = nullptr, float gainScale = 1.0f);
 // Stage 15 on a post-stage-14 image. src14 = the neighbourhood source with stages 9-14 applied (nullptr = img).
 void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14);
 

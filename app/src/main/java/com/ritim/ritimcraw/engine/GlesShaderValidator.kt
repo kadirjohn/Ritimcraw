@@ -1358,7 +1358,6 @@ object GlesShaderValidator {
             "uniform ivec2 uHlLow;",
             "uniform float uHlPivot;",
             "uniform int uHlBlock;",
-            "uniform int uHlStep;",
             "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
             "const float kHlRecoverSlope = ${GlesShaderSources.HL_RECOVER_SLOPE};",
             "const float kHlRecoverSoft = ${GlesShaderSources.HL_RECOVER_SOFT};",
@@ -1366,23 +1365,24 @@ object GlesShaderValidator {
             "const float kHlClipLo = ${GlesShaderSources.HL_CLIP_LO};",
             "const float kHlClipHi = ${GlesShaderSources.HL_CLIP_HI};",
             "const float kHlDetailMin = ${GlesShaderSources.HL_DETAIL_MIN};",
-            "const float kHlHotLevel = ${GlesShaderSources.HL_HOT_LEVEL};",
+            "const float kHlChromaLo = ${GlesShaderSources.HL_CHROMA_LO};",
+            "const float kHlChromaHi = ${GlesShaderSources.HL_CHROMA_HI};",
+            "const float kHlChromaConf = ${GlesShaderSources.HL_CHROMA_CONF};",
             "float s = -uHighlights / 100.0;",
-            "float hotThr = kHlHotLevel * uExposure;",
-            "if (mx >= hotThr) nearHot = true;",
-            "prox = max(prox, smoothstep(kHlClipLo * uExposure, kHlClipHi * uExposure, mx));",
-            "vec3 v = hlSrc(g + ivec2(dx, dy) * uHlStep);",
-            "m += v / max(hlNorm(v), 1e-6);",
-            "m *= (1.0 / 9.0);",
-            "float f = max(hlNorm(c), 0.0) / max(hlNorm(m), 1e-6);",
-            "c = c + s * (m * f - c);",
+            "prox = smoothstepf(kHlClipLo * uExposure, kHlClipHi * uExposure, max(c.r, max(c.g, c.b)));",
+            "c = hlClipColour(g, c, s * prox);",
+            "vec3 cp = texelFetch(uHlGuide, q, 0).gba;",
+            "float alpha = alphaScale * smoothstepf(0.0, kHlChromaConf, nw);",
+            "float a1 = lab.y + alpha * (ta - lab.y);",
+            "return x < 0.0 ? -pow(-x, 1.0 / 3.0) : pow(x, 1.0 / 3.0);",
             "float L = log2(max(hlNorm(c), 1e-6));",
             "float q = hlBaseQ(g, L);",
             "float d = q - uHlPivot;",
             "if (d > 0.0) {",
             "float dNew = hlShoulderEv(d, s);",
-            "float wD = 1.0 - s * max(prox, 0.0) * (1.0 - kHlDetailMin);",
-            "c *= exp2((dNew - d) + (wD - 1.0) * (L - q));",
+            "float wD = 1.0 - s * prox * (1.0 - kHlDetailMin);",
+            "float detD = det > 0.0 ? det : det * prox;",
+            "c *= exp2((dNew - d) + (wD - 1.0) * detD);",
             "float drop = (1.0 - kHlRecoverSlope) * (sqrt(d * d + kHlRecoverSoft * kHlRecoverSoft) - kHlRecoverSoft);",
             "return d - s * drop;",
             "return d + t * (d * kHlLiftEv / (d + kHlLiftEv));",
@@ -1394,17 +1394,21 @@ object GlesShaderValidator {
             "return num / den;",
             "const float kHlUpSigmaEv = ${GlesShaderSources.HL_UP_SIGMA_EV};",
             "uniform highp sampler2D uHlGuide;",
-            "return hlBand914(texelFetch(uSrc, q, 0).rgb);",
         )
         for (pin in pins) {
             if (!s.contains(pin)) {
                 out += "missing the local-highlights pin `$pin` (stage 15 must stay the CPU applyHighlightsLocal's " +
                     "twin: base-layer bilinear read, pivot, shoulder/lift on the BASE only, gain 2^(base'-base), " +
-                    "clip-proximity detail damping, hot-pixel chroma cleanup)"
+                    "own-pixel clip-proximity detail damping, OKLab clipped-colour move)"
             }
         }
         if (s.contains("float kScale") || s.contains("float shoulder = knee")) {
             out += "the legacy global shoulder is back in the POST pass (stage 15 is local tone mapping now)"
+        }
+        // Round 3 (owner, wedding clip): the square-dilated full-res clip-edge taps spilled colour / lift outside the
+        // lamp. Stage 15 must read only the pixel itself and the low-res planes.
+        if (s.contains("hlSrc(") || s.contains("nearHot") || s.contains("uHlStep")) {
+            out += "the full-res clip-edge neighbour taps are back in stage 15 (they spilled outside the clipped region)"
         }
         // The band function must be the SAME text as the inline stage 9-14 block (the base pass and the cleanup
         // read post-stage-14 samples through it).
@@ -1435,9 +1439,13 @@ object GlesShaderValidator {
             "return 0.5 * (y + m);",
             "ivec2 b0 = g * uBlock;",
             "ivec2 b1 = min(b0 + ivec2(uBlock), uSize);",
-            "sum += hlNorm(hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb));",
-            "float mean = sum / float((b1.x - b0.x) * (b1.y - b0.y));",
-            "oCol = vec4(log2(max(mean, 1e-6)), 0.0, 0.0, 1.0);",
+            "vec3 p = hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb);",
+            "sum += hlNorm(p);",
+            "float w = (1.0 - smoothstepf(cLo, cHi, mx)) * smoothstepf(rLo, rHi, mx);",
+            "sa += w * lab.y * il;",
+            "float cnt = float((b1.x - b0.x) * (b1.y - b0.y));",
+            "float mean = sum / cnt;",
+            "oCol = vec4(log2(max(mean, 1e-6)), sa / cnt, sb / cnt, sw / cnt);",
             "int lo = max(pos - uRadius, 0);",
             "int hi = min(pos + uRadius, n - 1);",
             "s1 += v.r * v.r;",

@@ -29,6 +29,8 @@
 #include <vector>
 
 #include <android/log.h>
+#include <sys/stat.h>
+#include <sys/system_properties.h>
 
 #include <rawedit/Develop.h>
 #include <rawedit/DngWriter.h>
@@ -1845,6 +1847,49 @@ static bool v2ChainFor(JNIEnv* env, jfloatArray wire,
 // applyV2ChainCpu after the warp and, for the OpenDRT output, the ARGB
 // tail quantizes the display code values (the bridge OETF SKIPPED,
 // plan §3.4).
+// DEBUG (setprop debug.ritim.hldump 1, debug builds only): the Highlights CPU-vs-GPU check. Logs the tier each
+// preview door actually develops at (tag "ritim-hl") and, one shot per arming, writes the CPU preview's developed
+// linear frame to <cache>/hldump/cpu.f32 (+ cpu.txt: w h stride). The GPU side dumps POST in/out from
+// GpuDevelopPipeline (same property). Compiled out of release builds.
+bool hlDumpPropOn() {
+#ifdef NDEBUG
+    return false;
+#else
+    char v[PROP_VALUE_MAX] = {0};
+    return __system_property_get("debug.ritim.hldump", v) > 0 && v[0] == '1';
+#endif
+}
+void hlDebugCpuPreview(const rawedit::ImageF& img, const rawedit::Grade& grade, int strideEvery, int maxDim,
+                       const rawedit::FrameInfo& info) {
+#ifdef NDEBUG
+    (void)img; (void)grade; (void)strideEvery; (void)maxDim; (void)info;
+#else
+    static bool armed = true;
+    if (!hlDumpPropOn()) { armed = true; return; }
+    const rawedit::HighlightsGeometry geo = rawedit::highlightsGeometry(img.w, img.h);
+    __android_log_print(ANDROID_LOG_INFO, "ritim-hl",
+                        "cpu-preview %ux%u (src %ux%u stride %d maxDim %d) block %d grid %ux%u highlights %.1f recovery %d",
+                        img.w, img.h, info.width, info.height, strideEvery, maxDim, geo.block, geo.lw, geo.lh,
+                        static_cast<double>(grade.highlights), grade.highlightRecovery ? 1 : 0);
+    if (!armed || grade.highlights == 0.0f) return;
+    armed = false;
+    char dir[PROP_VALUE_MAX] = {0};
+    std::string base = "/data/data/com.kadirjohn.ritimcraw.debug/cache";
+    if (__system_property_get("debug.ritim.hldump.dir", dir) > 0) base = dir;
+    const std::string out = base + "/hldump";
+    ::mkdir(out.c_str(), 0770);
+    if (FILE* f = std::fopen((out + "/cpu.f32").c_str(), "wb")) {
+        std::fwrite(img.rgb.data(), sizeof(float), img.rgb.size(), f);
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen((out + "/cpu.txt").c_str(), "w")) {
+        std::fprintf(f, "w %u\nh %u\nstride %d\nmaxDim %d\nsrcW %u\nsrcH %u\n", img.w, img.h, strideEvery, maxDim,
+                     info.width, info.height);
+        std::fclose(f);
+    }
+#endif
+}
+
 jintArray developToArgb(JNIEnv* env,
                         const std::vector<uint16_t>& cfa,
                         const rawedit::FrameInfo& info,
@@ -1865,6 +1910,7 @@ jintArray developToArgb(JNIEnv* env,
                  "(recovery: re-import the clip)");
         return nullptr;
     }
+    hlDebugCpuPreview(img, grade, strideEvery, maxDim, info);
 
     // Gyro warp on the stored-orientation thumbnail (no-op without a
     // resolved log; identity/Unsynced frames cost nothing). maxDim rides
@@ -5494,6 +5540,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderFrameParc
         rawedit::FrameInfo reducedInfo = info;
         reducedInfo.width = reducedW;
         reducedInfo.height = reducedH;
+        if (hlDumpPropOn())
+            __android_log_print(ANDROID_LOG_INFO, "ritim-hl",
+                                "gpu-preview %ux%u (src %ux%u stride %d maxDim %d) recovery %d reconstructBeforeBin %d",
+                                reducedW, reducedH, info.width, info.height, strideN, static_cast<int>(maxDim),
+                                grade.highlightRecovery ? 1 : 0, strideN > 1 && (grade.highlightReconstruction || grade.highlightRecovery) ? 1 : 0);
         const SteadyClock::time_point tCfa1 = SteadyClock::now();
         const double cfaUs = elapsedUs(tCfa0, tCfa1);
 

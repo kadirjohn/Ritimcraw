@@ -197,6 +197,17 @@ echo "== building tests =="
 # (lamp/curtain EV drop + local contrast + stage cost; see core/tests/hl_measure.cpp).
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hl_measure.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/hl_measure"
+# hl_dump_check <dir> — host side of the on-device Highlights CPU-vs-GPU dump (setprop debug.ritim.hldump 1;
+# see core/tests/hl_dump_check.cpp for the adb steps).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hl_dump_check.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/hl_dump_check"
+# hl_gpu_parity <shader dir> — the shipped Highlights shaders on the host GPU (macOS OpenGL 4.1) vs the CPU, driven
+# by the device's own pass loop (app/src/main/cpp/gles/HighlightsPasses.h). Run by the Android unit test
+# HighlightsHostGpuParityTest (it writes the shader texts); macOS only.
+if [[ "$(uname)" == "Darwin" ]]; then
+  "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -I"$ROOT/app/src/main/cpp/gles" "$ROOT/core/tests/hl_gpu_parity.cpp" \
+    "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -framework OpenGL -o "$BUILD/hl_gpu_parity"
+fi
 
 # hr_measure <clip.mcraw> <frame> — highlight-recovery M0 (docs/HIGHLIGHT_RECOVERY_PLAN.md): where the sensor
 # channels really clip (raw code pile-up vs metadata white, stage-3 detection hits/misses) on a real frame.

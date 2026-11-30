@@ -930,6 +930,26 @@ inline float hlNorm(float r, float g, float b) {
     const float m = std::max(r, std::max(g, b));
     return 0.5f * (y + m);
 }
+// OKLab (Ottosson 2020) of a linear Rec.709 colour, and back. Cube root as pow(|x|, 1/3) with the sign put back: the
+// GLSL twin has no cbrt, and the same pow keeps CPU and GPU within float noise. Out-of-gamut (negative) input is legal.
+inline float hlCbrt(float x) { return x < 0.0f ? -std::pow(-x, 1.0f / 3.0f) : std::pow(x, 1.0f / 3.0f); }
+inline void hlToOklab(const float* c, float* o) {
+    const float l = hlCbrt(0.4122214708f * c[0] + 0.5363325363f * c[1] + 0.0514459929f * c[2]);
+    const float m = hlCbrt(0.2119034982f * c[0] + 0.6806995451f * c[1] + 0.1073969566f * c[2]);
+    const float s = hlCbrt(0.0883024619f * c[0] + 0.2817188376f * c[1] + 0.6299787005f * c[2]);
+    o[0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
+    o[1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+    o[2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+}
+inline void hlFromOklab(float L, float a, float b, float* c) {
+    const float l0 = L + 0.3963377774f * a + 0.2158037573f * b;
+    const float m0 = L - 0.1055613458f * a - 0.0638541728f * b;
+    const float s0 = L - 0.0894841775f * a - 1.2914855480f * b;
+    const float l = l0 * l0 * l0, m = m0 * m0 * m0, s = s0 * s0 * s0;
+    c[0] = 4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s;
+    c[1] = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
+    c[2] = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
+}
 // Clamped box mean along one axis of an interleaved 2-channel low-res plane; window [i-R, i+R] clipped to the
 // grid, divided by the window's own count (the GLSL passes sum in the same ascending order).
 void hlBoxPass(const std::vector<float>& in, std::vector<float>& out, uint32_t lw, uint32_t lh, int radius,
@@ -967,10 +987,9 @@ void hlBoxPass(const std::vector<float>& in, std::vector<float>& out, uint32_t l
 HighlightsGeometry highlightsGeometry(uint32_t w, uint32_t h) {
     HighlightsGeometry g;
     // ~kHlGridCells cells across whatever the width is: a 640 preview and a 2560 export share one grid (block 4
-    // vs 16 px) and therefore one radius; the clipped-edge taps scale the same way (1 px vs 4 px apart).
+    // vs 16 px) and therefore one radius and one chroma reach.
     const uint32_t blk = std::max(kHlBlockMin, static_cast<uint32_t>(std::lround(static_cast<float>(w) / static_cast<float>(kHlGridCells))));
     g.block = static_cast<int>(blk);
-    g.step = std::max(1, g.block / static_cast<int>(kHlBlockMin));
     g.lw = (w + blk - 1) / blk;
     g.lh = (h + blk - 1) / blk;
     g.radius = std::max(1, static_cast<int>(std::lround(kHlRadiusFrac * static_cast<float>(g.lw))));
@@ -993,14 +1012,20 @@ float highlightsShoulderEv(float d, float s) {
     return d + t * (d * kHlLiftEv / (d + kHlLiftEv));
 }
 
-void highlightsBaseLayer(const ImageF& im, std::vector<float>& base, std::vector<float>& guide, HighlightsGeometry* geoOut) {
+void highlightsBaseLayer(const ImageF& im, std::vector<float>& base, std::vector<float>& guide, HighlightsGeometry* geoOut,
+                         std::vector<float>* chroma, float gainScale) {
     const HighlightsGeometry geo = highlightsGeometry(im.w, im.h);
     if (geoOut) *geoOut = geo;
     const size_t lpx = static_cast<size_t>(geo.lw) * geo.lh;
     base.assign(lpx * 2, 0.0f);
     guide.assign(lpx, 0.0f);
+    if (chroma) chroma->assign(lpx * 3, 0.0f);
     if (im.w == 0 || im.h == 0) return;
-    // I = log2(block mean of norm). Block sums run row-major inside the block (the GLSL pass's order).
+    // I = log2(block mean of norm). Block sums run row-major inside the block (the GLSL pass's order). The optional
+    // chroma plane: per cell (sum w*a/L, sum w*b/L, sum w) / pixel count over the RELIABLE pixels (unclipped, bright
+    // enough for a clean chroma), w = (1 - P) * smoothstep(kHlChromaLo, kHlChromaHi, max channel / gain).
+    const float cLo = kHlClipLo * gainScale, cHi = kHlClipHi * gainScale;
+    const float rLo = kHlChromaLo * gainScale, rHi = kHlChromaHi * gainScale;
     std::vector<float> I(lpx);
     parallelForRows(geo.lh, [&](size_t y0, size_t y1) {
         for (size_t ly = y0; ly < y1; ++ly) {
@@ -1008,14 +1033,31 @@ void highlightsBaseLayer(const ImageF& im, std::vector<float>& base, std::vector
                 const uint32_t bs = static_cast<uint32_t>(geo.block);
                 const uint32_t x0 = lx * bs, y0p = static_cast<uint32_t>(ly) * bs;
                 const uint32_t x1 = std::min(x0 + bs, im.w), y1p = std::min(y0p + bs, im.h);
-                float sum = 0.0f;
+                float sum = 0.0f, sa = 0.0f, sb = 0.0f, sw = 0.0f;
                 for (uint32_t y = y0p; y < y1p; ++y)
                     for (uint32_t x = x0; x < x1; ++x) {
                         const float* p = &im.rgb[(static_cast<size_t>(y) * im.w + x) * 3];
                         sum += hlNorm(p[0], p[1], p[2]);
+                        if (chroma) {
+                            const float mx = std::max(p[0], std::max(p[1], p[2]));
+                            const float w = (1.0f - smoothstepf(cLo, cHi, mx)) * smoothstepf(rLo, rHi, mx);
+                            if (w > 0.0f) {
+                                float lab[3];
+                                hlToOklab(p, lab);
+                                const float il = 1.0f / std::max(lab[0], 1e-6f);
+                                sa += w * lab[1] * il;
+                                sb += w * lab[2] * il;
+                                sw += w;
+                            }
+                        }
                     }
-                const float mean = sum / static_cast<float>((x1 - x0) * (y1p - y0p));
+                const float cnt = static_cast<float>((x1 - x0) * (y1p - y0p));
+                const float mean = sum / cnt;
                 I[ly * geo.lw + lx] = std::log2(std::max(mean, 1e-6f));
+                if (chroma) {
+                    float* o = &(*chroma)[(ly * geo.lw + lx) * 3];
+                    o[0] = sa / cnt; o[1] = sb / cnt; o[2] = sw / cnt;
+                }
             }
         }
     });
@@ -1042,46 +1084,24 @@ void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14) 
     const float pivot = highlightsPivotLog2(grade.highlightKneeRef, gainScale);
     const float s = -grade.highlights / 100.0f;  // recovery -> +1, lift -> -1
     const ImageF* src = src14 != nullptr ? src14 : &img;
-    const int W = static_cast<int>(img.w), H = static_cast<int>(img.h);
+    const int W = static_cast<int>(img.w);
 
-    std::vector<float> base, guide;
+    std::vector<float> base, guide, chroma;
     HighlightsGeometry geo;
-    highlightsBaseLayer(*src, base, guide, &geo);
+    highlightsBaseLayer(*src, base, guide, &geo, s > 0.0f ? &chroma : nullptr, gainScale);
 
-    // Clipped-edge handling (recovery direction only), both on a 5x5 tap grid spaced geo.step px (1 px at 640 wide,
-    // 4 px at 2560: the same physical neighbourhood at any resolution):
-    //  * chroma cleanup: around a hot (clipped) tap the pixel's colour is blended toward the 3x3 tap mean colour
-    //    ratio, brightness kept (the pixel's own norm): kills the coloured speckle at LED / lamp edges;
-    //  * detail damping: clip proximity P in [0, 1] (max over the taps of smoothstep(kHlClipLo, kHlClipHi,
-    //    max channel / gain)) lowers the detail weight 1 -> kHlDetailMin, so noise at clipped boundaries is not
-    //    amplified when the base is compressed.
-    // The taps read a per-pixel max-channel plane of the (pre-cleanup) source, so row order never matters.
-    const float hotThr = kHlHotLevel * gainScale;
-    const int step = geo.step;
-    std::vector<float> mxPlane;
-    ImageF copy;
-    if (s > 0.0f) {
-        if (src == &img) { copy = img; src = &copy; }
-        mxPlane.resize(static_cast<size_t>(W) * H);
-        for (size_t i = 0; i < mxPlane.size(); ++i) {
-            const float* p = &src->rgb[i * 3];
-            mxPlane[i] = std::max(p[0], std::max(p[1], p[2]));
-        }
-    }
-    auto tapIdx = [&](int x, int y, int dx, int dy) {
-        const int qx = std::min(std::max(x + dx * step, 0), W - 1);
-        const int qy = std::min(std::max(y + dy * step, 0), H - 1);
-        return static_cast<size_t>(qy) * W + qx;
-    };
-
-    // Per pixel: L = log2(norm) of the (pre-cleanup) pixel. The BASE q is the guided-filter output of the 4
+    // Per pixel: L = log2(norm) of the (unmodified) pixel. The BASE q is the guided-filter output of the 4
     // neighbouring low-res cells (q_i = a_i * I_i + b_i, smooth, texture-free), blended with bilinear weights times
     // a range weight on |L - I_i| (joint bilateral upsampling: the pixel's own L only decides which cells may
     // vote, so a dark cell never votes for a bright pixel and the base stays smooth). The pixel is multiplied by
-    // ONE scalar 2^((q' - q) - (1 - wD)(L - q)): wD = 1 is the plain "only the base moves"; wD < 1 near clipping.
+    // ONE scalar 2^((q' - q) - (1 - wD) * detail'): wD = 1 is the plain "only the base moves"; wD < 1 near clipping.
+    // Recovery direction only: the pixel's own clip proximity P drives the detail damping and the clipped-colour
+    // move (OKLab chroma toward the reliable chroma of the 4 base cells). Everything reads the pixel itself and the
+    // low-res planes, never a full-res neighbour, so nothing leaks past the pixels that are themselves near the clip.
     const float inv = 1.0f / static_cast<float>(geo.block);
     const float lwm1 = static_cast<float>(geo.lw - 1), lhm1 = static_cast<float>(geo.lh - 1);
     const int lw = static_cast<int>(geo.lw), lh = static_cast<int>(geo.lh);
+    const float cLo = kHlClipLo * gainScale, cHi = kHlClipHi * gainScale;
     parallelForRows(img.h, [&](size_t y0, size_t y1) {
         for (size_t yy = y0; yy < y1; ++yy) {
             const int y = static_cast<int>(yy);
@@ -1092,37 +1112,49 @@ void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14) 
             for (int x = 0; x < W; ++x) {
                 float* c = &img.rgb[(static_cast<size_t>(y) * W + x) * 3];
                 const float L = std::log2(std::max(hlNorm(c[0], c[1], c[2]), 1e-6f));
-                float prox = 0.0f;
-                if (s > 0.0f) {
-                    bool nearHot = false;
-                    for (int dy = -2; dy <= 2; ++dy)
-                        for (int dx = -2; dx <= 2; ++dx) {
-                            const float mx = mxPlane[tapIdx(x, y, dx, dy)];
-                            if (mx >= hotThr) nearHot = true;
-                            prox = std::max(prox, smoothstepf(kHlClipLo * gainScale, kHlClipHi * gainScale, mx));
-                        }
-                    if (nearHot) {
-                        float m[3] = {0.0f, 0.0f, 0.0f};
-                        for (int dy = -1; dy <= 1; ++dy)
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                const float* p = &src->rgb[tapIdx(x, y, dx, dy) * 3];
-                                const float n = std::max(hlNorm(p[0], p[1], p[2]), 1e-6f);
-                                m[0] += p[0] / n; m[1] += p[1] / n; m[2] += p[2] / n;
-                            }
-                        const float k = 1.0f / 9.0f;
-                        m[0] *= k; m[1] *= k; m[2] *= k;
-                        const float mn = std::max(hlNorm(m[0], m[1], m[2]), 1e-6f);
-                        const float f = std::max(hlNorm(c[0], c[1], c[2]), 0.0f) / mn;
-                        for (int ch = 0; ch < 3; ++ch) c[ch] = c[ch] + s * (m[ch] * f - c[ch]);
-                    }
-                }
                 const float fx = std::min(std::max((static_cast<float>(x) + 0.5f) * inv - 0.5f, 0.0f), lwm1);
                 const int ix0 = static_cast<int>(std::floor(fx));
                 const float tx = fx - static_cast<float>(ix0);
                 const int ix1 = std::min(ix0 + 1, lw - 1);
-                // Joint-bilateral bilinear upsample of the cells' filtered values.
                 const int cx[4] = {ix0, ix1, ix0, ix1}, cy[4] = {iy0, iy0, iy1, iy1};
                 const float bw[4] = {(1.0f - tx) * (1.0f - ty), tx * (1.0f - ty), (1.0f - tx) * ty, tx * ty};
+                float prox = 0.0f;
+                if (s > 0.0f) {
+                    prox = smoothstepf(cLo, cHi, std::max(c[0], std::max(c[1], c[2])));
+                    if (prox > 0.0f) {
+                        // Reliable chroma of the neighbourhood: the SAME 4 cells and bilinear weights as the base
+                        // (continuous across cells: no block steps; reach ~1 cell, so a lamp's colour cannot flow
+                        // onto a clipped curtain a few cells away).
+                        float na = 0.0f, nb = 0.0f, nw = 0.0f;
+                        for (int k2 = 0; k2 < 4; ++k2) {
+                            const float* cp = &chroma[(static_cast<size_t>(cy[k2]) * lw + cx[k2]) * 3];
+                            na += bw[k2] * cp[0]; nb += bw[k2] * cp[1]; nw += bw[k2] * cp[2];
+                        }
+                        const float alpha = s * prox * smoothstepf(0.0f, kHlChromaConf, nw);
+                        if (alpha > 0.0f && nw > 1e-6f) {
+                            float lab[3];
+                            hlToOklab(c, lab);
+                            const float Lk = std::max(lab[0], 1e-6f);
+                            const float ta = na / nw * Lk, tb = nb / nw * Lk;  // the neighbourhood chroma at this lightness
+                            const float a1 = lab[1] + alpha * (ta - lab[1]);
+                            const float b1 = lab[2] + alpha * (tb - lab[2]);
+                            float o[3];
+                            hlFromOklab(lab[0], a1, b1, o);
+                            if (std::min(o[0], std::min(o[1], o[2])) < 0.0f) {
+                                // Out of gamut: pull the chroma toward grey along the same hue (bisection, fixed 8 steps).
+                                float lo = 0.0f, hi = 1.0f;
+                                for (int it = 0; it < 8; ++it) {
+                                    const float mid = 0.5f * (lo + hi);
+                                    hlFromOklab(lab[0], a1 * mid, b1 * mid, o);
+                                    if (std::min(o[0], std::min(o[1], o[2])) < 0.0f) hi = mid; else lo = mid;
+                                }
+                                hlFromOklab(lab[0], a1 * lo, b1 * lo, o);
+                            }
+                            c[0] = o[0]; c[1] = o[1]; c[2] = o[2];
+                        }
+                    }
+                }
+                // Joint-bilateral bilinear upsample of the cells' filtered values.
                 float num = 0.0f, den = 0.0f;
                 for (int k2 = 0; k2 < 4; ++k2) {
                     const size_t ci = static_cast<size_t>(cy[k2]) * lw + cx[k2];
@@ -1135,8 +1167,10 @@ void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14) 
                 const float d = q - pivot;
                 if (!(d > 0.0f)) continue;
                 const float dNew = highlightsShoulderEv(d, s);
-                const float wD = 1.0f - s * std::max(prox, 0.0f) * (1.0f - kHlDetailMin);  // s <= 0: prox is 0 -> 1
-                const float gain = std::exp2((dNew - d) + (wD - 1.0f) * (L - q));
+                const float wD = 1.0f - s * prox * (1.0f - kHlDetailMin);  // s <= 0: prox is 0 -> 1
+                const float det = L - q;
+                const float detD = det > 0.0f ? det : det * prox;  // darker-than-base detail: damped by P^2 only
+                const float gain = std::exp2((dNew - d) + (wD - 1.0f) * detD);
                 c[0] *= gain; c[1] *= gain; c[2] *= gain;
             }
         }

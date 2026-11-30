@@ -1642,13 +1642,14 @@ class GlesShaderValidatorTest {
         val src = GlesShaderSources.DEVELOP_FRAGMENT_POST
         val muts = listOf(
             "float dNew = hlShoulderEv(d, s);" to "float dNew = d;",
-            "c *= exp2((dNew - d) + (wD - 1.0) * (L - q));" to "c *= exp2(d - dNew);",
+            "c *= exp2((dNew - d) + (wD - 1.0) * detD);" to "c *= exp2(d - dNew);",
             "if (d > 0.0) {" to "if (d > 1.0) {",
             "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};" to "const float kHlGuideEps = 0.5;",
-            "m *= (1.0 / 9.0);" to "m *= 0.5;",
-            "return hlBand914(texelFetch(uSrc, q, 0).rgb);" to "return texelFetch(uSrc, q, 0).rgb;",
+            "float detD = det > 0.0 ? det : det * prox;" to "float detD = det;",
+            "c = hlClipColour(g, c, s * prox);" to "c = c;",
+            "float alpha = alphaScale * smoothstepf(0.0, kHlChromaConf, nw);" to "float alpha = alphaScale;",
             "vec2(uHlLow - ivec2(1))" to "vec2(uHlLow)",
-            "float wD = 1.0 - s * max(prox, 0.0) * (1.0 - kHlDetailMin);" to "float wD = 1.0;",
+            "float wD = 1.0 - s * prox * (1.0 - kHlDetailMin);" to "float wD = 1.0;",
             "float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);" to "float wgt = bw;",
         )
         for ((from, to) in muts) {
@@ -1662,6 +1663,7 @@ class GlesShaderValidatorTest {
             "ivec2 b0 = g * uBlock;" to "ivec2 b0 = g * 4;",
             "int hi = min(pos + uRadius, n - 1);" to "int hi = pos + uRadius;",
             "oCol = vec4(s0, s1, 0.0, 1.0);" to "oCol = vec4(s1, s0, 0.0, 1.0);",
+            "float w = (1.0 - smoothstepf(cLo, cHi, mx)) * smoothstepf(rLo, rHi, mx);" to "float w = 1.0;",
         )
         for ((from, to) in baseMuts) {
             val mutated = base.replace(from, to)
@@ -1675,6 +1677,15 @@ class GlesShaderValidatorTest {
     }
 
     @Test
+    fun full_res_clip_edge_taps_in_stage15_are_reported() {
+        // Round 3: the old 5x5 tap grid (square-dilated, binary) spilled colour and lift outside the clipped region.
+        val src = GlesShaderSources.DEVELOP_FRAGMENT_POST
+        val mutated = src.replace("c = hlClipColour(g, c, s * prox);", "bool nearHot = false; c = hlClipColour(g, c, s * prox);")
+        assertTrue("mutation must apply", mutated != src)
+        assertTrue(postProblems(mutated).any { it.contains("neighbour taps") })
+    }
+
+    @Test
     fun the_hl_constants_equal_the_core_header() {
         val header = listOf("../core/include/rawedit/Develop.h", "core/include/rawedit/Develop.h")
             .map { java.io.File(it) }.first { it.exists() }.readText()
@@ -1684,11 +1695,13 @@ class GlesShaderValidatorTest {
         assertEquals(c("kHlRecoverSlope"), GlesShaderSources.HL_RECOVER_SLOPE, 0.0f)
         assertEquals(c("kHlRecoverSoft"), GlesShaderSources.HL_RECOVER_SOFT, 0.0f)
         assertEquals(c("kHlLiftEv"), GlesShaderSources.HL_LIFT_EV, 0.0f)
-        assertEquals(c("kHlHotLevel"), GlesShaderSources.HL_HOT_LEVEL, 0.0f)
         assertEquals(c("kHlClipLo"), GlesShaderSources.HL_CLIP_LO, 0.0f)
         assertEquals(c("kHlClipHi"), GlesShaderSources.HL_CLIP_HI, 0.0f)
         assertEquals(c("kHlDetailMin"), GlesShaderSources.HL_DETAIL_MIN, 0.0f)
-        // Geometry (block / step are runtime uniforms from highlightsGeometry; the grid rule is pinned here).
+        assertEquals(c("kHlChromaLo"), GlesShaderSources.HL_CHROMA_LO, 0.0f)
+        assertEquals(c("kHlChromaHi"), GlesShaderSources.HL_CHROMA_HI, 0.0f)
+        assertEquals(c("kHlChromaConf"), GlesShaderSources.HL_CHROMA_CONF, 0.0f)
+        // Geometry (block is a runtime uniform from highlightsGeometry; the grid rule is pinned here).
         assertTrue(header.contains("constexpr uint32_t kHlBlockMin = 4;"))
         assertTrue(header.contains("constexpr uint32_t kHlGridCells = 160;"))
     }
