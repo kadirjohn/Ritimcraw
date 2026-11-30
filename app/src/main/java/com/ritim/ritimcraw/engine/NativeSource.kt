@@ -131,8 +131,8 @@ class NativeSource private constructor(
                 // Highlight recovery's shader texts (single source of truth in Kotlin; the GPU pipelines
                 // compile them lazily on the first recovery draw).
                 nativeRegisterRecoveryShaders(
-                    GlesShaderSources.RECOVERY_PRE, GlesShaderSources.RECOVERY_BLOCK0,
-                    GlesShaderSources.RECOVERY_BLOCK_UP, GlesShaderSources.RECOVERY_COMPOSITE,
+                    GlesShaderSources.HLR_QUAD, GlesShaderSources.HLR_BLOCK, GlesShaderSources.HLR_GRID,
+                    GlesShaderSources.HLR_CHROMA, GlesShaderSources.HLR_FILL, GlesShaderSources.HLR_DEMOSAIC,
                 )
                 // Glitter suppression's encode pass (compiled lazily on the first glitter frame).
                 nativeRegisterGlitterShader(GlesShaderSources.GLITTER_ENCODE)
@@ -230,7 +230,7 @@ class NativeSource private constructor(
             if (!nativeAvailable) 0 else runCatching { nativeRegisterNodeLut(path) }.getOrDefault(0)
 
         @JvmStatic private external fun nativeRegisterRecoveryShaders(
-            pre: String, block0: String, blockUp: String, composite: String,
+            quad: String, block: String, grid: String, chroma: String, fill: String, demosaic: String,
         )
         @JvmStatic private external fun nativeRegisterGlitterShader(encode: String)
         @JvmStatic private external fun nativeRegisterHighlightsShader(base: String)

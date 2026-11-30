@@ -2448,18 +2448,18 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeSetStabDebugLog(
     gStabDebugLog.store(enabled == JNI_TRUE, std::memory_order_relaxed);
 }
 
-// Highlight recovery shader texts (GlesShaderSources.RECOVERY_*): registered once from the companion init so
+// Highlight recovery shader texts (GlesShaderSources.HLR_*): registered once from the companion init so
 // the GPU pipelines can compile them lazily on the first recovery draw (no session open signature changes).
 JNIEXPORT void JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterRecoveryShaders(
-        JNIEnv* env, jclass, jstring pre, jstring block0, jstring blockUp, jstring composite) {
+        JNIEnv* env, jclass, jstring quad, jstring block, jstring grid, jstring chroma, jstring fill, jstring demosaic) {
     const auto text = [&](jstring j) {
         const char* c = env->GetStringUTFChars(j, nullptr);
         std::string out = c != nullptr ? c : "";
         if (c != nullptr) env->ReleaseStringUTFChars(j, c);
         return out;
     };
-    gles::setRecoveryShaderSources(text(pre), text(block0), text(blockUp), text(composite));
+    gles::setRecoveryShaderSources(text(quad), text(block), text(grid), text(chroma), text(fill), text(demosaic));
 }
 
 // F1-8d node LUTs: registers (parses once, cached by path) the .cube at [path] and returns its handle for the

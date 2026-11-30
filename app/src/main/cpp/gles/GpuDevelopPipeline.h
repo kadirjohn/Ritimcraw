@@ -83,10 +83,11 @@ namespace gles {
 // keepVignetting feeds the shading gate.
 struct DevelopFrameRequest;
 
-// Highlight recovery's shader texts (GlesShaderSources.RECOVERY_PRE / _BLOCK0 / _BLOCK_UP / _COMPOSITE), set
-// once per process by the Kotlin side; pipelines compile them lazily on the first recovery draw.
-void setRecoveryShaderSources(const std::string& pre, const std::string& block0, const std::string& blockUp,
-                              const std::string& composite);
+// Highlight recovery's shader texts (GlesShaderSources.HLR_QUAD / _BLOCK / _GRID / _CHROMA / _FILL / _DEMOSAIC,
+// highlights round 4: reconstruction on the CFA), set once per process by the Kotlin side; pipelines compile them
+// lazily on the first recovery draw.
+void setRecoveryShaderSources(const std::string& quad, const std::string& block, const std::string& grid,
+                              const std::string& chroma, const std::string& fill, const std::string& demosaic);
 
 // Glitter suppression's encode pass text (GlesShaderSources.GLITTER_ENCODE), set once per process by the Kotlin
 // side; pipelines compile it lazily on the first glitter frame (no session open signature changes).

@@ -156,8 +156,7 @@ TEST_CASE("recovery_vs_neutral_vs_off_against_ground_truth") {
                     name, er.n, eo.lin, en.lin, er.lin, eo.hueRG, en.hueRG, er.hueRG, eo.hueBG, en.hueBG, er.hueBG);
         CHECK(er.n > 100);
         CHECK(er.lin < en.lin);
-        // The 2-channels-clipped R/G hue check lives in its own expected-failure test below (known gap);
-        // every other check of this test stays a normal check.
+        // The 2-channels-clipped R/G hue check lives in its own test below (a known gap until highlights round 4).
         if (band == 0) CHECK(er.hueRG <= en.hueRG + 1e-9);
         CHECK(er.hueBG <= en.hueBG + 1e-9);
     }
@@ -185,16 +184,14 @@ TEST_CASE("recovery_vs_neutral_vs_off_against_ground_truth") {
 }
 
 
-// KNOWN GAP (owner decision 2026-11-26): "Recovery >= Neutral" on the hue R/G of the 2-CHANNELS-clipped band.
-// Neutral stage 3 improved with Formula X (ceiling = lowest post-WB level among the CLIPPED channels, which
-// brings the pair to one level): its hue R/G error fell to 0.0174 while Recovery estimates the two clipped
-// channels independently from the reference and sits at 0.0293 (measured here: neutral 0.0174, recovery 0.0293;
-// hue B/G neutral 0.0174, recovery 0.0170 still holds, linear error neutral 0.3747 vs recovery 0.0228).
-// Waiting for Recovery's joint two-channel estimate (see docs/HIGHLIGHT_RECOVERY_PLAN.md "Queue" item 2 and
-// docs/recovery-joint-estimate-experiment.patch). The assertion below is the ORIGINAL check, unchanged; the
-// doctest `should_fail` marker makes this test pass while it fails and FAIL once Recovery catches up, so the
-// marker gets removed then.
-TEST_CASE("recovery_two_channel_hue_rg_not_worse_than_neutral_KNOWN_GAP" * doctest::should_fail()) {
+// Formerly a KNOWN GAP (owner decision 2026-11-26, doctest should_fail): "Recovery >= Neutral" on the hue R/G of the
+// 2-CHANNELS-clipped band. The old post-demosaic ratio Recovery estimated the two clipped channels independently
+// (neutral 0.0174, recovery 0.0293). Highlights round 4 (2026-11-30) replaced it with the CFA reconstruction
+// (reconstructHighlightsCfa): both clipped channels come from ONE reference level with the local pair-ratio field, so
+// the pair keeps its ratio. Measured here: hue R/G neutral 0.0174, recovery 0.0112; B/G 0.0174 vs 0.0104; linear
+// error 0.3747 vs 0.0162. The assertion is the ORIGINAL check, unchanged; the should_fail marker is removed because
+// the check now passes for real.
+TEST_CASE("recovery_two_channel_hue_rg_not_worse_than_neutral") {
     const float K = 4.0f;
     const ImageF truth = develop(false, K, false, false);
     const ImageF neutral = develop(true, 1, true, false);

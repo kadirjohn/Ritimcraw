@@ -619,7 +619,51 @@ struct RecoveryStats {
 void recoverClippedHighlights(ImageF& img, const ImageF& clipMask, const RecoveryParams& params = RecoveryParams(),
                               RecoveryStats* stats = nullptr);
 // Tool/test override: when set, developCpu uses these params (and fills the stats) instead of the shipped constants.
+// Since highlights round 4 developCpu's Recovery is the CFA reconstruction below; these only steer direct
+// recoverClippedHighlights calls (the hr_* tools), developCpu no longer reads them.
 void setRecoveryDiagnostics(const RecoveryParams* params, RecoveryStats* stats);
+
+// ---- Highlight reconstruction on the CFA, BEFORE the demosaic (highlights round 4, 2026-11-30) ----------------
+// What Recovery ON runs (developCpu + the GPU passes GlesShaderSources.HLR_*). In the spirit of "inpaint opposed"
+// (research report section 5), implemented from the published description, not from any project's source:
+//  1. Quads: every aligned 2x2 CFA cell -> white-balanced camera RGB (R, mean G, B: post-shading value x 1/asShotNeutral)
+//     + per-colour clip bits (the PRE-shading site value at/over its channel's clip threshold, recoveryClipLevels).
+//  2. Candidates: quads within `ring` quads (Chebyshev, ~width/320, 2..kHlrRingMax) of a clipped quad, their colour
+//     interpolated to the quad centre from the 3x3 quads around (no false chroma on a steep edge). Each feeds the
+//     log2 RATIO of every colour pair (RG, GB, BR) whose two colours are unclipped in all 3x3 quads, weight (max of
+//     the two)^2; a candidate with one clipped colour (inside a clipped glow) feeds its one pair at kHlrPartialWeight.
+//  3. Local field: pair sums per 4x4-quad block, per grid cell (~64 cells across the frame, cellQ quads), then per
+//     cell a multi-scale normalized convolution (3x3, 7x7, 17x17 cells, whole frame; weights 1, 1/32, 1/1024,
+//     1/32768: a nearby source wins, a far one only fills gaps) -> pair ratios D_p, and the opposed chroma
+//     kappa (zero-sum, kappa_c = log2 v_c - mean log2 v) as their weighted least-squares fit (neutral when nothing
+//     constrains it). Bilinear between cell centres at every site.
+//  4. Fill (only clipped sites, written to a copy): the other colours at the site come from its 8 neighbours like
+//     the bilinear demosaic interpolates them; a colour with a clipped neighbour is a lower bound. ref = max(mean
+//     over the unclipped colours of (log2 v_u - kappa_u)  ["unclipped structure + offset"], max over the clipped
+//     ones of (log2 v_c - kappa_c) [the lowest level every clipped lower bound allows]); a fully clipped site uses
+//     kappa' = kHlrFullChroma x kappa (a damped near-neighbour tint). est = 2^(ref + kappa_c); a site only ever
+//     goes UP (the clipped value is a lower bound) and at most kHlrHeadroom x its clipped value.
+// Unclipped sites are never touched (bit-identical), so an unclipped frame is an exact no-op.
+constexpr float kHlrEps = 1e-4f;             // log2 floor
+constexpr float kHlrChromaMax = 4.0f;        // |log2 ratio| clamp (ratio 16)
+constexpr float kHlrHeadroom = 4.0f;         // a reconstructed site is at most 4x its clipped value (kRecoveryHeadroom)
+constexpr float kHlrFullChroma = 0.5f;       // fully clipped sites take half the neighbour chroma (log domain)
+constexpr float kHlrPartialWeight = 0.05f;   // weight of a candidate with one clipped colour (feeds one pair)
+constexpr float kHlrLevelWeight[4] = {1.0f, 1.0f / 32.0f, 1.0f / 1024.0f, 1.0f / 32768.0f};
+constexpr int kHlrLevelRadius[3] = {1, 3, 8};  // cells; level 3 = the whole frame
+constexpr int kHlrRingMax = 6;               // candidate ring cap, quads (the GLSL loop bound)
+struct HlrGeometry {
+    uint32_t qw = 0, qh = 0;  // quad grid ((w+1)/2 x (h+1)/2)
+    uint32_t bw = 0, bh = 0;  // 4x4-quad blocks
+    uint32_t gw = 0, gh = 0;  // grid cells
+    int ring = 2;             // candidate ring, quads (2..kHlrRingMax, ~width/320)
+    int cellQ = 4;            // quads per cell side (multiple of 4, ~64 cells across the width)
+};
+HlrGeometry hlrGeometry(uint32_t w, uint32_t h);
+// norm: the post-shading CFA (stage 2 output, w*h); clip: the pre-shading clip flags (1 = clipped); wb = 1/asShotNeutral.
+// Rewrites the clipped sites of norm. Optional output for tests: the per-cell kappa (gw*gh*3).
+void reconstructHighlightsCfa(std::vector<float>& norm, const std::vector<uint8_t>& clip, uint32_t w, uint32_t h,
+                              CfaPattern cfa, const float wb[3], std::vector<float>* cellChroma = nullptr);
 
 // Per-frame, per-channel (R, G, B) clip thresholds in normalized raw units (1.0 = no measured plateau: only sites at the
 // white level itself count). Used by BOTH stage 3 (Neutral) and Recovery. Measured on a real clip (docs/HIGHLIGHT_RECOVERY_PLAN.md, M0): the sensor/capture pipeline can

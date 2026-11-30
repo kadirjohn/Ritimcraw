@@ -4560,41 +4560,56 @@ class GlesShaderValidatorTest {
     // ---- highlight recovery passes ----
 
     @Test
-    fun shipped_recovery_passes_pass_their_own_kinds() {
+    fun shipped_hlr_passes_pass_their_own_kinds() {
         for ((src, kind) in listOf(
-            GlesShaderSources.RECOVERY_PRE to GlesShaderValidator.Kind.RECOVERY_PRE,
-            GlesShaderSources.RECOVERY_BLOCK0 to GlesShaderValidator.Kind.RECOVERY_BLOCK0,
-            GlesShaderSources.RECOVERY_BLOCK_UP to GlesShaderValidator.Kind.RECOVERY_BLOCK_UP,
-            GlesShaderSources.RECOVERY_COMPOSITE to GlesShaderValidator.Kind.RECOVERY_COMPOSITE,
+            GlesShaderSources.HLR_QUAD to GlesShaderValidator.Kind.HLR_QUAD,
+            GlesShaderSources.HLR_BLOCK to GlesShaderValidator.Kind.HLR_BLOCK,
+            GlesShaderSources.HLR_GRID to GlesShaderValidator.Kind.HLR_GRID,
+            GlesShaderSources.HLR_CHROMA to GlesShaderValidator.Kind.HLR_CHROMA,
+            GlesShaderSources.HLR_FILL to GlesShaderValidator.Kind.HLR_FILL,
+            GlesShaderSources.HLR_DEMOSAIC to GlesShaderValidator.Kind.HLR_DEMOSAIC,
         )) {
             assertEquals(kind.name, emptyList<String>(), GlesShaderValidator.problems(src, kind))
         }
     }
 
     @Test
-    fun recovery_composite_keeps_the_cpu_scale_table_and_never_indexes_samplers() {
-        val src = GlesShaderSources.RECOVERY_COMPOSITE
-        val mutated = src.replace("s.x >= 28.8", "s.x >= 29.8")
-        assertTrue("mutation must apply", mutated != src)
-        assertTrue(
-            GlesShaderValidator.problems(mutated, GlesShaderValidator.Kind.RECOVERY_COMPOSITE)
-                .any { it.contains("scale 1 support") },
-        )
-        val dyn = src.replace("nbSum(uL0, g, 8, layer);", "nbSum(uL0, g, 8, layer); float q = uL[layer];")
-        assertTrue(
-            GlesShaderValidator.problems(dyn, GlesShaderValidator.Kind.RECOVERY_COMPOSITE)
-                .any { it.contains("dynamic sampler array") },
-        )
+    fun hlr_fill_mutations_are_reported() {
+        val src = GlesShaderSources.HLR_FILL
+        val noCap = src.replace("return min(est, kHlrHeadroom * s) / uWb[c];", "return est / uWb[c];")
+        assertTrue("mutation must apply", noCap != src)
+        assertTrue(GlesShaderValidator.problems(noCap, GlesShaderValidator.Kind.HLR_FILL).any { it.contains("headroom") })
+        val down = src.replace("if (!(est > s)) return n;", "")
+        assertTrue(GlesShaderValidator.problems(down, GlesShaderValidator.Kind.HLR_FILL).any { it.contains("upward") })
     }
 
     @Test
-    fun recovery_pre_never_runs_stage_3_or_the_camera_matrix() {
-        val src = GlesShaderSources.RECOVERY_PRE
-        val mutated = src.replace("px[t] = normAt(g);", "px[t] = hrAt(g);")
+    fun hlr_demosaic_never_runs_stage_3() {
+        val src = GlesShaderSources.HLR_DEMOSAIC
+        val mutated = src.replace("px[t] = siteValue(g);", "px[t] = hrAt(g);")
         assertTrue("mutation must apply", mutated != src)
-        assertTrue(
-            GlesShaderValidator.problems(mutated, GlesShaderValidator.Kind.RECOVERY_PRE)
-                .isNotEmpty(),
-        )
+        assertTrue(GlesShaderValidator.problems(mutated, GlesShaderValidator.Kind.HLR_DEMOSAIC).isNotEmpty())
+    }
+
+    @Test
+    fun the_hlr_constants_equal_the_core_header() {
+        val header = listOf("../core/include/rawedit/Develop.h", "core/include/rawedit/Develop.h")
+            .map { java.io.File(it) }.first { it.exists() }.readText()
+        fun c(name: String) = Regex("""constexpr float $name = ([0-9.e-]+)f;""").find(header)!!.groupValues[1].toFloat()
+        assertEquals(c("kHlrEps"), GlesShaderSources.HLR_EPS, 0.0f)
+        assertEquals(c("kHlrChromaMax"), GlesShaderSources.HLR_CHROMA_MAX, 0.0f)
+        assertEquals(c("kHlrHeadroom"), GlesShaderSources.HLR_HEADROOM, 0.0f)
+        assertEquals(c("kHlrFullChroma"), GlesShaderSources.HLR_FULL_CHROMA, 0.0f)
+        assertEquals(c("kHlrPartialWeight"), GlesShaderSources.HLR_PARTIAL_WEIGHT, 0.0f)
+        assertTrue(header.contains("constexpr int kHlrRingMax = ${GlesShaderSources.HLR_RING_MAX};"))
+        assertTrue(header.contains("constexpr float kHlrLevelWeight[4] = {1.0f, 1.0f / 32.0f, 1.0f / 1024.0f, 1.0f / 32768.0f};"))
+        assertTrue(header.contains("constexpr int kHlrLevelRadius[3] = {1, 3, 8};"))
+        // The GLSL literals of the same constants.
+        val banner = GlesShaderSources.HLR_FILL
+        assertTrue(banner.contains("const float kHlrEps = 0.0001;"))
+        assertTrue(banner.contains("const float kHlrChromaMax = ${GlesShaderSources.HLR_CHROMA_MAX};"))
+        assertTrue(banner.contains("const float kHlrHeadroom = ${GlesShaderSources.HLR_HEADROOM};"))
+        assertTrue(banner.contains("const float kHlrFullChroma = ${GlesShaderSources.HLR_FULL_CHROMA};"))
+        assertTrue(banner.contains("const float kHlrPartialWeight = ${GlesShaderSources.HLR_PARTIAL_WEIGHT};"))
     }
 }

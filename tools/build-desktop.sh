@@ -138,6 +138,11 @@ echo "== building tests =="
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_lut"
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_highlight_recovery.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_highlight_recovery"
+# test_highlight_reconstruction: highlights round 4 - Recovery = highlight reconstruction on the CFA before the demosaic
+# (warm LEDs + cool source + fully clipped patch + green-only clipped curtain folds, OKLCH hue / magenta / untouched band,
+# two resolutions). Synthetic, no cwd needs.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_highlight_reconstruction.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_highlight_reconstruction"
 # test_recovery_clip_levels: recoveryClipLevels unit contracts (night A2,
 # 2026-11-26) — the sharp-peak/saturation gates on DCG-style synthetic
 # frames. Pure logic, no cwd needs.
@@ -207,6 +212,10 @@ echo "== building tests =="
 if [[ "$(uname)" == "Darwin" ]]; then
   "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -I"$ROOT/app/src/main/cpp/gles" "$ROOT/core/tests/hl_gpu_parity.cpp" \
     "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -framework OpenGL -o "$BUILD/hl_gpu_parity"
+  # hlr_gpu_parity <shader dir> — Recovery (round 4, CFA highlight reconstruction): the shipped HLR_* shaders on the host
+  # GPU vs reconstructHighlightsCfa, driven by app/src/main/cpp/gles/HlrPasses.h. Run by HlrHostGpuParityTest.
+  "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -I"$ROOT/app/src/main/cpp/gles" "$ROOT/core/tests/hlr_gpu_parity.cpp" \
+    "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -framework OpenGL -o "$BUILD/hlr_gpu_parity"
 fi
 
 # hr_measure <clip.mcraw> <frame> — highlight-recovery M0 (docs/HIGHLIGHT_RECOVERY_PLAN.md): where the sensor
@@ -455,6 +464,8 @@ echo "== running test_lut =="
 (cd "$ROOT" && "$BUILD/test_lut")
 echo "== running test_highlight_recovery =="
 "$BUILD/test_highlight_recovery"
+echo "== running test_highlight_reconstruction =="
+"$BUILD/test_highlight_reconstruction"
 echo "== running test_recovery_clip_levels =="
 "$BUILD/test_recovery_clip_levels"
 echo "== running test_raw_levels =="
