@@ -307,11 +307,11 @@ struct Grade {
     float splitShadowHue = -1.0f;    // degrees, -1 = off
     float splitHighlightHue = -1.0f; // degrees, -1 = off
     float splitBalance = 0.0f;       // [-100,100], crossover shift
-    // Adaptive Highlights knee (owner decision D3, 2026-11-26): the clip's own
-    // luma P85 measured ONCE per clip at unit gain (stage-13 linear luma, see
-    // measureHighlightKneeRef in Develop.h below) and stored with the grade. The
-    // stage-15 knee is then highlightKnee(ref, 2^exposureEv). 0 = unmeasured =
-    // the legacy fixed knee 0.18 (bit-identical to the pre-D3 pipeline). Appended
+    // Adaptive Highlights knee (owner decision D3, 2026-11-26; P99.5 / cap 0.8 since
+    // 2026-11-30): the clip's own luma P99.5 measured ONCE per clip at unit gain
+    // (stage-13 linear luma, see measureHighlightKneeRef in Develop.h below) and
+    // stored with the grade. The stage-15 knee is then highlightKnee(ref,
+    // 2^exposureEv). 0 = unmeasured = kHighlightKneeMax (0.8). Appended
     // last so every earlier field/JNI/parcel position stays stable.
     float highlightKneeRef = 0.0f;
     // Glitter suppression (opt-in, default off = exact bypass): conditional 3x3
@@ -329,19 +329,19 @@ struct Grade {
 #endif
 constexpr float kGlitterThreshold = RAWEDIT_GLITTER_THRESHOLD;
 
-// ---- Adaptive Highlights knee (D3) ----
-// The Highlights stage works above a knee. A fixed 0.18 leaves a dark clip (the
-// DCG night frames: almost every pixel below 0.18 after Gain) with nothing to act
-// on, so the knee follows the clip: the start of its top ~15% of linear luma after
-// Gain, bounded so very dark or very bright clips stay sane.
-//   knee = clamp(P85_unitGain * gainScale, kHighlightKneeMin, kHighlightKneeMax)
-// kHighlightKneeMax equals the legacy knee, so a clip whose top 15% already starts
-// above 0.18 is bit-identical to today. P85 is measured at unit gain and scaled by
-// 2^ev here, which is exactly the post-Gain percentile (Gain is a uniform scale),
-// so a Gain change re-derives the knee with no re-measurement.
-constexpr float kHighlightKneeMax = 0.18f;
+// ---- Adaptive Highlights knee (D3, re-tuned for the local tone map 2026-11-30) ----
+// The Highlights stage works above a knee. The knee is a CLIP-LEVEL constant (measured once, never per frame):
+//   knee = clamp(P99.5_unitGain * gainScale, kHighlightKneeMin, kHighlightKneeMax)
+// Round 2 (owner, wedding clip vs Lightroom): the old P85 / 0.18 knee put DIFFUSE WHITE (white curtains, ~0.5-0.9
+// scene-linear) inside the compression zone and turned it grey-brown. The knee now sits at the top 0.5% of the
+// clip and is capped at kHighlightKneeMax = 0.8 (display-linear after Gain: the start of diffuse white's upper
+// shelf), so only true highlights (lamps, windows, speculars) are pulled down; a dark clip (night frames) still
+// gets a low knee from its own percentile. P99.5 is measured at unit gain and scaled by 2^ev here, which is
+// exactly the post-Gain percentile (Gain is a uniform scale), so a Gain change re-derives the knee with no
+// re-measurement.
+constexpr float kHighlightKneeMax = 0.8f;
 constexpr float kHighlightKneeMin = 0.02f;
-constexpr float kHighlightKneePercentile = 0.85f;
+constexpr float kHighlightKneePercentile = 0.995f;
 
 // ref <= 0 or non-finite (unmeasured) -> kHighlightKneeMax. gainScale = 2^exposureEv
 // (the SAME float stage 14 multiplies by; the GPU passes its uExposure uniform).
@@ -407,30 +407,40 @@ void applyToneColorStagesCpu(ImageF& img, const Grade& grade, const ImageF* stag
 // Contract (CPU reference; GlesShaderSources.HIGHLIGHTS_BASE + the POST stage-15 block are the GLSL twin):
 //  norm  = 0.5 * (Rec.709 luma + max channel) of the post-stage-14 pixel; L = log2(norm).
 //  base  = edge-aware smooth of L: a self-guided guided filter run on a LOW-RES grid (box-mean of norm over
-//          kHlBaseDiv x kHlBaseDiv blocks, log2 after; radius = kHlRadiusFrac of the low-res width, eps =
+//          block x block px blocks (block = highlightsGeometry().block), log2 after; radius = kHlRadiusFrac of the low-res width, eps =
 //          kHlGuideEps EV^2). Its (a, b) coefficients are sampled back with a JOINT-BILATERAL bilinear upsample (each of the 4
 //          neighbouring cells votes with its bilinear weight times exp(-(L - I_cell)^2/(2 sigma^2)), L the
 //          FULL-res pixel's own log norm, so a dark cell never votes for a bright pixel) and the base at a pixel is
 //          q = sum w_i (a_i I_i + b_i) / sum w_i: smooth (texture-free) yet snapped to edges (no halo).
 //          Radius and grid scale with the frame width, so a preview tier and the export look the same.
-//  detail = L - base is never touched: only the base moves, the pixel is multiplied by 2^(base' - base).
-//  pivot  = log2(highlightKnee(highlightKneeRef, 2^ev)): the clip-level P85 knee (once per clip, no flicker).
-//  Below the pivot nothing changes. Above it, d = base - pivot (EV) maps through a soft log-domain shoulder
-//  (recovery) or a bounded lift (positive), both monotone and C1 at the pivot.
-constexpr uint32_t kHlBaseDiv = 8;
+//  Pure LUMINANCE GAIN (round 2): the pixel is multiplied by one scalar on all three channels, so the RGB ratios (hue AND
+//  saturation) are untouched; Lightroom's Highlights does not desaturate either (that happens later, Whites / tone curve).
+//  detail = L - base rides along, except near clipping: within the clipped-edge band the detail weight falls smoothly
+//  from 1 to kHlDetailMin (recovery direction), so the noise at clipped boundaries is not amplified (no "deep fry").
+//  pivot  = log2(highlightKnee(highlightKneeRef, 2^ev)): the clip-level P99.5 knee, capped at 0.8 (once per clip, no flicker).
+//  Below the pivot nothing changes. Above it, d = base - pivot (EV) maps through a log-domain shoulder
+//  d' = d - s*(1-r)*(sqrt(d^2+w^2) - w) (recovery: slope r above the knee, C1 at the pivot) or a bounded lift (positive).
+//  Resolution independence: every spatial constant scales with the frame width. The low-res grid is ~kHlGridCells cells
+//  wide (block = max(kHlBlockMin, round(W / kHlGridCells)) px), the box radius is a fraction of that grid, and the
+//  clipped-edge taps are spaced block/kHlBlockMin px apart (1 px at 640 wide, 4 px at 2560).
+constexpr uint32_t kHlBlockMin = 4;
+constexpr uint32_t kHlGridCells = 160;
 constexpr float kHlRadiusFrac = 0.03f;
 constexpr float kHlGuideEps = 0.1f;
 constexpr float kHlUpSigmaEv = 1.5f;   // joint-bilateral upsample: a cell votes with exp(-(L - I_cell)^2 / (2 sigma^2))
-constexpr float kHlShoulderEv = 0.15f;  // recovery asymptote: d' = d*A/(A+d) -> A (EV above the pivot)
+constexpr float kHlRecoverSlope = 0.12f; // recovery: slope of the base above the knee (1 = no compression)
+constexpr float kHlRecoverSoft = 0.4f;   // recovery: EV width of the knee's roll-in
 constexpr float kHlLiftEv = 1.0f;       // lift: + t * d*B/(d+B) -> at most +t*B EV
-constexpr float kHlDesatMax = 0.30f;    // max saturation reduction at kHlDesatDropEv of recovery
-constexpr float kHlDesatDropEv = 2.5f;
-constexpr float kHlHotLevel = 0.9f;     // clip-edge cleanup: "hot" = max channel >= this * gain scale
-constexpr int kHlCleanRadius = 2;       // px around a hot pixel whose chroma is smoothed (3x3 mean)
+constexpr float kHlHotLevel = 0.9f;     // clip-edge chroma cleanup: "hot" = max channel >= this * gain scale
+constexpr float kHlClipLo = 0.75f;      // detail damping: clip proximity ramps over [kHlClipLo, kHlClipHi] * gain scale
+constexpr float kHlClipHi = 1.0f;
+constexpr float kHlDetailMin = 0.4f;    // detail weight at full clip proximity (recovery at -100)
 
 struct HighlightsGeometry {
     uint32_t lw = 0, lh = 0;  // low-res grid
     int radius = 1;           // box radius on the low-res grid
+    int block = 8;            // full-res px per low-res cell (>= kHlBlockMin)
+    int step = 2;             // full-res px between clipped-edge taps (block / kHlBlockMin)
 };
 HighlightsGeometry highlightsGeometry(uint32_t w, uint32_t h);
 // log2 of the clip-follow knee: the pivot in EV.

@@ -1271,7 +1271,7 @@ TEST_CASE("router: nullptr binding is byte-identical to the legacy pair") {
         g.tint = 12.0f;
         g.asShot = false;
         auto img = rawedit::developCpu(s.cfa.data(), s.info, s.meta, g, nullptr);
-        CHECK(fnv1a(img) == 0x76090a3659303c03ULL);
+        CHECK(fnv1a(img) == 0x8eba0c3dda26cd83ULL);
     }
     {
         auto s = syntheticFlat(0.95f, 0.95f, 0.95f);
@@ -1279,7 +1279,7 @@ TEST_CASE("router: nullptr binding is byte-identical to the legacy pair") {
         g.exposureEv = 2.1f;
         g.highlights = -55.0f;
         auto img = rawedit::developCpu(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(img) == 0xf5a7f54a58020083ULL);
+        CHECK(fnv1a(img) == 0x2c673308caaacd83ULL);
     }
     // The ACES golden anchor of test_develop.cpp (the tonemap path through
     // the router): 0.18 flat + tonemap 1 lands on 0.26581848.

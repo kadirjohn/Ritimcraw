@@ -645,7 +645,9 @@ class GradeStore(private val file: File) {
                 .append("\"highlightReconstruction\":").append(g.highlightReconstruction).append(',')
                 .append("\"keepVignetting\":").append(g.keepVignetting).append(',')
                 .append(if (g.highlightRecovery) "\"highlightRecovery\":true," else "")
-                .append(if (g.highlightKneeRef > 0f) "\"highlightKneeRef\":" + num(g.highlightKneeRef) + "," else "")
+                // Key renamed 2026-11-30 (P85 -> P99.5 knee): a stored P85 ref from an older build is never read as a P99.5
+                // one, the clip is simply re-measured on its next open.
+                .append(if (g.highlightKneeRef > 0f) "\"highlightKneeRef995\":" + num(g.highlightKneeRef) + "," else "")
                 .append(if (g.glitterSuppress) "\"glitterSuppress\":true," else "")
                 .append("\"sharpness\":").append(num(g.sharpness)).append(',')
                 .append("\"detail\":").append(num(g.detail)).append(',')
@@ -926,7 +928,7 @@ class GradeStore(private val file: File) {
                     highlightReconstruction = m["highlightReconstruction"] as? Boolean ?: true,
                     keepVignetting = m["keepVignetting"] as? Boolean ?: true,
                     highlightRecovery = m["highlightRecovery"] as? Boolean ?: false,
-                    highlightKneeRef = ((m["highlightKneeRef"] as? Double)?.toFloat() ?: 0f)
+                    highlightKneeRef = ((m["highlightKneeRef995"] as? Double)?.toFloat() ?: 0f)
                         .let { if (it.isFinite() && it > 0f) it else 0f },
                     glitterSuppress = m["glitterSuppress"] as? Boolean ?: false,
                     // Detail/tonemap fields (COL-15/COL-16) postdate older

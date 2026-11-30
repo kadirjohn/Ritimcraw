@@ -1336,7 +1336,7 @@ class GlesShaderValidatorTest {
         assertFalse("fused pass must not read the base layer", fused.contains("uHlBase"))
         assertFalse("legacy shoulder must be gone", fused.contains("float shoulder = knee"))
         val post = GlesShaderSources.DEVELOP_FRAGMENT_POST
-        assertTrue(post.contains("float d = hlBaseQ(g, L) - uHlPivot;"))
+        assertTrue(post.contains("float d = q - uHlPivot;"))
         assertEquals(emptyList<String>(), GlesShaderValidator.problems(post, GlesShaderValidator.Kind.DEVELOP_FRAGMENT_POST))
         assertEquals(
             emptyList<String>(),
@@ -1632,7 +1632,7 @@ class GlesShaderValidatorTest {
     @Test
     fun a_stage15_local_with_const_initializer_is_reported() {
         val mutated = GlesShaderSources.DEVELOP_FRAGMENT_POST
-            .replace("float d = hlBaseQ(g, L) - uHlPivot;", "const float d = hlBaseQ(g, L) - uHlPivot;")
+            .replace("float d = q - uHlPivot;", "const float d = q - uHlPivot;")
         assertTrue("mutation must apply", mutated != GlesShaderSources.DEVELOP_FRAGMENT_POST)
         assertTrue(postProblems(mutated).any { it.contains("non-constant") })
     }
@@ -1642,12 +1642,13 @@ class GlesShaderValidatorTest {
         val src = GlesShaderSources.DEVELOP_FRAGMENT_POST
         val muts = listOf(
             "float dNew = hlShoulderEv(d, s);" to "float dNew = d;",
-            "c *= exp2(dNew - d);" to "c *= exp2(d - dNew);",
+            "c *= exp2((dNew - d) + (wD - 1.0) * (L - q));" to "c *= exp2(d - dNew);",
             "if (d > 0.0) {" to "if (d > 1.0) {",
             "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};" to "const float kHlGuideEps = 0.5;",
             "m *= (1.0 / 9.0);" to "m *= 0.5;",
             "return hlBand914(texelFetch(uSrc, q, 0).rgb);" to "return texelFetch(uSrc, q, 0).rgb;",
             "vec2(uHlLow - ivec2(1))" to "vec2(uHlLow)",
+            "float wD = 1.0 - s * max(prox, 0.0) * (1.0 - kHlDetailMin);" to "float wD = 1.0;",
             "float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);" to "float wgt = bw;",
         )
         for ((from, to) in muts) {
@@ -1658,7 +1659,7 @@ class GlesShaderValidatorTest {
         val base = GlesShaderSources.HIGHLIGHTS_BASE
         val baseMuts = listOf(
             "float a = var / (var + kHlGuideEps);" to "float a = var;",
-            "ivec2 b0 = g * 8;" to "ivec2 b0 = g * 4;",
+            "ivec2 b0 = g * uBlock;" to "ivec2 b0 = g * 4;",
             "int hi = min(pos + uRadius, n - 1);" to "int hi = pos + uRadius;",
             "oCol = vec4(s0, s1, 0.0, 1.0);" to "oCol = vec4(s1, s0, 0.0, 1.0);",
         )
@@ -1680,13 +1681,16 @@ class GlesShaderValidatorTest {
         fun c(name: String) = Regex("""constexpr float $name = ([0-9.]+)f;""").find(header)!!.groupValues[1].toFloat()
         assertEquals(c("kHlGuideEps"), GlesShaderSources.HL_GUIDE_EPS, 0.0f)
         assertEquals(c("kHlUpSigmaEv"), GlesShaderSources.HL_UP_SIGMA_EV, 0.0f)
-        assertEquals(c("kHlShoulderEv"), GlesShaderSources.HL_SHOULDER_EV, 0.0f)
+        assertEquals(c("kHlRecoverSlope"), GlesShaderSources.HL_RECOVER_SLOPE, 0.0f)
+        assertEquals(c("kHlRecoverSoft"), GlesShaderSources.HL_RECOVER_SOFT, 0.0f)
         assertEquals(c("kHlLiftEv"), GlesShaderSources.HL_LIFT_EV, 0.0f)
-        assertEquals(c("kHlDesatMax"), GlesShaderSources.HL_DESAT_MAX, 0.0f)
-        assertEquals(c("kHlDesatDropEv"), GlesShaderSources.HL_DESAT_DROP_EV, 0.0f)
         assertEquals(c("kHlHotLevel"), GlesShaderSources.HL_HOT_LEVEL, 0.0f)
-        assertTrue(header.contains("constexpr uint32_t kHlBaseDiv = 8;"))
-        assertTrue(header.contains("constexpr int kHlCleanRadius = 2;"))
+        assertEquals(c("kHlClipLo"), GlesShaderSources.HL_CLIP_LO, 0.0f)
+        assertEquals(c("kHlClipHi"), GlesShaderSources.HL_CLIP_HI, 0.0f)
+        assertEquals(c("kHlDetailMin"), GlesShaderSources.HL_DETAIL_MIN, 0.0f)
+        // Geometry (block / step are runtime uniforms from highlightsGeometry; the grid rule is pinned here).
+        assertTrue(header.contains("constexpr uint32_t kHlBlockMin = 4;"))
+        assertTrue(header.contains("constexpr uint32_t kHlGridCells = 160;"))
     }
 
     @Test

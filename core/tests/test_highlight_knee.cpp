@@ -66,7 +66,7 @@ TEST_CASE("knee_is_legacy_when_unmeasured") {
     const float inf = std::numeric_limits<float>::infinity();
     for (float ref : {0.0f, -1.0f, nan, inf, -inf})
         CHECK(highlightKnee(ref, 1.0f) == kHighlightKneeMax);
-    CHECK(kHighlightKneeMax == 0.18f);  // the legacy fixed knee, unchanged
+    CHECK(kHighlightKneeMax == 0.8f);   // round 2 (2026-11-30): above diffuse white (was the legacy 0.18)
     CHECK(highlightKnee(0.05f, nan) == kHighlightKneeMax);
     CHECK(highlightKnee(0.05f, 0.0f) == kHighlightKneeMax);
 }
@@ -75,12 +75,14 @@ TEST_CASE("knee_follows_the_clip_and_is_bounded") {
     CHECK(highlightKnee(0.05f, 1.0f) == doctest::Approx(0.05f));
     CHECK(highlightKnee(0.0076f, 3.25f) == doctest::Approx(0.0247f).epsilon(1e-3));  // DCG at +1.7 EV
     CHECK(highlightKnee(0.0001f, 1.0f) == kHighlightKneeMin);   // very dark clip: lower bound
-    CHECK(highlightKnee(0.30f, 1.0f) == kHighlightKneeMax);     // bright clip: legacy knee
+    CHECK(highlightKnee(1.0f, 1.0f) == kHighlightKneeMax);      // bright clip: the cap
+    CHECK(highlightKnee(0.30f, 1.0f) == doctest::Approx(0.30f)); // below the cap it follows the clip
     CHECK(highlightKnee(5.0f, 8.0f) == kHighlightKneeMax);
     // Gain is a uniform scale: ref * 2^ev equals the post-Gain percentile.
     CHECK(highlightKnee(0.03f, 2.0f) == doctest::Approx(0.06f));
     CHECK(highlightKnee(0.03f, 4.0f) == doctest::Approx(0.12f));
-    CHECK(highlightKnee(0.03f, 8.0f) == kHighlightKneeMax);
+    CHECK(highlightKnee(0.03f, 8.0f) == doctest::Approx(0.24f));
+    CHECK(highlightKnee(0.2f, 8.0f) == kHighlightKneeMax);
 }
 
 TEST_CASE("quantile_and_luma_samples_are_exact_on_known_inputs") {
@@ -104,12 +106,12 @@ TEST_CASE("quantile_and_luma_samples_are_exact_on_known_inputs") {
     CHECK(out.size() == 1);
 }
 
-TEST_CASE("unset_ref_and_clamped_ref_are_bit_identical_to_the_legacy_knee") {
+TEST_CASE("unset_ref_and_clamped_ref_are_bit_identical_to_the_cap_knee") {
     const auto cfa = ramp(0.9f);
     for (float hl : {-100.0f, -40.0f, 25.0f, 100.0f}) {
         Grade legacy; legacy.highlights = hl;                  // highlightKneeRef untouched (0)
         Grade unset = legacy; unset.highlightKneeRef = 0.0f;
-        Grade bright = legacy; bright.highlightKneeRef = 0.40f; // clamps to 0.18
+        Grade bright = legacy; bright.highlightKneeRef = 1.0f; // clamps to the cap
         const ImageF a = dev(cfa, legacy), b = dev(cfa, unset), c = dev(cfa, bright);
         CHECK(bitEqual(a, b));
         CHECK(bitEqual(a, c));
@@ -169,7 +171,7 @@ TEST_CASE("clip_normalised_shoulder_equals_the_legacy_shoulder_on_a_rescaled_cli
 }
 
 TEST_CASE("legacy_scale_is_exactly_one") {
-    // 0.18f / 0.18f == 1.0f exactly (IEEE division): clips at the legacy knee multiply mx by 1.0f.
+    // kMax / kMax == 1.0f exactly (IEEE division): unmeasured and capped clips multiply mx by 1.0f.
     CHECK(kHighlightKneeMax / highlightKnee(0.0f, 1.0f) == 1.0f);
-    CHECK(kHighlightKneeMax / highlightKnee(0.5f, 1.0f) == 1.0f);
+    CHECK(kHighlightKneeMax / highlightKnee(1.0f, 1.0f) == 1.0f);
 }

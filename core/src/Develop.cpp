@@ -966,8 +966,13 @@ void hlBoxPass(const std::vector<float>& in, std::vector<float>& out, uint32_t l
 
 HighlightsGeometry highlightsGeometry(uint32_t w, uint32_t h) {
     HighlightsGeometry g;
-    g.lw = (w + kHlBaseDiv - 1) / kHlBaseDiv;
-    g.lh = (h + kHlBaseDiv - 1) / kHlBaseDiv;
+    // ~kHlGridCells cells across whatever the width is: a 640 preview and a 2560 export share one grid (block 4
+    // vs 16 px) and therefore one radius; the clipped-edge taps scale the same way (1 px vs 4 px apart).
+    const uint32_t blk = std::max(kHlBlockMin, static_cast<uint32_t>(std::lround(static_cast<float>(w) / static_cast<float>(kHlGridCells))));
+    g.block = static_cast<int>(blk);
+    g.step = std::max(1, g.block / static_cast<int>(kHlBlockMin));
+    g.lw = (w + blk - 1) / blk;
+    g.lh = (h + blk - 1) / blk;
     g.radius = std::max(1, static_cast<int>(std::lround(kHlRadiusFrac * static_cast<float>(g.lw))));
     return g;
 }
@@ -979,8 +984,10 @@ float highlightsPivotLog2(float kneeRef, float gainScale) {
 float highlightsShoulderEv(float d, float s) {
     if (!(d > 0.0f)) return d;
     if (s >= 0.0f) {
-        const float sh = d * kHlShoulderEv / (kHlShoulderEv + d);
-        return d + s * (sh - d);
+        // Slope r above the knee, rolled in over kHlRecoverSoft EV: drop = (1-r) * (sqrt(d^2 + w^2) - w).
+        // Derivative of d' is 1 - s(1-r) d / sqrt(d^2+w^2) >= r > 0: strictly monotone, C1 at d = 0.
+        const float drop = (1.0f - kHlRecoverSlope) * (std::sqrt(d * d + kHlRecoverSoft * kHlRecoverSoft) - kHlRecoverSoft);
+        return d - s * drop;
     }
     const float t = -s;
     return d + t * (d * kHlLiftEv / (d + kHlLiftEv));
@@ -998,8 +1005,9 @@ void highlightsBaseLayer(const ImageF& im, std::vector<float>& base, std::vector
     parallelForRows(geo.lh, [&](size_t y0, size_t y1) {
         for (size_t ly = y0; ly < y1; ++ly) {
             for (uint32_t lx = 0; lx < geo.lw; ++lx) {
-                const uint32_t x0 = lx * kHlBaseDiv, y0p = static_cast<uint32_t>(ly) * kHlBaseDiv;
-                const uint32_t x1 = std::min(x0 + kHlBaseDiv, im.w), y1p = std::min(y0p + kHlBaseDiv, im.h);
+                const uint32_t bs = static_cast<uint32_t>(geo.block);
+                const uint32_t x0 = lx * bs, y0p = static_cast<uint32_t>(ly) * bs;
+                const uint32_t x1 = std::min(x0 + bs, im.w), y1p = std::min(y0p + bs, im.h);
                 float sum = 0.0f;
                 for (uint32_t y = y0p; y < y1p; ++y)
                     for (uint32_t x = x0; x < x1; ++x) {
@@ -1040,60 +1048,67 @@ void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14) 
     HighlightsGeometry geo;
     highlightsBaseLayer(*src, base, guide, &geo);
 
-    // Clip-edge cleanup (recovery direction only): chroma around a hot (clipped) pixel is smoothed with its
-    // 3x3 neighbourhood's mean colour ratio, brightness kept (the pixel's own norm). Kills the coloured
-    // speckle at LED / lamp edges, with or without Recovery.
+    // Clipped-edge handling (recovery direction only), both on a 5x5 tap grid spaced geo.step px (1 px at 640 wide,
+    // 4 px at 2560: the same physical neighbourhood at any resolution):
+    //  * chroma cleanup: around a hot (clipped) tap the pixel's colour is blended toward the 3x3 tap mean colour
+    //    ratio, brightness kept (the pixel's own norm): kills the coloured speckle at LED / lamp edges;
+    //  * detail damping: clip proximity P in [0, 1] (max over the taps of smoothstep(kHlClipLo, kHlClipHi,
+    //    max channel / gain)) lowers the detail weight 1 -> kHlDetailMin, so noise at clipped boundaries is not
+    //    amplified when the base is compressed.
+    // The taps read a per-pixel max-channel plane of the (pre-cleanup) source, so row order never matters.
     const float hotThr = kHlHotLevel * gainScale;
-    std::vector<uint8_t> hot;
-    bool anyHot = false;
+    const int step = geo.step;
+    std::vector<float> mxPlane;
     ImageF copy;
     if (s > 0.0f) {
-        hot.assign(static_cast<size_t>(W) * H, 0);
-        for (size_t i = 0; i < hot.size(); ++i) {
+        if (src == &img) { copy = img; src = &copy; }
+        mxPlane.resize(static_cast<size_t>(W) * H);
+        for (size_t i = 0; i < mxPlane.size(); ++i) {
             const float* p = &src->rgb[i * 3];
-            if (std::max(p[0], std::max(p[1], p[2])) >= hotThr) { hot[i] = 1; anyHot = true; }
+            mxPlane[i] = std::max(p[0], std::max(p[1], p[2]));
         }
-        if (anyHot && src == &img) { copy = img; src = &copy; }
     }
+    auto tapIdx = [&](int x, int y, int dx, int dy) {
+        const int qx = std::min(std::max(x + dx * step, 0), W - 1);
+        const int qy = std::min(std::max(y + dy * step, 0), H - 1);
+        return static_cast<size_t>(qy) * W + qx;
+    };
 
     // Per pixel: L = log2(norm) of the (pre-cleanup) pixel. The BASE q is the guided-filter output of the 4
     // neighbouring low-res cells (q_i = a_i * I_i + b_i, smooth, texture-free), blended with bilinear weights times
     // a range weight on |L - I_i| (joint bilateral upsampling: the pixel's own L only decides which cells may
-    // vote, so a dark cell never votes for a bright pixel and the base stays smooth). Only q moves:
-    // gain = 2^(q' - q); the detail L - q rides along untouched.
+    // vote, so a dark cell never votes for a bright pixel and the base stays smooth). The pixel is multiplied by
+    // ONE scalar 2^((q' - q) - (1 - wD)(L - q)): wD = 1 is the plain "only the base moves"; wD < 1 near clipping.
+    const float inv = 1.0f / static_cast<float>(geo.block);
     const float lwm1 = static_cast<float>(geo.lw - 1), lhm1 = static_cast<float>(geo.lh - 1);
     const int lw = static_cast<int>(geo.lw), lh = static_cast<int>(geo.lh);
-    const int R = kHlCleanRadius;
     parallelForRows(img.h, [&](size_t y0, size_t y1) {
         for (size_t yy = y0; yy < y1; ++yy) {
             const int y = static_cast<int>(yy);
-            const float fy = std::min(std::max((static_cast<float>(yy) + 0.5f) * 0.125f - 0.5f, 0.0f), lhm1);
+            const float fy = std::min(std::max((static_cast<float>(yy) + 0.5f) * inv - 0.5f, 0.0f), lhm1);
             const int iy0 = static_cast<int>(std::floor(fy));
             const float ty = fy - static_cast<float>(iy0);
             const int iy1 = std::min(iy0 + 1, lh - 1);
             for (int x = 0; x < W; ++x) {
                 float* c = &img.rgb[(static_cast<size_t>(y) * W + x) * 3];
                 const float L = std::log2(std::max(hlNorm(c[0], c[1], c[2]), 1e-6f));
-                if (anyHot) {
+                float prox = 0.0f;
+                if (s > 0.0f) {
                     bool nearHot = false;
-                    for (int dy = -R; dy <= R && !nearHot; ++dy) {
-                        const int qy = std::min(std::max(y + dy, 0), H - 1);
-                        for (int dx = -R; dx <= R; ++dx) {
-                            const int qx = std::min(std::max(x + dx, 0), W - 1);
-                            if (hot[static_cast<size_t>(qy) * W + qx]) { nearHot = true; break; }
+                    for (int dy = -2; dy <= 2; ++dy)
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const float mx = mxPlane[tapIdx(x, y, dx, dy)];
+                            if (mx >= hotThr) nearHot = true;
+                            prox = std::max(prox, smoothstepf(kHlClipLo * gainScale, kHlClipHi * gainScale, mx));
                         }
-                    }
                     if (nearHot) {
                         float m[3] = {0.0f, 0.0f, 0.0f};
-                        for (int dy = -1; dy <= 1; ++dy) {
-                            const int qy = std::min(std::max(y + dy, 0), H - 1);
+                        for (int dy = -1; dy <= 1; ++dy)
                             for (int dx = -1; dx <= 1; ++dx) {
-                                const int qx = std::min(std::max(x + dx, 0), W - 1);
-                                const float* p = &src->rgb[(static_cast<size_t>(qy) * W + qx) * 3];
+                                const float* p = &src->rgb[tapIdx(x, y, dx, dy) * 3];
                                 const float n = std::max(hlNorm(p[0], p[1], p[2]), 1e-6f);
                                 m[0] += p[0] / n; m[1] += p[1] / n; m[2] += p[2] / n;
                             }
-                        }
                         const float k = 1.0f / 9.0f;
                         m[0] *= k; m[1] *= k; m[2] *= k;
                         const float mn = std::max(hlNorm(m[0], m[1], m[2]), 1e-6f);
@@ -1101,7 +1116,7 @@ void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14) 
                         for (int ch = 0; ch < 3; ++ch) c[ch] = c[ch] + s * (m[ch] * f - c[ch]);
                     }
                 }
-                const float fx = std::min(std::max((static_cast<float>(x) + 0.5f) * 0.125f - 0.5f, 0.0f), lwm1);
+                const float fx = std::min(std::max((static_cast<float>(x) + 0.5f) * inv - 0.5f, 0.0f), lwm1);
                 const int ix0 = static_cast<int>(std::floor(fx));
                 const float tx = fx - static_cast<float>(ix0);
                 const int ix1 = std::min(ix0 + 1, lw - 1);
@@ -1120,14 +1135,9 @@ void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14) 
                 const float d = q - pivot;
                 if (!(d > 0.0f)) continue;
                 const float dNew = highlightsShoulderEv(d, s);
-                const float gain = std::exp2(dNew - d);
+                const float wD = 1.0f - s * std::max(prox, 0.0f) * (1.0f - kHlDetailMin);  // s <= 0: prox is 0 -> 1
+                const float gain = std::exp2((dNew - d) + (wD - 1.0f) * (L - q));
                 c[0] *= gain; c[1] *= gain; c[2] *= gain;
-                if (s > 0.0f) {
-                    const float drop = d - dNew;
-                    const float f = 1.0f - kHlDesatMax * std::min(drop / kHlDesatDropEv, 1.0f);
-                    const float yl = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
-                    c[0] = yl + (c[0] - yl) * f; c[1] = yl + (c[1] - yl) * f; c[2] = yl + (c[2] - yl) * f;
-                }
             }
         }
     });

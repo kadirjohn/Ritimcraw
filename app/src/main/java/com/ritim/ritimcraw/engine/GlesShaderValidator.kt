@@ -1349,7 +1349,7 @@ object GlesShaderValidator {
 
     /**
      * Stage 15 (highlights) as LOCAL tone mapping, POST-only (rawedit::applyHighlightsLocal, core/src/Develop.cpp):
-     * the base-layer texture read, the pivot, the strength sign, the shoulder/lift, the gain, the desaturation and
+     * the base-layer texture read, the pivot, the strength sign, the shoulder/lift, the pure luminance gain, the detail damping and
      * the clip-edge cleanup are pinned so a silent edit of either twin is loud.
      */
     private fun checkHighlightsLocalStageText(s: String, out: MutableList<String>) {
@@ -1357,29 +1357,36 @@ object GlesShaderValidator {
             "uniform highp sampler2D uHlBase;",
             "uniform ivec2 uHlLow;",
             "uniform float uHlPivot;",
+            "uniform int uHlBlock;",
+            "uniform int uHlStep;",
             "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
-            "const float kHlShoulderEv = ${GlesShaderSources.HL_SHOULDER_EV};",
+            "const float kHlRecoverSlope = ${GlesShaderSources.HL_RECOVER_SLOPE};",
+            "const float kHlRecoverSoft = ${GlesShaderSources.HL_RECOVER_SOFT};",
             "const float kHlLiftEv = ${GlesShaderSources.HL_LIFT_EV};",
-            "const float kHlDesatMax = ${GlesShaderSources.HL_DESAT_MAX};",
-            "const float kHlDesatDropEv = ${GlesShaderSources.HL_DESAT_DROP_EV};",
+            "const float kHlClipLo = ${GlesShaderSources.HL_CLIP_LO};",
+            "const float kHlClipHi = ${GlesShaderSources.HL_CLIP_HI};",
+            "const float kHlDetailMin = ${GlesShaderSources.HL_DETAIL_MIN};",
             "const float kHlHotLevel = ${GlesShaderSources.HL_HOT_LEVEL};",
             "float s = -uHighlights / 100.0;",
             "float hotThr = kHlHotLevel * uExposure;",
-            "if (max(v.r, max(v.g, v.b)) >= hotThr) nearHot = true;",
+            "if (mx >= hotThr) nearHot = true;",
+            "prox = max(prox, smoothstep(kHlClipLo * uExposure, kHlClipHi * uExposure, mx));",
+            "vec3 v = hlSrc(g + ivec2(dx, dy) * uHlStep);",
             "m += v / max(hlNorm(v), 1e-6);",
             "m *= (1.0 / 9.0);",
             "float f = max(hlNorm(c), 0.0) / max(hlNorm(m), 1e-6);",
             "c = c + s * (m * f - c);",
             "float L = log2(max(hlNorm(c), 1e-6));",
-            "float d = hlBaseQ(g, L) - uHlPivot;",
+            "float q = hlBaseQ(g, L);",
+            "float d = q - uHlPivot;",
             "if (d > 0.0) {",
             "float dNew = hlShoulderEv(d, s);",
-            "c *= exp2(dNew - d);",
-            "float f = 1.0 - kHlDesatMax * min((d - dNew) / kHlDesatDropEv, 1.0);",
-            "float sh = d * kHlShoulderEv / (kHlShoulderEv + d);",
-            "return d + s * (sh - d);",
+            "float wD = 1.0 - s * max(prox, 0.0) * (1.0 - kHlDetailMin);",
+            "c *= exp2((dNew - d) + (wD - 1.0) * (L - q));",
+            "float drop = (1.0 - kHlRecoverSlope) * (sqrt(d * d + kHlRecoverSoft * kHlRecoverSoft) - kHlRecoverSoft);",
+            "return d - s * drop;",
             "return d + t * (d * kHlLiftEv / (d + kHlLiftEv));",
-            "vec2 f = min(max((vec2(g) + 0.5) * 0.125 - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));",
+            "vec2 f = min(max((vec2(g) + 0.5) * (1.0 / float(uHlBlock)) - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));",
             "float gi = texelFetch(uHlGuide, q, 0).r;",
             "float dl = L - gi;",
             "float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);",
@@ -1393,7 +1400,7 @@ object GlesShaderValidator {
             if (!s.contains(pin)) {
                 out += "missing the local-highlights pin `$pin` (stage 15 must stay the CPU applyHighlightsLocal's " +
                     "twin: base-layer bilinear read, pivot, shoulder/lift on the BASE only, gain 2^(base'-base), " +
-                    "capped desaturation, hot-pixel chroma cleanup)"
+                    "clip-proximity detail damping, hot-pixel chroma cleanup)"
             }
         }
         if (s.contains("float kScale") || s.contains("float shoulder = knee")) {
@@ -1418,6 +1425,7 @@ object GlesShaderValidator {
             "uniform ivec2 uSize;",
             "uniform ivec2 uLow;",
             "uniform int uRadius;",
+            "uniform int uBlock;",
             "uniform int uMode;",
             "out vec4 oCol;",
             "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
@@ -1425,8 +1433,8 @@ object GlesShaderValidator {
             "float hlNorm(vec3 v) {",
             "float y = 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;",
             "return 0.5 * (y + m);",
-            "ivec2 b0 = g * 8;",
-            "ivec2 b1 = min(b0 + ivec2(8), uSize);",
+            "ivec2 b0 = g * uBlock;",
+            "ivec2 b1 = min(b0 + ivec2(uBlock), uSize);",
             "sum += hlNorm(hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb));",
             "float mean = sum / float((b1.x - b0.x) * (b1.y - b0.y));",
             "oCol = vec4(log2(max(mean, 1e-6)), 0.0, 0.0, 1.0);",

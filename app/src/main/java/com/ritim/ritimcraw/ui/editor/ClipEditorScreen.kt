@@ -2539,7 +2539,7 @@ fun ClipEditorScreen(
             )
         }
 
-        // D3 (adaptive Highlights knee, owner decision 2026-11-26): the clip's luma P85 at unit gain is measured ONCE per
+        // D3 (adaptive Highlights knee, owner decision 2026-11-26): the clip's luma P99.5 at unit gain is measured ONCE per
         // clip (8 sample frames on the engine thread), stored with the grade (highlightKneeRef) and applied SILENTLY: it is
         // measurement metadata, not a user edit, so it never enters the undo history. The knee itself is re-derived from it
         // and the current Gain in the develop stage, so a Gain change needs no new measurement. An undo/redo that restores

@@ -537,13 +537,13 @@ struct GpuDevelopPipeline::Impl {
     // RGBA32F textures, compiled/allocated lazily on the first Highlights frame. A missing registered source is a
     // LOUD frame failure, never a silent skip or a CPU fallback.
     GLuint hlProgram = 0;
-    GLint hlSrcLoc = -1, hlSizeLoc = -1, hlLowLoc = -1, hlRadiusLoc = -1, hlModeLoc = -1,
+    GLint hlSrcLoc = -1, hlSizeLoc = -1, hlLowLoc = -1, hlRadiusLoc = -1, hlBlockLoc = -1, hlModeLoc = -1,
           hlExposureLoc = -1, hlBlackLoc = -1, hlWhiteLoc = -1, hlShadowsLoc = -1, hlMidtonesLoc = -1,
           hlContrastLoc = -1;
     GLuint hlTex[3] = {0, 0, 0};
     GLuint hlFbo[3] = {0, 0, 0};
     uint32_t hlLowW = 0, hlLowH = 0;
-    GLint hlBaseLoc = -1, hlGuideLoc = -1, hlLowPostLoc = -1, hlPivotLoc = -1;  // POST's stage-15 uniforms
+    GLint hlBaseLoc = -1, hlGuideLoc = -1, hlLowPostLoc = -1, hlPivotLoc = -1, hlBlockPostLoc = -1, hlStepPostLoc = -1;  // POST's stage-15 uniforms
     bool ensureHighlights(uint32_t lw, uint32_t lh, std::string* detail);
     void highlightsRelease();
     bool recoveryDraw(const DevelopFrameRequest& req, const rawedit::RecoveryClipLevels& levels, uint32_t w, uint32_t h, const float* black,
@@ -989,7 +989,9 @@ bool GpuDevelopPipeline::Impl::init(
     hlGuideLoc = glGetUniformLocation(postProgram, "uHlGuide");
     hlLowPostLoc = glGetUniformLocation(postProgram, "uHlLow");
     hlPivotLoc = glGetUniformLocation(postProgram, "uHlPivot");
-    if (hlBaseLoc < 0 || hlGuideLoc < 0 || hlLowPostLoc < 0 || hlPivotLoc < 0) {
+    hlBlockPostLoc = glGetUniformLocation(postProgram, "uHlBlock");
+    hlStepPostLoc = glGetUniformLocation(postProgram, "uHlStep");
+    if (hlBaseLoc < 0 || hlGuideLoc < 0 || hlLowPostLoc < 0 || hlPivotLoc < 0 || hlBlockPostLoc < 0 || hlStepPostLoc < 0) {
         *detail = "shader-contract: missing a develop-post highlights uniform";
         return false;
     }
@@ -2146,6 +2148,7 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
         glUniform2i(hlSizeLoc, static_cast<GLint>(w), static_cast<GLint>(h));
         glUniform2i(hlLowLoc, static_cast<GLint>(hlGeo.lw), static_cast<GLint>(hlGeo.lh));
         glUniform1i(hlRadiusLoc, hlGeo.radius);
+        glUniform1i(hlBlockLoc, hlGeo.block);
         glUniform1f(hlExposureLoc, exposure);
         glUniform1f(hlBlackLoc, req.blackPoint);
         glUniform1f(hlWhiteLoc, req.whitePoint);
@@ -2204,6 +2207,8 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     if (req.highlights != 0.0f) {
         glUniform2i(hlLowPostLoc, static_cast<GLint>(hlGeo.lw), static_cast<GLint>(hlGeo.lh));
         glUniform1f(hlPivotLoc, rawedit::highlightsPivotLog2(req.highlightKneeRef, exposure));
+        glUniform1i(hlBlockPostLoc, hlGeo.block);
+        glUniform1i(hlStepPostLoc, hlGeo.step);
         glActiveTexture(GL_TEXTURE7);
         glBindTexture(GL_TEXTURE_2D, hlTex[2]);
         glActiveTexture(GL_TEXTURE8);
@@ -2940,6 +2945,7 @@ bool GpuDevelopPipeline::Impl::ensureHighlights(uint32_t lw, uint32_t lh, std::s
         hlSizeLoc = glGetUniformLocation(hlProgram, "uSize");
         hlLowLoc = glGetUniformLocation(hlProgram, "uLow");
         hlRadiusLoc = glGetUniformLocation(hlProgram, "uRadius");
+        hlBlockLoc = glGetUniformLocation(hlProgram, "uBlock");
         hlModeLoc = glGetUniformLocation(hlProgram, "uMode");
         hlExposureLoc = glGetUniformLocation(hlProgram, "uExposure");
         hlBlackLoc = glGetUniformLocation(hlProgram, "uBlackPoint");
@@ -2947,7 +2953,7 @@ bool GpuDevelopPipeline::Impl::ensureHighlights(uint32_t lw, uint32_t lh, std::s
         hlShadowsLoc = glGetUniformLocation(hlProgram, "uShadows");
         hlMidtonesLoc = glGetUniformLocation(hlProgram, "uMidtones");
         hlContrastLoc = glGetUniformLocation(hlProgram, "uContrast");
-        if (hlSrcLoc < 0 || hlSizeLoc < 0 || hlLowLoc < 0 || hlRadiusLoc < 0 || hlModeLoc < 0 ||
+        if (hlSrcLoc < 0 || hlSizeLoc < 0 || hlLowLoc < 0 || hlRadiusLoc < 0 || hlBlockLoc < 0 || hlModeLoc < 0 ||
             hlExposureLoc < 0 || hlBlackLoc < 0 || hlWhiteLoc < 0 || hlShadowsLoc < 0 || hlMidtonesLoc < 0 ||
             hlContrastLoc < 0) {
             *detail = "shader-contract: missing a highlights-base uniform";

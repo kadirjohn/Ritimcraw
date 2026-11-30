@@ -445,7 +445,7 @@ uniform int uHasProfile;        // 1 = apply uCam2rgb (stage 6); 0 = identity (n
      */
     private const val kDevelopPointwiseUniforms: String = """uniform float uExposure;        // 2^ev (stage 14); 1.0 = neutral
 uniform float uHighlights;      // raw grade.highlights (stage 15); 0.0 = the CPU's own skip
-uniform float uHighlightKneeRef; // D3: clip luma P85 at unit gain; 0.0 = unmeasured = the legacy knee 0.18
+uniform float uHighlightKneeRef; // D3: clip luma P99.5 at unit gain; 0.0 = unmeasured = the 0.8 cap
 uniform float uBlackPoint;      // raw grade.blackPoint (stage 9); 0.0 = the CPU's own skip
 uniform float uWhitePoint;      // raw grade.whitePoint (stage 10); 0.0 = the CPU's own skip
 uniform float uShadows;         // raw grade.shadows (stage 11); 0.0 = the CPU's own skip
@@ -1196,21 +1196,25 @@ vec3 lutManagedPixel(vec3 px) {
     if (uHighlights != 0.0) {
         float s = -uHighlights / 100.0;  // recovery -> +1, lift -> -1
         float L = log2(max(hlNorm(c), 1e-6));  // the pre-cleanup pixel's own log norm (the guide of the base model)
+        float prox = 0.0;
         if (s > 0.0) {
-            // Clip-edge cleanup: chroma within 2 px of a hot pixel is smoothed over the 3x3 mean colour ratio.
+            // Clipped-edge handling on a 5x5 tap grid spaced uHlStep px (resolution independent): chroma cleanup
+            // around a hot tap + the clip proximity that damps the detail layer.
             float hotThr = kHlHotLevel * uExposure;
             bool nearHot = false;
             for (int dy = -2; dy <= 2; ++dy) {
                 for (int dx = -2; dx <= 2; ++dx) {
-                    vec3 v = hlSrc(g + ivec2(dx, dy));
-                    if (max(v.r, max(v.g, v.b)) >= hotThr) nearHot = true;
+                    vec3 v = hlSrc(g + ivec2(dx, dy) * uHlStep);
+                    float mx = max(v.r, max(v.g, v.b));
+                    if (mx >= hotThr) nearHot = true;
+                    prox = max(prox, smoothstep(kHlClipLo * uExposure, kHlClipHi * uExposure, mx));
                 }
             }
             if (nearHot) {
                 vec3 m = vec3(0.0);
                 for (int dy = -1; dy <= 1; ++dy) {
                     for (int dx = -1; dx <= 1; ++dx) {
-                        vec3 v = hlSrc(g + ivec2(dx, dy));
+                        vec3 v = hlSrc(g + ivec2(dx, dy) * uHlStep);
                         m += v / max(hlNorm(v), 1e-6);
                     }
                 }
@@ -1219,15 +1223,12 @@ vec3 lutManagedPixel(vec3 px) {
                 c = c + s * (m * f - c);
             }
         }
-        float d = hlBaseQ(g, L) - uHlPivot;
+        float q = hlBaseQ(g, L);
+        float d = q - uHlPivot;
         if (d > 0.0) {
             float dNew = hlShoulderEv(d, s);
-            c *= exp2(dNew - d);
-            if (s > 0.0) {
-                float f = 1.0 - kHlDesatMax * min((d - dNew) / kHlDesatDropEv, 1.0);
-                float y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-                c = y + (c - y) * f;
-            }
+            float wD = 1.0 - s * max(prox, 0.0) * (1.0 - kHlDetailMin);  // detail weight: 1 -> kHlDetailMin near clipping
+            c *= exp2((dNew - d) + (wD - 1.0) * (L - q));  // ONE scalar gain: RGB ratios untouched
         }
     }
 """
@@ -1335,20 +1336,24 @@ vec3 lutManagedPixel(vec3 px) {
     // GlesShaderValidatorTest (it reads the header).
     const val HL_GUIDE_EPS: Float = 0.1f
     const val HL_UP_SIGMA_EV: Float = 1.5f
-    const val HL_SHOULDER_EV: Float = 0.15f
+    const val HL_RECOVER_SLOPE: Float = 0.12f
+    const val HL_RECOVER_SOFT: Float = 0.4f
     const val HL_LIFT_EV: Float = 1.0f
-    const val HL_DESAT_MAX: Float = 0.3f
-    const val HL_DESAT_DROP_EV: Float = 2.5f
     const val HL_HOT_LEVEL: Float = 0.9f
+    const val HL_CLIP_LO: Float = 0.75f
+    const val HL_CLIP_HI: Float = 1.0f
+    const val HL_DETAIL_MIN: Float = 0.4f
 
     private const val kHlConstDecl: String =
         "const float kHlGuideEps = ${HL_GUIDE_EPS};      // rawedit::kHlGuideEps\n" +
             "const float kHlUpSigmaEv = ${HL_UP_SIGMA_EV};    // rawedit::kHlUpSigmaEv\n" +
-            "const float kHlShoulderEv = ${HL_SHOULDER_EV};   // rawedit::kHlShoulderEv\n" +
+            "const float kHlRecoverSlope = ${HL_RECOVER_SLOPE};   // rawedit::kHlRecoverSlope\n" +
+            "const float kHlRecoverSoft = ${HL_RECOVER_SOFT};   // rawedit::kHlRecoverSoft\n" +
             "const float kHlLiftEv = ${HL_LIFT_EV};        // rawedit::kHlLiftEv\n" +
-            "const float kHlDesatMax = ${HL_DESAT_MAX};     // rawedit::kHlDesatMax\n" +
-            "const float kHlDesatDropEv = ${HL_DESAT_DROP_EV};  // rawedit::kHlDesatDropEv\n" +
-            "const float kHlHotLevel = ${HL_HOT_LEVEL};     // rawedit::kHlHotLevel\n"
+            "const float kHlHotLevel = ${HL_HOT_LEVEL};     // rawedit::kHlHotLevel\n" +
+            "const float kHlClipLo = ${HL_CLIP_LO};     // rawedit::kHlClipLo\n" +
+            "const float kHlClipHi = ${HL_CLIP_HI};     // rawedit::kHlClipHi\n" +
+            "const float kHlDetailMin = ${HL_DETAIL_MIN};     // rawedit::kHlDetailMin\n"
 
     /** The stage 9-14 band as a function (the base pass runs it per sample; POST keeps its inline copy). */
     private const val kHlBandFunction: String =
@@ -1366,6 +1371,8 @@ vec3 lutManagedPixel(vec3 px) {
         "uniform highp sampler2D uHlBase;  // low-res guided-filter coefficients (mean a, mean b), unit 7\n" +
             "uniform highp sampler2D uHlGuide; // low-res guide plane I = log2(block-mean norm), unit 8\n" +
             "uniform ivec2 uHlLow;            // the base layer's size (CPU highlightsGeometry)\n" +
+            "uniform int uHlBlock;            // full-res px per low-res cell (CPU highlightsGeometry().block)\n" +
+            "uniform int uHlStep;             // px between clipped-edge taps (CPU highlightsGeometry().step)\n" +
             "uniform float uHlPivot;          // log2(highlightKnee(ref, 2^ev)), CPU-computed\n"
 
     private const val kDevelopHighlightsHelpers: String = """// Highlights helpers (rawedit::applyHighlightsLocal, core/src/Develop.cpp).
@@ -1378,7 +1385,7 @@ vec3 hlSrc(ivec2 q) {
 // bilateral upsampling, so a dark cell never votes for a bright pixel). Explicit fetches: RGBA32F is not
 // filterable in ES 3.0.
 float hlBaseQ(ivec2 g, float L) {
-    vec2 f = min(max((vec2(g) + 0.5) * 0.125 - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));
+    vec2 f = min(max((vec2(g) + 0.5) * (1.0 / float(uHlBlock)) - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));
     ivec2 i0 = ivec2(floor(f));
     vec2 t = f - vec2(i0);
     ivec2 i1 = min(i0 + ivec2(1), uHlLow - ivec2(1));
@@ -1399,8 +1406,8 @@ float hlBaseQ(ivec2 g, float L) {
 // rawedit::highlightsShoulderEv: new EV above the pivot for old d > 0, strength s = -highlights/100.
 float hlShoulderEv(float d, float s) {
     if (s >= 0.0) {
-        float sh = d * kHlShoulderEv / (kHlShoulderEv + d);
-        return d + s * (sh - d);
+        float drop = (1.0 - kHlRecoverSlope) * (sqrt(d * d + kHlRecoverSoft * kHlRecoverSoft) - kHlRecoverSoft);
+        return d - s * drop;
     }
     float t = -s;
     return d + t * (d * kHlLiftEv / (d + kHlLiftEv));
@@ -1411,7 +1418,7 @@ float hlShoulderEv(float d, float s) {
      * HIGHLIGHTS_BASE: the five low-res passes of the local Highlights stage, ONE program selected by uMode
      * (registered once with the native side, compiled lazily on the first Highlights frame). The viewport is
      * the low-res grid (uLow), the passes ping-pong three RGBA32F textures (the third ends holding (ma, mb)):
-     *   0  block mean of norm(stages 9-14 of uSrc) over 8x8 -> I = log2(mean)          (reads the chain texture)
+     *   0  block mean of norm(stages 9-14 of uSrc) over uBlock x uBlock -> I = log2(mean)          (reads the chain texture)
      *   1  horizontal box (radius uRadius, window clamped, own count): (mean I, mean I^2)
      *   2  vertical box -> var = max(mean I^2 - mean I^2, 0); a = var/(var+eps); b = mean I (1 - a)  -> (a, b)
      *   3  horizontal box of (a, b)
@@ -1426,14 +1433,15 @@ float hlShoulderEv(float d, float s) {
             "uniform ivec2 uSize;             // full-res dims of the chain intermediate\n" +
             "uniform ivec2 uLow;              // low-res grid dims (the viewport)\n" +
             "uniform int uRadius;             // box radius on the low-res grid\n" +
+            "uniform int uBlock;              // full-res px per low-res cell\n" +
             "uniform int uMode;               // 0..4, see above\n" +
             kDevelopPointwiseUniforms + kDevelopOutDecl + "\n" + kHlConstDecl + "\n" +
             kDevelopPointwiseHelpers + "\n" + kHlBandFunction + "\n" + """void main() {
     ivec2 g = ivec2(gl_FragCoord.xy);
     if (g.x >= uLow.x || g.y >= uLow.y) discard;
     if (uMode == 0) {
-        ivec2 b0 = g * 8;
-        ivec2 b1 = min(b0 + ivec2(8), uSize);
+        ivec2 b0 = g * uBlock;
+        ivec2 b1 = min(b0 + ivec2(uBlock), uSize);
         float sum = 0.0;
         for (int y = b0.y; y < b1.y; ++y) {
             for (int x = b0.x; x < b1.x; ++x) {
