@@ -2920,6 +2920,21 @@ object GlesShaderValidator {
                 "CropState.sampleArgbBilinear; texture() on the NEAREST-" +
                 "pinned develop texture would give blocky crop edges)"
         }
+        // The present-filter pins (GPU preview blit fix, 2026-11-30): the
+        // window draw's filtered resample must exist and be gated, or the
+        // window falls back to the NEAREST read that stair-stepped the
+        // GPU preview against the CPU one.
+        if (!s.contains("uniform int uFilter;")) {
+            out += "missing `uniform int uFilter;` (the session's " +
+                "windowFilterLoc lookup — the window draw sets 1, the stats " +
+                "draw 0; without it the window samples NEAREST and looks " +
+                "pixelated next to the CPU preview)"
+        }
+        if (!s.contains("uFilter == 1") || !s.contains("c = filteredSample(st);")) {
+            out += "missing the present filter (`uFilter == 1` -> " +
+                "`c = filteredSample(st);` — the window's manual bilinear / " +
+                "supersampled resample of the NEAREST-pinned develop texture)"
+        }
         // The A3 zebra pins (owner request 2026-11-23, guide A3): the four
         // uniforms exist because GlesPreviewSession's window program looks
         // each up (an optimized-out zebra uniform fails the all-uniforms
