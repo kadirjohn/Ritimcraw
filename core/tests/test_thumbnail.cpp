@@ -375,6 +375,8 @@ TEST_CASE("binned_preview_of_partially_clipped_cells_stays_neutral_not_magenta")
     off.highlightReconstruction = false;
     off.highlightRecovery = false;
     const ImageF thumbOff = developThumbnail(s.cfa.data(), s.info, s.meta, off, 4);
-    CHECK(centerMean(thumbOff, 0) > centerMean(thumbOff, 1) + 0.25f);
-    CHECK(centerMean(thumbOff, 2) > centerMean(thumbOff, 1) + 0.15f);
+    // Relative form (2026-11-30): Highlights -100 is a local tone map now and scales the whole pixel down, so
+    // absolute channel differences shrink; the colour RATIO of the raw clip is what must stay un-capped.
+    CHECK(centerMean(thumbOff, 0) > centerMean(thumbOff, 1) * 1.25f);
+    CHECK(centerMean(thumbOff, 2) > centerMean(thumbOff, 1) * 1.15f);
 }

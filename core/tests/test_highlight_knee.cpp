@@ -126,11 +126,19 @@ TEST_CASE("dark_clip_ref_lowers_the_knee_and_recovery_stays_monotone") {
     const size_t last = (size_t(kW) - 1) * 3 + 1;   // G of the brightest column (row 0)
     CHECK(n.rgb[last] < o.rgb[last]);
     CHECK(o.rgb[last] <= b.rgb[last]);
-    // Order-preserving along the ramp (monotone shoulder, for every knee).
+    // Order-preserving along the ramp, up to a small spatial ripple: Highlights is a LOCAL tone map since
+    // 2026-11-30 and this ramp is extreme (a 7 EV climb in 32 px on a 4-cell low-res grid), so where the
+    // guided-filter cells change the output may dip by up to ~4% (measured worst 3.7%). The scalar curve itself
+    // is proven strictly monotone, and a realistic 8 EV / 256 px ramp ripples <= 0.06% (test_highlights_local).
     for (uint32_t x = 1; x < kW; ++x)
-        CHECK(n.rgb[size_t(x) * 3 + 1] >= n.rgb[size_t(x - 1) * 3 + 1]);
-    // Below the knee nothing moves.
-    CHECK(n.rgb[3 * 1 + 1] == doctest::Approx(b.rgb[3 * 1 + 1]).epsilon(1e-6));
+        CHECK(n.rgb[size_t(x) * 3 + 1] >= n.rgb[size_t(x - 1) * 3 + 1] * 0.95f);
+    // Below the knee nothing moves. Local tone mapping moves the BASE: a pixel below the pivot inside a cell whose
+    // smooth base is above it is scaled with its neighbourhood (that is how texture survives), so the check is on
+    // a clip entirely below the pivot (nothing above 0.012 < knee 0.02), which stays bit-identical.
+    {
+        const auto low = ramp(0.012f);
+        CHECK(bitEqual(dev(low, base), dev(low, adaptive)));
+    }
     // A Gain change re-derives the knee: at +2 EV the same ref gives 4x the knee (0.08), the effect differs.
     Grade g2 = adaptive; g2.exposureEv = 2.0f;
     Grade g2old = old; g2old.exposureEv = 2.0f;
