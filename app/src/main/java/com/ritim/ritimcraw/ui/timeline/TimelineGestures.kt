@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.ui.timeline
 
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -114,11 +115,33 @@ object TimelineGestures {
     }
 
     /**
+     * TL-S2 · the minimum touch width, in dp. Zoomed out (TL-Z1 fits ten
+     * clips on one screen) a short clip can be a few px wide — too thin to
+     * land a finger on. Its touch target is widened around its centre to at
+     * least this (the caller converts to px); the drawn clip, its time
+     * range, snapping and edits are untouched — only WHERE a touch lands.
+     */
+    const val MIN_TOUCH_WIDTH_DP = 32f
+
+    /**
      * The hit test for ONE lane's [clips] at pointer [x]: the SELECTED
      * clip's edge zones first (they extend outside the clip, so they must
      * win over a neighbour's body), then the topmost (last) clip containing
      * the point as its BODY, else EMPTY. Positions come from the playhead
      * model ([TimelineViewport]) in Double, so a huge playhead stays exact.
+     *
+     * [minWidthPx] (TL-S2, 0 = off): a clip narrower than this has an
+     * EFFECTIVE touch rectangle widened symmetrically around its centre.
+     *  - REAL spans always win: a point inside any clip's true span is that
+     *    clip's, so a widening only claims FREE space (the gaps).
+     *  - A widening never leaps over a neighbour: it is clamped at the
+     *    nearest other clip's true edge on each side.
+     *  - Two widenings that meet in one gap: the nearer CENTRE wins, a tie
+     *    goes to the left clip.
+     *  - The selected clip's trim zones are positioned on its widened edges
+     *    (the 40% inward cap then follows the widened width).
+     * Honest limit: touching narrow clips leave no gap, so widening cannot
+     * help them — they need zooming in.
      */
     fun targetAt(
         clips: List<TimelineClip>,
@@ -128,12 +151,21 @@ object TimelineGestures {
         centerX: Float,
         pxPerFrame: Float,
         zonePx: Float,
+        minWidthPx: Float = 0f,
     ): Target {
+        val minW = if (
+            minWidthPx.isFinite() && minWidthPx > 0f && pxPerFrame.isFinite() && pxPerFrame > 0f
+        ) minWidthPx.toDouble() else 0.0
         if (selectedId != null) {
             val sel = clips.firstOrNull { it.id == selectedId }
             if (sel != null) {
-                val l = TimelineViewport.frameToScreenXDouble(sel.timelineRange.start, playhead, centerX, pxPerFrame)
-                val r = TimelineViewport.frameToScreenXDouble(sel.timelineRange.end, playhead, centerX, pxPerFrame)
+                var l = TimelineViewport.frameToScreenXDouble(sel.timelineRange.start, playhead, centerX, pxPerFrame)
+                var r = TimelineViewport.frameToScreenXDouble(sel.timelineRange.end, playhead, centerX, pxPerFrame)
+                if (minW > 0.0 && r - l < minW) {
+                    val c = (l + r) / 2.0
+                    l = c - minW / 2.0
+                    r = c + minW / 2.0
+                }
                 val edge = edgeHit(x.toDouble(), l, r, zonePx)
                 if (edge != null) return Target(edge, sel.id)
             }
@@ -144,6 +176,56 @@ object TimelineGestures {
             val r = TimelineViewport.frameToScreenXDouble(c.timelineRange.end, playhead, centerX, pxPerFrame)
             if (x >= l && x < r) return Target(Hit.BODY, c.id)
         }
+        if (minW > 0.0) widenedBodyAt(clips, x.toDouble(), playhead, centerX, pxPerFrame, minW)?.let {
+            return Target(Hit.BODY, it)
+        }
         return Target(Hit.EMPTY, null)
+    }
+
+    /**
+     * The free-space half of the min-touch rule: which NARROW clip's widened
+     * rectangle holds [x] (the point is already known to be outside every
+     * true span). Null when none does.
+     */
+    private fun widenedBodyAt(
+        clips: List<TimelineClip>,
+        x: Double,
+        playhead: Double,
+        centerX: Float,
+        pxPerFrame: Float,
+        minW: Double,
+    ): String? {
+        val n = clips.size
+        val lefts = DoubleArray(n)
+        val rights = DoubleArray(n)
+        for (i in 0 until n) {
+            lefts[i] = TimelineViewport.frameToScreenXDouble(clips[i].timelineRange.start, playhead, centerX, pxPerFrame)
+            rights[i] = TimelineViewport.frameToScreenXDouble(clips[i].timelineRange.end, playhead, centerX, pxPerFrame)
+        }
+        var bestId: String? = null
+        var bestDist = Double.MAX_VALUE
+        var bestCentre = Double.MAX_VALUE
+        for (i in 0 until n) {
+            if (rights[i] - lefts[i] >= minW) continue
+            val centre = (lefts[i] + rights[i]) / 2.0
+            var lo = centre - minW / 2.0
+            var hi = centre + minW / 2.0
+            if (x < lo || x >= hi) continue
+            // Never leap over a neighbour: clamp at the nearest other true edge.
+            for (j in 0 until n) {
+                if (j == i) continue
+                if (rights[j] <= lefts[i] && rights[j] > lo) lo = rights[j]
+                if (lefts[j] >= rights[i] && lefts[j] < hi) hi = lefts[j]
+            }
+            if (x < lo || x >= hi) continue
+            val dist = abs(x - centre)
+            // Nearer centre wins; a tie goes to the LEFT clip (then the later one).
+            if (dist < bestDist || (dist == bestDist && centre <= bestCentre)) {
+                bestId = clips[i].id
+                bestDist = dist
+                bestCentre = centre
+            }
+        }
+        return bestId
     }
 }
