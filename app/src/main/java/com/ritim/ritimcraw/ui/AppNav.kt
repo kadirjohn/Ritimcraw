@@ -3151,6 +3151,10 @@ fun AppNav(
                     sourceThumbnailAt = { sourceId ->
                         thumbnailStore.fileFor(sourceId)?.absolutePath
                     },
+                    // TL-S2: the add-clip picker re-reads on the revision and
+                    // asks for each missing thumbnail, one at a time.
+                    thumbnailRevision = thumbnailRevision,
+                    requestThumbnail = { src -> generateThumbnail(src) },
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
                     // COMMITTED project (its own state var — never a

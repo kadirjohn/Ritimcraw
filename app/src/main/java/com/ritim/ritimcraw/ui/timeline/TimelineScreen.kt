@@ -98,10 +98,14 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The timeline editing screen (Stage C UI, spec TL-03/04/05/07/16/17) —
@@ -296,6 +300,12 @@ fun TimelineScreen(
     sourceFdFor: (String) -> Int = { -1 },
     sourceMimeFor: (String) -> String? = { null },
     sourceThumbnailAt: (String) -> String? = { null },
+    // TL-S2: the shell's thumbnail generation revision (bumped after every
+    // pass) and its one-source generator. The add-clip picker re-reads its
+    // rows on the revision and asks the generator, one source at a time,
+    // for every thumbnail that is still missing while it is open.
+    thumbnailRevision: Int = 0,
+    requestThumbnail: suspend (MediaSource) -> Unit = {},
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -884,6 +894,8 @@ fun TimelineScreen(
 
         // ---- the single hit test (TimelineGestures.targetAt per lane) ----
         val trimZonePx = with(density) { TrimHitZone.toPx() }
+        // TL-S2: a clip's touch target is at least this wide (hit-test only).
+        val minTouchWidthPx = with(density) { TimelineGestures.MIN_TOUCH_WIDTH_DP.dp.toPx() }
         val rulerHeightPx = with(density) { rulerHeight.toPx() }
         val laneStridePx = with(density) { (laneHeight + LaneSpacing).toPx() }
         fun hitTest(x: Float, y: Float): TimelineGestures.Target {
@@ -901,6 +913,7 @@ fun TimelineScreen(
                 centerX = centerXNow(),
                 pxPerFrame = currentPxPerFrame(),
                 zonePx = trimZonePx,
+                minWidthPx = minTouchWidthPx,
             )
         }
 
@@ -1649,6 +1662,8 @@ fun TimelineScreen(
             TimelineAddDialog(
                 sources = sources,
                 thumbnailAt = sourceThumbnailAt,
+                thumbnailRevision = thumbnailRevision,
+                requestThumbnail = requestThumbnail,
                 onDismiss = { showAddDialog = false },
                 onAdd = { source ->
                     showAddDialog = false
@@ -1896,10 +1911,36 @@ private fun TrackHeader(kind: TrackKind, laneHeight: Dp) {
 private fun TimelineAddDialog(
     sources: List<MediaSource>,
     thumbnailAt: (String) -> String?,
+    thumbnailRevision: Int,
+    requestThumbnail: suspend (MediaSource) -> Unit,
     onDismiss: () -> Unit,
     onAdd: (MediaSource) -> Unit,
 ) {
     val addable = sources.filter { it.access == Access.OK }
+    val thumbCache = rememberAddClipThumbCache()
+    // TL-S2: while the picker is open, ask for every missing thumbnail ONE
+    // AT A TIME in list order (each lands on its own: the revision re-reads
+    // the row). Keyed on the IDS — a stats backfill rewrites the records
+    // mid-generation and must not restart (cancel) the run. Closing the
+    // picker cancels the effect: the pass already running finishes (its
+    // PNG is useful anyway), no new one starts. A failed source is skipped.
+    val latestThumbnailAt by rememberUpdatedState(thumbnailAt)
+    val latestRequest by rememberUpdatedState(requestThumbnail)
+    LaunchedEffect(addable.map { it.id }) {
+        val todo = withContext(Dispatchers.IO) {
+            AddClipThumbnailQueue.missing(addable) { latestThumbnailAt(it) }
+        }
+        for (source in todo) {
+            ensureActive()
+            // Someone else (the Library pass) may have produced it meanwhile.
+            if (withContext(Dispatchers.IO) { latestThumbnailAt(source.id) } != null) continue
+            try {
+                withContext(NonCancellable) { latestRequest(source) }
+            } catch (e: Exception) {
+                // One bad source never stalls the rest; its row keeps the placeholder.
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.timeline_add_title)) },
@@ -1916,6 +1957,8 @@ private fun TimelineAddDialog(
                         AddClipRowItem(
                             source = source,
                             thumbnailAt = thumbnailAt,
+                            thumbnailRevision = thumbnailRevision,
+                            cache = thumbCache,
                             onClick = { onAdd(source) },
                         )
                     }
