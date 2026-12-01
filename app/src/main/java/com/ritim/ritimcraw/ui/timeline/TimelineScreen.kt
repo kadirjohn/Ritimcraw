@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1559,6 +1561,7 @@ fun TimelineScreen(
         if (showAddDialog) {
             TimelineAddDialog(
                 sources = sources,
+                thumbnailAt = sourceThumbnailAt,
                 onDismiss = { showAddDialog = false },
                 onAdd = { source ->
                     showAddDialog = false
@@ -1797,6 +1800,7 @@ private fun TrackHeader(kind: TrackKind, laneHeight: Dp) {
 @Composable
 private fun TimelineAddDialog(
     sources: List<MediaSource>,
+    thumbnailAt: (String) -> String?,
     onDismiss: () -> Unit,
     onAdd: (MediaSource) -> Unit,
 ) {
@@ -1811,25 +1815,14 @@ private fun TimelineAddDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             } else {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                ) {
-                    addable.forEach { source ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable { onAdd(source) }
-                                .padding(horizontal = 8.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = source.displayOrId,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                // LazyColumn: only the visible rows decode a thumbnail (TL-S1).
+                LazyColumn {
+                    items(addable, key = { it.id }) { source ->
+                        AddClipRowItem(
+                            source = source,
+                            thumbnailAt = thumbnailAt,
+                            onClick = { onAdd(source) },
+                        )
                     }
                 }
             }

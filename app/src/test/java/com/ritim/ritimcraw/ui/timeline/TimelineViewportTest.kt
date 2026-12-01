@@ -553,4 +553,86 @@ class TimelineViewportTest {
         assertTrue(TimelineViewport.totalTimecodeFits(0f, 90f, 160f, 16f))
         assertTrue(TimelineViewport.totalTimecodeFits(Float.NaN, 90f, 160f, 16f))
     }
+
+    // ---- TL-S1: the ruler labels fade out smoothly near a readout band ----
+
+    @Test
+    fun label_fade_is_zero_inside_the_band_and_one_beyond_the_fade() {
+        assertEquals(0f, TimelineViewport.labelFade(0f, 100f, 40f), 0f)
+        assertEquals(0f, TimelineViewport.labelFade(100f, 100f, 40f), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(140f, 100f, 40f), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(900f, 100f, 40f), 0f)
+    }
+
+    @Test
+    fun label_fade_is_half_at_the_middle_of_the_fade_zone() {
+        assertEquals(0.5f, TimelineViewport.labelFade(120f, 100f, 40f), eps)
+    }
+
+    @Test
+    fun label_fade_is_a_smoothstep_not_linear() {
+        // smoothstep(0.25) = 0.15625, smoothstep(0.75) = 0.84375
+        assertEquals(0.15625f, TimelineViewport.labelFade(110f, 100f, 40f), eps)
+        assertEquals(0.84375f, TimelineViewport.labelFade(130f, 100f, 40f), eps)
+    }
+
+    @Test
+    fun label_fade_is_symmetric_around_the_middle() {
+        for (d in 100..140 step 5) {
+            val a = TimelineViewport.labelFade(d.toFloat(), 100f, 40f)
+            val b = TimelineViewport.labelFade((240 - d).toFloat(), 100f, 40f)
+            assertEquals(1f, a + b, eps)
+        }
+    }
+
+    @Test
+    fun label_fade_never_decreases_as_the_label_moves_away() {
+        var prev = -1f
+        for (d in 0..300) {
+            val f = TimelineViewport.labelFade(d.toFloat(), 100f, 40f)
+            assertTrue("fade dipped at distance $d", f >= prev)
+            assertTrue(f in 0f..1f)
+            prev = f
+        }
+    }
+
+    @Test
+    fun label_fade_with_no_fade_width_is_a_hard_step() {
+        assertEquals(0f, TimelineViewport.labelFade(100f, 100f, 0f), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(100.5f, 100f, 0f), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(100.5f, 100f, -5f), 0f)
+    }
+
+    @Test
+    fun label_fade_survives_garbage() {
+        // Unjudgeable input draws normally (the overlapsBand garbage rule).
+        assertEquals(1f, TimelineViewport.labelFade(Float.NaN, 100f, 40f), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(50f, Float.NaN, 40f), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(50f, 100f, Float.NaN), 0f)
+        assertEquals(1f, TimelineViewport.labelFade(Float.POSITIVE_INFINITY, 100f, 40f), 0f)
+        // A negative distance is a distance (the label left of the band centre).
+        assertEquals(0.5f, TimelineViewport.labelFade(-120f, 100f, 40f), eps)
+        // A negative band half acts as an empty band.
+        assertEquals(0.5f, TimelineViewport.labelFade(20f, -10f, 40f), eps)
+    }
+
+    @Test
+    fun band_fade_agrees_with_the_overlap_rule_at_the_edges() {
+        // playhead band 400..600, label half 20, gutter 16: overlaps while centre in (364, 636) exclusive.
+        assertTrue(TimelineViewport.overlapsBand(365f, 20f, 400f, 600f, 16f))
+        assertEquals(0f, TimelineViewport.bandFade(365f, 20f, 400f, 600f, 16f, 40f), 0f)
+        assertEquals(0f, TimelineViewport.bandFade(364f, 20f, 400f, 600f, 16f, 40f), 0f)
+        assertEquals(1f, TimelineViewport.bandFade(324f, 20f, 400f, 600f, 16f, 40f), 0f)
+        assertEquals(0.5f, TimelineViewport.bandFade(344f, 20f, 400f, 600f, 16f, 40f), eps)
+        // Symmetric on the right side of the band.
+        assertEquals(0.5f, TimelineViewport.bandFade(656f, 20f, 400f, 600f, 16f, 40f), eps)
+        assertEquals(1f, TimelineViewport.bandFade(676f, 20f, 400f, 600f, 16f, 40f), 0f)
+    }
+
+    @Test
+    fun band_fade_of_an_empty_or_garbage_band_is_one() {
+        assertEquals(1f, TimelineViewport.bandFade(500f, 20f, 600f, 400f, 16f, 40f), 0f)
+        assertEquals(1f, TimelineViewport.bandFade(500f, 20f, Float.NaN, 400f, 16f, 40f), 0f)
+        assertEquals(1f, TimelineViewport.bandFade(Float.NaN, 20f, 400f, 600f, 16f, 40f), 0f)
+    }
 }
