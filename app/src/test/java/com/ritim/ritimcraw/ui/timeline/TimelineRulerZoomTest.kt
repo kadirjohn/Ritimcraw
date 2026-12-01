@@ -389,29 +389,9 @@ class TimelineRulerZoomTest {
         val px = 0.01f
         val step = TimelineGeometry.majorStepFramesFor(px, 60, length, flat60)
         val div = TimelineGeometry.minorDivisionsFor(step, px, 6f)
-        val win = TimelineGeometry.visibleFrameWindow(scrollPx = 0f, viewportPx = 1000f, pxPerFrame = px, marginPx = 60f)
+        val win = TimelineViewport.visibleFrameRange(playhead = length / 2, viewportPx = 1000f, pxPerFrame = px, marginPx = 60f)
         val ticks = TimelineGeometry.rulerTicksIn(length, step, div, win.start, win.end)
         assertTrue("was ${ticks.size}", ticks.size < 400)
-    }
-
-    // ---- visible window ----
-
-    @Test
-    fun visible_window_maps_scroll_and_viewport_to_frames_with_margin() {
-        val w = TimelineGeometry.visibleFrameWindow(
-            scrollPx = 400f, viewportPx = 800f, pxPerFrame = 4f, marginPx = 40f,
-        )
-        assertEquals(90.0, w.start, 1e-6) // (400-40)/4
-        assertEquals(310.0, w.end, 1e-6) // (400+800+40)/4
-    }
-
-    @Test
-    fun visible_window_floors_at_zero_and_survives_bad_scale() {
-        val w = TimelineGeometry.visibleFrameWindow(10f, 800f, 4f, 40f)
-        assertEquals(0.0, w.start, 0.0)
-        val bad = TimelineGeometry.visibleFrameWindow(0f, 800f, 0f, 0f)
-        assertEquals(0.0, bad.start, 0.0)
-        assertEquals(0.0, bad.end, 0.0)
     }
 
     // ---- snap threshold in px ----
@@ -428,28 +408,5 @@ class TimelineRulerZoomTest {
         assertEquals(2.0, TimelineGeometry.snapThresholdFrames(0f, 14f), 0.0)
         assertEquals(2.0, TimelineGeometry.snapThresholdFrames(Float.NaN, 14f), 0.0)
         assertEquals(2.0, TimelineGeometry.snapThresholdFrames(4f, Float.NaN), 0.0)
-    }
-
-    // ---- sticky label ----
-
-    @Test
-    fun sticky_label_stays_put_while_the_clip_start_is_visible() {
-        assertEquals(0, TimelineGeometry.stickyLabelOffsetPx(0, 100, 5000, 120))
-        assertEquals(0, TimelineGeometry.stickyLabelOffsetPx(100, 100, 5000, 120))
-    }
-
-    @Test
-    fun sticky_label_follows_the_viewport_left_edge_inside_a_wide_clip() {
-        assertEquals(300, TimelineGeometry.stickyLabelOffsetPx(400, 100, 5000, 120))
-    }
-
-    @Test
-    fun sticky_label_never_leaves_the_clip_at_the_far_end() {
-        assertEquals(4880, TimelineGeometry.stickyLabelOffsetPx(9000, 100, 5000, 120))
-    }
-
-    @Test
-    fun sticky_label_wider_than_the_clip_does_not_move() {
-        assertEquals(0, TimelineGeometry.stickyLabelOffsetPx(150, 100, 80, 120))
     }
 }

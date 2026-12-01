@@ -1,0 +1,978 @@
+package com.ritim.ritimcraw.ui.timeline
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.ritim.ritimcraw.R
+import com.ritim.ritimcraw.data.timeline.TimelineClip
+import com.ritim.ritimcraw.data.timeline.TimelineOps
+import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
+import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.TrackKind
+import com.ritim.ritimcraw.ui.theme.Tnum
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/*
+ * TL-M4a: the timeline's SURFACE — the ruler + track lanes + the playhead
+ * line as ONE composable with ONE pointer detector, laid out around the
+ * CENTRE-FIXED playhead (TimelineViewport).
+ *
+ * WHY IT LIVES HERE, not in TimelineScreen: the screen is the state holder
+ * (history, playback, zoom, selection); this file is the rendering and the
+ * touch plumbing. The two meet through [TimelineSurface]'s parameters and
+ * ONE [SurfaceActions] object behind a State.
+ *
+ * NO WIDE LAYOUT, ANYWHERE. Nothing here is laid out wider than the lane
+ * viewport: a clip block is laid out as the viewport-CLIPPED SLICE of its
+ * rectangle (TimelineViewport.clipRectOnScreen) and draws its filmstrip /
+ * caption strips / border relative to the slice. A 64dp/frame × 1h clip is
+ * tens of millions of px of block; the widest Modifier.width / layout size
+ * produced is the viewport, far below Compose's ~262143px ceiling.
+ *
+ * RECOMPOSITION DISCIPLINE (the playhead moves EVERY frame during playback):
+ * the playhead frame is only ever read through the stable `playhead`
+ * provider, and only in the layout / placement / draw phases —
+ *  - a block's slice is computed in its Layout measure block and its
+ *    graphicsLayer/draw lambdas (state reads there re-run THAT phase for
+ *    that node, never composition);
+ *  - which clips are COMPOSED is a function of a coarse BUCKET
+ *    (TimelineViewport.windowBucket, half a viewport wide) held in a
+ *    derivedStateOf: the composed set — and every lane/block recomposition —
+ *    changes once per half-screen of travel, not once per frame, and the
+ *    window always covers the visible range plus a margin (so a block
+ *    composes, and decodes its filmstrip, before it scrolls in).
+ * Block recompositions therefore do NOT scale with the playback frame
+ * count; only draw/layout of the few visible blocks does. (Device-
+ * measured 60fps with 30+ clips is a TODO for the owner's device pass.)
+ */
+
+/** The ruler band's height. */
+internal val RulerHeight = 32.dp
+
+/** One track lane's height. */
+internal val LaneHeight = 56.dp
+
+/** Vertical gap between the ruler and the lanes (and between lanes). */
+internal val LaneSpacing = 4.dp
+
+/**
+ * The trim handle's grab zone, TOTAL width (TL-M4a, the owner's 48dp):
+ * half outside the SELECTED clip's edge, half inside (inward reach capped
+ * for narrow clips — TimelineGestures.edgeHit).
+ */
+internal val TrimHitZone = 48.dp
+
+/** One clip block's height. */
+private val ClipHeight = 48.dp
+
+/** A clip block's corner radius. */
+private val BlockCorner = 8.dp
+
+/**
+ * The window used before the lane's real viewport width is measured (first
+ * composition). No phone/tablet viewport is wider than this; the measured
+ * width replaces it from the next frame.
+ */
+private const val FALLBACK_VIEWPORT_PX = 4096f
+
+/**
+ * The gap kept between two adjacent major labels, in dp (the spacing budget
+ * is the MEASURED label width of each regime plus this gutter — a plain
+ * `0:05` needs a fraction of what `0:00.33` does). 16dp reads as clear air
+ * at labelSmall.
+ */
+private val MajorLabelGutter = 16.dp
+
+/** The smallest on-screen distance between two minor ticks, in dp. */
+private val MinorTickSpacing = 6.dp
+
+/**
+ * The VIDEO and AUDIO tracks in stacking order — v1's rendered rows
+ * (TEXT is the documented carve-out, see TimelineScreen KDoc).
+ */
+internal fun timelineTracks(project: TimelineProject) =
+    project.tracks
+        .filter { it.kind == TrackKind.VIDEO || it.kind == TrackKind.AUDIO }
+        .sortedBy { it.index }
+
+// ---------------------------------------------------------------------------
+// The surface
+// ---------------------------------------------------------------------------
+
+/**
+ * Everything the ONE gesture detector calls back into the screen for. A
+ * single object behind a State ([TimelineSurface]'s `actions`): the screen
+ * rebuilds it on every recomposition (so the closures see fresh values) and
+ * updates the State; the surface holds the one stable State, so its
+ * parameters never change just because the screen recomposed.
+ */
+@Stable
+internal class SurfaceActions(
+    val hitTest: (x: Float, y: Float) -> TimelineGestures.Target,
+    val isSelected: (clipId: String?) -> Boolean,
+    val onTouchDown: () -> Unit,
+    val onTap: (action: TimelineGestures.Action, target: TimelineGestures.Target, x: Float) -> Unit,
+    val onLongPress: (target: TimelineGestures.Target, x: Float) -> Unit,
+    val onScrubStart: () -> Unit,
+    val onScrub: (dxPx: Float) -> Unit,
+    val onScrubEnd: (velocityPxPerSec: Float) -> Unit,
+    val onMoveDrag: (clipId: String, fingerX: Float) -> Unit,
+    val onTrimStart: (clipId: String, edge: TrimEdge) -> Unit,
+    val onTrimDrag: (clipId: String, edge: TrimEdge, dxPx: Float) -> Unit,
+    val onGestureEnd: (token: String) -> Unit,
+    val onGestureCancel: (token: String) -> Unit,
+    val onPinchStart: () -> Unit,
+    val onPinch: (factor: Float) -> Unit,
+)
+
+/**
+ * The ruler + lanes + playhead line around the centre-fixed playhead.
+ * [playhead] is the stable frame provider (read only in layout/draw);
+ * [project] is the project to RENDER (the drag preview during a gesture).
+ * The playhead line is drawn over the rows with NO gesture handlers of its
+ * own — every touch is the one detector on this Box's modifier chain.
+ */
+@Composable
+internal fun TimelineSurface(
+    project: TimelineProject,
+    selectedClipId: String?,
+    pxPerFrame: Float,
+    viewportPx: Int,
+    playhead: () -> Double,
+    sourceNames: Map<String, String>,
+    filmstripCache: SnapshotStateMap<String, ImageBitmap>,
+    filmstripInFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
+    actions: State<SurfaceActions>,
+    onViewportChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val length = TimelineOps.resolveLength(project)
+    val fps = project.output.fps
+    val tracks = remember(project) { timelineTracks(project) }
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { onViewportChanged(it.width) }
+            .pointerInput(Unit) { detectTimelineGestures(actions) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(LaneSpacing)) {
+            TimelineRuler(
+                lengthFrames = length,
+                fps = fps,
+                pxPerFrame = pxPerFrame,
+                playhead = playhead,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(RulerHeight),
+            )
+            tracks.forEach { track ->
+                key(track.id) {
+                    TimelineTrackLane(
+                        clips = remember(project, track.id) {
+                            TimelineGeometry.trackClips(project, track.id)
+                        },
+                        trackKind = track.kind,
+                        pxPerFrame = pxPerFrame,
+                        viewportPx = viewportPx,
+                        playhead = playhead,
+                        fps = fps,
+                        selectedClipId = selectedClipId,
+                        sourceNames = sourceNames,
+                        filmstripCache = filmstripCache,
+                        filmstripInFlight = filmstripInFlight,
+                        sourceThumbnailAt = sourceThumbnailAt,
+                    )
+                }
+            }
+        }
+        // The playhead line: always at the viewport's centre, so it needs no
+        // state at all (and is never recomposed by playback).
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.primary),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The ONE gesture detector (decision table: TimelineGestures)
+// ---------------------------------------------------------------------------
+
+/**
+ * The long-press timer (the owner's "≥ ~350 ms"): a press on a clip BODY
+ * that stays within the touch slop this long becomes a clip MOVE (with the
+ * LongPress haptic); a drag that starts earlier is a scrub.
+ */
+private const val LongPressMs = 350L
+
+/**
+ * The single pointer detector: ONE hit test at pointer-down, then it feeds
+ * facts (fingers down, past the touch slop, long-press timer fired) into
+ * [TimelineGestures.classify] and drives the matching [SurfaceActions].
+ * It replaces the nested pointerInputs (a body drag, two trim drags, a ruler
+ * scrub, a scroll and a pinch detector racing for the same finger).
+ *
+ *  - a second finger at any time → the running move/trim is CANCELLED
+ *    (no undo step) / the scrub settles, and the gesture becomes a pinch
+ *    until every finger is up (the leftover finger cannot start anything);
+ *  - the detector keys on Unit and reads `actions.value` per call, so a
+ *    zoom step or an edit never tears an in-flight gesture down;
+ *  - every handled change is CONSUMED.
+ */
+private suspend fun PointerInputScope.detectTimelineGestures(actions: State<SurfaceActions>) {
+    val slop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        actions.value.onTouchDown()
+        val target = actions.value.hitTest(down.position.x, down.position.y)
+        val selected = actions.value.isSelected(target.clipId)
+        val tracker = VelocityTracker()
+        tracker.addPosition(down.uptimeMillis, down.position)
+        val deadline = down.uptimeMillis + LongPressMs
+        var lastT = down.uptimeMillis
+        var lastX = down.position.x
+        var action: TimelineGestures.Action? = null
+        var token: String? = null
+        while (true) {
+            // Only a clip BODY waits for the long-press timer.
+            val waiting = action == null && target.hit == TimelineGestures.Hit.BODY
+            val event: PointerEvent? = if (waiting) {
+                withTimeoutOrNull((deadline - lastT).coerceAtLeast(1L)) { awaitPointerEvent() }
+            } else {
+                awaitPointerEvent()
+            }
+            if (event == null) {
+                // The timer fired with the finger still down and within slop.
+                val clipId = target.clipId ?: return@awaitEachGesture
+                action = TimelineGestures.classify(target.hit, selected, true, 1, false)
+                token = "m:$clipId"
+                actions.value.onLongPress(target, lastX)
+                continue
+            }
+            if (event.changes.count { it.pressed } >= 2) {
+                cancelActive(actions.value, action, token)
+                pinchLoop(actions.value, event)
+                return@awaitEachGesture
+            }
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change == null) {
+                cancelActive(actions.value, action, token)
+                return@awaitEachGesture
+            }
+            lastT = change.uptimeMillis
+            lastX = change.position.x
+            tracker.addPosition(change.uptimeMillis, change.position)
+            if (!change.pressed) {
+                val a = actions.value
+                when (action) {
+                    TimelineGestures.Action.Scrub -> a.onScrubEnd(tracker.calculateVelocity().x)
+                    TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
+                        a.onGestureEnd(token ?: "")
+                    null -> a.onTap(
+                        TimelineGestures.classify(target.hit, selected, false, 1, false),
+                        target,
+                        down.position.x,
+                    )
+                    else -> Unit
+                }
+                return@awaitEachGesture
+            }
+            when (val act = action) {
+                null -> {
+                    val total = change.position - down.position
+                    if (total.getDistance() > slop) {
+                        val decided = TimelineGestures.classify(target.hit, selected, false, 1, true)
+                        action = decided
+                        val a = actions.value
+                        when (decided) {
+                            TimelineGestures.Action.Scrub -> {
+                                a.onScrubStart()
+                                a.onScrub(total.x)
+                            }
+                            is TimelineGestures.Action.Trim -> {
+                                val id = target.clipId ?: ""
+                                token = "t:$id:${decided.edge.name}"
+                                a.onTrimStart(id, decided.edge)
+                                a.onTrimDrag(id, decided.edge, total.x)
+                            }
+                            else -> Unit
+                        }
+                        change.consume()
+                    }
+                }
+                TimelineGestures.Action.Scrub -> {
+                    actions.value.onScrub(change.positionChange().x)
+                    change.consume()
+                }
+                TimelineGestures.Action.MoveClip -> {
+                    actions.value.onMoveDrag(target.clipId ?: "", change.position.x)
+                    change.consume()
+                }
+                is TimelineGestures.Action.Trim -> {
+                    actions.value.onTrimDrag(target.clipId ?: "", act.edge, change.positionChange().x)
+                    change.consume()
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+/** A running move/trim is discarded (no undo step), a running scrub settles. */
+private fun cancelActive(a: SurfaceActions, action: TimelineGestures.Action?, token: String?) {
+    when (action) {
+        TimelineGestures.Action.Scrub -> a.onScrubEnd(0f)
+        TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
+            token?.let { a.onGestureCancel(it) }
+        else -> Unit
+    }
+}
+
+/**
+ * Two or more fingers: zoom by the pointer spread (the playhead is the
+ * anchor — the centroid is deliberately ignored) and CONSUME everything
+ * until every finger is up, so the finger left over after a pinch cannot
+ * start a scrub or a drag.
+ */
+private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.pinchLoop(
+    a: SurfaceActions,
+    first: PointerEvent,
+) {
+    a.onPinchStart()
+    var event = first
+    while (true) {
+        val zoom = event.calculateZoom()
+        if (zoom != 1f && zoom.isFinite()) a.onPinch(zoom)
+        event.changes.forEach { it.consume() }
+        if (event.changes.none { it.pressed }) break
+        event = awaitPointerEvent()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ruler (TL-17) around the centre-fixed playhead
+// ---------------------------------------------------------------------------
+
+/**
+ * The ruler's label/step plan: a function of the SCALE (not the playhead),
+ * so it is computed once per zoom/length in composition and the per-frame
+ * draw below only walks ticks.
+ */
+private class RulerPlan(
+    val step: Int,
+    val style: TimelineGeometry.RulerLabelStyle,
+    val divisions: Int,
+    val marginPx: Float,
+)
+
+/**
+ * The time ruler (TL-17, TL-M3): TIME-ALIGNED major ticks (round
+ * second/minute boundaries; see TimelineGeometry.rulerStepCandidatesFrames)
+ * with a zoom-aware label regime — far/mid zoom labels are `M:SS`
+ * (`H:MM:SS` on an hour-long timeline), and the centisecond field appears
+ * ONLY when the step is below one second (the owner's rule;
+ * TimelineGeometry.labelStyleFor). The label spacing budget is the MEASURED
+ * width of each style's widest label plus a gutter. One Canvas paints only
+ * the VISIBLE window's ticks (TimelineViewport.visibleFrameRange around the
+ * centre-fixed playhead), walking them with the allocation-free
+ * TimelineGeometry.forEachRulerTick. The ruler has no gesture handlers of
+ * its own: a tap/drag on it is the surface's one detector (Hit.RULER).
+ */
+@Composable
+private fun TimelineRuler(
+    lengthFrames: Double,
+    fps: Int,
+    pxPerFrame: Float,
+    playhead: () -> Double,
+    modifier: Modifier = Modifier,
+) {
+    val majorColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val minorColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val labelStyle = MaterialTheme.typography.labelSmall.merge(Tnum)
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val density = LocalDensity.current
+    val gutterPx = with(density) { MajorLabelGutter.toPx() }
+    val minMinorPx = with(density) { MinorTickSpacing.toPx() }
+    val plan = remember(pxPerFrame, fps, lengthFrames, labelStyle, gutterPx, minMinorPx) {
+        // Per-style spacing budget = measured widest label + gutter,
+        // memoised for this plan (a handful of styles, ~16 candidates).
+        val widths = HashMap<TimelineGeometry.RulerLabelStyle, Float>()
+        val minMajorPxFor: (TimelineGeometry.RulerLabelStyle) -> Float = { style ->
+            widths.getOrPut(style) {
+                val sample = TimelineGeometry.timeLabelText(
+                    (3600.0 + 11 * 60 + 11) * fps.coerceAtLeast(1) + 0.0,
+                    fps,
+                    style,
+                )
+                textMeasurer.measure(sample, labelStyle).size.width + gutterPx
+            }
+        }
+        val step = TimelineGeometry.majorStepFramesFor(pxPerFrame, fps, lengthFrames, minMajorPxFor)
+        val style = TimelineGeometry.labelStyleFor(step, fps, lengthFrames)
+        RulerPlan(
+            step = step,
+            style = style,
+            divisions = TimelineGeometry.minorDivisionsFor(step, pxPerFrame, minMinorPx),
+            marginPx = minMajorPxFor(style),
+        )
+    }
+    Canvas(modifier) {
+        val centerX = size.width / 2f
+        val ph = playhead() // draw-scope read: re-draws on every playhead change only
+        val window = TimelineViewport.visibleFrameRange(ph, size.width, pxPerFrame, plan.marginPx)
+        val tickBottom = size.height * 0.55f
+        TimelineGeometry.forEachRulerTick(
+            lengthFrames, plan.step, plan.divisions, window.start, window.end,
+        ) { frame, major ->
+            val x = TimelineViewport.frameToScreenX(frame, ph, centerX, pxPerFrame)
+            drawLine(
+                color = if (major) majorColor else minorColor,
+                start = Offset(x, if (major) 0f else size.height * 0.25f),
+                end = Offset(x, tickBottom),
+                strokeWidth = if (major) 2f else 1f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+            if (major) {
+                // tnum labels (DESIGN.md Typography): digits never reflow.
+                val label = textMeasurer.measure(
+                    TimelineGeometry.timeLabelText(frame, fps, plan.style),
+                    labelStyle,
+                )
+                drawText(
+                    label,
+                    color = labelColor,
+                    topLeft = Offset(x - label.size.width / 2f, tickBottom),
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lane + clip block (TL-03), virtualised
+// ---------------------------------------------------------------------------
+
+/**
+ * One track's lane: ONLY the clips whose time range intersects the
+ * composed window are composed (see the file comment, RECOMPOSITION
+ * DISCIPLINE). The window is a function of the playhead's coarse BUCKET
+ * (half a viewport) read through derivedStateOf, so playback — which moves
+ * the playhead every frame — recomposes this lane once per half-screen of
+ * travel, never per frame. The lane has no gesture handlers: the surface's
+ * one detector owns every touch.
+ */
+@Composable
+private fun TimelineTrackLane(
+    clips: List<TimelineClip>,
+    trackKind: TrackKind,
+    pxPerFrame: Float,
+    viewportPx: Int,
+    playhead: () -> Double,
+    fps: Int,
+    selectedClipId: String?,
+    sourceNames: Map<String, String>,
+    filmstripCache: SnapshotStateMap<String, ImageBitmap>,
+    filmstripInFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
+) {
+    val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
+    val stepFrames = (vp / 2f / pxPerFrame).toDouble()
+    val bucket by remember(stepFrames) {
+        derivedStateOf { TimelineViewport.windowBucket(playhead(), stepFrames) }
+    }
+    val composed = remember(clips, bucket, stepFrames, vp, pxPerFrame) {
+        // A quarter viewport of margin each side on top of the bucket's own
+        // half-step slack: a block is composed (and its filmstrip decoded)
+        // BEFORE it scrolls into view.
+        val window = TimelineViewport.composeWindow(bucket, stepFrames, vp, pxPerFrame, vp / 4f)
+        clips.filter { TimelineViewport.intersects(it, window) }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(LaneHeight)
+            .clipToBounds(),
+    ) {
+        composed.forEach { clip ->
+            key(clip.id) {
+                ClipBlock(
+                    clip = clip,
+                    pxPerFrame = pxPerFrame,
+                    viewportPx = viewportPx,
+                    playhead = playhead,
+                    fps = fps,
+                    // The filmstrip's track gate (see ClipFilmstrip's KDoc,
+                    // TL-M1): only a VIDEO block paints the source's frames.
+                    // A linked pair's AUDIO half shares the video's sourceId
+                    // but is not video — painting its video frames under the
+                    // audio row would duplicate the video lane's look a lane
+                    // below (visual noise, no information).
+                    showFilmstrip = trackKind == TrackKind.VIDEO,
+                    selected = clip.id == selectedClipId,
+                    // Known source → its display name; a source since
+                    // removed from the Library → its raw id (honest);
+                    // no source (a text clip one day) → the clip's id.
+                    label = clip.sourceId
+                        ?.let { sourceNames[it] ?: it }
+                        ?: clip.id,
+                    filmstripCache = filmstripCache,
+                    filmstripInFlight = filmstripInFlight,
+                    sourceThumbnailAt = sourceThumbnailAt,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One clip block, laid out as the viewport-CLIPPED SLICE of its rectangle
+ * (see the file comment): positioned and sized in a custom Layout whose
+ * measure block reads the playhead (so scrolling re-measures this node
+ * only, never recomposes it), and drawn relative to the slice. Corners are
+ * rounded — and the selected border drawn — only on the clip's TRUE ends: a
+ * side cut by the viewport is square and its border stroke is pushed out of
+ * the node's clip, so the screen edge never reads as a clip edge.
+ *
+ * Gestures live in the surface's one detector (TimelineGestures): the block
+ * itself has no pointer handlers. A SELECTED block carries two named
+ * zero-cost semantics zones for the trim handles (the hit areas are the
+ * detector's — TimelineGestures.edgeHit — the semantics name them for
+ * screen readers).
+ *
+ * TL-M1 FILMSTRIP: a VIDEO track's clip whose source has a persisted
+ * library thumbnail (ThumbnailStore PNG) paints it as a TILED FILMSTRIP
+ * under the label (ClipFilmstrip's rules) under a surface-color scrim so
+ * the label stays readable. No thumbnail / TEXT clip / null sourceId →
+ * the plain Text-only look, never a crash, never a fabricated frame.
+ */
+@Composable
+private fun ClipBlock(
+    clip: TimelineClip,
+    pxPerFrame: Float,
+    viewportPx: Int,
+    playhead: () -> Double,
+    fps: Int,
+    showFilmstrip: Boolean,
+    selected: Boolean,
+    label: String,
+    filmstripCache: SnapshotStateMap<String, ImageBitmap>,
+    filmstripInFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
+) {
+    val density = LocalDensity.current
+    val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
+    val rectNow: () -> TimelineViewport.ClipScreenRect? = remember(clip, pxPerFrame, vp, playhead) {
+        { TimelineViewport.clipRectOnScreen(clip, playhead(), vp / 2f, pxPerFrame, vp) }
+    }
+    // Where the slice starts INSIDE the clip, in px (Double: the offset into
+    // a long clip at high zoom is millions of px — Float would lose pixels).
+    val sliceOffset: () -> Double = remember(rectNow) {
+        {
+            val r = rectNow()
+            if (r == null) 0.0 else r.left - r.fullLeft
+        }
+    }
+    val shapes = remember {
+        arrayOf(
+            RoundedCornerShape(BlockCorner),
+            RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = BlockCorner, bottomEnd = BlockCorner),
+            RoundedCornerShape(topStart = BlockCorner, bottomStart = BlockCorner, topEnd = 0.dp, bottomEnd = 0.dp),
+            RectangleShape,
+        )
+    }
+    val fill = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val borderColor = MaterialTheme.colorScheme.primary
+    val cornerPx = with(density) { BlockCorner.toPx() }
+    val strokePx = with(density) { 2.dp.toPx() }
+    val fullWidthPx = TimelineGeometry.frameToPx(clip.timelineRange.duration, pxPerFrame)
+    Layout(
+        modifier = Modifier.fillMaxSize(),
+        content = {
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        val r = rectNow()
+                        val index = if (r == null) 0 else {
+                            (if (r.clippedStart) 1 else 0) + (if (r.clippedEnd) 2 else 0)
+                        }
+                        this.shape = shapes[index]
+                        this.clip = true
+                    }
+                    .drawWithContent {
+                        drawRect(fill)
+                        drawContent()
+                        if (selected) {
+                            val r = rectNow()
+                            // A cut side's stroke is pushed past the node's
+                            // clip so only the true ends carry the border.
+                            val extStart = if (r != null && r.clippedStart) cornerPx * 2 else 0f
+                            val extEnd = if (r != null && r.clippedEnd) cornerPx * 2 else 0f
+                            drawRoundRect(
+                                color = borderColor,
+                                topLeft = Offset(-extStart + strokePx / 2f, strokePx / 2f),
+                                size = Size(
+                                    size.width + extStart + extEnd - strokePx,
+                                    size.height - strokePx,
+                                ),
+                                cornerRadius = CornerRadius(cornerPx),
+                                style = Stroke(width = strokePx),
+                            )
+                        }
+                    },
+            ) {
+                // (TL-M1) The filmstrip, under everything else: the source's
+                // decoded library thumbnail tiled across the block. Composed
+                // BEFORE the cue strips and the label so they draw OVER it
+                // (z-order = composition order). The track gate first — only
+                // a video lane's blocks consult the bitmap at all.
+                val filmstrip = if (showFilmstrip) {
+                    filmstripBitmapFor(
+                        sourceId = clip.sourceId,
+                        cache = filmstripCache,
+                        inFlight = filmstripInFlight,
+                        sourceThumbnailAt = sourceThumbnailAt,
+                    )
+                } else {
+                    null
+                }
+                if (filmstrip != null) {
+                    val filmstripDescription = stringResource(R.string.timeline_filmstrip)
+                    ClipFilmstripCanvas(
+                        bitmap = filmstrip,
+                        widthPx = fullWidthPx,
+                        sliceOffsetPx = sliceOffset,
+                        selected = selected,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .testTag(TimelineFilmstripTags.filmstrip(clip.id))
+                            .semantics {
+                                contentDescription = filmstripDescription
+                            },
+                    )
+                }
+                // (F4-1) The cue mini-strips: every cue the clip carries
+                // shows as a thin block at the top edge, positioned by the
+                // cue's OWN movie time (the µs -> frame -> px chain, the same
+                // axis the ruler draws), clipped to the slice — the caption
+                // track's at-a-glance view. ONE Canvas, never a sized Box per
+                // cue: a cue at high zoom is millions of px wide.
+                val cues = clip.subtitleCues
+                if (cues != null && cues.isNotEmpty()) {
+                    val cueColor = MaterialTheme.colorScheme.tertiary
+                    val stripPx = with(density) { 4.dp.toPx() }
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val off = sliceOffset()
+                        for (i in cues.indices) {
+                            val cue = cues[i].cue
+                            val x0 = (cue.startUs * fps / 1_000_000.0 - clip.timelineRange.start) *
+                                pxPerFrame - off
+                            val x1 = (cue.endUs * fps / 1_000_000.0 - clip.timelineRange.start) *
+                                pxPerFrame - off
+                            val left = max(x0, 0.0)
+                            val right = min(x1, size.width.toDouble())
+                            if (right - left > 1.0) {
+                                drawRect(
+                                    color = cueColor,
+                                    topLeft = Offset(left.toFloat(), 0f),
+                                    size = Size((right - left).toFloat(), stripPx),
+                                )
+                            }
+                        }
+                    }
+                }
+                // The label sits at the SLICE's start: on a clip wider than
+                // the screen that is the viewport's left edge, so the name
+                // stays readable (the old "sticky label" is inherent now).
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(horizontal = 6.dp),
+                )
+                if (selected) {
+                    TrimHandleZone(
+                        description = stringResource(R.string.timeline_trim_start),
+                        atStart = true,
+                        rectNow = rectNow,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                    TrimHandleZone(
+                        description = stringResource(R.string.timeline_trim_end),
+                        atStart = false,
+                        rectNow = rectNow,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val r = rectNow()
+        if (r == null || measurables.isEmpty()) {
+            // Composed (inside the bucket window) but not on screen yet.
+            layout(constraints.maxWidth, constraints.maxHeight) {}
+        } else {
+            val w = r.width.roundToInt().coerceAtLeast(1)
+            val h = ClipHeight.roundToPx()
+            val placeable = measurables[0].measure(Constraints.fixed(w, h))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeable.place(r.left.roundToInt(), (constraints.maxHeight - h) / 2)
+            }
+        }
+    }
+}
+
+/**
+ * A trim handle's named zone (the a11y name of the detector's edge hit
+ * area): present only while that END of the clip is really on screen (a
+ * handle at a viewport cut would be a lie), sized like the touch target.
+ */
+@Composable
+private fun TrimHandleZone(
+    description: String,
+    atStart: Boolean,
+    rectNow: () -> TimelineViewport.ClipScreenRect?,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val r = rectNow()
+                val hidden = r == null || (if (atStart) r.clippedStart else r.clippedEnd)
+                if (hidden) {
+                    layout(0, 0) {}
+                } else {
+                    val p = measurable.measure(constraints)
+                    layout(p.width, p.height) { p.place(0, 0) }
+                }
+            }
+            .size(width = TrimHitZone, height = ClipHeight)
+            .semantics { contentDescription = description },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Clip filmstrip (TL-M1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The filmstrip's test tags (TL-M1): one per clip block that paints a
+ * filmstrip, addressed by clip id (the ExportsScreen export_info_
+ * pattern). The Canvas node carries the tag; the a11y description rides
+ * the SAME node's semantics (a decorative-at-a-glance strip, but named
+ * for screen readers — StaticA11yAuditTest's labelled-node rule).
+ */
+internal object TimelineFilmstripTags {
+    fun filmstrip(clipId: String): String = "timeline-clip-filmstrip:$clipId"
+}
+
+/**
+ * The source's decoded thumbnail for a clip block (TL-M1): the
+ * screen-level cache FIRST (one decode per source, shared by every
+ * clip of that source), then the decode-and-cache miss path. A source
+ * with no persisted PNG, a failed decode, or a null sourceId (a text
+ * clip) answers null — the caller renders the plain block.
+ *
+ * The decode keys on the source id (the Library row's
+ * produceState/BitmapFactory discipline, keyed the same way): a
+ * RECOMPOSITION of the same clip never re-decodes (the cache answers),
+ * and the decode itself runs OFF the UI thread (Dispatchers.IO, the
+ * same pattern as LibraryRow) and lands in the cache when it lands.
+ */
+@Composable
+private fun filmstripBitmapFor(
+    sourceId: String?,
+    cache: SnapshotStateMap<String, ImageBitmap>,
+    inFlight: MutableSet<String>,
+    sourceThumbnailAt: (String) -> String?,
+): ImageBitmap? {
+    if (sourceId == null) return null
+    val cached = cache[sourceId]
+    if (cached != null) return cached
+    // Miss: resolve the persisted PNG's path and decode once. The path
+    // read is remembered per source (a recomposition of the same source
+    // does not re-read the store), and the decode is launched only
+    // when a path exists — a missing thumbnail composes NOTHING extra.
+    val path = remember(sourceId) { sourceThumbnailAt(sourceId) }
+    if (path == null) return null
+    // One in-flight decode per source ACROSS THE SCREEN: several clips
+    // of the same source compose in the same frame (a split clip, a
+    // duplicated clip) and each clip's LaunchedEffect would otherwise
+    // launch its own decode of the SAME PNG (audit F1 — the outcome is
+    // identical but the work is duplicated). The screen-level in-flight
+    // set is the single lock: the first clip in claims the decode, the
+    // rest see the claim and compose no second one; the claim is
+    // released on every exit path (decoded, failed, cancelled) so a
+    // later recomposition retries honestly.
+    if (!inFlight.add(sourceId)) return null
+    LaunchedEffect(path) {
+        try {
+            val decoded = withContext(Dispatchers.IO) {
+                try {
+                    BitmapFactory.decodeFile(path)
+                } catch (e: Exception) {
+                    null
+                }
+            }?.asImageBitmap()
+            if (decoded != null) {
+                cache[sourceId] = decoded
+            }
+        } finally {
+            inFlight.remove(sourceId)
+        }
+    }
+    return null
+}
+
+/**
+ * The filmstrip paint (TL-M1): the source's thumbnail CENTER-CROPPED
+ * into tiles that divide the block's FULL width, then a ONE-COLOR scrim
+ * of the block's surface color over them (the label-legibility rule: the
+ * frames show through faded, the label stays readable). One Canvas paints
+ * all VISIBLE tiles + the scrim, the tile grid from [ClipFilmstrip.tileCount]
+ * / [ClipFilmstrip.tileSpan], the crop from [ClipFilmstrip.centerCropSrcRect]
+ * — every rule the pure object owns, the paint itself owner-verified on
+ * device.
+ *
+ * TL-M4a: the canvas is only the visible SLICE wide; [widthPx] is the
+ * block's FULL width (a pure number — never laid out) and [sliceOffsetPx]
+ * where the slice starts inside it, so the tile window is the slice (plus a
+ * tile of slack) and tile x is `span.left - offset` computed in Double.
+ */
+@Composable
+private fun ClipFilmstripCanvas(
+    bitmap: ImageBitmap,
+    widthPx: Float,
+    sliceOffsetPx: () -> Double,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val tileWidthPx = ClipFilmstrip.dpToPx(ClipFilmstrip.TILE_WIDTH_DP, density.density)
+    val heightPx = with(density) { ClipHeight.toPx() }
+    val count = ClipFilmstrip.tileCount(widthPx, tileWidthPx)
+    // The scrim rides the state the block already chose: the selected
+    // block scrims with its primaryContainer, the unselected with its
+    // surfaceContainerHigh — the filmstrip never fights the selection.
+    val scrimColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    Canvas(modifier = modifier) {
+        // Only the tiles inside the visible slice paint. Reading the
+        // offset here re-draws the canvas when the playhead moves.
+        val off = sliceOffsetPx()
+        val windowStart = (off - tileWidthPx).toFloat()
+        val windowEnd = (off + size.width + tileWidthPx).toFloat()
+        for (i in ClipFilmstrip.visibleTileRange(widthPx, count, windowStart, windowEnd)) {
+            val span = ClipFilmstrip.tileSpan(widthPx, count, i)
+            val src = ClipFilmstrip.centerCropSrcRect(
+                srcW = bitmap.width,
+                srcH = bitmap.height,
+                dstW = span.right - span.left,
+                dstH = heightPx,
+            ) ?: continue // degenerate bitmap: no tile for it
+            // (audit F2) +1 on the tile's dst width: the float→int
+            // truncation of adjacent spans can leave a 1px seam gap at
+            // fractional densities (Klipp pads the same way); the +1
+            // overlaps neighbors by at most a rounding pixel instead
+            // of ever leaving a hole, and the block is clipped to its
+            // own bounds so the last tile cannot bleed past the edge.
+            drawImage(
+                image = bitmap,
+                srcOffset = IntOffset(src.x, src.y),
+                srcSize = IntSize(src.width, src.height),
+                dstOffset = IntOffset((span.left - off).toInt(), 0),
+                dstSize = IntSize(
+                    (span.right - span.left).toInt() + 1,
+                    heightPx.toInt(),
+                ),
+            )
+        }
+        // The scrim over the tiles (see KDoc): one flat color at the
+        // documented alpha, over EVERY tile — the frames fade to the
+        // block's own surface, the label rides on top.
+        drawRect(
+            color = scrimColor.copy(alpha = 1f - ClipFilmstrip.FILMSTRIP_ALPHA),
+        )
+    }
+}

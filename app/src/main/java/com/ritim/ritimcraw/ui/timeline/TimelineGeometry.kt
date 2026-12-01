@@ -519,45 +519,47 @@ object TimelineGeometry {
         fromFrame: Double,
         toFrame: Double,
     ): List<RulerTick> {
-        if (!lengthFrames.isFinite() || lengthFrames <= 0.0 || stepFrames <= 0) return emptyList()
-        if (!fromFrame.isFinite() || !toFrame.isFinite()) return emptyList()
-        val d = if (divisions >= 1 && stepFrames % divisions == 0) divisions else 1
-        val sub = stepFrames / d
-        val lo = maxOf(fromFrame, 0.0)
-        val hi = minOf(toFrame, lengthFrames)
-        if (hi < lo) return emptyList()
-        val first = Math.ceil(lo / sub).toLong()
-        val last = Math.floor(hi / sub).toLong()
-        if (last < first) return emptyList()
         val ticks = ArrayList<RulerTick>()
-        var i = first
-        while (i <= last) {
-            ticks.add(RulerTick((i * sub).toDouble(), major = (i * sub) % stepFrames == 0L))
-            i++
+        forEachRulerTick(lengthFrames, stepFrames, divisions, fromFrame, toFrame) { frame, major ->
+            ticks.add(RulerTick(frame, major))
         }
         return ticks
     }
 
+    /**
+     * [rulerTicksIn]'s walk WITHOUT the list: the center-fixed ruler
+     * repaints on every playhead change (every frame during playback), and
+     * a fresh list per paint is exactly the per-frame allocation the
+     * playback path must not have. Inline, so [action] allocates nothing
+     * either. Same window rule: clipped to 0..[lengthFrames], majors at
+     * multiples of [stepFrames], minors at stepFrames/[divisions].
+     */
+    inline fun forEachRulerTick(
+        lengthFrames: Double,
+        stepFrames: Int,
+        divisions: Int,
+        fromFrame: Double,
+        toFrame: Double,
+        action: (frame: Double, major: Boolean) -> Unit,
+    ) {
+        if (!lengthFrames.isFinite() || lengthFrames <= 0.0 || stepFrames <= 0) return
+        if (!fromFrame.isFinite() || !toFrame.isFinite()) return
+        val d = if (divisions >= 1 && stepFrames % divisions == 0) divisions else 1
+        val sub = stepFrames / d
+        val lo = maxOf(fromFrame, 0.0)
+        val hi = minOf(toFrame, lengthFrames)
+        if (hi < lo) return
+        val first = Math.ceil(lo / sub).toLong()
+        val last = Math.floor(hi / sub).toLong()
+        var i = first
+        while (i <= last) {
+            action((i * sub).toDouble(), (i * sub) % stepFrames == 0L)
+            i++
+        }
+    }
+
     /** A half-open-free frame window (inclusive both ends). */
     data class FrameWindow(val start: Double, val end: Double)
-
-    /**
-     * The frames a scroll viewport shows: [scrollPx]..[scrollPx]+
-     * [viewportPx], widened by [marginPx] each side (so a label centred
-     * on a just-offscreen tick still paints), start floored at 0. A
-     * non-positive/NaN scale answers the empty window at 0.
-     */
-    fun visibleFrameWindow(
-        scrollPx: Float,
-        viewportPx: Float,
-        pxPerFrame: Float,
-        marginPx: Float,
-    ): FrameWindow {
-        if (!pxPerFrame.isFinite() || pxPerFrame <= 0f) return FrameWindow(0.0, 0.0)
-        val start = ((scrollPx - marginPx) / pxPerFrame).toDouble().coerceAtLeast(0.0)
-        val end = ((scrollPx + viewportPx + marginPx) / pxPerFrame).toDouble().coerceAtLeast(0.0)
-        return FrameWindow(start, end)
-    }
 
     /**
      * The snap pull as a CONSTANT ON-SCREEN DISTANCE converted to frames
@@ -576,20 +578,54 @@ object TimelineGeometry {
     }
 
     /**
-     * Where a clip's label sits INSIDE the block so it stays readable
-     * on a very wide (zoomed-in) clip: it follows the viewport's left
-     * edge ([scrollPx] - [clipStartPx]) but never before the block's
-     * start and never past the point where it would hang off the end
-     * (a label wider than the block stays at 0).
+     * TL-M4a: where a trim drag's dragged edge LANDS on the playhead, or
+     * null when it floats free. The centre-fixed playhead makes "bring this
+     * edge to the playhead" the natural precision tool, so the dragged edge
+     * (its TIMELINE position after [deltaFrames] — the playhead lives in
+     * timeline space; the delta is legal in the source grid too, see the
+     * "two grids, one delta" rule above) sticks to the WHOLE frame the
+     * playhead rests on when within [thresholdFrames]. Same loop and tie
+     * rule as every other snap ([snapAppliedTo]); TL-M2's trim had no snap
+     * candidate. A degenerate playhead/threshold never snaps.
      */
-    fun stickyLabelOffsetPx(
-        scrollPx: Int,
-        clipStartPx: Int,
-        clipWidthPx: Int,
-        labelWidthPx: Int,
-    ): Int {
-        val maxOffset = (clipWidthPx - labelWidthPx).coerceAtLeast(0)
-        return (scrollPx - clipStartPx).coerceIn(0, maxOffset)
+    fun trimSnapLanding(
+        clip: TimelineClip,
+        edge: TrimEdge,
+        deltaFrames: Double,
+        playheadFrame: Double,
+        thresholdFrames: Double,
+    ): Double? {
+        if (!playheadFrame.isFinite() || !thresholdFrames.isFinite() || thresholdFrames <= 0.0) {
+            return null
+        }
+        val edgePos = when (edge) {
+            TrimEdge.START -> clip.timelineRange.start
+            TrimEdge.END -> clip.timelineRange.end
+        }
+        val target = Math.round(playheadFrame).toDouble()
+        return snapAppliedTo(edgePos + deltaFrames, listOf(target), thresholdFrames)
+    }
+
+    /**
+     * The delta to feed [trimDragPosition] once the playhead snap
+     * ([trimSnapLanding]) is applied: the raw [deltaFrames] when the edge
+     * floats free, else the delta that puts the edge exactly on the
+     * landing frame.
+     */
+    fun trimDeltaSnappedToPlayhead(
+        clip: TimelineClip,
+        edge: TrimEdge,
+        deltaFrames: Double,
+        playheadFrame: Double,
+        thresholdFrames: Double,
+    ): Double {
+        val landed = trimSnapLanding(clip, edge, deltaFrames, playheadFrame, thresholdFrames)
+            ?: return deltaFrames
+        val edgePos = when (edge) {
+            TrimEdge.START -> clip.timelineRange.start
+            TrimEdge.END -> clip.timelineRange.end
+        }
+        return landed - edgePos
     }
 
     /**
