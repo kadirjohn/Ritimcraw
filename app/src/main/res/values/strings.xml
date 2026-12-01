@@ -702,6 +702,21 @@
     <string name="timeline_add_title">Add a clip</string>
     <string name="timeline_add_empty">No readable sources in the library. Import a clip first.</string>
     <string name="timeline_add_cancel">Cancel</string>
+    <string name="timeline_tool_settings">Settings</string>
+    <string name="timeline_settings_title">Timeline settings</string>
+    <string name="timeline_settings_orientation">Orientation</string>
+    <string name="timeline_settings_landscape">Landscape</string>
+    <string name="timeline_settings_portrait">Portrait</string>
+    <string name="timeline_settings_landscape_hint">Wider than tall</string>
+    <string name="timeline_settings_portrait_hint">Taller than wide</string>
+    <string name="timeline_settings_custom_size">Custom size</string>
+    <string name="timeline_settings_custom_hint">The project\'s own size</string>
+    <string name="timeline_settings_fps_value">%1$d fps</string>
+    <string name="timeline_settings_fps_hint">The project\'s frame grid</string>
+    <string name="timeline_settings_help_resolution">The size of the movie the timeline exports. Clips are scaled to fill the frame; whatever overflows is cropped from the center.</string>
+    <string name="timeline_settings_help_fps">The project\'s frame rate. Changing it re-times every clip so the movie keeps its length in seconds; frames are repeated or skipped to fit, never blended. One undo brings everything back.</string>
+    <string name="timeline_settings_help_orientation">Swaps the width and height of the output. Clips are scaled to fill the new frame; whatever overflows is cropped from the center.</string>
+    <string name="timeline_clip_info">Selected clip: %1$s</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
     <string name="timeline_audio">Audio</string>

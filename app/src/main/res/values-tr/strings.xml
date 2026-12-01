@@ -695,6 +695,21 @@
     <string name="timeline_add_title">Klip ekle</string>
     <string name="timeline_add_empty">Kitaplıkta okunabilir kaynak yok. Önce bir klip içe aktarın.</string>
     <string name="timeline_add_cancel">İptal</string>
+    <string name="timeline_tool_settings">Ayarlar</string>
+    <string name="timeline_settings_title">Zaman çizelgesi ayarları</string>
+    <string name="timeline_settings_orientation">Yön</string>
+    <string name="timeline_settings_landscape">Yatay</string>
+    <string name="timeline_settings_portrait">Dikey</string>
+    <string name="timeline_settings_landscape_hint">Genişlik yükseklikten büyük</string>
+    <string name="timeline_settings_portrait_hint">Yükseklik genişlikten büyük</string>
+    <string name="timeline_settings_custom_size">Özel boyut</string>
+    <string name="timeline_settings_custom_hint">Projenin kendi boyutu</string>
+    <string name="timeline_settings_fps_value">%1$d fps</string>
+    <string name="timeline_settings_fps_hint">Projenin kare ızgarası</string>
+    <string name="timeline_settings_help_resolution">Zaman çizelgesinin dışa aktardığı filmin boyutu. Klipler kareyi dolduracak şekilde ölçeklenir; taşan kısım ortadan kırpılır.</string>
+    <string name="timeline_settings_help_fps">Projenin kare hızı. Değiştirmek her klibi yeniden zamanlar; film saniye cinsinden aynı uzunlukta kalır, kareler uyması için tekrarlanır ya da atlanır, karıştırılmaz. Tek bir geri alma her şeyi geri getirir.</string>
+    <string name="timeline_settings_help_orientation">Çıktının genişlik ve yüksekliğini yer değiştirir. Klipler yeni kareyi dolduracak şekilde ölçeklenir; taşan kısım ortadan kırpılır.</string>
+    <string name="timeline_clip_info">Seçili klip: %1$s</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
     <string name="timeline_audio">Ses</string>

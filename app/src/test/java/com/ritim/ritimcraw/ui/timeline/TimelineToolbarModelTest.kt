@@ -50,7 +50,7 @@ class TimelineToolbarModelTest {
 
     @Test
     fun with_no_selection_the_bar_offers_add_and_fit() {
-        assertEquals(listOf(Action.ADD, Action.FIT), actions(items(selected = null)))
+        assertEquals(listOf(Action.ADD, Action.FIT, Action.SETTINGS), actions(items(selected = null)))
     }
 
     @Test
@@ -59,9 +59,9 @@ class TimelineToolbarModelTest {
     }
 
     @Test
-    fun an_empty_timeline_offers_only_add() {
-        // Fit has nothing to fit: it is not listed (never a dead button).
-        assertEquals(listOf(Action.ADD), actions(items(selected = null, hasClips = false)))
+    fun an_empty_timeline_offers_add_and_settings() {
+        // Fit has nothing to fit: it is not listed (never a dead button); Settings stays.
+        assertEquals(listOf(Action.ADD, Action.SETTINGS), actions(items(selected = null, hasClips = false)))
     }
 
     @Test
@@ -79,7 +79,7 @@ class TimelineToolbarModelTest {
         assertEquals(
             listOf(
                 Action.SPLIT, Action.TRIM_START, Action.TRIM_END,
-                Action.DUPLICATE, Action.REMOVE, Action.CAPTIONS, Action.ADD,
+                Action.DUPLICATE, Action.REMOVE, Action.CAPTIONS, Action.ADD, Action.SETTINGS,
             ),
             actions(list),
         )
@@ -91,7 +91,7 @@ class TimelineToolbarModelTest {
         assertEquals(
             listOf(
                 Action.SPLIT, Action.TRIM_START, Action.TRIM_END,
-                Action.DUPLICATE, Action.REMOVE, Action.AUDIO, Action.CAPTIONS, Action.ADD,
+                Action.DUPLICATE, Action.REMOVE, Action.AUDIO, Action.CAPTIONS, Action.ADD, Action.SETTINGS,
             ),
             actions(list),
         )
@@ -104,9 +104,23 @@ class TimelineToolbarModelTest {
         // toolbar every second add needs a deselect or a scroll to the end.
         val list = items(selected = clip(), playhead = 150.0)
         val a = actions(list)
-        assertEquals(Action.ADD, a.last())
+        assertEquals(Action.ADD, a[a.size - 2])
         assertTrue(enabled(list, Action.ADD))
         assertFalse(Action.FIT in a)
+    }
+
+    @Test
+    fun settings_is_always_listed_last_and_enabled_with_or_without_a_selection() {
+        // TL-P1: the project settings sheet opens without deselecting.
+        for (list in listOf(
+            items(selected = null),
+            items(selected = null, hasClips = false),
+            items(selected = clip(), playhead = 150.0),
+            items(selected = clip(), playhead = 0.0, hasAudioHalf = true),
+        )) {
+            assertEquals(Action.SETTINGS, list.last().action)
+            assertTrue(list.last().enabled)
+        }
     }
 
     @Test
@@ -169,7 +183,7 @@ class TimelineToolbarModelTest {
     @Test
     fun the_audio_flag_is_ignored_without_a_selection() {
         assertEquals(
-            listOf(Action.ADD, Action.FIT),
+            listOf(Action.ADD, Action.FIT, Action.SETTINGS),
             actions(items(selected = null, hasAudioHalf = true)),
         )
     }

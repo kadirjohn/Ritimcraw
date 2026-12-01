@@ -254,8 +254,32 @@ sealed interface TimelineEdit {
 
     /** Replaces the output settings; the inverse restores the old ones. */
     data class SetOutput(val output: TimelineOutput) : TimelineEdit {
-        override fun apply(project: TimelineProject) = project.copy(output = output)
+        override fun apply(project: TimelineProject) =
+            if (project.output == output) project else project.copy(output = output)
         override fun inverse(project: TimelineProject) = SetOutput(project.output)
+    }
+
+    /**
+     * Changes the project fps with the duration preserved
+     * ([TimelineOps.retime]: every frame-grid value is re-sampled). ONE
+     * history step. The inverse is a whole-project SNAPSHOT
+     * ([RestoreProject]) because re-sampling is lossy — retiming back
+     * would drift by rounding; undo must return the EXACT old project.
+     * The same fps is a no-op (the history records nothing).
+     */
+    data class Retime(val fps: Int) : TimelineEdit {
+        override fun apply(project: TimelineProject) = TimelineOps.retime(project, fps)
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /**
+     * The retime undo: puts a captured project back wholesale. Internal
+     * to [Retime.inverse] — a user never constructs one; redo re-applies
+     * the stored original [Retime] to the restored project.
+     */
+    data class RestoreProject(val snapshot: TimelineProject) : TimelineEdit {
+        override fun apply(project: TimelineProject) = snapshot
+        override fun inverse(project: TimelineProject): TimelineEdit = NoOp
     }
 
     /** Replaces a clip's per-clip color definition (TL-02). */

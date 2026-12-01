@@ -326,25 +326,46 @@ fun TimelineScreen(
         // (F4-1) The caption edit sheet: same session rule as the audio
         // sheet — NOT saveable; the saveable selection reopens it.
         var showCaptionSheet by remember { mutableStateOf(false) }
+        // (TL-P1) The project settings sheet (resolution / fps / orientation):
+        // same session rule — NOT saveable; every choice is already one
+        // committed history edit.
+        var showSettingsSheet by remember { mutableStateOf(false) }
         // The CURRENT audio state, reloaded from the store after every
         // audio write so the sheet always renders the record on disk
         // (the sheet's honesty rule). One state write per action.
         var audioProject by remember { mutableStateOf(audio.load()) }
 
+        // (TL-P1) A project fps change (or its undo/redo) re-interprets every
+        // frame number — the playhead too: keep its TIME, and stop playback
+        // (a running loop was paced on the old grid).
+        fun followFpsChange(beforeFps: Int) {
+            val afterFps = history.project.output.fps
+            if (beforeFps != afterFps) {
+                isPlaying = false
+                playheadFrame = TimelineSettingsModel.rescalePlayhead(playheadFrame, beforeFps, afterFps)
+            }
+        }
+
         fun applyEdit(edit: TimelineEdit) {
+            val beforeFps = history.project.output.fps
             project = history.apply(edit)
+            followFpsChange(beforeFps)
             canUndo = history.canUndo
             canRedo = history.canRedo
         }
 
         fun undo() {
+            val beforeFps = history.project.output.fps
             project = history.undo()
+            followFpsChange(beforeFps)
             canUndo = history.canUndo
             canRedo = history.canRedo
         }
 
         fun redo() {
+            val beforeFps = history.project.output.fps
             project = history.redo()
+            followFpsChange(beforeFps)
             canUndo = history.canUndo
             canRedo = history.canRedo
         }
@@ -669,6 +690,19 @@ fun TimelineScreen(
             }
         }
         val selectedSourceId = selected?.sourceId
+        // (TL-P1) The selected VIDEO clip's source facts as one dim line: only
+        // the KNOWN metadata fields (an unknown one is dropped, never guessed).
+        val clipInfoSourceId = selected
+            ?.takeIf { displayProject.track(it.trackId)?.kind == TrackKind.VIDEO }
+            ?.sourceId
+        val clipInfoText: String? = remember(clipInfoSourceId, metadata) {
+            clipInfoSourceId?.let { id ->
+                metadata.get(id)?.let { rec ->
+                    val size = ClipInfoChip.parseResolution(rec.resolution.value)
+                    ClipInfoChip.text(size?.first, size?.second, rec.fpsMeasured.value, rec.durationUs.value)
+                }
+            }
+        }
         val sourceNames = remember(sources) {
             sources.associate { it.id to it.displayOrId }
         }
@@ -1367,6 +1401,7 @@ fun TimelineScreen(
                     }
                 TimelineToolbarModel.Action.AUDIO -> showAudioSheet = true
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
+                TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
             }
         }
 
@@ -1547,6 +1582,7 @@ fun TimelineScreen(
                 // [Audio], Captions). The audio entry needs a selection with an
                 // audio half (an audio clip, or a video clip whose pair carries
                 // audio) — a video-only clip honestly offers nothing audio-shaped.
+                if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
                 TimelineToolbar(
                     selected = selected,
                     hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
@@ -1555,6 +1591,18 @@ fun TimelineScreen(
                     actions = chromeActions,
                 )
             }
+        }
+        // (TL-P1) The project settings sheet: each choice is ONE history edit
+        // (SetOutput, or Retime for the fps — duration-preserving), so a
+        // single undo reverts it; null = nothing would change.
+        if (showSettingsSheet) {
+            TimelineSettingsSheet(
+                output = project.output,
+                onChange = { change ->
+                    TimelineSettingsModel.editFor(project, change)?.let(::applyEdit)
+                },
+                onDismiss = { showSettingsSheet = false },
+            )
         }
         if (showAddDialog) {
             TimelineAddDialog(

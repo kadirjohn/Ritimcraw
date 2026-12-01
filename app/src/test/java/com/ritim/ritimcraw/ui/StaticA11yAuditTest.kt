@@ -737,6 +737,10 @@ class StaticA11yAuditTest {
         // semantics full name carry the accessible name) — reviewed,
         // decorative. The new top bar / transport / "+" icons all carry real
         // descriptions.
-        const val DECORATIVE_NULL_COUNT = 61
+        // (TL-P1 timeline settings sheet, 2026-12-01) 61 -> 63 (+2): the
+        // sheet's SettingRow chevron and OptionRow check — each beside its
+        // row's own label Text (the export panel's identical glyphs) —
+        // reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 63
     }
 }

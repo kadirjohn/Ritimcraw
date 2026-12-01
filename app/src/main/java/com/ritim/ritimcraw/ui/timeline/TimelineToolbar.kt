@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -163,6 +164,7 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.REMOVE -> R.string.timeline_remove
     Action.AUDIO -> R.string.timeline_audio
     Action.CAPTIONS -> R.string.timeline_captions
+    Action.SETTINGS -> R.string.timeline_tool_settings
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -176,6 +178,7 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.REMOVE -> R.string.timeline_remove
     Action.AUDIO -> R.string.timeline_audio_settings
     Action.CAPTIONS -> R.string.timeline_captions_edit
+    Action.SETTINGS -> R.string.timeline_settings_title
 }
 
 @Composable
@@ -189,4 +192,5 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.DUPLICATE -> painterResource(R.drawable.ic_duplicate)
     Action.AUDIO -> painterResource(R.drawable.ic_track_audio)
     Action.CAPTIONS -> painterResource(R.drawable.ic_captions)
+    Action.SETTINGS -> rememberVectorPainter(Icons.Filled.Settings)
 }
