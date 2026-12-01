@@ -1,0 +1,250 @@
+package com.ritim.ritimcraw.ui.timeline
+
+import com.ritim.ritimcraw.data.timeline.TimelineClip
+import com.ritim.ritimcraw.data.timeline.TimelineOps
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * TL-M4a: the CENTER-FIXED playhead's virtual viewport, as pure
+ * arithmetic (JVM-testable headless; the pointer/animation WIRING lives in
+ * TimelineScreen and is device-verified — the same split as
+ * [TimelineGeometry]). No Android imports.
+ *
+ * THE MODEL. The playhead sits at the lane area's horizontal centre
+ * ([centerX]); "scrolling" IS changing the playhead frame. Every on-screen
+ * x is derived from the frame DISTANCE to the playhead:
+ *
+ *     x = centerX + (frame - playhead) * pxPerFrame
+ *
+ * so no layout anywhere is as wide as the timeline. The old design laid out
+ * a `length * pxPerFrame` content box inside a horizontalScroll and hit
+ * Compose's ~262143px layout ceiling, which forced a zoom cap that shrank
+ * with the timeline's length (a 2h project could not zoom to frame level at
+ * all). Here the widest thing ever laid out is the viewport.
+ *
+ * PRECISION. A frame × pxPerFrame product is not safe in Float for big
+ * numbers (6e7 > 2^24: a Float frame loses whole frames). Everything here
+ * subtracts the playhead in DOUBLE first — the RELATIVE distance is small
+ * even when the absolute frame is huge — and only then narrows to Float.
+ */
+object TimelineViewport {
+
+    /** Largest on-screen offset handed back (keeps every result finite). */
+    private const val PX_LIMIT = 1.0e12
+
+    private fun validScale(pxPerFrame: Float): Boolean = pxPerFrame.isFinite() && pxPerFrame > 0f
+
+    /**
+     * The screen x of [frame] as a Double (hit tests compare edges that can
+     * lie far outside the viewport, where a Float would round). A degenerate
+     * scale/frame/playhead collapses the distance to 0 → [centerX].
+     */
+    fun frameToScreenXDouble(frame: Double, playhead: Double, centerX: Float, pxPerFrame: Float): Double {
+        if (!validScale(pxPerFrame) || !frame.isFinite() || !playhead.isFinite()) return centerX.toDouble()
+        val offset = ((frame - playhead) * pxPerFrame).coerceIn(-PX_LIMIT, PX_LIMIT)
+        return centerX.toDouble() + offset
+    }
+
+    /** [frameToScreenXDouble], narrowed to Float for drawing/placement. */
+    fun frameToScreenX(frame: Double, playhead: Double, centerX: Float, pxPerFrame: Float): Float =
+        frameToScreenXDouble(frame, playhead, centerX, pxPerFrame).toFloat()
+
+    /**
+     * The (continuous) frame under screen x [x] — the inverse of
+     * [frameToScreenX]. A degenerate scale answers the playhead itself.
+     */
+    fun screenXToFrame(x: Float, playhead: Double, centerX: Float, pxPerFrame: Float): Double {
+        if (!validScale(pxPerFrame) || !x.isFinite() || !playhead.isFinite()) {
+            return if (playhead.isFinite()) playhead else 0.0
+        }
+        return playhead + (x.toDouble() - centerX.toDouble()) / pxPerFrame
+    }
+
+    /**
+     * The frames a lane viewport shows: the playhead ± half the viewport,
+     * widened by [marginPx] each side (so a label centred on a just-
+     * offscreen tick still paints). NOT floored at 0 — the playhead may sit
+     * near the start and the left half of the viewport then shows frames
+     * before 0 (empty); consumers (the ruler) clamp to 0..length
+     * themselves. A degenerate scale answers the empty window at the
+     * playhead.
+     */
+    fun visibleFrameRange(
+        playhead: Double,
+        viewportPx: Float,
+        pxPerFrame: Float,
+        marginPx: Float,
+    ): TimelineGeometry.FrameWindow {
+        if (!validScale(pxPerFrame) || !playhead.isFinite() || !viewportPx.isFinite()) {
+            val p = if (playhead.isFinite()) playhead else 0.0
+            return TimelineGeometry.FrameWindow(p, p)
+        }
+        val margin = if (marginPx.isFinite() && marginPx > 0f) marginPx else 0f
+        val half = (viewportPx.toDouble() / 2.0 + margin) / pxPerFrame
+        return TimelineGeometry.FrameWindow(playhead - half, playhead + half)
+    }
+
+    /** The playhead held to 0..[length] (NaN and an empty/NaN length → 0). */
+    fun clampPlayhead(frame: Double, length: Double): Double {
+        if (!frame.isFinite()) return 0.0
+        val top = if (length.isFinite() && length > 0.0) length else 0.0
+        return frame.coerceIn(0.0, top)
+    }
+
+    /**
+     * The frames the PLAYHEAD moves for a finger drag of [dxPx]: the content
+     * follows the finger, so a drag to the right brings EARLIER time under
+     * the centre — `playhead += scrubDelta(dx)` is negative for dx > 0.
+     * Degenerate input is 0 (no movement).
+     */
+    fun scrubDelta(dxPx: Float, pxPerFrame: Float): Double {
+        if (!validScale(pxPerFrame) || !dxPx.isFinite()) return 0.0
+        return -(dxPx.toDouble() / pxPerFrame)
+    }
+
+    /**
+     * A clip's rectangle on the lane viewport, CLIPPED to it. [left]/[right]
+     * are the visible slice in viewport px (0..viewportPx); [fullLeft]/
+     * [fullRight] are the clip's true edges (Double — may lie millions of px
+     * outside). The block is laid out as the SLICE only (never the full
+     * width: a 64dp/frame × 1h clip is tens of millions of px), and
+     * [clippedStart]/[clippedEnd] say which end of the clip is NOT the slice
+     * edge (so the block rounds/borders only the true ends).
+     */
+    data class ClipScreenRect(
+        val left: Float,
+        val right: Float,
+        val fullLeft: Double,
+        val fullRight: Double,
+    ) {
+        val clippedStart: Boolean get() = left.toDouble() > fullLeft
+        val clippedEnd: Boolean get() = right.toDouble() < fullRight
+        val width: Float get() = right - left
+    }
+
+    /**
+     * [clip]'s viewport-clipped rectangle, or null when nothing of it is
+     * on screen (completely outside, merely touching an edge, zero width,
+     * or a degenerate scale/viewport).
+     */
+    fun clipRectOnScreen(
+        clip: TimelineClip,
+        playhead: Double,
+        centerX: Float,
+        pxPerFrame: Float,
+        viewportPx: Float,
+    ): ClipScreenRect? {
+        if (!validScale(pxPerFrame) || !viewportPx.isFinite() || viewportPx <= 0f) return null
+        val fullLeft = frameToScreenXDouble(clip.timelineRange.start, playhead, centerX, pxPerFrame)
+        val fullRight = frameToScreenXDouble(clip.timelineRange.end, playhead, centerX, pxPerFrame)
+        val left = max(fullLeft, 0.0)
+        val right = min(fullRight, viewportPx.toDouble())
+        if (right <= left) return null
+        return ClipScreenRect(left.toFloat(), right.toFloat(), fullLeft, fullRight)
+    }
+
+    /**
+     * The playhead's auto-scroll speed in FRAMES PER SECOND while a clip is
+     * dragged with the finger at [fingerX]: 0 in the middle, ramping
+     * linearly from 0 at the edge zone's inner boundary to ±[maxFramesPerSec]
+     * at (and beyond) the viewport edge. Positive = time moves forward (the
+     * finger is at the right edge). The zones are capped at half the
+     * viewport so they never overlap. Degenerate input is 0.
+     */
+    fun autoScrollVelocity(
+        fingerX: Float,
+        viewportPx: Float,
+        edgeZonePx: Float,
+        maxFramesPerSec: Double,
+    ): Double {
+        if (!fingerX.isFinite() || !viewportPx.isFinite() || viewportPx <= 0f) return 0.0
+        if (!edgeZonePx.isFinite() || edgeZonePx <= 0f) return 0.0
+        if (!maxFramesPerSec.isFinite() || maxFramesPerSec <= 0.0) return 0.0
+        val zone = min(edgeZonePx, viewportPx / 2f)
+        return when {
+            fingerX < zone -> -maxFramesPerSec * ((zone - fingerX) / zone).coerceAtMost(1f)
+            fingerX > viewportPx - zone ->
+                maxFramesPerSec * ((fingerX - (viewportPx - zone)) / zone).coerceAtMost(1f)
+            else -> 0.0
+        }
+    }
+
+    /**
+     * Does a ruler label centred at [labelCenter] (half its width
+     * [labelHalfWidth]) collide with a blocked horizontal band
+     * [[bandStart], [bandEnd]] — the playhead's timecode, the pinned total
+     * duration — once [gutterPx] of air is required between them? Colliding
+     * labels are not drawn. An empty (end < start) or non-finite band blocks
+     * nothing.
+     */
+    fun overlapsBand(
+        labelCenter: Float,
+        labelHalfWidth: Float,
+        bandStart: Float,
+        bandEnd: Float,
+        gutterPx: Float,
+    ): Boolean {
+        if (!labelCenter.isFinite() || !labelHalfWidth.isFinite() ||
+            !bandStart.isFinite() || !bandEnd.isFinite() || bandEnd < bandStart
+        ) {
+            return false
+        }
+        val gutter = if (gutterPx.isFinite() && gutterPx > 0f) gutterPx else 0f
+        return labelCenter + labelHalfWidth + gutter > bandStart &&
+            labelCenter - labelHalfWidth - gutter < bandEnd
+    }
+
+    /**
+     * The playhead's snap: [TimelineOps.snap] (the SAME loop and tie rule
+     * the clip drags use), named for what it snaps. A candidate within
+     * [thresholdFrames] wins, ties toward the earlier point.
+     */
+    fun snapPlayhead(frame: Double, candidates: List<Double>, thresholdFrames: Double): Double =
+        TimelineOps.snap(frame, candidates, thresholdFrames)
+
+    // -----------------------------------------------------------------
+    // Virtualisation: which clips are COMPOSED
+    // -----------------------------------------------------------------
+
+    /**
+     * The coarse bucket the playhead is in: `round(playhead / stepFrames)`.
+     * The composed clip set is a function of the BUCKET, so during playback
+     * (the playhead moves every frame) the set — and with it every lane /
+     * block recomposition — changes only once per [stepFrames], never per
+     * frame. Degenerate step/playhead → bucket 0.
+     */
+    fun windowBucket(playhead: Double, stepFrames: Double): Long {
+        if (!playhead.isFinite() || !stepFrames.isFinite() || stepFrames <= 0.0) return 0L
+        return floor(playhead / stepFrames + 0.5).toLong()
+    }
+
+    /**
+     * The frame window a [bucket] composes: the bucket centre ± (half the
+     * viewport + [marginPx]) ± half a step. The half-step slack is exactly
+     * the playhead's maximum distance from its bucket centre, so the window
+     * ALWAYS covers [visibleFrameRange] (+ margin) for every playhead in the
+     * bucket — nothing on screen is ever uncomposed.
+     */
+    fun composeWindow(
+        bucket: Long,
+        stepFrames: Double,
+        viewportPx: Float,
+        pxPerFrame: Float,
+        marginPx: Float,
+    ): TimelineGeometry.FrameWindow {
+        val centre = if (stepFrames.isFinite() && stepFrames > 0.0) bucket * stepFrames else 0.0
+        val slack = if (stepFrames.isFinite() && stepFrames > 0.0) stepFrames / 2.0 else 0.0
+        if (!validScale(pxPerFrame) || !viewportPx.isFinite()) {
+            return TimelineGeometry.FrameWindow(centre - slack, centre + slack)
+        }
+        val margin = if (marginPx.isFinite() && marginPx > 0f) marginPx else 0f
+        val half = (viewportPx.toDouble() / 2.0 + margin) / pxPerFrame + slack
+        return TimelineGeometry.FrameWindow(centre - half, centre + half)
+    }
+
+    /** True when the clip overlaps [window] (shared edges don't count). */
+    fun intersects(clip: TimelineClip, window: TimelineGeometry.FrameWindow): Boolean =
+        clip.timelineRange.end > window.start && clip.timelineRange.start < window.end
+}

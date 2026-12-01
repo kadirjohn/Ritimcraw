@@ -1,0 +1,149 @@
+package com.ritim.ritimcraw.ui.timeline
+
+import com.ritim.ritimcraw.data.timeline.TimelineClip
+import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
+import kotlin.math.min
+
+/**
+ * TL-M4a: the timeline's ONE touch decision table, as pure rules
+ * (JVM-testable; the pointer plumbing lives in TimelineScreen's single
+ * gesture detector and is device-verified). No Android imports.
+ *
+ * WHY ONE TABLE. The v1/TL-M3 lane stacked a body-move drag, two edge-trim
+ * drags, a ruler scrub, a horizontal scroll and a pinch detector as nested
+ * pointerInputs that raced each other for the same finger. TL-M4a makes
+ * the centre-fixed playhead's drag a SCRUB, which every one of those
+ * would also claim — so the race is replaced by: ONE hit test at pointer-
+ * down ([targetAt]), ONE detector that feeds facts (how many fingers, did
+ * the finger move past the touch slop, did the long-press timer fire) into
+ * ONE table ([classify]).
+ *
+ * THE RULES (the owner's 2026-12 brief):
+ *  - two or more fingers → [Action.Pinch], whatever they landed on;
+ *  - ruler: a tap [Action.Seek]s (jump to that frame), a drag [Action.Scrub]s;
+ *  - empty lane / unselected clip: a drag scrubs, a body tap selects;
+ *  - MOVING a clip needs a LONG PRESS on its body first (so a plain drag
+ *    over a clip scrubs instead of dragging it away);
+ *  - TRIM: only the SELECTED clip's edge zones ([edgeHit], 48dp) trim.
+ */
+object TimelineGestures {
+
+    /** What the finger landed on. */
+    enum class Hit { BODY, EMPTY, TRIM_START, TRIM_END, RULER }
+
+    /** What the gesture means. */
+    sealed interface Action {
+        /** Drag: move the playhead (content follows the finger) + fling. */
+        data object Scrub : Action
+
+        /** Tap on a clip body: select / deselect it. */
+        data object SelectTap : Action
+
+        /** Long press + drag on a clip body: move the clip. */
+        data object MoveClip : Action
+
+        /** Drag from a selected clip's edge zone: trim that edge. */
+        data class Trim(val edge: TrimEdge) : Action
+
+        /** Tap on the ruler: jump the playhead to that frame. */
+        data object Seek : Action
+
+        /** Two or more fingers: pinch zoom around the playhead. */
+        data object Pinch : Action
+
+        /** Nothing to do (a tap on empty lane / on a trim zone). */
+        data object None : Action
+    }
+
+    /** A hit-tested target: what was hit and which clip (if any). */
+    data class Target(val hit: Hit, val clipId: String? = null)
+
+    /**
+     * The table. [moved] = the finger has travelled past the touch slop;
+     * [longPressed] = the long-press timer fired before it did. [selected]
+     * = the hit clip is the selected one (a trim zone of an UNSELECTED clip
+     * is never produced by [targetAt], but the table is total: it behaves
+     * like the body).
+     */
+    fun classify(
+        hit: Hit,
+        selected: Boolean,
+        longPressed: Boolean,
+        pointerCount: Int,
+        moved: Boolean = false,
+    ): Action {
+        if (pointerCount >= 2) return Action.Pinch
+        return when (hit) {
+            Hit.RULER -> if (moved) Action.Scrub else Action.Seek
+            Hit.EMPTY -> if (moved) Action.Scrub else Action.None
+            Hit.BODY -> bodyAction(longPressed, moved)
+            Hit.TRIM_START ->
+                if (selected) trimAction(TrimEdge.START, moved) else bodyAction(longPressed, moved)
+            Hit.TRIM_END ->
+                if (selected) trimAction(TrimEdge.END, moved) else bodyAction(longPressed, moved)
+        }
+    }
+
+    private fun bodyAction(longPressed: Boolean, moved: Boolean): Action = when {
+        longPressed -> Action.MoveClip
+        moved -> Action.Scrub
+        else -> Action.SelectTap
+    }
+
+    private fun trimAction(edge: TrimEdge, moved: Boolean): Action =
+        if (moved) Action.Trim(edge) else Action.None
+
+    /**
+     * Which trim zone of a clip spanning screen x [left]..[right] (the
+     * clip's TRUE edges, Double — an offscreen edge can lie millions of px
+     * away and is then simply not reachable) the pointer [x] is in, or null
+     * for the body. The zone is [zonePx] wide in total, half OUTSIDE the
+     * edge (so a 1-frame clip's handle is still grabbable) and the inward
+     * reach capped at 40% of the clip width (so a narrow clip keeps a body
+     * in the middle: the two zones can never touch).
+     */
+    fun edgeHit(x: Double, left: Double, right: Double, zonePx: Float): Hit? {
+        if (!zonePx.isFinite() || zonePx <= 0f || !x.isFinite()) return null
+        val half = zonePx / 2.0
+        val inward = min(half, (right - left) * 0.4)
+        return when {
+            x >= left - half && x <= left + inward -> Hit.TRIM_START
+            x >= right - inward && x <= right + half -> Hit.TRIM_END
+            else -> null
+        }
+    }
+
+    /**
+     * The hit test for ONE lane's [clips] at pointer [x]: the SELECTED
+     * clip's edge zones first (they extend outside the clip, so they must
+     * win over a neighbour's body), then the topmost (last) clip containing
+     * the point as its BODY, else EMPTY. Positions come from the playhead
+     * model ([TimelineViewport]) in Double, so a huge playhead stays exact.
+     */
+    fun targetAt(
+        clips: List<TimelineClip>,
+        selectedId: String?,
+        x: Float,
+        playhead: Double,
+        centerX: Float,
+        pxPerFrame: Float,
+        zonePx: Float,
+    ): Target {
+        if (selectedId != null) {
+            val sel = clips.firstOrNull { it.id == selectedId }
+            if (sel != null) {
+                val l = TimelineViewport.frameToScreenXDouble(sel.timelineRange.start, playhead, centerX, pxPerFrame)
+                val r = TimelineViewport.frameToScreenXDouble(sel.timelineRange.end, playhead, centerX, pxPerFrame)
+                val edge = edgeHit(x.toDouble(), l, r, zonePx)
+                if (edge != null) return Target(edge, sel.id)
+            }
+        }
+        for (i in clips.indices.reversed()) {
+            val c = clips[i]
+            val l = TimelineViewport.frameToScreenXDouble(c.timelineRange.start, playhead, centerX, pxPerFrame)
+            val r = TimelineViewport.frameToScreenXDouble(c.timelineRange.end, playhead, centerX, pxPerFrame)
+            if (x >= l && x < r) return Target(Hit.BODY, c.id)
+        }
+        return Target(Hit.EMPTY, null)
+    }
+}

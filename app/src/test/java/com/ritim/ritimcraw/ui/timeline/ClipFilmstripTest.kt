@@ -69,9 +69,40 @@ class ClipFilmstripTest {
         )
         assertEquals(
             ClipFilmstrip.MAX_TILES_PER_CLIP,
-            ClipFilmstrip.tileCount(widthPx = 10_000_000f, tileWidthPx = 1f),
+            ClipFilmstrip.tileCount(widthPx = 1_000_000_000f, tileWidthPx = 1f),
         )
-        assertTrue(ClipFilmstrip.MAX_TILES_PER_CLIP >= 4096)
+        // (audit F1) the bound sits ABOVE every legal block: a 2-hour
+        // 240fps clip at 64dp/frame x 3.5 density is ~3.9e8 px = ~2M tiles.
+        assertTrue(ClipFilmstrip.MAX_TILES_PER_CLIP > 10_000_000)
+    }
+
+    @Test
+    fun a_very_long_clip_keeps_nominal_tiles_instead_of_stretching() {
+        // (audit F1) the old 4096-tile cap stretched tiles on any block
+        // wider than 4096 tiles (64dp/frame: a clip over 4097 frames ~ 137s
+        // at 30fps) — the owner's "long clip, frame-level zoom" case.
+        val tileW = 192f // 64dp x 3 density
+        val widthPx = tileW * 100_000f // 100k tiles
+        val n = ClipFilmstrip.tileCount(widthPx, tileW)
+        assertEquals(100_000, n)
+        val span = ClipFilmstrip.tileSpan(widthPx, n, 50_000)
+        assertEquals(tileW, span.right - span.left, 0.5f)
+    }
+
+    @Test
+    fun tile_span_relative_to_an_offset_keeps_precision_far_from_the_origin() {
+        // (audit F1) positions are computed in Double and only the
+        // block-RELATIVE result becomes Float: 4e7 px from the block start
+        // a Float absolute coordinate has ~4px of quantisation, the
+        // relative one must not.
+        val tileW = 192.0
+        val count = 200_000
+        val widthPx = (tileW * count).toFloat() // 3.84e7 px
+        val index = 150_000
+        val offset = tileW * index - 100.0 // the visible slice starts 100px before tile 150000
+        val span = ClipFilmstrip.tileSpan(widthPx, count, index, offset)
+        assertEquals(100f, span.left, 0.01f)
+        assertEquals(292f, span.right, 0.01f)
     }
 
     // ---- TL-M3: only the visible window paints ----

@@ -9,19 +9,31 @@ import org.junit.Test
  * TL-M3 zoom rules (pure JVM — the pinch/fit WIRING is device-verified,
  * the RULES are tested here). Units: zoom is DP PER FRAME (the saved,
  * density-independent value); pxPerFrame = dp * density.
+ *
+ * TL-M4a: the content-width CAP is GONE. The centre-fixed playhead lays out
+ * only the viewport (TimelineViewport), so the range is the FIXED
+ * [MIN_DP_PER_FRAME, MAX_DP_PER_FRAME] for every length — a 2h project
+ * zooms to frame level like a 10s one. The fit zoom has no scroll tail
+ * (fit = viewport / length) and the pinch's anchor is the playhead, so the
+ * scroll-anchor math (anchoredScroll) is deleted along with its tests.
  */
 class TimelineZoomTest {
 
     private val eps = 1e-4f
     private val density = 3f
     private val viewportPx = 900f
-    private val tailPx = 192f
 
     // ---- constants ----
 
     @Test
     fun default_is_todays_fixed_scale() {
         assertEquals(4f, TimelineZoom.DEFAULT_DP_PER_FRAME, 0f)
+    }
+
+    @Test
+    fun the_range_is_a_fixed_pair_of_constants() {
+        assertEquals(64f, TimelineZoom.MAX_DP_PER_FRAME, 0f)
+        assertEquals(0.0001f, TimelineZoom.MIN_DP_PER_FRAME, 0f)
     }
 
     @Test
@@ -35,29 +47,54 @@ class TimelineZoomTest {
 
     @Test
     fun clamp_keeps_a_value_inside_the_range() {
-        assertEquals(
-            4f,
-            TimelineZoom.clamp(4f, 300.0, viewportPx, density, tailPx),
-            eps,
-        )
+        assertEquals(4f, TimelineZoom.clamp(4f, 300.0, viewportPx, density), eps)
     }
 
     @Test
     fun clamp_caps_at_max_for_a_short_timeline() {
         assertEquals(
             TimelineZoom.MAX_DP_PER_FRAME,
-            TimelineZoom.clamp(500f, 100.0, viewportPx, density, tailPx),
+            TimelineZoom.clamp(500f, 100.0, viewportPx, density),
             eps,
+        )
+    }
+
+    @Test
+    fun clamp_is_not_held_down_by_a_long_timeline_the_content_cap_is_gone() {
+        // TL-M3 cut MAX to ~0.3dp/frame for 2h; TL-M4a lays out only the
+        // viewport, so ANY length reaches MAX.
+        for (length in listOf(18_000.0, 432_000.0, 7_200_000.0, 1e9)) {
+            assertEquals(
+                "length=$length",
+                TimelineZoom.MAX_DP_PER_FRAME,
+                TimelineZoom.clamp(TimelineZoom.MAX_DP_PER_FRAME, length, viewportPx, density),
+                eps,
+            )
+            assertEquals(
+                "length=$length (over-request)",
+                TimelineZoom.MAX_DP_PER_FRAME,
+                TimelineZoom.clamp(1e9f, length, viewportPx, density),
+                eps,
+            )
+        }
+    }
+
+    @Test
+    fun a_two_hour_timeline_at_7_2_million_frames_clamps_to_max() {
+        assertEquals(
+            TimelineZoom.MAX_DP_PER_FRAME,
+            TimelineZoom.clamp(64f, 7_200_000.0, viewportPx, density),
+            0f,
         )
     }
 
     @Test
     fun clamp_floors_at_fit_for_a_long_timeline() {
         val length = 30_000.0
-        val fit = TimelineZoom.fitDpPerFrame(length, viewportPx, density, tailPx)
+        val fit = TimelineZoom.fitDpPerFrame(length, viewportPx, density)
         assertEquals(
             fit,
-            TimelineZoom.clamp(0.0001f, length, viewportPx, density, tailPx),
+            TimelineZoom.clamp(0.0001f, length, viewportPx, density),
             eps * 0.01f,
         )
         assertTrue(fit < TimelineZoom.DEFAULT_DP_PER_FRAME)
@@ -65,76 +102,52 @@ class TimelineZoomTest {
 
     @Test
     fun clamp_floors_at_default_for_a_short_timeline_where_fit_exceeds_default() {
-        // 50 frames: fit = ~(900-192)/50/3 = 4.7 > DEFAULT
+        // 50 frames: fit = 900/50/3 = 6 > DEFAULT
         assertEquals(
             TimelineZoom.DEFAULT_DP_PER_FRAME,
-            TimelineZoom.clamp(0.01f, 50.0, viewportPx, density, tailPx),
+            TimelineZoom.clamp(0.01f, 50.0, viewportPx, density),
             eps,
         )
     }
 
     @Test
-    fun clamp_content_width_cap_prevents_the_compose_constraint_crash() {
-        // The trap: Compose cannot represent a layout size > ~262143px on
-        // an axis. A 10-minute 30fps timeline at MAX zoom would be
-        // 18000 * 64dp * 3 = 3.4M px. The clamp must keep content (plus
-        // tail) under the 262143 ceiling.
-        val length = 18_000.0
-        val dp = TimelineZoom.clamp(TimelineZoom.MAX_DP_PER_FRAME, length, viewportPx, density, tailPx)
-        val contentPx = length * dp * density + tailPx
-        assertTrue("content $contentPx must stay under 262143", contentPx < 262_143.0)
-        assertTrue(dp < TimelineZoom.MAX_DP_PER_FRAME)
-        assertTrue(dp > 0f)
-    }
-
-    @Test
-    fun clamp_content_cap_holds_for_extreme_lengths_at_any_requested_zoom() {
-        for (length in listOf(1.0, 90.0, 5_000.0, 50_000.0, 500_000.0, 5_000_000.0)) {
-            for (req in listOf(0.0001f, 0.5f, 4f, 64f, 1e9f)) {
-                val dp = TimelineZoom.clamp(req, length, viewportPx, density, tailPx)
-                val contentPx = length * dp * density + tailPx
-                assertTrue(
-                    "length=$length req=$req dp=$dp content=$contentPx",
-                    contentPx < 262_143.0 || dp <= TimelineZoom.MIN_DP_PER_FRAME,
-                )
-            }
-        }
+    fun clamp_never_goes_below_the_absolute_min_even_for_an_absurd_length() {
+        assertEquals(
+            TimelineZoom.MIN_DP_PER_FRAME,
+            TimelineZoom.clamp(0f, 1e12, viewportPx, density),
+            0f,
+        )
     }
 
     @Test
     fun clamp_is_safe_for_nan_infinity_zero_and_negative() {
         for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 0f, -3f)) {
-            val dp = TimelineZoom.clamp(bad, 300.0, viewportPx, density, tailPx)
+            val dp = TimelineZoom.clamp(bad, 300.0, viewportPx, density)
             assertTrue("bad=$bad -> $dp", dp.isFinite() && dp > 0f)
         }
     }
 
     @Test
     fun clamp_survives_degenerate_environment() {
-        val dp = TimelineZoom.clamp(4f, 300.0, 0f, 0f, 0f)
+        val dp = TimelineZoom.clamp(4f, 300.0, 0f, 0f)
         assertTrue(dp.isFinite() && dp > 0f)
-        val dp2 = TimelineZoom.clamp(4f, Double.NaN, viewportPx, density, tailPx)
+        val dp2 = TimelineZoom.clamp(4f, Double.NaN, viewportPx, density)
         assertTrue(dp2.isFinite() && dp2 > 0f)
     }
 
-    // ---- effective (crash cap only, no fit floor) ----
+    // ---- effective (the saved zoom's render value: the fixed range only) ----
 
     @Test
-    fun effective_caps_only_the_content_width_and_the_absolute_floor() {
-        // A saved 4dp zoom on a timeline that has since grown 100x must
-        // not crash and must NOT be silently re-fit to the viewport.
-        val length = 100_000.0
-        val dp = TimelineZoom.effectiveDpPerFrame(4f, length, density)
-        assertTrue(length * dp * density < 262_143.0)
-        assertEquals(4f, TimelineZoom.effectiveDpPerFrame(4f, 300.0, density), 0f)
-        assertEquals(
-            TimelineZoom.MIN_DP_PER_FRAME,
-            TimelineZoom.effectiveDpPerFrame(0f, 300.0, density),
-            0f,
-        )
+    fun effective_holds_only_the_fixed_range_and_never_refits() {
+        // A saved 4dp zoom on a timeline that has since grown 100x must NOT
+        // be silently re-fitted to the viewport.
+        assertEquals(4f, TimelineZoom.effectiveDpPerFrame(4f), 0f)
+        assertEquals(TimelineZoom.MIN_DP_PER_FRAME, TimelineZoom.effectiveDpPerFrame(0f), 0f)
+        assertEquals(TimelineZoom.MIN_DP_PER_FRAME, TimelineZoom.effectiveDpPerFrame(-5f), 0f)
+        assertEquals(TimelineZoom.MAX_DP_PER_FRAME, TimelineZoom.effectiveDpPerFrame(1e6f), 0f)
         assertEquals(
             TimelineZoom.DEFAULT_DP_PER_FRAME,
-            TimelineZoom.effectiveDpPerFrame(Float.NaN, 300.0, density),
+            TimelineZoom.effectiveDpPerFrame(Float.NaN),
             0f,
         )
     }
@@ -145,28 +158,29 @@ class TimelineZoomTest {
     fun fit_of_an_empty_timeline_is_default() {
         assertEquals(
             TimelineZoom.DEFAULT_DP_PER_FRAME,
-            TimelineZoom.fitDpPerFrame(0.0, viewportPx, density, tailPx),
+            TimelineZoom.fitDpPerFrame(0.0, viewportPx, density),
             0f,
         )
     }
 
     @Test
-    fun fit_of_a_single_clip_fills_the_viewport_minus_tail() {
+    fun fit_is_the_viewport_over_the_length_with_no_tail() {
         val length = 300.0
-        val fit = TimelineZoom.fitDpPerFrame(length, viewportPx, density, tailPx)
-        val contentPx = length * fit * density + tailPx
-        assertEquals(viewportPx.toDouble(), contentPx, 0.5)
+        val fit = TimelineZoom.fitDpPerFrame(length, viewportPx, density)
+        assertEquals(viewportPx / length.toFloat() / density, fit, 1e-6f)
+        // the whole timeline spans exactly the viewport
+        assertEquals(viewportPx.toDouble(), length * fit * density, 0.5)
     }
 
     @Test
     fun fit_never_goes_below_the_absolute_min() {
-        val fit = TimelineZoom.fitDpPerFrame(1e12, viewportPx, density, tailPx)
+        val fit = TimelineZoom.fitDpPerFrame(1e12, viewportPx, density)
         assertEquals(TimelineZoom.MIN_DP_PER_FRAME, fit, 0f)
     }
 
     @Test
     fun fit_never_exceeds_max_for_a_one_frame_timeline() {
-        val fit = TimelineZoom.fitDpPerFrame(1.0, viewportPx, density, tailPx)
+        val fit = TimelineZoom.fitDpPerFrame(1.0, viewportPx, density)
         assertEquals(TimelineZoom.MAX_DP_PER_FRAME, fit, 0f)
     }
 
@@ -174,13 +188,12 @@ class TimelineZoomTest {
     fun fit_with_unmeasured_viewport_is_default() {
         assertEquals(
             TimelineZoom.DEFAULT_DP_PER_FRAME,
-            TimelineZoom.fitDpPerFrame(300.0, 0f, density, tailPx),
+            TimelineZoom.fitDpPerFrame(300.0, 0f, density),
             0f,
         )
-        // viewport smaller than the tail: nothing left to fit into
         assertEquals(
             TimelineZoom.DEFAULT_DP_PER_FRAME,
-            TimelineZoom.fitDpPerFrame(300.0, 100f, density, tailPx),
+            TimelineZoom.fitDpPerFrame(300.0, Float.NaN, density),
             0f,
         )
     }
@@ -188,56 +201,53 @@ class TimelineZoomTest {
     @Test
     fun fit_of_a_two_hour_timeline_is_a_valid_zoom() {
         val length = 2.0 * 3600.0 * 30.0
-        val fit = TimelineZoom.fitDpPerFrame(length, 1000f, density, tailPx)
+        val fit = TimelineZoom.fitDpPerFrame(length, 1000f, density)
         assertTrue(fit >= TimelineZoom.MIN_DP_PER_FRAME)
-        assertTrue(length * fit * density + tailPx <= 1000.0 + 1.0)
+        assertTrue(length * fit * density <= 1000.0 + 1.0)
     }
 
     @Test
     fun is_fit_recognises_the_fit_zoom_within_tolerance() {
-        val fit = TimelineZoom.fitDpPerFrame(300.0, viewportPx, density, tailPx)
-        assertTrue(TimelineZoom.isFit(fit, 300.0, viewportPx, density, tailPx))
-        assertTrue(TimelineZoom.isFit(fit * 1.01f, 300.0, viewportPx, density, tailPx))
-        assertFalse(TimelineZoom.isFit(fit * 2f, 300.0, viewportPx, density, tailPx))
+        val fit = TimelineZoom.fitDpPerFrame(300.0, viewportPx, density)
+        assertTrue(TimelineZoom.isFit(fit, 300.0, viewportPx, density))
+        assertTrue(TimelineZoom.isFit(fit * 1.01f, 300.0, viewportPx, density))
+        assertFalse(TimelineZoom.isFit(fit * 2f, 300.0, viewportPx, density))
     }
 
     // ---- pinch ----
 
     @Test
     fun pinch_multiplies() {
-        assertEquals(
-            8f,
-            TimelineZoom.applyPinch(4f, 2f, 300.0, viewportPx, density, tailPx),
-            eps,
-        )
-        assertEquals(
-            2f,
-            TimelineZoom.applyPinch(4f, 0.5f, 300.0, viewportPx, density, tailPx),
-            eps,
-        )
+        assertEquals(8f, TimelineZoom.applyPinch(4f, 2f, 300.0, viewportPx, density), eps)
+        assertEquals(2f, TimelineZoom.applyPinch(4f, 0.5f, 300.0, viewportPx, density), eps)
     }
 
     @Test
     fun pinch_of_one_changes_nothing() {
-        assertEquals(
-            4f,
-            TimelineZoom.applyPinch(4f, 1f, 300.0, viewportPx, density, tailPx),
-            0f,
-        )
+        assertEquals(4f, TimelineZoom.applyPinch(4f, 1f, 300.0, viewportPx, density), 0f)
     }
 
     @Test
     fun pinch_is_clamped_at_both_ends() {
         assertEquals(
             TimelineZoom.MAX_DP_PER_FRAME,
-            TimelineZoom.applyPinch(60f, 100f, 100.0, viewportPx, density, tailPx),
+            TimelineZoom.applyPinch(60f, 100f, 100.0, viewportPx, density),
             eps,
         )
-        val fit = TimelineZoom.fitDpPerFrame(30_000.0, viewportPx, density, tailPx)
+        val fit = TimelineZoom.fitDpPerFrame(30_000.0, viewportPx, density)
         assertEquals(
             fit,
-            TimelineZoom.applyPinch(fit * 2f, 1e-6f, 30_000.0, viewportPx, density, tailPx),
+            TimelineZoom.applyPinch(fit * 2f, 1e-6f, 30_000.0, viewportPx, density),
             fit * 0.01f,
+        )
+    }
+
+    @Test
+    fun a_pinch_on_a_two_hour_timeline_can_reach_frame_level() {
+        assertEquals(
+            TimelineZoom.MAX_DP_PER_FRAME,
+            TimelineZoom.applyPinch(10f, 1000f, 7_200_000.0, viewportPx, density),
+            eps,
         )
     }
 
@@ -247,7 +257,7 @@ class TimelineZoomTest {
             assertEquals(
                 "factor=$bad",
                 4f,
-                TimelineZoom.applyPinch(4f, bad, 300.0, viewportPx, density, tailPx),
+                TimelineZoom.applyPinch(4f, bad, 300.0, viewportPx, density),
                 0f,
             )
         }
@@ -258,81 +268,19 @@ class TimelineZoomTest {
     @Test
     fun limit_reports_min_max_and_none() {
         val length = 30_000.0
-        val lo = TimelineZoom.clamp(0f, length, viewportPx, density, tailPx)
-        assertEquals(TimelineZoom.Limit.MIN, TimelineZoom.limitOf(lo, length, viewportPx, density, tailPx))
-        val hi = TimelineZoom.clamp(1e9f, 100.0, viewportPx, density, tailPx)
-        assertEquals(TimelineZoom.Limit.MAX, TimelineZoom.limitOf(hi, 100.0, viewportPx, density, tailPx))
-        assertEquals(TimelineZoom.Limit.NONE, TimelineZoom.limitOf(4f, 300.0, viewportPx, density, tailPx))
+        val lo = TimelineZoom.clamp(0f, length, viewportPx, density)
+        assertEquals(TimelineZoom.Limit.MIN, TimelineZoom.limitOf(lo, length, viewportPx, density))
+        val hi = TimelineZoom.clamp(1e9f, 100.0, viewportPx, density)
+        assertEquals(TimelineZoom.Limit.MAX, TimelineZoom.limitOf(hi, 100.0, viewportPx, density))
+        assertEquals(TimelineZoom.Limit.NONE, TimelineZoom.limitOf(4f, 300.0, viewportPx, density))
     }
 
     @Test
-    fun a_content_cap_counts_as_the_max_limit() {
-        val length = 18_000.0
-        val capped = TimelineZoom.clamp(64f, length, viewportPx, density, tailPx)
-        assertEquals(TimelineZoom.Limit.MAX, TimelineZoom.limitOf(capped, length, viewportPx, density, tailPx))
-    }
-
-    // ---- anchored scroll ----
-
-    @Test
-    fun anchor_keeps_the_frame_under_the_focal_point_fixed() {
-        val oldScroll = 500f
-        val oldPx = 12f
-        val newPx = 30f
-        val focalX = 200f
-        val frameBefore = (oldScroll + focalX) / oldPx
-        val newScroll = TimelineZoom.anchoredScroll(oldScroll, oldPx, newPx, focalX)
-        val frameAfter = (newScroll + focalX) / newPx
-        assertEquals(frameBefore, frameAfter, 1e-3f)
-    }
-
-    @Test
-    fun anchor_at_focal_zero_keeps_the_left_edge_frame() {
-        val newScroll = TimelineZoom.anchoredScroll(240f, 12f, 24f, 0f)
-        assertEquals(480f, newScroll, 1e-3f) // frame 20 stays at x=0
-    }
-
-    @Test
-    fun anchor_in_the_middle_of_the_viewport() {
-        // viewport 800, focal 400, scroll 0, frame 400/4 = 100 under the finger
-        val newScroll = TimelineZoom.anchoredScroll(0f, 4f, 8f, 400f)
-        assertEquals(400f, newScroll, 1e-3f) // 100*8 - 400
-    }
-
-    @Test
-    fun anchor_at_the_right_edge() {
-        val newScroll = TimelineZoom.anchoredScroll(100f, 5f, 10f, 800f)
-        // frame (100+800)/5 = 180 -> 180*10 - 800 = 1000
-        assertEquals(1000f, newScroll, 1e-3f)
-    }
-
-    @Test
-    fun anchor_with_no_scale_change_returns_the_same_scroll() {
-        assertEquals(321f, TimelineZoom.anchoredScroll(321f, 7f, 7f, 123f), 1e-3f)
-    }
-
-    @Test
-    fun anchor_zoom_in_then_out_returns_to_the_start() {
-        val start = 640f
-        val focal = 310f
-        val inScroll = TimelineZoom.anchoredScroll(start, 6f, 18f, focal)
-        val back = TimelineZoom.anchoredScroll(inScroll, 18f, 6f, focal)
-        assertEquals(start, back, 1e-2f)
-    }
-
-    @Test
-    fun anchor_never_goes_negative() {
-        // zooming OUT near the left edge would want a negative scroll
-        val s = TimelineZoom.anchoredScroll(10f, 20f, 2f, 300f)
-        assertEquals(0f, s, 0f)
-    }
-
-    @Test
-    fun anchor_survives_degenerate_inputs() {
-        assertEquals(50f, TimelineZoom.anchoredScroll(50f, 0f, 4f, 10f), 0f)
-        assertEquals(50f, TimelineZoom.anchoredScroll(50f, 4f, Float.NaN, 10f), 0f)
-        // NaN scroll is treated as 0: frame 2.5 under the finger -> 2.5*8-10
-        assertEquals(10f, TimelineZoom.anchoredScroll(Float.NaN, 4f, 8f, 10f), 1e-3f)
-        assertEquals(0f, TimelineZoom.anchoredScroll(-30f, 4f, 4f, 10f), 0f)
+    fun a_long_timeline_reaches_the_max_limit_at_the_fixed_max() {
+        val length = 7_200_000.0
+        val hi = TimelineZoom.clamp(64f, length, viewportPx, density)
+        assertEquals(TimelineZoom.Limit.MAX, TimelineZoom.limitOf(hi, length, viewportPx, density))
+        // and a mid zoom on that same long timeline is NOT at a limit
+        assertEquals(TimelineZoom.Limit.NONE, TimelineZoom.limitOf(8f, length, viewportPx, density))
     }
 }

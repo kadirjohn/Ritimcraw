@@ -489,4 +489,67 @@ class TimelineGeometryTest {
         // Clips on a missing track never leak in.
         assertTrue(TimelineGeometry.trackClips(p, "a-track-missing").isEmpty())
     }
+
+    // ---- TL-M4a: a trim edge snaps to the (centre-fixed) playhead ----
+
+    @Test
+    fun a_start_edge_near_the_playhead_snaps_onto_it() {
+        val c = clip(start = 100.0, end = 200.0)
+        // raw edge = 100 + 49 = 149, playhead 150, threshold 3 -> delta 50
+        assertEquals(50.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.START, 49.0, 150.0, 3.0), 0.0)
+    }
+
+    @Test
+    fun an_end_edge_near_the_playhead_snaps_onto_it() {
+        val c = clip(start = 100.0, end = 200.0)
+        // raw edge = 200 - 48 = 152, playhead 150 -> delta -50
+        assertEquals(-50.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.END, -48.0, 150.0, 3.0), 0.0)
+    }
+
+    @Test
+    fun an_edge_outside_the_threshold_is_not_pulled() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertEquals(40.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.START, 40.0, 150.0, 3.0), 0.0)
+    }
+
+    @Test
+    fun the_trim_snap_uses_the_whole_frame_the_playhead_rests_on() {
+        val c = clip(start = 100.0, end = 200.0)
+        // a fractional playhead (mid-scrub) lands on the nearest whole frame
+        assertEquals(50.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.START, 49.0, 150.4, 3.0), 0.0)
+    }
+
+    @Test
+    fun the_trim_snap_follows_the_timeline_grid_of_a_moved_clip() {
+        // moved clip: source 0..100 plays at timeline 500..600. The snap is
+        // in TIMELINE space (the playhead's space); the delta applies to both.
+        val c = clip(start = 0.0, end = 100.0, timelineStart = 500.0)
+        assertEquals(30.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.START, 29.0, 530.0, 3.0), 0.0)
+    }
+
+    @Test
+    fun the_trim_snap_ignores_a_degenerate_playhead_or_threshold() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertEquals(49.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.START, 49.0, Double.NaN, 3.0), 0.0)
+        assertEquals(49.0, TimelineGeometry.trimDeltaSnappedToPlayhead(c, TrimEdge.START, 49.0, 150.0, 0.0), 0.0)
+    }
+
+    @Test
+    fun the_trim_snap_reports_the_landing_frame_only_when_it_lands() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertEquals(150.0, TimelineGeometry.trimSnapLanding(c, TrimEdge.START, 49.0, 150.0, 3.0)!!, 0.0)
+        assertNull(TimelineGeometry.trimSnapLanding(c, TrimEdge.START, 10.0, 150.0, 3.0))
+        assertNull(TimelineGeometry.trimSnapLanding(c, TrimEdge.START, 49.0, Double.NaN, 3.0))
+    }
+
+    @Test
+    fun for_each_ruler_tick_walks_exactly_the_planned_ticks_without_a_list() {
+        val planned = TimelineGeometry.rulerTicksIn(600.0, 30, 3, 40.0, 400.0)
+        val walked = ArrayList<TimelineGeometry.RulerTick>()
+        TimelineGeometry.forEachRulerTick(600.0, 30, 3, 40.0, 400.0) { f, m ->
+            walked.add(TimelineGeometry.RulerTick(f, m))
+        }
+        assertEquals(planned, walked)
+        assertTrue(planned.isNotEmpty())
+    }
 }

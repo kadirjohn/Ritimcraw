@@ -673,6 +673,10 @@
     <string name="timeline_preview">Timeline preview</string>
     <string name="timeline_filmstrip">Clip preview frames</string>
     <string name="timeline_zoom_fit">Zoom to fit</string>
+    <string name="timeline_trim_start">Trim start</string>
+    <string name="timeline_trim_end">Trim end</string>
+    <string name="timeline_playhead_timecode">Playhead at %1$s, frame %2$s</string>
+    <string name="timeline_total_timecode">Total length %1$s, frame %2$s</string>
     <string name="timeline_split">Split</string>
     <string name="timeline_split_at">Split at playhead</string>
     <string name="timeline_duplicate">Duplicate</string>
