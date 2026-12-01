@@ -190,3 +190,13 @@ Denetçi ACCEPT (kritik yok): eski→yeni işlev tablosu satır satır doğrulan
 Süpervizör düzeltmeleri → 32a7de64 (2. commit): Ekle klip modunda da araç çubuğunun SONUNDA; "+" yalnız TÜM buton sığıyorsa çizilir (sizePx kuralı + test), 4dp dikey kayma giderildi. MERGE **2dd447cc**. main: **4828/0**. APK 19:50 (45.1 MB) iki cihaza kuruldu ve doğrulandı: Xiaomi 25010PN30G 19:50:52, Pixel 9 19:51:04.
 AÇIK (kabul edilen nit'ler, M4c ile birlikte ele alınabilir): paneTitle, trim a11y düğümü min 48dp, tekrar döngüsü Release/Cancel + kayıp-up kontrolü, sondaki ölü adım kararı.
 SIRADA: TL-M4c (hassas mod: playhead timecode'a uzun basış → kare zoom + yavaşlatmalı scrub), sonra M5 (çok-kareli filmstrip)/M6 (waveform) paralel, M7a/b/c (rotate-flip, hold frame, hız+reverse).
+
+## 01-12 ~20:1x — SAHİP CİHAZ GERİ BİLDİRİMİ (M4b sonrası) → 4 İŞÇİ PARALEL
+Sahip (M4b'yi denedi): (1) BUG: imleci kaydırınca önizleme "play oluyormuş gibi, gecikmeli"; (2) timeline'da footage çözünürlüğü + rotate; timeline resolution/fps seçenekleri, editör Export menüsüyle benzer tasarım; (3) "add a clip" diyaloğunda thumbnail; (4) playhead saniyesi fontu büyüt; komşu küçük saniyeler SMOOTH fade-out; (5) küçültme: 10 klip bile tek ekrana sığabilsin (sonsuz küçülmesin).
+Teşhisler: (5) taban = fit = viewport/length; merkez-sabit playhead ile playhead uçtayken timeline'ın YARISI ekran dışı → doğru taban (viewport/2 − margin)/length. (2) `TimelineOutput(width,height,fps,orientationDeg,colorSpace,transfer,hdr)` modelde VAR (UI'da düzenlenmiyor); klip DÖNDÜRME = M7a (ayrı, sıraya). Not: ui/editor/PrecisionScrub(+Ui).kt klip düzenleyicide HAZIR hassas kaydırma — M4c'de yeniden kullanılacak.
+- **BUG-TL1** (claudeAgent): paused/scrub önizleme render hattı latest-wins; kök neden hipotezleri H1 render backlog / H2 bayat yazım / H3 yanlış playback / H4 fling'de tam çözüm render.
+- **TL-S1** (claudeAgent): add-clip diyaloğu thumbnail'li (+çözünürlük·süre alt satır), playhead saniyesi büyük, cetvel etiketleri uzaklığa bağlı SMOOTH fade (smoothstep).
+- **TL-P1** (claudeAgent): timeline ayarları sayfası (çözünürlük/fps/yön, ExportSettingsPanel diliyle; dürüstlük: yalnız gerçekten export/önizlemeye akan alanlar; fps değişimi için süre-koruyan retime VEYA klipliyken devre dışı) + seçili klip bilgi çipi (kaynak çözünürlüğü/fps/süre).
+- **TL-Z1** (claudeAgent): zoom-out tabanı yeniden tanımı.
+Kapsam ayrımı: BUG-TL1 → TimelineScreen preview effect'leri; S1 → TimelineSurface + AddDialog; P1 → Toolbar/Chrome + ayar sheet; Z1 → TimelineZoom. Merge sırası: süpervizör (çakışma: TimelineScreen/Viewport küçük, rebase).
+SIRADA: M4c (hassas mod, PrecisionScrub yeniden kullanımı), M7a (klip rotate/flip), M7b (hold), M7c (hız+reverse), M5/M6.
