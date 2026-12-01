@@ -1125,21 +1125,47 @@ fun TimelineScreen(
             }
         }
 
-        // Paused render (scrub + the frame after open + the pause-tier
-        // settle): the plan's frame at the playhead through the cached
-        // path at the paused tier. Black answers black; a frame whose
-        // session is not open stays black until the open lands (then
-        // this effect re-fires on the session change).
-        LaunchedEffect(session, clipAt, isPlaying) {
-            if (isPlaying) return@LaunchedEffect
-            if (clipAt == null) {
-                previewFrame = null
-                return@LaunchedEffect
+        // Paused render (scrub + the frame after open + the settle) —
+        // BUG-TL1: through ONE latest-wins pump per session, never one
+        // render per playhead frame. renderCached is a non-cancellable
+        // suspendCoroutine onto the single FIFO engine thread, so the old
+        // per-frame effect queued a full-res render for EVERY scrubbed
+        // frame and they all painted in order after the finger stopped
+        // ("plays back late"). The pump keeps one render in flight, always
+        // renders the NEWEST playhead frame (drag tier while moving, one
+        // full-tier settle at rest) and never paints a cancelled/foreign
+        // result — see PreviewRequestPolicy. Black answers black at once; a
+        // frame whose session is not open yet waits (the pump is re-keyed
+        // by the session, the request effect re-fires on the open).
+        val previewPump = remember(session) {
+            session?.let { s ->
+                TimelinePreviewPump(
+                    clockMs = { System.nanoTime() / 1_000_000L },
+                    render = { t, tier ->
+                        s.renderCached(
+                            t.sourceFrame, NeutralGrade, tier.maxDim,
+                            renderClass = tier.renderClass,
+                        ).getOrNull()
+                    },
+                    publish = { previewFrame = it },
+                )
             }
-            val s = session
-            if (s == null || sessionSourceId != clipAt.sourceId) return@LaunchedEffect
-            s.renderCached(clipAt.sourceFrame, NeutralGrade, PreviewTiers.PAUSED_MAX_DIM)
-                .getOrNull()?.let { previewFrame = it }
+        }
+        LaunchedEffect(previewPump) { previewPump?.run() }
+        LaunchedEffect(previewPump, sessionSourceId, clipAt, isPlaying) {
+            val pump = previewPump
+            when {
+                // Playback owns the screen: drop the target and any in-flight scrub result.
+                isPlaying -> pump?.hold()
+                clipAt == null -> {
+                    if (pump != null) pump.request(null) else previewFrame = null
+                }
+                pump == null -> Unit
+                sessionSourceId != clipAt.sourceId -> pump.hold()
+                else -> pump.request(
+                    PreviewRequestPolicy.Target(clipAt.sourceId, clipAt.sourceFrame),
+                )
+            }
         }
 
         // ---- AUDIO TRANSPORT (commit c; see KDoc, AUDIO) ----
