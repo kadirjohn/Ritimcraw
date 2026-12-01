@@ -101,6 +101,7 @@ import com.ritim.ritimcraw.ui.theme.RitimTheme
 import com.ritim.ritimcraw.ui.theme.Tnum
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -844,6 +845,7 @@ fun TimelineScreen(
                     val running = motion.fling?.isActive == true || motion.seek?.isActive == true
                     cancelMotion()
                     if (running) settleToWholeFrame()
+                    running
                 },
                 onTap = { action, target, x ->
                     when (action) {
@@ -1212,7 +1214,7 @@ fun TimelineScreen(
                     Text(
                         text = stringResource(
                             R.string.timeline_playhead_frame,
-                            playheadFrame.toInt(),
+                            playheadFrame.roundToInt(),
                         ),
                         style = MaterialTheme.typography.labelMedium.merge(Tnum),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

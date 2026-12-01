@@ -48,15 +48,17 @@ object ClipFilmstrip {
     const val TILE_WIDTH_DP = 64f
 
     /**
-     * The per-clip tile SAFETY bound (TL-M3: was Klipp's "at most 8",
-     * which stretched 8 giant tiles under zoom-in). Tiles now stay near
+     * The per-clip tile SAFETY bound: a guard against Int overflow and a
+     * degenerate tiny tile width, NOT a visual cap. Tiles stay near
      * [TILE_WIDTH_DP] at any zoom and only the VISIBLE window paints
-     * ([visibleTileRange]), so draw cost no longer needs a small cap;
-     * this bound only guards Int overflow / a degenerate tiny tile
-     * width. 4096 tiles of 64px = 262144px — above the zoom layer's
-     * 200000px content cap, so a legal block never reaches it.
+     * ([visibleTileRange]). Since TL-M4a (virtualized scroll) a block can
+     * be far wider than the old 200000px content cap, so the bound must
+     * sit above every legal block (audit F1: at 4096 it stretched tiles of
+     * any clip over ~137s at 64dp/frame): a 2-hour 240fps clip at max zoom
+     * on a 3.5-density phone is ~3.9e8 px = ~2M tiles; 2^26 (~67M) clears
+     * that by 30x and still fits an Int with room.
      */
-    const val MAX_TILES_PER_CLIP = 4096
+    const val MAX_TILES_PER_CLIP = 1 shl 26
 
     /**
      * The screen-level decoded-thumbnail cache bound (Klipp's 24 frames,
@@ -141,16 +143,21 @@ object ClipFilmstrip {
      * densities (audit F2), so the paint pads the destination width by
      * +1 to overlap neighbors instead of leaving a hole. A degenerate
      * index clamps into range; a non-positive count answers one
-     * full-width span.
+     * full-width span. [offsetPx] shifts the result to the visible
+     * slice's own coordinates (the subtraction runs in Double, see below).
      */
-    fun tileSpan(widthPx: Float, count: Int, index: Int): TileSpan {
-        val safeW = if (widthPx.isFinite() && widthPx > 0f) widthPx else 0f
-        if (count <= 0) return TileSpan(0f, safeW)
+    fun tileSpan(widthPx: Float, count: Int, index: Int, offsetPx: Double = 0.0): TileSpan {
+        // Double all the way: tile edges sit at index x tileW, up to ~4e8
+        // px from the block start — a Float absolute coordinate there has
+        // several px of quantisation. Only the RELATIVE result (minus the
+        // visible slice's offset) is narrowed to Float, where it is small.
+        val safeW = if (widthPx.isFinite() && widthPx > 0f) widthPx.toDouble() else 0.0
+        if (count <= 0) return TileSpan((0.0 - offsetPx).toFloat(), (safeW - offsetPx).toFloat())
         val i = index.coerceIn(0, count - 1)
         val tileW = safeW / count
         val left = tileW * i
         val right = if (i == count - 1) safeW else tileW * (i + 1)
-        return TileSpan(left, right)
+        return TileSpan((left - offsetPx).toFloat(), (right - offsetPx).toFloat())
     }
 
     /**

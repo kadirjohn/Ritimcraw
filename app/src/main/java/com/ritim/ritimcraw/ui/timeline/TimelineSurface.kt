@@ -198,7 +198,12 @@ internal fun timelineTracks(project: TimelineProject) =
 internal class SurfaceActions(
     val hitTest: (x: Float, y: Float) -> TimelineGestures.Target,
     val isSelected: (clipId: String?) -> Boolean,
-    val onTouchDown: () -> Unit,
+    /**
+     * Returns true when this touch STOPPED a running fling/seek: that
+     * touch is a "catch" (audit F4), never a tap — the surface must not
+     * also select a clip or seek where the finger landed.
+     */
+    val onTouchDown: () -> Boolean,
     val onTap: (action: TimelineGestures.Action, target: TimelineGestures.Target, x: Float) -> Unit,
     val onLongPress: (target: TimelineGestures.Target, x: Float) -> Unit,
     val onScrubStart: () -> Unit,
@@ -425,7 +430,7 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
     val slop = viewConfiguration.touchSlop
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        actions.value.onTouchDown()
+        val caughtMotion = actions.value.onTouchDown()
         val target = actions.value.hitTest(down.position.x, down.position.y)
         val selected = actions.value.isSelected(target.clipId)
         val tracker = VelocityTracker()
@@ -470,7 +475,8 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                     TimelineGestures.Action.Scrub -> a.onScrubEnd(tracker.calculateVelocity().x)
                     TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
                         a.onGestureEnd(token ?: "")
-                    null -> a.onTap(
+                    // A touch that merely caught a flying timeline is not a tap.
+                    null -> if (!caughtMotion) a.onTap(
                         TimelineGestures.classify(target.hit, selected, false, 1, false),
                         target,
                         down.position.x,
@@ -629,7 +635,7 @@ private fun TimelineRuler(
         // The playhead timecode's widest plausible shape: its hour form on
         // an hour-long timeline, else M:SS — main + gap + frame field.
         val frameSample = "0".repeat(TimelineGeometry.frameDigits(fps))
-        val mainSample = if (style.showHours) "0:00:00" else "0:00"
+        val mainSample = if (style.showHours) "00:00:00" else "00:00"
         val playheadWidth = textMeasurer.measure(mainSample, mainStyle).size.width +
             fieldGapPx + textMeasurer.measure(frameSample, frameStyle).size.width
         val totalText = TimelineGeometry.timecodeText(lengthFrames, fps)
@@ -1110,7 +1116,8 @@ private fun ClipFilmstripCanvas(
         val windowStart = (off - tileWidthPx).toFloat()
         val windowEnd = (off + size.width + tileWidthPx).toFloat()
         for (i in ClipFilmstrip.visibleTileRange(widthPx, count, windowStart, windowEnd)) {
-            val span = ClipFilmstrip.tileSpan(widthPx, count, i)
+            // Block-RELATIVE span: the offset subtraction runs in Double (audit F1).
+            val span = ClipFilmstrip.tileSpan(widthPx, count, i, off)
             val src = ClipFilmstrip.centerCropSrcRect(
                 srcW = bitmap.width,
                 srcH = bitmap.height,
@@ -1127,7 +1134,7 @@ private fun ClipFilmstripCanvas(
                 image = bitmap,
                 srcOffset = IntOffset(src.x, src.y),
                 srcSize = IntSize(src.width, src.height),
-                dstOffset = IntOffset((span.left - off).toInt(), 0),
+                dstOffset = IntOffset(span.left.toInt(), 0),
                 dstSize = IntSize(
                     (span.right - span.left).toInt() + 1,
                     heightPx.toInt(),
