@@ -526,6 +526,10 @@ private fun ClipThumbnail(
                 modifier = Modifier.align(Alignment.Center),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        } else {
+            // TL-I1: the quiet video-glyph plate while the first frame
+            // is still being developed (a fresh import), not a bare gap.
+            ClipPlaceholderGlyph()
         }
     }
 }
