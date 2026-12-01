@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.ui.timeline
 
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * TL-M1 FILMSTRIP rules — the timeline clip block's thumbnail-tile
@@ -16,14 +17,17 @@ import kotlin.math.max
  * ThumbnailStore PNG ([com.ritim.ritimcraw.data.ThumbnailStore]) is
  * decoded once per source and CENTER-CROPPED into each tile (the
  * concept Klipp's Filmstrip borrows, adapted to Ritimcraw's fixed
- * scale). Ritimcraw has NO zoom (PixelsPerFrame is constant), so the
- * tile count is a pure function of the clip's on-timeline width —
+ * scale). Ritimcraw's zoom (TL-M3) changes the clip's on-timeline width,
+ * so the tile count is a pure function of that width —
  * Klipp's whole-second quantize (a zoom-reuse trick) has no equivalent
  * to do here; the BOUNDS Klipp set on its decodes stay as bounds on
  * DRAW cost and CACHE memory instead:
- *   - at most [MAX_TILES_PER_CLIP] tiles per clip (Klipp's 8): a long
- *     clip STRETCHES its tiles rather than minting more, so a huge
- *     timeline's draw stays bounded;
+ *   - TL-M3 (zoom): tiles stay near the nominal [TILE_WIDTH_DP] at ANY
+ *     zoom (the old at-most-8 stretch cap would smear 8 giant tiles
+ *     under zoom-in) and only the tiles inside the visible scroll
+ *     window paint ([visibleTileRange]), so draw cost is bounded by
+ *     the SCREEN, not the clip; [MAX_TILES_PER_CLIP] is just a safety
+ *     bound;
  *   - the screen-level bitmap cache ([cacheEvictions]) holds at most
  *     [MAX_CACHED_SOURCE_BITMAPS] decoded thumbnails and drops the
  *     ones no clip uses anymore as soon as the bound is exceeded
@@ -44,10 +48,15 @@ object ClipFilmstrip {
     const val TILE_WIDTH_DP = 64f
 
     /**
-     * The per-clip tile cap (Klipp's "at most 8 decodes per clip",
-     * kept as a draw bound — see the object KDoc).
+     * The per-clip tile SAFETY bound (TL-M3: was Klipp's "at most 8",
+     * which stretched 8 giant tiles under zoom-in). Tiles now stay near
+     * [TILE_WIDTH_DP] at any zoom and only the VISIBLE window paints
+     * ([visibleTileRange]), so draw cost no longer needs a small cap;
+     * this bound only guards Int overflow / a degenerate tiny tile
+     * width. 4096 tiles of 64px = 262144px — above the zoom layer's
+     * 200000px content cap, so a legal block never reaches it.
      */
-    const val MAX_TILES_PER_CLIP = 8
+    const val MAX_TILES_PER_CLIP = 4096
 
     /**
      * The screen-level decoded-thumbnail cache bound (Klipp's 24 frames,
@@ -79,8 +88,7 @@ object ClipFilmstrip {
      * nominal tile width, ROUNDED UP (a partial tile still paints — the
      * last tile stretches to the block's edge, never a gap), AT LEAST 1
      * (every clip shows its source, however short), AT MOST
-     * [MAX_TILES_PER_CLIP] (a longer clip stretches its tiles — see the
-     * object KDoc). Degenerate inputs (zero/negative/NaN width,
+     * [MAX_TILES_PER_CLIP] (a safety bound — see its KDoc). Degenerate inputs (zero/negative/NaN width,
      * zero/negative/NaN tile width) all answer 1: never 0 (the caller
      * divides by the count), never a divide-by-zero. The ceil runs in
      * Float and coerces to the cap LAST, so an extreme width's
@@ -91,6 +99,36 @@ object ClipFilmstrip {
         if (widthPx <= 0f || tileWidthPx <= 0f) return 1
         val n = kotlin.math.ceil(widthPx / tileWidthPx).toInt()
         return n.coerceIn(1, MAX_TILES_PER_CLIP)
+    }
+
+    /**
+     * TL-M3: the tile indices intersecting the visible WINDOW
+     * [windowStartPx, windowEndPx] (in the BLOCK's own coordinates —
+     * the caller subtracts the block's start from scroll+viewport).
+     * Empty when the window misses the block or any input is degenerate
+     * (NaN, zero width, no tiles). A window edge sitting exactly on a
+     * tile boundary does not pull in the neighbour. Equal-span tiles
+     * (see [tileSpan]) make the index arithmetic a divide.
+     */
+    fun visibleTileRange(
+        widthPx: Float,
+        count: Int,
+        windowStartPx: Float,
+        windowEndPx: Float,
+    ): IntRange {
+        if (count <= 0 || !widthPx.isFinite() || widthPx <= 0f ||
+            !windowStartPx.isFinite() || !windowEndPx.isFinite()
+        ) {
+            return IntRange.EMPTY
+        }
+        if (windowEndPx <= 0f || windowStartPx >= widthPx || windowEndPx <= windowStartPx) {
+            return IntRange.EMPTY
+        }
+        val tileW = widthPx / count
+        val first = kotlin.math.floor(max(windowStartPx, 0f) / tileW).toInt().coerceIn(0, count - 1)
+        val last = (kotlin.math.ceil(min(windowEndPx, widthPx) / tileW).toInt() - 1)
+            .coerceIn(0, count - 1)
+        return if (last < first) IntRange.EMPTY else first..last
     }
 
     /**

@@ -8,10 +8,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -48,6 +55,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -57,12 +66,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -109,10 +124,16 @@ import com.ritim.ritimcraw.engine.SourcePathDecision
 import com.ritim.ritimcraw.ui.theme.RitimTheme
 import com.ritim.ritimcraw.ui.theme.Tnum
 import com.ritim.ritimcraw.util.Format
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -152,11 +173,17 @@ import kotlinx.coroutines.withContext
  * on-back trades a crash-window (edits since the last back) for zero
  * I/O on the gesture path.
  *
- * SCALE CHOICE (v1, documented): ONE FIXED px-per-frame
- * ([PixelsPerFrame]) — no zoom, no fit-to-width. All mapping goes
+ * ZOOM (TL-M3, replaces v1's fixed scale): the px-per-frame scale
+ * derives from a SAVEABLE dp-per-frame zoom ([TimelineZoom]; first open
+ * is the old 4dp/frame). Two fingers on the track area pinch-zoom around
+ * the finger centroid ([TimelineZoom.anchoredScroll] keeps the frame
+ * under the fingers fixed), the fit button animates to "everything on
+ * screen" (and back to the default scale). All mapping still goes
  * through [TimelineGeometry]; the content scrolls horizontally when
  * longer than the screen, ruler and lanes sharing one ScrollState so
- * the playhead lines up across rows.
+ * the playhead lines up across rows. Only the VISIBLE window of the
+ * ruler and the filmstrips is drawn, and the zoom's content-width cap
+ * keeps the lane under Compose's ~262143px layout ceiling.
  *
  * PREVIEW (the owner's timeline layout, 2026-11-13): the screen is
  * PREVIEW ON TOP, TRACKS AT THE BOTTOM — the top region renders what
@@ -390,7 +417,6 @@ fun TimelineScreen(
         }
 
         val density = LocalDensity.current
-        val pxPerFrame = with(density) { PixelsPerFrame.toPx() }
 
         // ---- TL-M2: haptics (Klipp's discipline, Ritimcraw's chain) ----
         // The tick's haptic TYPE follows ThemeSlider's fallback chain:
@@ -420,6 +446,29 @@ fun TimelineScreen(
         // drag frame; the drop commits it).
         var pendingEdit by remember { mutableStateOf<TimelineEdit?>(null) }
 
+        // ---- TL-M3: zoom state (see KDoc, ZOOM) ----
+        // dp per frame, saveable (rotation + process death keep the
+        // zoom); first open = the old fixed 4dp scale. EVERY reader goes
+        // through [currentPxPerFrame]: the gesture closures live inside
+        // long-lived pointerInput blocks, so they must read the state
+        // at CALL time, never a px value captured at composition.
+        var dpPerFrame by rememberSaveable {
+            mutableStateOf(TimelineZoom.DEFAULT_DP_PER_FRAME)
+        }
+        // The lane viewport's width in px (0 until first measured).
+        var viewportWidthPx by remember { mutableStateOf(0) }
+        val tailPx = with(density) { ContentTailPx.toPx() }
+        val snapThresholdPx = with(density) { SnapThreshold.toPx() }
+        fun currentPxPerFrame(): Float {
+            val len = TimelineOps.resolveLength(dragPreview ?: project)
+            return density.density *
+                TimelineZoom.effectiveDpPerFrame(dpPerFrame, len, density.density)
+        }
+        val pxPerFrame = currentPxPerFrame()
+        /** The snap pull, converted from screen distance at the CURRENT scale. */
+        fun snapThresholdNow(): Double =
+            TimelineGeometry.snapThresholdFrames(currentPxPerFrame(), snapThresholdPx)
+
         fun gestureStart(token: String, candidates: List<Double>) {
             if (drag.token != null) return // one gesture at a time
             drag.begin(token, candidates)
@@ -429,8 +478,8 @@ fun TimelineScreen(
             if (drag.token != "m:$clipId") return
             drag.accumulatedPx += dxPx
             val clip = project.clip(clipId) ?: return
-            val delta = TimelineGeometry.dragDeltaFrames(drag.accumulatedPx, pxPerFrame)
-            val start = TimelineGeometry.moveDragStart(clip, delta, drag.candidates, SnapThresholdFrames)
+            val delta = TimelineGeometry.dragDeltaFrames(drag.accumulatedPx, currentPxPerFrame())
+            val start = TimelineGeometry.moveDragStart(clip, delta, drag.candidates, snapThresholdNow())
             // TL-M2 snap tick: the drag's RAW position (pre-clamp, the
             // same input snapAppliedTo reads) landing on a NEW magnet
             // ticks — the finger feels the stick the eye sees. The
@@ -439,7 +488,7 @@ fun TimelineScreen(
             val landed = TimelineGeometry.snapAppliedTo(
                 clip.timelineRange.start + delta,
                 drag.candidates,
-                SnapThresholdFrames,
+                snapThresholdNow(),
             )
             if (TimelineHaptics.shouldTick(drag.lastSnap, landed)) tick()
             drag.lastSnap = landed
@@ -452,7 +501,7 @@ fun TimelineScreen(
             if (drag.token != "t:$clipId:${edge.name}") return
             drag.accumulatedPx += dxPx
             val clip = project.clip(clipId) ?: return
-            val delta = TimelineGeometry.dragDeltaFrames(drag.accumulatedPx, pxPerFrame)
+            val delta = TimelineGeometry.dragDeltaFrames(drag.accumulatedPx, currentPxPerFrame())
             // TL-M2 (audit N1): a trim edge has no snap candidates of
             // its own (the model's trim is shrink-only against
             // sourceRange, no magnet rule) and a trim gesture does not
@@ -509,6 +558,102 @@ fun TimelineScreen(
         }
         val scroll = rememberScrollState()
 
+        // ---- TL-M3: zoom control (pinch + fit), see KDoc, ZOOM ----
+        val zoomScope = rememberCoroutineScope()
+        // The scroll the next layout must land on after a zoom step. The
+        // ScrollState's maxValue only updates AFTER the layout that
+        // measures the new content width, so a scrollTo issued in the
+        // same breath as the zoom write would clamp against the OLD
+        // width (zoom-in would lose the anchor). The pending value is
+        // applied from onGloballyPositioned (post-layout), with a
+        // two-frame fallback effect so it can never linger.
+        var pendingScroll by remember { mutableStateOf<Int?>(null) }
+        var zoomJob by remember { mutableStateOf<Job?>(null) }
+        // The previous limit state of the running pinch (plain holder —
+        // read/written in the pointer handler only; see TimelineHaptics).
+        var lastZoomLimit by remember { mutableStateOf(TimelineZoom.Limit.NONE) }
+
+        fun applyPendingScroll() {
+            val target = pendingScroll ?: return
+            pendingScroll = null
+            zoomScope.launch(start = CoroutineStart.UNDISPATCHED) { scroll.scrollTo(target) }
+        }
+        LaunchedEffect(pendingScroll) {
+            if (pendingScroll != null) {
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+                applyPendingScroll()
+            }
+        }
+
+        /**
+         * Applies [newDp] (clamped) and anchors the scroll so the frame
+         * under [focalX] (viewport coordinates) stays put. Returns the
+         * zoom's limit state after the step.
+         */
+        fun zoomTo(newDp: Float, focalX: Float): TimelineZoom.Limit {
+            val d = density.density
+            val vp = viewportWidthPx.toFloat()
+            val clamped = TimelineZoom.clamp(newDp, length, vp, d, tailPx)
+            val limit = TimelineZoom.limitOf(clamped, length, vp, d, tailPx)
+            if (clamped == dpPerFrame) return limit
+            val oldPx = currentPxPerFrame()
+            val newPx = d * TimelineZoom.effectiveDpPerFrame(clamped, length, d)
+            val oldScroll = (pendingScroll ?: scroll.value).toFloat()
+            pendingScroll = TimelineZoom
+                .anchoredScroll(oldScroll, oldPx, newPx, focalX)
+                .roundToInt()
+            dpPerFrame = clamped
+            return limit
+        }
+
+        // Fit toggle: everything on screen — or, when already fit, back
+        // to the default scale. Animated in LOG space (a constant
+        // perceived zoom speed), anchored on the viewport centre.
+        fun toggleFit() {
+            val d = density.density
+            val vp = viewportWidthPx.toFloat()
+            val target = if (TimelineZoom.isFit(dpPerFrame, length, vp, d, tailPx)) {
+                TimelineZoom.DEFAULT_DP_PER_FRAME
+            } else {
+                TimelineZoom.fitDpPerFrame(length, vp, d, tailPx)
+            }
+            val from = dpPerFrame
+            zoomJob?.cancel()
+            if (from <= 0f || target <= 0f || from == target) return
+            zoomJob = zoomScope.launch {
+                animate(
+                    initialValue = ln(from),
+                    targetValue = ln(target),
+                    animationSpec = tween(durationMillis = FitAnimationMs),
+                ) { value, _ -> zoomTo(exp(value), vp / 2f) }
+                zoomTo(target, vp / 2f)
+            }
+        }
+
+        // The pinch callbacks ride rememberUpdatedState: the gesture
+        // detector below keys on Unit (so a zoom step never tears the
+        // gesture down), and must still see the latest closures.
+        val onPinchStart by rememberUpdatedState {
+            zoomJob?.cancel()
+            // Two fingers are a zoom, not a drag: a running clip
+            // move/trim is discarded, nothing committed.
+            drag.token?.let { gestureCancel(it) }
+            lastZoomLimit = TimelineZoom.Limit.NONE
+        }
+        val onPinch by rememberUpdatedState { factor: Float, focalX: Float ->
+            // (audit M3) pinch from the zoom the user actually SEES: the saved
+            // value can sit above the content-width cap on a long timeline,
+            // and the first pinch-out would otherwise only land on the cap.
+            val seenDp = TimelineZoom.effectiveDpPerFrame(dpPerFrame, length, density.density)
+            val next = TimelineZoom.applyPinch(
+                seenDp, factor, length, viewportWidthPx.toFloat(), density.density, tailPx,
+            )
+            val limit = zoomTo(next, focalX)
+            if (TimelineHaptics.shouldLimitTick(lastZoomLimit, limit)) tick()
+            lastZoomLimit = limit
+        }
+
         // ---- TL-M1: the filmstrip bitmap cache ----
         // ONE decoded thumbnail per SOURCE, decoded once and kept for
         // the screen's life (the clips of one source share its bitmap —
@@ -563,12 +708,12 @@ fun TimelineScreen(
         var lastScrubFrame by remember { mutableStateOf<Double?>(null) }
         val scrub: (Float) -> Unit = { xPx ->
             isPlaying = false
-            val raw = TimelineGeometry.pxToFrame(xPx, pxPerFrame)
+            val raw = TimelineGeometry.pxToFrame(xPx, currentPxPerFrame())
             val edges = TimelineOps.snapCandidates(project, listOf(0.0, length))
             val snapped = TimelineOps.snap(
                 raw,
                 edges,
-                SnapThresholdFrames,
+                snapThresholdNow(),
             )
             val target = snapped.coerceIn(0.0, length)
             val prev = lastScrubFrame
@@ -996,6 +1141,24 @@ fun TimelineScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                    // TL-M3: zoom-to-fit toggle, pinned to the preview's
+                    // top-end corner right above the ruler (the top bar
+                    // is already full on a 360dp phone).
+                    if (displayProject.clips.isNotEmpty()) {
+                        IconButton(
+                            onClick = ::toggleFit,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_timeline_fit),
+                                contentDescription = stringResource(R.string.timeline_zoom_fit),
+                                tint = Color.White,
+                            )
+                        }
+                    }
                 }
                 if (displayProject.clips.isEmpty()) {
                     Spacer(Modifier.height(16.dp))
@@ -1024,6 +1187,19 @@ fun TimelineScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .onSizeChanged { viewportWidthPx = it.width }
+                                // Pinch zoom sits OUTSIDE the scroll (so
+                                // positions are viewport-relative) and
+                                // watches the Initial pass: one finger is
+                                // never touched; two fingers zoom and
+                                // consume, which cancels any clip drag /
+                                // scroll already under way.
+                                .pointerInput(Unit) {
+                                    detectPinchZoom(
+                                        onPinchStart = { onPinchStart() },
+                                        onPinch = { factor, focalX -> onPinch(factor, focalX) },
+                                    )
+                                }
                                 .horizontalScroll(scroll),
                         ) {
                             val contentWidthDp = with(density) {
@@ -1033,7 +1209,8 @@ fun TimelineScreen(
                             Box(
                                 modifier = Modifier
                                     .width(contentWidthDp)
-                                    .height(IntrinsicSize.Min),
+                                    .height(IntrinsicSize.Min)
+                                    .onGloballyPositioned { applyPendingScroll() },
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(LaneSpacing),
@@ -1042,6 +1219,8 @@ fun TimelineScreen(
                                         lengthFrames = length,
                                         fps = displayProject.output.fps,
                                         pxPerFrame = pxPerFrame,
+                                        scrollPx = { scroll.value },
+                                        viewportPx = viewportWidthPx,
                                         onScrub = scrub,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1055,6 +1234,8 @@ fun TimelineScreen(
                                             ),
                                             trackKind = track.kind,
                                             pxPerFrame = pxPerFrame,
+                                            scrollPx = { scroll.value },
+                                            viewportPx = viewportWidthPx,
                                             fps = displayProject.output.fps,
                                             selectedClipId = selectedClipId,
                                             sourceNames = sourceNames,
@@ -1394,9 +1575,6 @@ fun TimelineScreen(
     }
 }
 
-/** v1's fixed scale (see TimelineScreen KDoc, SCALE CHOICE). */
-private val PixelsPerFrame = 4.dp
-
 /**
  * The layout split (the owner's timeline layout, 2026-11-13): preview
  * on top takes ~40% of the body, the tracks at the bottom take the
@@ -1423,8 +1601,51 @@ private val NeutralGrade = GradeK()
  */
 private const val SessionOpenSettleMs = 120L
 
-/** Snap pull distance in frames (TL-07) — one screen constant. */
-private const val SnapThresholdFrames = 2.0
+/**
+ * Snap pull distance on SCREEN (TL-07, TL-M3): a constant ~14dp at any
+ * zoom, converted to frames per scale by
+ * [TimelineGeometry.snapThresholdFrames] (the old fixed 2 frames was 8dp
+ * at the default zoom, 128dp at max zoom and a sliver zoomed out).
+ */
+private val SnapThreshold = 14.dp
+
+/** The fit toggle's animation length (TL-M3), in ms. */
+private const val FitAnimationMs = 280
+
+/**
+ * The pinch detector (TL-M3). Watches the INITIAL pass — before any
+ * child — and acts only while two or more pointers are down: it then
+ * reports the zoom ratio since the previous event and the centroid's
+ * x (viewport coordinates), and CONSUMES every change, so the clip
+ * drag / trim / scroll / ruler scrub that the first finger started is
+ * cancelled by the framework (their loops end on a consumed change) and
+ * the leftover finger cannot start a new one mid-pinch. With one pointer
+ * nothing is consumed: taps, drags, scrolling and scrubbing behave
+ * exactly as before.
+ */
+private suspend fun PointerInputScope.detectPinchZoom(
+    onPinchStart: () -> Unit,
+    onPinch: (factor: Float, focalX: Float) -> Unit,
+) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var pinching = false
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val pressed = event.changes.count { it.pressed }
+            if (pressed >= 2) {
+                if (!pinching) {
+                    pinching = true
+                    onPinchStart()
+                }
+                val zoom = event.calculateZoom()
+                val centroid = event.calculateCentroid(useCurrent = true)
+                if (zoom != 1f && centroid.isSpecified) onPinch(zoom, centroid.x)
+            }
+            if (pinching) event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    }
+}
 
 /** The ruler band's height. */
 private val RulerHeight = 32.dp
@@ -1442,6 +1663,15 @@ private val ClipHeight = 48.dp
  */
 private val TrimZoneWidth = 16.dp
 
+/**
+ * (audit M2) The window used before the lane's real viewport width is
+ * measured (first composition): the draw scopes' own width is the WHOLE
+ * content (up to ~200k px), so an unmeasured first frame would lay out
+ * every ruler label and filmstrip tile once. No phone/tablet viewport is
+ * wider than this; the measured width replaces it from the next frame.
+ */
+private const val FALLBACK_VIEWPORT_PX = 4096f
+
 /** The pinned track header column's width. */
 private val TrackHeaderWidth = 88.dp
 
@@ -1452,19 +1682,15 @@ private val LaneSpacing = 4.dp
 private val ContentTailPx = 64.dp
 
 /**
- * The ruler's minimum on-screen major spacing, in dp (owner device
- * feedback 2026-11-13 — the old raw-px 96 collided on the device):
- * labels render labelSmall+tnum at dp-scaled widths (a full
- * HH:MM:SS:FF is ~76dp wide; the adaptive MM:SS ~24dp), and
- * [PixelsPerFrame] is itself 4dp — so the spacing budget must be
- * density-aware too or it buys a different amount of label per
- * device. 96dp fits the widest label with a ~20dp gutter, and the
- * dp-for-dp ratio against the scale (96/4 = 24 frames) is the same
- * on every device — the ladder's choice becomes device-independent.
- * Converted to px at the call site (the PanelSheet.VELOCITY_THRESHOLD
- * pattern — dp so the value is readable here, px where it compares).
+ * The gap kept between two adjacent major labels, in dp (TL-M3: the
+ * spacing budget is now the MEASURED label width of each regime plus
+ * this gutter, replacing the old flat 96dp — a plain `0:05` needs a
+ * fraction of what `0:00.33` does). 16dp reads as clear air at labelSmall.
  */
-private val MajorLabelSpacing = 96.dp
+private val MajorLabelGutter = 16.dp
+
+/** The smallest on-screen distance between two minor ticks, in dp. */
+private val MinorTickSpacing = 6.dp
 
 /**
  * The VIDEO and AUDIO tracks in stacking order — v1's rendered rows
@@ -1484,22 +1710,28 @@ private fun audioTrackIdOf(project: TimelineProject): String? =
 // ---------------------------------------------------------------------------
 
 /**
- * The frame ruler: major ticks with ADAPTIVE labels + minor ticks,
- * spanning 0..resolveLength (TL-17) — the model's own length rule,
- * never a UI guess. The label regime follows the ladder step the
- * ruler chose (TimelineGeometry.labelFieldsFor — full timecodes only
- * when the timeline runs an hour; MM:SS at second-scale steps; bare
- * frame numbers when a major is every few frames). One Canvas paints
- * every tick and label (a long timeline has hundreds of ticks — one
- * draw pass, not hundreds of layout nodes). Tapping or dragging the
- * ruler scrubs the playhead; the scrub consumes the gesture, so
- * dragging the ruler never scrolls the timeline.
+ * The time ruler (TL-17, TL-M3): TIME-ALIGNED major ticks (round
+ * second/minute boundaries; see TimelineGeometry.rulerStepCandidatesFrames)
+ * with a zoom-aware label regime — far/mid zoom labels are `M:SS`
+ * (`H:MM:SS` on an hour-long timeline), and the centisecond field
+ * appears ONLY when the step is below one second (the owner's rule;
+ * TimelineGeometry.labelStyleFor). The label spacing budget is the
+ * MEASURED width of each style's widest label plus a gutter, so a wider
+ * label never crowds its neighbour. One Canvas paints only the VISIBLE
+ * window's ticks and labels (the canvas is as wide as the zoomed
+ * content — up to 200000px — but a screen shows ~1000px of it).
+ * Tapping or dragging the ruler scrubs the playhead; the scrub consumes
+ * the gesture, so dragging the ruler never scrolls the timeline. The
+ * gesture handlers key on Unit and read the latest onScrub, so a zoom
+ * step never tears an in-flight scrub down.
  */
 @Composable
 private fun TimelineRuler(
     lengthFrames: Double,
     fps: Int,
     pxPerFrame: Float,
+    scrollPx: () -> Int,
+    viewportPx: Int,
     onScrub: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1507,26 +1739,49 @@ private fun TimelineRuler(
     val minorColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val labelStyle = MaterialTheme.typography.labelSmall.merge(Tnum)
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val density = LocalDensity.current
-    val minMajorPx = with(density) { MajorLabelSpacing.toPx() }
+    val gutterPx = with(density) { MajorLabelGutter.toPx() }
+    val minMinorPx = with(density) { MinorTickSpacing.toPx() }
+    val currentOnScrub by rememberUpdatedState(onScrub)
     Canvas(
         modifier
-            .pointerInput(lengthFrames, pxPerFrame) {
-                detectTapGestures { offset -> onScrub(offset.x) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> currentOnScrub(offset.x) }
             }
-            .pointerInput(lengthFrames, pxPerFrame) {
+            .pointerInput(Unit) {
                 detectDragGestures { change, _ ->
                     change.consume()
-                    onScrub(change.position.x)
+                    currentOnScrub(change.position.x)
                 }
             },
     ) {
-        val step = TimelineGeometry.majorStepFor(pxPerFrame, minMajorPx)
-        // The label regime follows the step the ruler just chose: one
-        // ruler, one label shape (see TimelineGeometry.labelFieldsFor).
-        val labelFields = TimelineGeometry.labelFieldsFor(step, fps, lengthFrames)
-        val ticks = TimelineGeometry.rulerTicks(lengthFrames, step)
+        // Per-style spacing budget = measured widest label + gutter,
+        // memoised for this draw (a handful of styles, ~16 candidates).
+        val widths = HashMap<TimelineGeometry.RulerLabelStyle, Float>()
+        val minMajorPxFor: (TimelineGeometry.RulerLabelStyle) -> Float = { style ->
+            widths.getOrPut(style) {
+                val sample = TimelineGeometry.timeLabelText(
+                    (3600.0 + 11 * 60 + 11) * fps.coerceAtLeast(1) + 0.0,
+                    fps,
+                    style,
+                )
+                textMeasurer.measure(sample, labelStyle).size.width + gutterPx
+            }
+        }
+        val step = TimelineGeometry.majorStepFramesFor(pxPerFrame, fps, lengthFrames, minMajorPxFor)
+        val style = TimelineGeometry.labelStyleFor(step, fps, lengthFrames)
+        val divisions = TimelineGeometry.minorDivisionsFor(step, pxPerFrame, minMinorPx)
+        // Reading the scroll HERE (draw scope) re-draws on scroll only.
+        val window = TimelineGeometry.visibleFrameWindow(
+            scrollPx = scrollPx().toFloat(),
+            viewportPx = (if (viewportPx > 0) viewportPx.toFloat() else size.width.coerceAtMost(FALLBACK_VIEWPORT_PX)),
+            pxPerFrame = pxPerFrame,
+            marginPx = minMajorPxFor(style),
+        )
+        val ticks = TimelineGeometry.rulerTicksIn(
+            lengthFrames, step, divisions, window.start, window.end,
+        )
         val tickBottom = size.height * 0.55f
         ticks.forEach { tick ->
             val x = TimelineGeometry.frameToPx(tick.frame, pxPerFrame)
@@ -1539,12 +1794,8 @@ private fun TimelineRuler(
             )
         }
         ticks.filter { it.major }.forEach { tick ->
-            // tnum labels (DESIGN.md Typography): fixed-width fields
-            // from the house Format, so digits never reflow — and the
-            // regime drops fields the step cannot resolve (a dense
-            // ruler labels MM:SS, not a crowding HH:MM:SS:FF).
-            val us = frameToUs(tick.frame, fps)
-            val text = TimelineGeometry.majorLabelText(us, fps, labelFields, tick.frame)
+            // tnum labels (DESIGN.md Typography): digits never reflow.
+            val text = TimelineGeometry.timeLabelText(tick.frame, fps, style)
             val label = textMeasurer.measure(text, labelStyle)
             val x = TimelineGeometry.frameToPx(tick.frame, pxPerFrame)
             drawText(
@@ -1617,6 +1868,8 @@ private fun TimelineTrackLane(
     clips: List<TimelineClip>,
     trackKind: TrackKind,
     pxPerFrame: Float,
+    scrollPx: () -> Int,
+    viewportPx: Int,
     fps: Int,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
@@ -1640,6 +1893,8 @@ private fun TimelineTrackLane(
             ClipBlock(
                 clip = clip,
                 pxPerFrame = pxPerFrame,
+                scrollPx = scrollPx,
+                viewportPx = viewportPx,
                 fps = fps,
                 // The filmstrip's track gate (see ClipFilmstrip's KDoc,
                 // TL-M1): only a VIDEO block paints the source's frames.
@@ -1711,6 +1966,8 @@ private fun TimelineTrackLane(
 private fun ClipBlock(
     clip: TimelineClip,
     pxPerFrame: Float,
+    scrollPx: () -> Int,
+    viewportPx: Int,
     fps: Int,
     showFilmstrip: Boolean,
     selected: Boolean,
@@ -1788,6 +2045,9 @@ private fun ClipBlock(
             ClipFilmstripCanvas(
                 bitmap = filmstrip,
                 widthPx = with(density) { widthDp.toPx() },
+                blockStartPx = with(density) { startDp.toPx() },
+                scrollPx = scrollPx,
+                viewportPx = viewportPx,
                 selected = selected,
                 modifier = Modifier
                     .matchParentSize()
@@ -1846,6 +2106,23 @@ private fun ClipBlock(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.CenterStart)
+                // TL-M3 sticky label: on a zoomed-in clip wider than the
+                // screen the name follows the viewport's left edge (clamped
+                // inside the block) instead of scrolling away with the
+                // block's start. The scroll is read in the PLACEMENT block,
+                // so scrolling only re-places the label, never recomposes.
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        val offset = TimelineGeometry.stickyLabelOffsetPx(
+                            scrollPx = scrollPx(),
+                            clipStartPx = with(density) { startDp.roundToPx() },
+                            clipWidthPx = with(density) { widthDp.roundToPx() },
+                            labelWidthPx = placeable.width,
+                        )
+                        placeable.placeRelative(offset, 0)
+                    }
+                }
                 .padding(horizontal = 6.dp),
         )
         // The trim edge strips (TL-04): transparent grab areas at the
@@ -1992,6 +2269,9 @@ private fun filmstripBitmapFor(
 private fun ClipFilmstripCanvas(
     bitmap: ImageBitmap,
     widthPx: Float,
+    blockStartPx: Float,
+    scrollPx: () -> Int,
+    viewportPx: Int,
     selected: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -2008,7 +2288,14 @@ private fun ClipFilmstripCanvas(
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
     Canvas(modifier = modifier) {
-        for (i in 0 until count) {
+        // TL-M3: only the tiles inside the visible scroll window paint
+        // (a zoomed-in block can be 200000px wide). The window is the
+        // viewport in BLOCK coordinates, one tile of slack each side.
+        // Reading the scroll here re-draws the canvas on scroll only.
+        val windowStart = scrollPx() - blockStartPx - tileWidthPx
+        val viewW = if (viewportPx > 0) viewportPx.toFloat() else size.width.coerceAtMost(FALLBACK_VIEWPORT_PX)
+        val windowEnd = windowStart + viewW + 2 * tileWidthPx
+        for (i in ClipFilmstrip.visibleTileRange(widthPx, count, windowStart, windowEnd)) {
             val span = ClipFilmstrip.tileSpan(widthPx, count, i)
             val src = ClipFilmstrip.centerCropSrcRect(
                 srcW = bitmap.width,

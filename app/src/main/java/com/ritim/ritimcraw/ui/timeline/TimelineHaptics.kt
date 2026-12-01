@@ -55,4 +55,15 @@ object TimelineHaptics {
         val hi = max(from, to)
         return edges.any { it > lo && it <= hi }
     }
+
+    /**
+     * TL-M3 ZOOM LIMIT TICK: does a zoom step deserve a tick? Only on
+     * ENTERING a limit ([TimelineZoom.Limit.MIN]/[TimelineZoom.Limit.MAX]
+     * after a different state) — a pinch that keeps pushing against the
+     * wall stays silent (no spam), leaving the wall is silent, and
+     * re-entering after leaving ticks again. The caller keeps the
+     * previous limit in a plain (non-recomposing) variable.
+     */
+    fun shouldLimitTick(previous: TimelineZoom.Limit, now: TimelineZoom.Limit): Boolean =
+        now != TimelineZoom.Limit.NONE && now != previous
 }
