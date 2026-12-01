@@ -79,7 +79,7 @@ class TimelineToolbarModelTest {
         assertEquals(
             listOf(
                 Action.SPLIT, Action.TRIM_START, Action.TRIM_END,
-                Action.DUPLICATE, Action.REMOVE, Action.CAPTIONS,
+                Action.DUPLICATE, Action.REMOVE, Action.CAPTIONS, Action.ADD,
             ),
             actions(list),
         )
@@ -91,16 +91,21 @@ class TimelineToolbarModelTest {
         assertEquals(
             listOf(
                 Action.SPLIT, Action.TRIM_START, Action.TRIM_END,
-                Action.DUPLICATE, Action.REMOVE, Action.AUDIO, Action.CAPTIONS,
+                Action.DUPLICATE, Action.REMOVE, Action.AUDIO, Action.CAPTIONS, Action.ADD,
             ),
             actions(list),
         )
     }
 
     @Test
-    fun a_selected_clip_does_not_list_add_or_fit() {
-        val a = actions(items(selected = clip(), playhead = 150.0))
-        assertFalse(Action.ADD in a)
+    fun a_selected_clip_still_offers_add_last_but_not_fit() {
+        // (audit) adding the next clip must stay one tap away while a clip is
+        // selected: a new clip is auto-selected, so without ADD in the clip
+        // toolbar every second add needs a deselect or a scroll to the end.
+        val list = items(selected = clip(), playhead = 150.0)
+        val a = actions(list)
+        assertEquals(Action.ADD, a.last())
+        assertTrue(enabled(list, Action.ADD))
         assertFalse(Action.FIT in a)
     }
 
@@ -173,6 +178,5 @@ class TimelineToolbarModelTest {
     fun no_item_appears_twice() {
         val list = actions(items(selected = clip(), playhead = 150.0, hasAudioHalf = true))
         assertEquals(list.size, list.toSet().size)
-        assertNull(list.firstOrNull { it == Action.ADD })
     }
 }

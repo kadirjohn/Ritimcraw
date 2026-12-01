@@ -74,6 +74,10 @@ object TimelineToolbarModel {
             add(Item(Action.REMOVE, enabled = true))
             if (state.hasAudioHalf) add(Item(Action.AUDIO, enabled = true))
             add(Item(Action.CAPTIONS, enabled = true))
+            // Audit: ADD stays one tap away with a clip selected (a new clip
+            // is auto-selected; the "+" is only drawn while the clip end is
+            // on screen). Last, so the editing tools keep the leading slots.
+            add(Item(Action.ADD, enabled = true))
         }
     }
 }

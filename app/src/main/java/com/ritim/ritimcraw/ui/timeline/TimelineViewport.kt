@@ -240,8 +240,10 @@ object TimelineViewport {
     /**
      * TL-M4b: the left px of the "+" add button — [gapPx] right of the last
      * clip's end — or null when that end is not inside the viewport
-     * (0..[viewportPx], edges included): the button belongs to the visible
-     * clip end and is not drawn when the end has scrolled away. Garbage = null.
+     * (0..[viewportPx], edges included) or, with a [sizePx], when the whole
+     * button would not fit before the right edge: the button belongs to the
+     * visible clip end and is not drawn when the end has scrolled away.
+     * Garbage = null.
      */
     fun addButtonLeft(
         endFrame: Double,
@@ -250,12 +252,18 @@ object TimelineViewport {
         pxPerFrame: Float,
         viewportPx: Float,
         gapPx: Float,
+        sizePx: Float = 0f,
     ): Float? {
         if (!endFrame.isFinite() || !playhead.isFinite() || !validScale(pxPerFrame)) return null
         if (!viewportPx.isFinite() || viewportPx <= 0f || !centerX.isFinite()) return null
         val endX = frameToScreenXDouble(endFrame, playhead, centerX, pxPerFrame)
         if (endX < 0.0 || endX > viewportPx.toDouble()) return null
-        return (endX + (if (gapPx.isFinite() && gapPx > 0f) gapPx else 0f)).toFloat()
+        val gap = if (gapPx.isFinite() && gapPx > 0f) gapPx else 0f
+        val size = if (sizePx.isFinite() && sizePx > 0f) sizePx else 0f
+        // (audit) the WHOLE button must fit: a half-cut "+" at the right edge
+        // is hidden until the end scrolls in (the toolbar's Add stays).
+        if (size > 0f && endX + gap + size > viewportPx.toDouble()) return null
+        return (endX + gap).toFloat()
     }
 
     /**

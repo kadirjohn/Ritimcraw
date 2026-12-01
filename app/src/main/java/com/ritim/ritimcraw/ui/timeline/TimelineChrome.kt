@@ -392,7 +392,9 @@ internal fun TimelineAddButton(
     val gapPx = with(density) { AddButtonGap.toPx() }
     val sizePx = with(density) { AddButtonSize.roundToPx() }
     val laneTopPx = with(density) {
-        rulerHeight.toPx() + videoLaneIndex.coerceAtLeast(0) * (laneHeight + LaneSpacing).toPx()
+        // + one LaneSpacing: the surface leaves that gap above the FIRST lane too (audit).
+        rulerHeight.toPx() + LaneSpacing.toPx() +
+            videoLaneIndex.coerceAtLeast(0) * (laneHeight + LaneSpacing).toPx()
     }
     val laneHeightPx = with(density) { laneHeight.toPx() }
     Layout(
@@ -420,6 +422,7 @@ internal fun TimelineAddButton(
             pxPerFrame = pxPerFrame,
             viewportPx = constraints.maxWidth.toFloat(),
             gapPx = gapPx,
+            sizePx = sizePx.toFloat(),
         )
         if (left == null || measurables.isEmpty()) {
             layout(constraints.maxWidth, constraints.maxHeight) {}

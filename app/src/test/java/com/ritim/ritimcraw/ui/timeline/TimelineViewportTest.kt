@@ -507,6 +507,17 @@ class TimelineViewportTest {
     }
 
     @Test
+    fun the_add_button_is_hidden_when_it_would_be_cut_by_the_right_edge() {
+        // (audit) end x 960 + gap 12 + a 48px button = 1020 > viewport 1000:
+        // a half-cut button is hidden until the end scrolls in (sizePx given).
+        assertNull(TimelineViewport.addButtonLeft(146.0, 100.0, 500f, 10f, 1000f, 12f, sizePx = 48f))
+        // end x 930 + 12 + 48 = 990 <= 1000: the whole button fits.
+        assertEquals(942f, TimelineViewport.addButtonLeft(143.0, 100.0, 500f, 10f, 1000f, 12f, sizePx = 48f)!!, eps)
+        // exactly flush at the right edge still shows (<=).
+        assertEquals(940f, TimelineViewport.addButtonLeft(142.8, 100.0, 500f, 10f, 1000f, 12f, sizePx = 48f)!!, 0.5f)
+    }
+
+    @Test
     fun the_add_button_refuses_garbage() {
         assertNull(TimelineViewport.addButtonLeft(Double.NaN, 100.0, 500f, 10f, 1000f, 12f))
         assertNull(TimelineViewport.addButtonLeft(120.0, Double.NaN, 500f, 10f, 1000f, 12f))
