@@ -379,6 +379,66 @@ object TimelineOps {
     }
 
     // ---------------------------------------------------------------
+    // TL-P1: project fps change (re-sampling the frame grid)
+    // ---------------------------------------------------------------
+
+    /**
+     * Changes the project fps to [newFps] WITHOUT changing any real-time
+     * duration. Every range in the model is a frame number on the project
+     * grid (the TIMEBASE CONTRACT), so a bare `output.copy(fps = ...)`
+     * would silently stretch or squash the whole movie (30 -> 24 with the
+     * same frame numbers = 25% longer). This re-samples instead:
+     * frame' = round(frame * newFps / oldFps) for every clip's timeline
+     * and source range, [TimelineProject.projectEnd] and
+     * [TimelineProject.backgroundDuration].
+     *
+     * Rules (locked by TimelineRetimeTest):
+     *  - Edges round INDEPENDENTLY on the timeline, so clips that shared an
+     *    edge keep sharing it (no gap, no overlap appears from rounding).
+     *  - The source range keeps its rounded START and takes the timeline
+     *    range's new DURATION — the model's equal-duration invariant (and
+     *    the TL-04 one-timebase trim rule) hold by construction.
+     *  - A clip never collapses: a non-empty clip stays at least 1 frame
+     *    (it may then overlap its neighbour by that frame — shorter-than-
+     *    a-frame content is not representable on the new grid). An
+     *    originally empty clip stays empty.
+     *  - Subtitle cues are microseconds and track/clip ids and links are
+     *    not grid values: all untouched.
+     *  - Resolved length in seconds is preserved to within one new frame
+     *    per edge; going back and forth is within one frame, not exact
+     *    (rounding is lossy) — the undo transaction therefore restores
+     *    a SNAPSHOT, never retimes back ([TimelineEdit.Retime]).
+     *
+     * Same fps returns the SAME instance (a no-op).
+     */
+    fun retime(project: TimelineProject, newFps: Int): TimelineProject {
+        require(newFps > 0) { "project fps $newFps is not a usable timebase" }
+        val oldFps = project.output.fps
+        require(oldFps > 0) { "project fps $oldFps is not a usable timebase" }
+        if (newFps == oldFps) return project
+        val scale = newFps.toDouble() / oldFps.toDouble()
+        fun grid(frame: Double): Double = kotlin.math.floor(frame * scale + 0.5)
+        val clips = project.clips.map { clip ->
+            val t = clip.timelineRange
+            val start = grid(t.start)
+            var end = grid(t.end)
+            if (t.duration > 0.0 && end <= start) end = start + 1.0
+            if (t.duration <= 0.0) end = start
+            val srcStart = grid(clip.sourceRange.start)
+            clip.copy(
+                timelineRange = FrameRange(start, end),
+                sourceRange = FrameRange(srcStart, srcStart + (end - start)),
+            )
+        }
+        return project.copy(
+            output = project.output.copy(fps = newFps),
+            clips = clips,
+            projectEnd = project.projectEnd?.let(::grid),
+            backgroundDuration = project.backgroundDuration?.let(::grid),
+        )
+    }
+
+    // ---------------------------------------------------------------
     // TL-17: timeline length resolution
     // ---------------------------------------------------------------
 

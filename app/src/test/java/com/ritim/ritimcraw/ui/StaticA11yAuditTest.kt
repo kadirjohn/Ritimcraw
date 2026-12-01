@@ -741,6 +741,11 @@ class StaticA11yAuditTest {
         // thumbnail Image — the row's own clickable carries the merged
         // "name, resolution, duration" description (the Library row's
         // thumbnail convention); reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 62
+        // (TL-P1 timeline settings sheet, 2026-12-01) 61 -> 63 (+2): the
+        // sheet's SettingRow chevron and OptionRow check — each beside its
+        // row's own label Text (the export panel's identical glyphs) —
+        // reviewed, decorative.
+        // (merged S1 + P1: 61 + 1 + 2) = 64
+        const val DECORATIVE_NULL_COUNT = 64
     }
 }

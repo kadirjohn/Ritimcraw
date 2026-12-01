@@ -27,6 +27,8 @@ object TimelineToolbarModel {
     enum class Action {
         ADD, FIT,
         SPLIT, TRIM_START, TRIM_END, DUPLICATE, REMOVE, AUDIO, CAPTIONS,
+        /** TL-P1: the project settings sheet (resolution / fps / orientation). */
+        SETTINGS,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -53,6 +55,7 @@ object TimelineToolbarModel {
             return buildList {
                 add(Item(Action.ADD, enabled = true))
                 if (state.hasClips) add(Item(Action.FIT, enabled = true))
+                add(Item(Action.SETTINGS, enabled = true))
             }
         }
         val ph = state.playheadFrame
@@ -78,6 +81,8 @@ object TimelineToolbarModel {
             // is auto-selected; the "+" is only drawn while the clip end is
             // on screen). Last, so the editing tools keep the leading slots.
             add(Item(Action.ADD, enabled = true))
+            // TL-P1: the project settings open without deselecting.
+            add(Item(Action.SETTINGS, enabled = true))
         }
     }
 }
