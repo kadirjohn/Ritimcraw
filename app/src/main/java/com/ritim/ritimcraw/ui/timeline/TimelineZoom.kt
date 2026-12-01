@@ -22,9 +22,20 @@ import kotlin.math.min
  *    with the ruler's centisecond labels, sub-second) detail.
  *  - [MIN_DP_PER_FRAME] = 0.0001: the ABSOLUTE floor (432000 frames — 2h @
  *    60fps — still spans only 43dp at it). The USER-facing floor is higher:
- *    [clamp] never lets a pinch go below the FIT zoom (everything
- *    visible) — zooming out past "all of it on screen" shows only empty
- *    space.
+ *    [clamp] never lets a pinch go below the FIT zoom, the zoom at which
+ *    EVERY clip is on screen at EVERY playhead position (TL-Z1). It is finite
+ *    and length-based, so the zoom-out is bounded ("not forever"), yet any
+ *    number of clips can be shrunk onto one screen.
+ *
+ * WHY THE FIT IS HALF A VIEWPORT (TL-Z1): the playhead is centre-FIXED, and a
+ * frame sits at `centerX + (frame - playhead) * pxPerFrame`. The timeline's
+ * visible part therefore depends on the playhead: with the playhead at frame
+ * 0 only the right half of the screen shows content, at the end only the
+ * left half. The whole timeline is visible at every playhead position only
+ * while `px <= (viewport/2 - margin) / length`. The old fit
+ * (`viewport / length`) made the content exactly one viewport wide, so with
+ * the playhead at an end HALF of it (10 clips: the last 5) was off-screen —
+ * the owner's "there seems to be a limit to zooming out".
  *
  * THE CAP IS GONE. TL-M3 additionally bounded MAX by `200000px / (length *
  * density)` because Compose cannot lay out a size above ~262143px and the
@@ -44,6 +55,13 @@ object TimelineZoom {
     private const val LIMIT_TOLERANCE = 0.005f
     private const val FIT_TOLERANCE = 0.025f
 
+    /**
+     * The breathing room kept between the timeline's far edge and the
+     * screen's edge at the fit zoom (the end clip must not sit flush on
+     * the bezel). In dp, so it scales with density.
+     */
+    const val FIT_MARGIN_DP = 12f
+
     /** Which end of the zoom range a value sits at (the haptic's data). */
     enum class Limit { NONE, MIN, MAX }
 
@@ -54,25 +72,38 @@ object TimelineZoom {
         if (lengthFrames.isFinite() && lengthFrames > 0.0) lengthFrames else 0.0
 
     /**
-     * The zoom that makes the whole timeline span the visible width:
-     * viewport / length, in dp per frame, within the legal range. There is
-     * NO scroll tail (the playhead is centre-fixed; nothing needs to
-     * breathe past the end). An empty timeline or an unmeasured viewport
-     * answers [DEFAULT_DP_PER_FRAME].
+     * The FIT zoom (TL-Z1), in dp per frame, within the legal range: the one
+     * at which the whole timeline is on screen with the playhead ANYWHERE,
+     * `px = (viewport/2 - margin) / length` ([FIT_MARGIN_DP] converted to px
+     * by [density]). The playhead is centre-fixed, so content reaches at most
+     * `viewport/2` to each side of it; the old `viewport / length` made the
+     * content one full viewport wide and cut half of it off with the playhead
+     * at an end. The Fit button's target.
+     *
+     * Degenerate inputs: an empty timeline or an unmeasured/non-finite
+     * viewport answers [DEFAULT_DP_PER_FRAME]; a viewport so narrow that the
+     * margin eats the half-viewport falls back to a quarter of the viewport
+     * (`viewport/2 * 0.5`) so the answer stays positive.
      */
     fun fitDpPerFrame(lengthFrames: Double, viewportPx: Float, density: Float): Float {
         val len = safeLength(lengthFrames)
         val usable = if (viewportPx.isFinite()) viewportPx else 0f
         if (len <= 0.0 || usable <= 0f) return DEFAULT_DP_PER_FRAME
-        val raw = (usable / len / safeDensity(density)).toFloat()
-        return raw.coerceIn(MIN_DP_PER_FRAME, MAX_DP_PER_FRAME)
+        val d = safeDensity(density)
+        val half = usable / 2f
+        val room = half - FIT_MARGIN_DP * d
+        val span = if (room > 0f) room else half * 0.5f
+        val raw = (span / len / d).toFloat()
+        return if (raw.isFinite()) raw.coerceIn(MIN_DP_PER_FRAME, MAX_DP_PER_FRAME) else MIN_DP_PER_FRAME
     }
 
     /**
-     * The user-facing LOWER bound: the fit zoom, but never forcing a
-     * short timeline BELOW the default (when fit > default the floor is
-     * the default — pinching out of a 90-frame timeline stops at the
-     * familiar scale).
+     * The user-facing LOWER bound: the fit zoom ([fitDpPerFrame], everything
+     * visible at any playhead position), but never forcing a short timeline
+     * BELOW the default (when fit > default the floor is the default — pinching
+     * out of a 90-frame timeline stops at the familiar scale, and a single
+     * clip does not shrink needlessly). Finite and length-based: zooming out
+     * is bounded, just never short of "all of it on one screen".
      */
     fun minDpPerFrame(lengthFrames: Double, viewportPx: Float, density: Float): Float {
         val fit = fitDpPerFrame(lengthFrames, viewportPx, density)

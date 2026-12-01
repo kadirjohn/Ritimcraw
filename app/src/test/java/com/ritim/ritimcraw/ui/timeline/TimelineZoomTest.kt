@@ -16,12 +16,31 @@ import org.junit.Test
  * zooms to frame level like a 10s one. The fit zoom has no scroll tail
  * (fit = viewport / length) and the pinch's anchor is the playhead, so the
  * scroll-anchor math (anchoredScroll) is deleted along with its tests.
+ *
+ * TL-Z1: the fit/floor changed. With the centre-fixed playhead the whole
+ * timeline is on screen at EVERY playhead position only while
+ * px <= (viewport/2 - margin) / length — the old viewport / length left half
+ * the timeline off-screen with the playhead at an end. The tests below pin the
+ * new value, the playhead sweep that proves visibility, and a regression test
+ * that the OLD value cut the content.
  */
 class TimelineZoomTest {
 
     private val eps = 1e-4f
     private val density = 3f
     private val viewportPx = 900f
+
+    /** TL-Z1 edge margin in dp (mirrors TimelineZoom.FIT_MARGIN_DP on purpose: a value change must be deliberate). */
+    private val marginDp = 12f
+
+    /** The expected fit in dp/frame: (viewport/2 - margin) / length / density. */
+    private fun expectedFit(length: Double, vp: Float = viewportPx, d: Float = density): Float =
+        ((vp / 2f - marginDp * d) / length / d).toFloat()
+
+    /** Both halves of the content, in px, with the playhead at [playhead]. */
+    private fun leftExtentPx(playhead: Double, dp: Float, d: Float) = playhead * dp * d
+    private fun rightExtentPx(length: Double, playhead: Double, dp: Float, d: Float) =
+        (length - playhead) * dp * d
 
     // ---- constants ----
 
@@ -102,10 +121,11 @@ class TimelineZoomTest {
 
     @Test
     fun clamp_floors_at_default_for_a_short_timeline_where_fit_exceeds_default() {
-        // 50 frames: fit = 900/50/3 = 6 > DEFAULT
+        // 20 frames: fit = (450 - 36) / 20 / 3 = 6.9 > DEFAULT (TL-Z1: was 50 frames
+        // under fit = viewport/length; the half-viewport fit needs a shorter timeline)
         assertEquals(
             TimelineZoom.DEFAULT_DP_PER_FRAME,
-            TimelineZoom.clamp(0.01f, 50.0, viewportPx, density),
+            TimelineZoom.clamp(0.01f, 20.0, viewportPx, density),
             eps,
         )
     }
@@ -164,12 +184,162 @@ class TimelineZoomTest {
     }
 
     @Test
-    fun fit_is_the_viewport_over_the_length_with_no_tail() {
+    fun fit_is_half_the_viewport_minus_the_margin_over_the_length() {
+        // TL-Z1 (was: viewport / length): the centre-fixed playhead shows
+        // content only within viewport/2 of it on each side.
         val length = 300.0
         val fit = TimelineZoom.fitDpPerFrame(length, viewportPx, density)
-        assertEquals(viewportPx / length.toFloat() / density, fit, 1e-6f)
-        // the whole timeline spans exactly the viewport
-        assertEquals(viewportPx.toDouble(), length * fit * density, 0.5)
+        assertEquals(expectedFit(length), fit, 1e-6f)
+        // the whole timeline spans half the viewport minus the margin
+        assertEquals((viewportPx / 2f - marginDp * density).toDouble(), length * fit * density, 0.5)
+    }
+
+    @Test
+    fun ten_clips_of_ten_seconds_at_30fps_fit_example() {
+        val length = 3000.0
+        val vp = 1080f
+        val d = 2.6f
+        val fit = TimelineZoom.fitDpPerFrame(length, vp, d)
+        // (540 - 31.2) / 3000 / 2.6
+        assertEquals(0.065231f, fit, 1e-5f)
+        assertTrue(fit < TimelineZoom.DEFAULT_DP_PER_FRAME)
+        assertEquals(fit, TimelineZoom.minDpPerFrame(length, vp, d), 0f)
+    }
+
+    @Test
+    fun fit_shows_all_content_at_every_playhead_position() {
+        val length = 3000.0
+        val vp = 1080f
+        val d = 2.6f
+        val fit = TimelineZoom.fitDpPerFrame(length, vp, d)
+        var p = 0.0
+        while (p <= length) {
+            assertTrue(
+                "left of playhead=$p",
+                leftExtentPx(p, fit, d) <= vp / 2.0 - marginDp * d + 0.01,
+            )
+            assertTrue(
+                "right of playhead=$p",
+                rightExtentPx(length, p, fit, d) <= vp / 2.0 - marginDp * d + 0.01,
+            )
+            p += 50.0
+        }
+        // the three named positions, margin-free bound (viewport/2)
+        for (head in listOf(0.0, 1500.0, 3000.0)) {
+            assertTrue(leftExtentPx(head, fit, d) <= vp / 2.0)
+            assertTrue(rightExtentPx(length, head, fit, d) <= vp / 2.0)
+        }
+    }
+
+    @Test
+    fun the_old_viewport_over_length_fit_cut_the_content_at_an_end_playhead() {
+        // REGRESSION (the reason for TL-Z1): at viewport/length the content is
+        // exactly one viewport wide, centre-anchored on the playhead, so with
+        // the playhead at 0 the right 3000 frames * px = 1080px overflow the
+        // visible half (540px) — 5 of the 10 clips off-screen.
+        val length = 3000.0
+        val vp = 1080f
+        val d = 2.6f
+        val oldFitDp = vp / length.toFloat() / d
+        assertTrue(rightExtentPx(length, 0.0, oldFitDp, d) > vp / 2.0)
+        assertTrue(leftExtentPx(length, oldFitDp, d) > vp / 2.0) // playhead at end, mirror
+        // visible frames at playhead 0 under the old fit: only half
+        val visibleFrames = (vp / 2.0) / (oldFitDp * d)
+        assertEquals(1500.0, visibleFrames, 0.5)
+        // the new fit's floor is below the old one, so the new floor is reachable
+        assertTrue(TimelineZoom.fitDpPerFrame(length, vp, d) < oldFitDp)
+        assertTrue(TimelineZoom.minDpPerFrame(length, vp, d) < oldFitDp)
+    }
+
+    @Test
+    fun a_single_short_clip_does_not_shrink_below_default() {
+        // one 10s@30fps clip = 300 frames; fit = (450-36)/300/3 = 0.46 < DEFAULT
+        // is a pinch-out target; but a 20-frame timeline floors AT default.
+        assertEquals(
+            TimelineZoom.DEFAULT_DP_PER_FRAME,
+            TimelineZoom.minDpPerFrame(20.0, viewportPx, density),
+            0f,
+        )
+        assertTrue(TimelineZoom.minDpPerFrame(300.0, viewportPx, density) <= TimelineZoom.DEFAULT_DP_PER_FRAME)
+        // and it never exceeds DEFAULT for any length
+        for (len in listOf(1.0, 10.0, 90.0, 300.0, 3000.0, 432_000.0)) {
+            assertTrue(
+                "len=$len",
+                TimelineZoom.minDpPerFrame(len, viewportPx, density) <= TimelineZoom.DEFAULT_DP_PER_FRAME,
+            )
+        }
+    }
+
+    @Test
+    fun pinch_out_stops_at_the_new_floor_and_reports_min() {
+        val length = 3000.0
+        val vp = 1080f
+        val d = 2.6f
+        val floor = TimelineZoom.minDpPerFrame(length, vp, d)
+        assertEquals(floor, TimelineZoom.clamp(0.0001f, length, vp, d), 1e-7f)
+        val pinched = TimelineZoom.applyPinch(floor * 1.2f, 0.1f, length, vp, d)
+        assertEquals(floor, pinched, 1e-7f)
+        assertEquals(TimelineZoom.Limit.MIN, TimelineZoom.limitOf(pinched, length, vp, d))
+        // and a value above the floor is not a limit
+        assertEquals(
+            TimelineZoom.Limit.NONE,
+            TimelineZoom.limitOf(floor * 2f, length, vp, d),
+        )
+    }
+
+    @Test
+    fun the_floor_is_finite_and_scales_inversely_with_length() {
+        // not "forever": doubling the content halves the floor, and it is
+        // bounded below by MIN
+        val a = TimelineZoom.minDpPerFrame(3000.0, viewportPx, density)
+        val b = TimelineZoom.minDpPerFrame(6000.0, viewportPx, density)
+        assertEquals(a / 2f, b, a * 1e-4f)
+        assertTrue(b >= TimelineZoom.MIN_DP_PER_FRAME)
+    }
+
+    @Test
+    fun a_two_hour_60fps_timeline_floor_is_at_least_the_absolute_min() {
+        val length = 2.0 * 3600.0 * 60.0 // 432000
+        val fit = TimelineZoom.fitDpPerFrame(length, 1080f, 2.6f)
+        val floor = TimelineZoom.minDpPerFrame(length, 1080f, 2.6f)
+        assertTrue(fit >= TimelineZoom.MIN_DP_PER_FRAME)
+        assertTrue(floor >= TimelineZoom.MIN_DP_PER_FRAME)
+        // and everything is still visible from either end
+        assertTrue(length * fit * 2.6f <= 1080f / 2f)
+    }
+
+    @Test
+    fun degenerate_fit_inputs_are_never_negative_nan_or_zero() {
+        val cases = listOf(
+            // length, viewport, density
+            Triple(3000.0, 0f, 2.6f),
+            Triple(3000.0, -50f, 2.6f),
+            Triple(3000.0, Float.NaN, 2.6f),
+            Triple(3000.0, Float.POSITIVE_INFINITY, 2.6f),
+            Triple(0.0, 1080f, 2.6f),
+            Triple(-5.0, 1080f, 2.6f),
+            Triple(Double.NaN, 1080f, 2.6f),
+            Triple(3000.0, 1080f, 0f),
+            Triple(3000.0, 1080f, Float.NaN),
+            // margin (12dp * 3 = 36px) exceeds viewport/2 (20px): a sliver of a screen
+            Triple(3000.0, 40f, 3f),
+            Triple(3000.0, 72f, 3f), // margin == viewport/2 exactly
+        )
+        for ((len, vp, d) in cases) {
+            val fit = TimelineZoom.fitDpPerFrame(len, vp, d)
+            val floor = TimelineZoom.minDpPerFrame(len, vp, d)
+            assertTrue("fit($len,$vp,$d)=$fit", fit.isFinite() && fit > 0f)
+            assertTrue("floor($len,$vp,$d)=$floor", floor.isFinite() && floor > 0f)
+            assertTrue("fit>=MIN", fit >= TimelineZoom.MIN_DP_PER_FRAME)
+        }
+    }
+
+    @Test
+    fun a_margin_wider_than_the_half_viewport_falls_back_to_half_of_half() {
+        // viewport 40px, density 3: margin 36 > 20. fit = max(MIN, 40/2/length*0.5) / density
+        val length = 3000.0
+        val fit = TimelineZoom.fitDpPerFrame(length, 40f, 3f)
+        assertEquals((40.0 / 2.0 / length * 0.5 / 3.0).toFloat(), fit, 1e-7f)
     }
 
     @Test
@@ -203,7 +373,7 @@ class TimelineZoomTest {
         val length = 2.0 * 3600.0 * 30.0
         val fit = TimelineZoom.fitDpPerFrame(length, 1000f, density)
         assertTrue(fit >= TimelineZoom.MIN_DP_PER_FRAME)
-        assertTrue(length * fit * density <= 1000.0 + 1.0)
+        assertTrue(length * fit * density <= 1000.0 / 2.0 + 1.0) // TL-Z1: half the viewport
     }
 
     @Test

@@ -690,8 +690,9 @@ fun TimelineScreen(
             return TimelineZoom.limitOf(clamped, len, vp, d)
         }
 
-        // Fit toggle: everything on screen (the zoom whose whole timeline
-        // spans the viewport) — or, when already fit, back to the default
+        // Fit toggle: everything on screen at ANY playhead position (TL-Z1:
+        // the zoom whose whole timeline fits in HALF the viewport, see
+        // TimelineZoom.fitDpPerFrame) — or, when already fit, back to the default
         // scale. Animated in LOG space (a constant perceived zoom speed),
         // anchored on the playhead like every zoom.
         fun toggleFit() {
