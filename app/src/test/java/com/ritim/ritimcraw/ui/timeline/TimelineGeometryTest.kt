@@ -552,4 +552,188 @@ class TimelineGeometryTest {
         assertEquals(planned, walked)
         assertTrue(planned.isNotEmpty())
     }
+
+    // ---- TL-M4b: trim to the playhead ----
+
+    @Test
+    fun trim_start_to_the_playhead_moves_both_ranges_by_the_same_delta() {
+        // Clip source 100..200 sits at timeline 500..600; playhead 530 -> the
+        // start moves +30 on BOTH grids (source start 130).
+        val c = clip(start = 100.0, end = 200.0, timelineStart = 500.0)
+        val edit = TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 530.0)
+        assertEquals(TimelineEdit.TrimClip("c1", TrimEdge.START, 130.0), edit)
+    }
+
+    @Test
+    fun trim_end_to_the_playhead_maps_the_timeline_frame_to_the_source_end() {
+        val c = clip(start = 100.0, end = 200.0, timelineStart = 500.0)
+        val edit = TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 570.0)
+        // timeline end 600 -> 570 = -30; source end 200 -> 170.
+        assertEquals(TimelineEdit.TrimClip("c1", TrimEdge.END, 170.0), edit)
+    }
+
+    @Test
+    fun trim_to_the_playhead_applies_through_the_model_and_lands_on_the_playhead() {
+        val c = clip(start = 100.0, end = 200.0, timelineStart = 500.0)
+        val p = project(c)
+        val start = TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 530.0)!!.apply(p)
+        assertEquals(530.0, start.clip("c1")!!.timelineRange.start, 0.0)
+        assertEquals(600.0, start.clip("c1")!!.timelineRange.end, 0.0)
+        val end = TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 570.0)!!.apply(p)
+        assertEquals(500.0, end.clip("c1")!!.timelineRange.start, 0.0)
+        assertEquals(570.0, end.clip("c1")!!.timelineRange.end, 0.0)
+    }
+
+    @Test
+    fun trim_to_the_playhead_is_one_history_step_and_undoes_whole() {
+        val c = clip(start = 100.0, end = 200.0, timelineStart = 500.0)
+        val history = TimelineHistory(project(c))
+        history.apply(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 530.0)!!)
+        assertTrue(history.canUndo)
+        val undone = history.undo()
+        assertEquals(500.0, undone.clip("c1")!!.timelineRange.start, 0.0)
+        assertEquals(100.0, undone.clip("c1")!!.sourceRange.start, 0.0)
+        assertFalse(history.canUndo)
+    }
+
+    @Test
+    fun trim_to_the_playhead_keeps_the_linked_audio_in_sync() {
+        val video = clip(id = "v1", start = 0.0, end = 100.0).copy(linkedAudioId = "a1")
+        val audio = clip(id = "a1", start = 0.0, end = 100.0, trackId = "a")
+        val p = TimelineProject(
+            tracks = listOf(
+                TimelineTrack("v", TrackKind.VIDEO, 0),
+                TimelineTrack("a", TrackKind.AUDIO, 1),
+            ),
+            clips = listOf(video, audio),
+        )
+        val out = TimelineGeometry.trimToPlayheadEdit(video, TrimEdge.START, 40.0)!!.apply(p)
+        assertEquals(40.0, out.clip("v1")!!.timelineRange.start, 0.0)
+        assertEquals(40.0, out.clip("a1")!!.timelineRange.start, 0.0)
+        assertEquals(40.0, out.clip("a1")!!.sourceRange.start, 0.0)
+    }
+
+    @Test
+    fun trim_to_the_playhead_is_null_with_the_playhead_outside_the_clip() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 50.0))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 250.0))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 50.0))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 250.0))
+    }
+
+    @Test
+    fun trim_to_the_playhead_exactly_on_an_edge_is_a_no_op_not_an_edit() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 100.0))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 200.0))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 100.0))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 200.0))
+    }
+
+    @Test
+    fun trim_to_the_playhead_one_frame_inside_leaves_a_one_frame_clip() {
+        val c = clip(start = 100.0, end = 200.0)
+        val start = TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 199.0)
+        assertEquals(TimelineEdit.TrimClip("c1", TrimEdge.START, 199.0), start)
+        val end = TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 101.0)
+        assertEquals(TimelineEdit.TrimClip("c1", TrimEdge.END, 101.0), end)
+    }
+
+    @Test
+    fun trim_to_the_playhead_rounds_a_fractional_playhead_to_its_whole_frame() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertEquals(
+            TimelineEdit.TrimClip("c1", TrimEdge.START, 130.0),
+            TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 130.4),
+        )
+        assertEquals(
+            TimelineEdit.TrimClip("c1", TrimEdge.START, 131.0),
+            TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 130.6),
+        )
+        // 100.4 rounds onto the edge -> no-op; 199.6 rounds onto the end -> no-op.
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, 100.4))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, 199.6))
+    }
+
+    @Test
+    fun trim_to_the_playhead_refuses_nan_infinity_and_a_missing_clip() {
+        val c = clip(start = 100.0, end = 200.0)
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.START, Double.NaN))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(c, TrimEdge.END, Double.POSITIVE_INFINITY))
+        assertNull(TimelineGeometry.trimToPlayheadEdit(null, TrimEdge.START, 150.0))
+    }
+
+    @Test
+    fun trim_to_the_playhead_on_a_one_frame_clip_is_always_null() {
+        val one = clip(start = 100.0, end = 101.0)
+        for (ph in listOf(99.0, 100.0, 100.5, 101.0, 102.0)) {
+            assertNull("ph=$ph", TimelineGeometry.trimToPlayheadEdit(one, TrimEdge.START, ph))
+            assertNull("ph=$ph", TimelineGeometry.trimToPlayheadEdit(one, TrimEdge.END, ph))
+        }
+    }
+
+    // ---- TL-M4a follow-up F5: the move drag's start is bounded ----
+
+    @Test
+    fun the_move_start_limit_is_the_committed_length_plus_one_viewport() {
+        assertEquals(1300.0, TimelineGeometry.moveStartLimit(1000.0, 300.0), 0.0)
+    }
+
+    @Test
+    fun the_move_start_limit_degrades_to_zero_for_garbage() {
+        assertEquals(0.0, TimelineGeometry.moveStartLimit(Double.NaN, Double.NaN), 0.0)
+        assertEquals(300.0, TimelineGeometry.moveStartLimit(-5.0, 300.0), 0.0)
+        assertEquals(1000.0, TimelineGeometry.moveStartLimit(1000.0, -3.0), 0.0)
+    }
+
+    @Test
+    fun a_move_start_is_held_between_zero_and_the_limit() {
+        assertEquals(0.0, TimelineGeometry.clampMoveStart(-40.0, 1000.0, 300.0), 0.0)
+        assertEquals(500.0, TimelineGeometry.clampMoveStart(500.0, 1000.0, 300.0), 0.0)
+        assertEquals(1300.0, TimelineGeometry.clampMoveStart(1300.0, 1000.0, 300.0), 0.0)
+        assertEquals(1300.0, TimelineGeometry.clampMoveStart(9_999_999.0, 1000.0, 300.0), 0.0)
+        assertEquals(0.0, TimelineGeometry.clampMoveStart(Double.NaN, 1000.0, 300.0), 0.0)
+    }
+
+    // ---- TL-M4a follow-up F8: the ruler grows with the text ----
+
+    @Test
+    fun the_ruler_height_is_never_below_the_minimum() {
+        assertEquals(36f, TimelineGeometry.rulerHeightPx(textHeightPx = 20f, minPx = 36f, paddingPx = 8f), 0f)
+    }
+
+    @Test
+    fun the_ruler_height_grows_with_a_big_font_scale() {
+        // fontScale 2.0: a 56px line + 8px air beats the 36px minimum.
+        assertEquals(64f, TimelineGeometry.rulerHeightPx(textHeightPx = 56f, minPx = 36f, paddingPx = 8f), 0f)
+    }
+
+    @Test
+    fun the_ruler_height_ignores_garbage_text_heights() {
+        assertEquals(36f, TimelineGeometry.rulerHeightPx(Float.NaN, 36f, 8f), 0f)
+        assertEquals(36f, TimelineGeometry.rulerHeightPx(-10f, 36f, 8f), 0f)
+    }
+
+    // ---- TL-M4b: the lane density toggle ----
+
+    @Test
+    fun the_compact_lane_is_lower_than_the_normal_lane() {
+        assertTrue(TimelineGeometry.laneHeightDp(compact = true) < TimelineGeometry.laneHeightDp(compact = false))
+    }
+
+    @Test
+    fun the_normal_lane_keeps_the_tl_m2_look() {
+        assertEquals(56f, TimelineGeometry.laneHeightDp(compact = false), 0f)
+        assertEquals(48f, TimelineGeometry.clipHeightDp(56f), 0f)
+    }
+
+    @Test
+    fun the_clip_always_fits_inside_its_lane_with_air() {
+        for (lane in listOf(TimelineGeometry.laneHeightDp(true), TimelineGeometry.laneHeightDp(false))) {
+            val clipH = TimelineGeometry.clipHeightDp(lane)
+            assertTrue(clipH < lane)
+            assertTrue(clipH >= 28f)
+        }
+    }
 }

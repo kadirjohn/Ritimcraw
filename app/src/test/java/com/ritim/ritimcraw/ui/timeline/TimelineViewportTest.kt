@@ -379,4 +379,167 @@ class TimelineViewportTest {
         val visible = TimelineViewport.visibleFrameRange(p, 1000f, px, 0f)
         assertTrue(composed.start <= visible.start && composed.end >= visible.end)
     }
+
+    // ---- TL-M4a follow-up F5: the move drag's auto-scroll stops at a fixed bound ----
+
+    @Test
+    fun the_auto_scroll_advances_the_playhead_by_velocity_times_dt() {
+        assertEquals(
+            110.0,
+            TimelineViewport.autoScrollPlayhead(100.0, 100.0, 0.1, liveLength = 1000.0, moveLimit = 500.0),
+            1e-9,
+        )
+    }
+
+    @Test
+    fun the_auto_scroll_stops_at_the_frozen_move_limit_even_as_the_live_length_grows() {
+        // The preview's length keeps growing with the dragged clip (1e6 here),
+        // but the bound is the limit frozen at gesture start: no chase.
+        val atLimit = TimelineViewport.autoScrollPlayhead(
+            499.0, 1000.0, 1.0, liveLength = 1_000_000.0, moveLimit = 500.0,
+        )
+        assertEquals(500.0, atLimit, 0.0)
+        // And it stays there on every further frame.
+        assertEquals(
+            500.0,
+            TimelineViewport.autoScrollPlayhead(500.0, 1000.0, 1.0, 2_000_000.0, 500.0),
+            0.0,
+        )
+    }
+
+    @Test
+    fun the_auto_scroll_is_also_bounded_by_the_live_length_and_zero() {
+        assertEquals(
+            80.0,
+            TimelineViewport.autoScrollPlayhead(79.0, 1000.0, 1.0, liveLength = 80.0, moveLimit = 500.0),
+            0.0,
+        )
+        assertEquals(
+            0.0,
+            TimelineViewport.autoScrollPlayhead(5.0, -1000.0, 1.0, liveLength = 80.0, moveLimit = 500.0),
+            0.0,
+        )
+    }
+
+    @Test
+    fun the_auto_scroll_survives_garbage_input() {
+        assertEquals(
+            100.0,
+            TimelineViewport.autoScrollPlayhead(100.0, Double.NaN, 0.1, 1000.0, 500.0),
+            0.0,
+        )
+        assertEquals(
+            100.0,
+            TimelineViewport.autoScrollPlayhead(100.0, 50.0, Double.NaN, 1000.0, 500.0),
+            0.0,
+        )
+        assertEquals(
+            0.0,
+            TimelineViewport.autoScrollPlayhead(Double.NaN, 0.0, 0.1, 1000.0, 500.0),
+            0.0,
+        )
+    }
+
+    // ---- TL-M4a follow-up F6: TalkBack scroll ----
+
+    @Test
+    fun an_accessibility_scroll_forward_moves_the_playhead_by_the_pixels_over_the_scale() {
+        // 200px at 4px/frame = 50 frames forward.
+        assertEquals(150.0, TimelineViewport.scrollByPixels(100.0, 200f, 4f, 1000.0)!!, 0.0)
+    }
+
+    @Test
+    fun an_accessibility_scroll_backward_moves_the_playhead_earlier() {
+        assertEquals(50.0, TimelineViewport.scrollByPixels(100.0, -200f, 4f, 1000.0)!!, 0.0)
+    }
+
+    @Test
+    fun an_accessibility_scroll_lands_on_a_whole_frame() {
+        assertEquals(103.0, TimelineViewport.scrollByPixels(100.0, 10f, 4f, 1000.0)!!, 0.0)
+    }
+
+    @Test
+    fun an_accessibility_scroll_is_held_to_zero_and_the_length() {
+        assertEquals(1000.0, TimelineViewport.scrollByPixels(990.0, 4000f, 4f, 1000.0)!!, 0.0)
+        assertEquals(0.0, TimelineViewport.scrollByPixels(10.0, -4000f, 4f, 1000.0)!!, 0.0)
+    }
+
+    @Test
+    fun an_accessibility_scroll_at_a_wall_reports_nothing_moved() {
+        assertNull(TimelineViewport.scrollByPixels(1000.0, 400f, 4f, 1000.0))
+        assertNull(TimelineViewport.scrollByPixels(0.0, -400f, 4f, 1000.0))
+    }
+
+    @Test
+    fun an_accessibility_scroll_too_small_to_move_a_frame_reports_nothing_moved() {
+        assertNull(TimelineViewport.scrollByPixels(100.0, 1f, 4f, 1000.0))
+        assertNull(TimelineViewport.scrollByPixels(100.0, 0f, 4f, 1000.0))
+    }
+
+    @Test
+    fun an_accessibility_scroll_refuses_garbage() {
+        assertNull(TimelineViewport.scrollByPixels(100.0, Float.NaN, 4f, 1000.0))
+        assertNull(TimelineViewport.scrollByPixels(100.0, 200f, 0f, 1000.0))
+        assertNull(TimelineViewport.scrollByPixels(100.0, 200f, Float.NaN, 1000.0))
+        assertNull(TimelineViewport.scrollByPixels(100.0, 200f, 4f, 0.0))
+    }
+
+    // ---- TL-M4b: the "+" add button's position ----
+
+    @Test
+    fun the_add_button_sits_a_gap_right_of_the_clip_end_when_the_end_is_on_screen() {
+        // end frame 120, playhead 100, centre 500, 10px/frame -> end x 700.
+        assertEquals(712f, TimelineViewport.addButtonLeft(120.0, 100.0, 500f, 10f, 1000f, 12f)!!, eps)
+    }
+
+    @Test
+    fun the_add_button_is_hidden_when_the_clip_end_is_off_screen() {
+        // end x 1500 > viewport 1000.
+        assertNull(TimelineViewport.addButtonLeft(200.0, 100.0, 500f, 10f, 1000f, 12f))
+        // end x -100 < 0 (scrolled off the left edge).
+        assertNull(TimelineViewport.addButtonLeft(40.0, 100.0, 500f, 10f, 1000f, 12f))
+    }
+
+    @Test
+    fun the_add_button_shows_when_the_end_is_exactly_at_the_viewport_edges() {
+        assertEquals(1012f, TimelineViewport.addButtonLeft(150.0, 100.0, 500f, 10f, 1000f, 12f)!!, eps)
+        assertEquals(12f, TimelineViewport.addButtonLeft(50.0, 100.0, 500f, 10f, 1000f, 12f)!!, eps)
+    }
+
+    @Test
+    fun the_add_button_refuses_garbage() {
+        assertNull(TimelineViewport.addButtonLeft(Double.NaN, 100.0, 500f, 10f, 1000f, 12f))
+        assertNull(TimelineViewport.addButtonLeft(120.0, Double.NaN, 500f, 10f, 1000f, 12f))
+        assertNull(TimelineViewport.addButtonLeft(120.0, 100.0, 500f, 0f, 1000f, 12f))
+        assertNull(TimelineViewport.addButtonLeft(120.0, 100.0, 500f, 10f, 0f, 12f))
+    }
+
+    // ---- TL-M4a follow-up F8: the total readout yields to the playhead timecode ----
+
+    @Test
+    fun the_total_readout_fits_on_a_normal_phone() {
+        // viewport 1080, playhead readout half 90, total 160, gutter 16.
+        assertTrue(TimelineViewport.totalTimecodeFits(1080f, 90f, 160f, 16f))
+    }
+
+    @Test
+    fun the_total_readout_is_hidden_when_a_big_font_makes_it_collide() {
+        // fontScale 2.0: readouts twice as wide; centre 540 + 220 + 16 > 1080 - 340.
+        assertFalse(TimelineViewport.totalTimecodeFits(1080f, 220f, 340f, 16f))
+    }
+
+    @Test
+    fun the_total_readout_needs_the_gutter_of_air_exactly() {
+        // playhead right edge = 500 + 100 = 600; total left = 1000 - 385 = 615: 15px of air < 16 -> collide.
+        assertFalse(TimelineViewport.totalTimecodeFits(1000f, 100f, 385f, 16f))
+        // exactly the gutter (16px) of air -> fits.
+        assertTrue(TimelineViewport.totalTimecodeFits(1000f, 100f, 384f, 16f))
+    }
+
+    @Test
+    fun the_total_readout_rule_tolerates_garbage_by_showing_nothing_extra() {
+        // A not-yet-measured viewport (0) cannot be judged: stay visible.
+        assertTrue(TimelineViewport.totalTimecodeFits(0f, 90f, 160f, 16f))
+        assertTrue(TimelineViewport.totalTimecodeFits(Float.NaN, 90f, 160f, 16f))
+    }
 }
