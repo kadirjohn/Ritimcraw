@@ -1611,7 +1611,19 @@ fun TimelineScreen(
                 // [Audio], Captions). The audio entry needs a selection with an
                 // audio half (an audio clip, or a video clip whose pair carries
                 // audio) — a video-only clip honestly offers nothing audio-shaped.
-                if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
+                // The info line keeps its height (audit): select/deselect used to
+                // add/remove ~24dp and bounce the whole surface (lane hit-test
+                // included); with clips present the row is always reserved.
+                if (displayProject.clips.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = ClipInfoRowMinHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
+                    }
+                }
                 TimelineToolbar(
                     selected = selected,
                     hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
@@ -1811,6 +1823,14 @@ private const val FlingStopPxPerSec = 24f
 private val MinFlingVelocity = 100.dp
 private val MaxFlingVelocity = 6000.dp
 private const val SeekAnimationMs = 180
+
+/**
+ * The selected-clip info line's reserved height (audit): the row is always
+ * there while the timeline has clips, so selecting a clip never resizes the
+ * surface above it. One labelMedium line + its 4dp padding fits in 28dp at
+ * the default font scale.
+ */
+private val ClipInfoRowMinHeight = 28.dp
 
 /** The pinned track header column's width. */
 private val TrackHeaderWidth = 88.dp
