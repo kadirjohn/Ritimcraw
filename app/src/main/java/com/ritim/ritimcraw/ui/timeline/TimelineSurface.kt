@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,6 +58,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
@@ -108,8 +113,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * measured 60fps with 30+ clips is a TODO for the owner's device pass.)
  */
 
-/** The ruler band's height. */
-internal val RulerHeight = 32.dp
+/**
+ * The ruler band's height: tall enough for the playhead's 16sp bold
+ * timecode (titleMedium) at the system font scale.
+ */
+internal val RulerHeight = 36.dp
 
 /** One track lane's height. */
 internal val LaneHeight = 56.dp
@@ -145,8 +153,26 @@ private const val FALLBACK_VIEWPORT_PX = 4096f
  */
 private val MajorLabelGutter = 16.dp
 
-/** The smallest on-screen distance between two minor ticks, in dp. */
-private val MinorTickSpacing = 6.dp
+/**
+ * The smallest on-screen distance between two minor DOTS, in dp. Dots need
+ * more air than the old tick lines did (6dp): at the usual label spacing
+ * this leaves one dot between labels (the Premiere look), and more only
+ * when there is genuinely room.
+ */
+private val MinorTickSpacing = 24.dp
+
+/** A minor dot's radius (a 2.5dp circle). */
+private val MinorDotRadius = 1.25.dp
+
+/** The playhead line's thickness and the round head's diameter. */
+private val PlayheadLineWidth = 2.dp
+private val PlayheadHeadSize = 6.dp
+
+/** Horizontal air around the pinned total-duration read-out. */
+private val TotalTimecodePadding = 8.dp
+
+/** Gap between the playhead timecode's `M:SS` and its small frame field. */
+private val TimecodeFieldGap = 4.dp
 
 /**
  * The VIDEO and AUDIO tracks in stacking order — v1's rendered rows
@@ -248,14 +274,124 @@ internal fun TimelineSurface(
                 }
             }
         }
+        // The playhead read-out + the pinned total duration, in the ruler
+        // band: real Text (readable by screen readers), centred on / pinned
+        // to the viewport — never positioned from state.
+        PlayheadTimecode(
+            playhead = playhead,
+            fps = fps,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .height(RulerHeight),
+        )
+        TotalTimecode(
+            lengthFrames = length,
+            fps = fps,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .height(RulerHeight),
+        )
         // The playhead line: always at the viewport's centre, so it needs no
-        // state at all (and is never recomposed by playback).
+        // state at all (and is never recomposed by playback). Drawn OVER the
+        // rows with NO gesture handlers — touches fall through to the one
+        // detector. Thin, full lane height, with a small round head where it
+        // leaves the ruler band.
+        val playheadColor = MaterialTheme.colorScheme.onSurface
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .width(2.dp)
+                .padding(top = RulerHeight - PlayheadHeadSize / 2)
+                .width(PlayheadLineWidth)
                 .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.primary),
+                .background(playheadColor),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = RulerHeight - PlayheadHeadSize)
+                .size(PlayheadHeadSize)
+                .background(playheadColor, CircleShape),
+        )
+    }
+}
+
+/** The playhead timecode's bold `M:SS` (tnum: the digits never jump). */
+@Composable
+private fun playheadMainStyle(): TextStyle =
+    MaterialTheme.typography.titleMedium.merge(Tnum).copy(fontWeight = FontWeight.Bold)
+
+/** The playhead timecode's small, quiet frame field. */
+@Composable
+private fun playheadFrameStyle(): TextStyle = MaterialTheme.typography.labelSmall.merge(Tnum)
+
+/** The pinned total duration: not bold, faded. */
+@Composable
+private fun totalTimecodeStyle(): TextStyle = MaterialTheme.typography.labelMedium.merge(Tnum)
+
+/** The ruler's own labels (soft: the playhead timecode is the loud one). */
+@Composable
+private fun rulerLabelStyle(): TextStyle = MaterialTheme.typography.labelSmall.merge(Tnum)
+
+/**
+ * The playhead's frame-accurate timecode above the line: a bold `M:SS`
+ * with a small `ff` frame field beside it — shown at EVERY zoom (the
+ * playhead read-out is the frame-accurate tool; the sub-second rule is the
+ * ruler labels'). Real, readable text with a spoken description. It reads
+ * the playhead through a derivedStateOf of the WHOLE frame, so this one
+ * leaf recomposes when the frame changes (per frame while playing) and
+ * nothing else does.
+ */
+@Composable
+private fun PlayheadTimecode(
+    playhead: () -> Double,
+    fps: Int,
+    modifier: Modifier = Modifier,
+) {
+    val wholeFrame by remember(playhead) { derivedStateOf { Math.round(playhead()) } }
+    val parts = remember(wholeFrame, fps) {
+        TimelineGeometry.timecodeParts(wholeFrame.toDouble(), fps)
+    }
+    val description = stringResource(R.string.timeline_playhead_timecode, parts.main, parts.frames)
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = description },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = parts.main,
+            style = playheadMainStyle(),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(TimecodeFieldGap))
+        Text(
+            text = parts.frames,
+            style = playheadFrameStyle(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/** The timeline's total duration, pinned to the ruler band's right end. */
+@Composable
+private fun TotalTimecode(
+    lengthFrames: Double,
+    fps: Int,
+    modifier: Modifier = Modifier,
+) {
+    val parts = remember(lengthFrames, fps) { TimelineGeometry.timecodeParts(lengthFrames, fps) }
+    val description = stringResource(R.string.timeline_total_timecode, parts.main, parts.frames)
+    Row(
+        modifier = modifier
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .padding(horizontal = TotalTimecodePadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = parts.main + " " + parts.frames,
+            style = totalTimecodeStyle(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            maxLines = 1,
         )
     }
 }
@@ -422,27 +558,33 @@ private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.pin
 /**
  * The ruler's label/step plan: a function of the SCALE (not the playhead),
  * so it is computed once per zoom/length in composition and the per-frame
- * draw below only walks ticks.
+ * draw below only walks ticks. [playheadHalfPx] / [totalBandPx] are the
+ * measured widths of the two read-outs the ruler's own labels must not
+ * collide with.
  */
 private class RulerPlan(
     val step: Int,
     val style: TimelineGeometry.RulerLabelStyle,
     val divisions: Int,
     val marginPx: Float,
+    val playheadHalfPx: Float,
+    val totalBandPx: Float,
 )
 
 /**
- * The time ruler (TL-17, TL-M3): TIME-ALIGNED major ticks (round
- * second/minute boundaries; see TimelineGeometry.rulerStepCandidatesFrames)
- * with a zoom-aware label regime — far/mid zoom labels are `M:SS`
- * (`H:MM:SS` on an hour-long timeline), and the centisecond field appears
- * ONLY when the step is below one second (the owner's rule;
- * TimelineGeometry.labelStyleFor). The label spacing budget is the MEASURED
- * width of each style's widest label plus a gutter. One Canvas paints only
- * the VISIBLE window's ticks (TimelineViewport.visibleFrameRange around the
- * centre-fixed playhead), walking them with the allocation-free
- * TimelineGeometry.forEachRulerTick. The ruler has no gesture handlers of
- * its own: a tap/drag on it is the surface's one detector (Hit.RULER).
+ * The time ruler, Premiere-style (TL-M4a): NO tick lines — a soft
+ * (onSurfaceVariant @ 0.6) time LABEL at each major and a small round DOT at
+ * each minor. The label rules are the TL-M3 ones untouched (TIME-ALIGNED
+ * majors on round second/minute boundaries; far/mid zoom `M:SS` /
+ * `H:MM:SS` with NO fractional field; the centisecond field ONLY when the
+ * step is below one second — TimelineGeometry.labelStyleFor), with the
+ * spacing budget the MEASURED widest label + a gutter. A label (or dot)
+ * that would collide with the playhead's own timecode, or with the pinned
+ * total duration at the right end, is not drawn. One Canvas paints only the
+ * VISIBLE window around the centre-fixed playhead
+ * (TimelineViewport.visibleFrameRange), walking the ticks with the
+ * allocation-free TimelineGeometry.forEachRulerTick. No gesture handlers: a
+ * tap/drag on the ruler is the surface's one detector (Hit.RULER).
  */
 @Composable
 private fun TimelineRuler(
@@ -452,15 +594,23 @@ private fun TimelineRuler(
     playhead: () -> Double,
     modifier: Modifier = Modifier,
 ) {
-    val majorColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val minorColor = MaterialTheme.colorScheme.outlineVariant
-    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val labelStyle = MaterialTheme.typography.labelSmall.merge(Tnum)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    val dotColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val labelStyle = rulerLabelStyle()
+    val mainStyle = playheadMainStyle()
+    val frameStyle = playheadFrameStyle()
+    val totalStyle = totalTimecodeStyle()
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val density = LocalDensity.current
     val gutterPx = with(density) { MajorLabelGutter.toPx() }
     val minMinorPx = with(density) { MinorTickSpacing.toPx() }
-    val plan = remember(pxPerFrame, fps, lengthFrames, labelStyle, gutterPx, minMinorPx) {
+    val dotRadiusPx = with(density) { MinorDotRadius.toPx() }
+    val fieldGapPx = with(density) { TimecodeFieldGap.toPx() }
+    val totalPaddingPx = with(density) { (TotalTimecodePadding * 2).toPx() }
+    val plan = remember(
+        pxPerFrame, fps, lengthFrames, labelStyle, mainStyle, frameStyle, totalStyle,
+        gutterPx, minMinorPx, fieldGapPx, totalPaddingPx,
+    ) {
         // Per-style spacing budget = measured widest label + gutter,
         // memoised for this plan (a handful of styles, ~16 candidates).
         val widths = HashMap<TimelineGeometry.RulerLabelStyle, Float>()
@@ -476,40 +626,56 @@ private fun TimelineRuler(
         }
         val step = TimelineGeometry.majorStepFramesFor(pxPerFrame, fps, lengthFrames, minMajorPxFor)
         val style = TimelineGeometry.labelStyleFor(step, fps, lengthFrames)
+        // The playhead timecode's widest plausible shape: its hour form on
+        // an hour-long timeline, else M:SS — main + gap + frame field.
+        val frameSample = "0".repeat(TimelineGeometry.frameDigits(fps))
+        val mainSample = if (style.showHours) "0:00:00" else "0:00"
+        val playheadWidth = textMeasurer.measure(mainSample, mainStyle).size.width +
+            fieldGapPx + textMeasurer.measure(frameSample, frameStyle).size.width
+        val totalText = TimelineGeometry.timecodeText(lengthFrames, fps)
         RulerPlan(
             step = step,
             style = style,
             divisions = TimelineGeometry.minorDivisionsFor(step, pxPerFrame, minMinorPx),
             marginPx = minMajorPxFor(style),
+            playheadHalfPx = playheadWidth / 2f,
+            totalBandPx = textMeasurer.measure(totalText, totalStyle).size.width + totalPaddingPx,
         )
     }
     Canvas(modifier) {
         val centerX = size.width / 2f
         val ph = playhead() // draw-scope read: re-draws on every playhead change only
         val window = TimelineViewport.visibleFrameRange(ph, size.width, pxPerFrame, plan.marginPx)
-        val tickBottom = size.height * 0.55f
+        val midY = size.height / 2f
+        val playheadLeft = centerX - plan.playheadHalfPx
+        val playheadRight = centerX + plan.playheadHalfPx
+        val totalLeft = size.width - plan.totalBandPx
         TimelineGeometry.forEachRulerTick(
             lengthFrames, plan.step, plan.divisions, window.start, window.end,
         ) { frame, major ->
             val x = TimelineViewport.frameToScreenX(frame, ph, centerX, pxPerFrame)
-            drawLine(
-                color = if (major) majorColor else minorColor,
-                start = Offset(x, if (major) 0f else size.height * 0.25f),
-                end = Offset(x, tickBottom),
-                strokeWidth = if (major) 2f else 1f,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-            )
             if (major) {
                 // tnum labels (DESIGN.md Typography): digits never reflow.
                 val label = textMeasurer.measure(
                     TimelineGeometry.timeLabelText(frame, fps, plan.style),
                     labelStyle,
                 )
-                drawText(
-                    label,
-                    color = labelColor,
-                    topLeft = Offset(x - label.size.width / 2f, tickBottom),
-                )
+                val half = label.size.width / 2f
+                val blocked =
+                    TimelineViewport.overlapsBand(x, half, playheadLeft, playheadRight, gutterPx) ||
+                        TimelineViewport.overlapsBand(x, half, totalLeft, size.width, gutterPx)
+                if (!blocked) {
+                    drawText(
+                        label,
+                        color = labelColor,
+                        topLeft = Offset(x - half, midY - label.size.height / 2f),
+                    )
+                }
+            } else {
+                val blocked =
+                    TimelineViewport.overlapsBand(x, dotRadiusPx, playheadLeft, playheadRight, dotRadiusPx * 2) ||
+                        TimelineViewport.overlapsBand(x, dotRadiusPx, totalLeft, size.width, dotRadiusPx * 2)
+                if (!blocked) drawCircle(dotColor, dotRadiusPx, Offset(x, midY))
             }
         }
     }

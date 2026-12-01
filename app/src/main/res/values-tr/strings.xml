@@ -668,6 +668,8 @@
     <string name="timeline_zoom_fit">Tümünü sığdır</string>
     <string name="timeline_trim_start">Başlangıcı kırp</string>
     <string name="timeline_trim_end">Sonu kırp</string>
+    <string name="timeline_playhead_timecode">Oynatma başı %1$s, kare %2$s</string>
+    <string name="timeline_total_timecode">Toplam süre %1$s, kare %2$s</string>
     <string name="timeline_split">Böl</string>
     <string name="timeline_split_at">Oynatma başında böl</string>
     <string name="timeline_duplicate">Çoğalt</string>

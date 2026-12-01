@@ -172,6 +172,31 @@ object TimelineViewport {
     }
 
     /**
+     * Does a ruler label centred at [labelCenter] (half its width
+     * [labelHalfWidth]) collide with a blocked horizontal band
+     * [[bandStart], [bandEnd]] — the playhead's timecode, the pinned total
+     * duration — once [gutterPx] of air is required between them? Colliding
+     * labels are not drawn. An empty (end < start) or non-finite band blocks
+     * nothing.
+     */
+    fun overlapsBand(
+        labelCenter: Float,
+        labelHalfWidth: Float,
+        bandStart: Float,
+        bandEnd: Float,
+        gutterPx: Float,
+    ): Boolean {
+        if (!labelCenter.isFinite() || !labelHalfWidth.isFinite() ||
+            !bandStart.isFinite() || !bandEnd.isFinite() || bandEnd < bandStart
+        ) {
+            return false
+        }
+        val gutter = if (gutterPx.isFinite() && gutterPx > 0f) gutterPx else 0f
+        return labelCenter + labelHalfWidth + gutter > bandStart &&
+            labelCenter - labelHalfWidth - gutter < bandEnd
+    }
+
+    /**
      * The playhead's snap: [TimelineOps.snap] (the SAME loop and tie rule
      * the clip drags use), named for what it snaps. A candidate within
      * [thresholdFrames] wins, ties toward the earlier point.

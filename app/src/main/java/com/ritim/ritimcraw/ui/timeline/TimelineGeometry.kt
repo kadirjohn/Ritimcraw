@@ -490,6 +490,64 @@ object TimelineGeometry {
         return sb.toString()
     }
 
+    // -----------------------------------------------------------------
+    // TL-M4a: the playhead's frame-accurate timecode
+    // -----------------------------------------------------------------
+
+    /**
+     * A frame-accurate timecode split for display: [main] is `M:SS` (or
+     * `H:MM:SS` from an hour up), [frames] the frame within the second,
+     * zero-padded to [frameDigits] — the Premiere-style `0:12` + small `03`.
+     */
+    data class TimecodeParts(val main: String, val frames: String)
+
+    /**
+     * The width of the frame field for [fps]: enough digits for the highest
+     * frame index (fps - 1), at least two — so the field never changes width
+     * while the playhead runs (120fps needs three, 24/30/60 two).
+     */
+    fun frameDigits(fps: Int): Int {
+        val safeFps = if (fps <= 0) Format.DEFAULT_FPS else fps
+        return maxOf(2, (safeFps - 1).toString().length)
+    }
+
+    /**
+     * The playhead's timecode at [frame] on a [fps] grid. The playhead
+     * read-out is the FRAME-ACCURATE tool, so the frame field shows at every
+     * zoom (the "sub-second only when zoomed far in" rule belongs to the
+     * ruler's own labels, [labelStyleFor]). A fractional mid-scrub frame
+     * reads the nearest whole frame (the rest position is always whole);
+     * rounding carries into the seconds, never printing a frame field equal
+     * to fps. NaN / negative frames read zero, a non-positive fps the house
+     * default. Locale-free (plain digits).
+     */
+    fun timecodeParts(frame: Double, fps: Int): TimecodeParts {
+        val safeFps = if (fps <= 0) Format.DEFAULT_FPS else fps
+        val whole = if (frame.isFinite() && frame > 0.0) Math.round(frame) else 0L
+        val totalSeconds = whole / safeFps
+        val frameInSecond = whole % safeFps
+        val seconds = totalSeconds % 60
+        val totalMinutes = totalSeconds / 60
+        val main = StringBuilder()
+        if (totalMinutes >= 60) {
+            main.append(totalMinutes / 60).append(':')
+            main.append((totalMinutes % 60).toString().padStart(2, '0'))
+        } else {
+            main.append(totalMinutes)
+        }
+        main.append(':').append(seconds.toString().padStart(2, '0'))
+        return TimecodeParts(
+            main = main.toString(),
+            frames = frameInSecond.toString().padStart(frameDigits(safeFps), '0'),
+        )
+    }
+
+    /** [timecodeParts] as one string: `M:SS ff` / `H:MM:SS ff`. */
+    fun timecodeText(frame: Double, fps: Int): String {
+        val p = timecodeParts(frame, fps)
+        return p.main + " " + p.frames
+    }
+
     /**
      * How many minor intervals one major step is split into: the first
      * of 4, 5, 2, 3 that divides [stepFrames] evenly (minors on whole
