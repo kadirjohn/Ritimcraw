@@ -240,6 +240,11 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     add_executable(test_cube_export tests/test_cube_export.cpp)
     target_include_directories(test_cube_export PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_cube_export PRIVATE rawedit)
+    # test_golden_frames: WP 0.3 golden frame harness (synthetic frame ->
+    # node / legacy-stage / LUT / OpenDRT paths vs tests/golden/data).
+    add_executable(test_golden_frames tests/golden/test_golden_frames.cpp)
+    target_include_directories(test_golden_frames PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_golden_frames PRIVATE rawedit)
     # test_audio_normalize: E5 loudness normalization chain (night D2) —
     # synthetic signals only, no cwd needs. The opt-out matches the
     # AudioNormalize.cpp build (desktop tools/build-desktop.sh parity).
@@ -289,5 +294,6 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     add_test(NAME audio_normalize COMMAND test_audio_normalize)
     add_test(NAME audio_reshape COMMAND test_audio_reshape)
     add_test(NAME cube_export COMMAND test_cube_export)
+    add_test(NAME golden_frames COMMAND test_golden_frames)
     add_test(NAME bench_develop COMMAND bench_develop)
 endif()
