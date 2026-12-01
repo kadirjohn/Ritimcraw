@@ -737,6 +737,10 @@ class StaticA11yAuditTest {
         // semantics full name carry the accessible name) — reviewed,
         // decorative. The new top bar / transport / "+" icons all carry real
         // descriptions.
-        const val DECORATIVE_NULL_COUNT = 61
+        // (TL-S1 add-a-clip thumbnails, 2026-12-01) 61 -> 62: AddClipRow's loaded
+        // thumbnail Image — the row's own clickable carries the merged
+        // "name, resolution, duration" description (the Library row's
+        // thumbnail convention); reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 62
     }
 }

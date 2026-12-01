@@ -702,6 +702,7 @@
     <string name="timeline_add_title">Add a clip</string>
     <string name="timeline_add_empty">No readable sources in the library. Import a clip first.</string>
     <string name="timeline_add_cancel">Cancel</string>
+    <string name="timeline_add_row_cd">%1$s, %2$s</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
     <string name="timeline_audio">Audio</string>

@@ -123,8 +123,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 
 /**
- * The ruler band's MINIMUM height: tall enough for the playhead's 16sp bold
- * timecode (titleMedium) at the default font scale. The real height is
+ * The ruler band's MINIMUM height: tall enough for the playhead's 22sp bold
+ * timecode (titleLarge, TL-S1) at the default font scale. The real height is
  * [rememberRulerHeight] — it GROWS with the measured timecode line at a big
  * font scale (TL-M4a follow-up F8: a fixed 36dp clipped it at fontScale 2.0).
  */
@@ -171,6 +171,13 @@ private val MinorTickSpacing = 24.dp
 
 /** A minor dot's radius (a 2.5dp circle). */
 private val MinorDotRadius = 1.25.dp
+
+/**
+ * TL-S1: how far a ruler label / dot travels, from the point it would have
+ * been cut, while it fades 1 -> 0 on approach to the playhead timecode (or the
+ * pinned total). A smoothstep of the distance — see [TimelineViewport.bandFade].
+ */
+private val RulerFadeWidth = 40.dp
 
 /** The playhead line's thickness and the round head's diameter. */
 private val PlayheadLineWidth = 2.dp
@@ -435,11 +442,11 @@ private fun rememberReadoutBands(lengthFrames: Double, fps: Int): ReadoutBands {
 /** The playhead timecode's bold `M:SS` (tnum: the digits never jump). */
 @Composable
 private fun playheadMainStyle(): TextStyle =
-    MaterialTheme.typography.titleMedium.merge(Tnum).copy(fontWeight = FontWeight.Bold)
+    MaterialTheme.typography.titleLarge.merge(Tnum).copy(fontWeight = FontWeight.Bold)
 
 /** The playhead timecode's small, quiet frame field. */
 @Composable
-private fun playheadFrameStyle(): TextStyle = MaterialTheme.typography.labelSmall.merge(Tnum)
+private fun playheadFrameStyle(): TextStyle = MaterialTheme.typography.labelLarge.merge(Tnum)
 
 /** The pinned total duration: not bold, faded. */
 @Composable
@@ -697,8 +704,9 @@ private class RulerPlan(
  * `H:MM:SS` with NO fractional field; the centisecond field ONLY when the
  * step is below one second — TimelineGeometry.labelStyleFor), with the
  * spacing budget the MEASURED widest label + a gutter. A label (or dot)
- * that would collide with the playhead's own timecode, or with the pinned
- * total duration at the right end, is not drawn. One Canvas paints only the
+ * approaching the playhead's own timecode, or the pinned total duration at
+ * the right end, FADES out smoothly with its distance to that readout (TL-S1: TimelineViewport.bandFade, smoothstep; fully faded =
+ * not measured, not drawn). One Canvas paints only the
  * VISIBLE window around the centre-fixed playhead
  * (TimelineViewport.visibleFrameRange), walking the ticks with the
  * allocation-free TimelineGeometry.forEachRulerTick. No gesture handlers: a
@@ -723,6 +731,7 @@ private fun TimelineRuler(
     val gutterPx = with(density) { MajorLabelGutter.toPx() }
     val minMinorPx = with(density) { MinorTickSpacing.toPx() }
     val dotRadiusPx = with(density) { MinorDotRadius.toPx() }
+    val fadePx = with(density) { RulerFadeWidth.toPx() }
     val fieldGapPx = with(density) { TimecodeFieldGap.toPx() }
     val totalPaddingPx = with(density) { (TotalTimecodePadding * 2).toPx() }
     val plan = remember(
@@ -773,31 +782,53 @@ private fun TimelineRuler(
         ) { frame, major ->
             val x = TimelineViewport.frameToScreenX(frame, ph, centerX, pxPerFrame)
             if (major) {
+                // TL-S1: the label's opacity is a smooth function of its distance
+                // to the playhead timecode / total band. PRE-check with a
+                // zero-width label (the most visible shape: a wider label only
+                // fades sooner): faded out even then -> neither measured nor drawn.
+                if (rulerFade(x, 0f, playheadLeft, playheadRight, totalLeft, size.width, gutterPx, fadePx) <= 0f) {
+                    return@forEachRulerTick
+                }
                 // tnum labels (DESIGN.md Typography): digits never reflow.
                 val label = textMeasurer.measure(
                     TimelineGeometry.timeLabelText(frame, fps, plan.style),
                     labelStyle,
                 )
                 val half = label.size.width / 2f
-                val blocked =
-                    TimelineViewport.overlapsBand(x, half, playheadLeft, playheadRight, gutterPx) ||
-                        TimelineViewport.overlapsBand(x, half, totalLeft, size.width, gutterPx)
-                if (!blocked) {
+                val fade = rulerFade(x, half, playheadLeft, playheadRight, totalLeft, size.width, gutterPx, fadePx)
+                if (fade > 0f) {
                     drawText(
                         label,
-                        color = labelColor,
+                        color = labelColor.copy(alpha = labelColor.alpha * fade),
                         topLeft = Offset(x - half, midY - label.size.height / 2f),
                     )
                 }
             } else {
-                val blocked =
-                    TimelineViewport.overlapsBand(x, dotRadiusPx, playheadLeft, playheadRight, dotRadiusPx * 2) ||
-                        TimelineViewport.overlapsBand(x, dotRadiusPx, totalLeft, size.width, dotRadiusPx * 2)
-                if (!blocked) drawCircle(dotColor, dotRadiusPx, Offset(x, midY))
+                val fade = rulerFade(
+                    x, dotRadiusPx, playheadLeft, playheadRight, totalLeft, size.width, dotRadiusPx * 2, fadePx,
+                )
+                if (fade > 0f) {
+                    drawCircle(dotColor.copy(alpha = dotColor.alpha * fade), dotRadiusPx, Offset(x, midY))
+                }
             }
         }
     }
 }
+
+/** The lesser of the two readout bands' fades (TL-S1): 0 blocked, 1 clear. */
+private fun rulerFade(
+    center: Float,
+    half: Float,
+    playheadLeft: Float,
+    playheadRight: Float,
+    totalLeft: Float,
+    totalRight: Float,
+    gutterPx: Float,
+    fadePx: Float,
+): Float = minOf(
+    TimelineViewport.bandFade(center, half, playheadLeft, playheadRight, gutterPx, fadePx),
+    TimelineViewport.bandFade(center, half, totalLeft, totalRight, gutterPx, fadePx),
+)
 
 // ---------------------------------------------------------------------------
 // Lane + clip block (TL-03), virtualised

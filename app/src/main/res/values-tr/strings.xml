@@ -695,6 +695,7 @@
     <string name="timeline_add_title">Klip ekle</string>
     <string name="timeline_add_empty">Kitaplıkta okunabilir kaynak yok. Önce bir klip içe aktarın.</string>
     <string name="timeline_add_cancel">İptal</string>
+    <string name="timeline_add_row_cd">%1$s, %2$s</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
     <string name="timeline_audio">Ses</string>

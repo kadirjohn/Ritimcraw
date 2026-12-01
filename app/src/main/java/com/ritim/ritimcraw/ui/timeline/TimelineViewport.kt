@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.ui.timeline
 
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOps
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -194,6 +195,51 @@ object TimelineViewport {
         val gutter = if (gutterPx.isFinite() && gutterPx > 0f) gutterPx else 0f
         return labelCenter + labelHalfWidth + gutter > bandStart &&
             labelCenter - labelHalfWidth - gutter < bandEnd
+    }
+
+    /**
+     * TL-S1: the opacity (0..1) of a ruler label (or dot) whose centre is
+     * [distancePx] from a readout band's centre. Inside the band
+     * (distance <= [bandHalfPx]) it is 0; past [bandHalfPx] + [fadeWidthPx] it
+     * is 1; between, a smoothstep — so a label sliding toward the playhead's
+     * timecode fades out instead of popping. Monotone, symmetric around the
+     * middle of the fade zone (0.5 there). A [fadeWidthPx] <= 0 is the old
+     * hard step. NaN / infinite input cannot be judged: fully visible (the
+     * [overlapsBand] garbage rule). Allocation-free.
+     */
+    fun labelFade(distancePx: Float, bandHalfPx: Float, fadeWidthPx: Float): Float {
+        if (!distancePx.isFinite() || !bandHalfPx.isFinite() || !fadeWidthPx.isFinite()) return 1f
+        val distance = abs(distancePx)
+        val half = if (bandHalfPx > 0f) bandHalfPx else 0f
+        if (fadeWidthPx <= 0f) return if (distance > half) 1f else 0f
+        val t = ((distance - half) / fadeWidthPx).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /**
+     * TL-S1: [labelFade] for a label centred at [labelCenter] (half width
+     * [labelHalfWidth]) against the band [[bandStart], [bandEnd]] with
+     * [gutterPx] of air — exactly the [overlapsBand] collision rule as the
+     * fade's zero point (fade == 0 iff the label would have been blocked), so
+     * the fade only softens the old cut. An empty / non-finite band is 1.
+     */
+    fun bandFade(
+        labelCenter: Float,
+        labelHalfWidth: Float,
+        bandStart: Float,
+        bandEnd: Float,
+        gutterPx: Float,
+        fadeWidthPx: Float,
+    ): Float {
+        if (!labelCenter.isFinite() || !labelHalfWidth.isFinite() ||
+            !bandStart.isFinite() || !bandEnd.isFinite() || bandEnd < bandStart
+        ) {
+            return 1f
+        }
+        val gutter = if (gutterPx.isFinite() && gutterPx > 0f) gutterPx else 0f
+        val bandCenter = (bandStart + bandEnd) / 2f
+        val reach = (bandEnd - bandStart) / 2f + labelHalfWidth + gutter
+        return labelFade(labelCenter - bandCenter, reach, fadeWidthPx)
     }
 
     /**
