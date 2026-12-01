@@ -80,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import com.ritim.ritimcraw.ui.components.ClipPlaceholderGlyph
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1852,6 +1853,10 @@ private fun LibraryGridCell(
                         modifier = Modifier.align(Alignment.Center),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                } else {
+                    // TL-I1: the quiet video-glyph plate until the first
+                    // frame lands (a fresh import), not a bare gap.
+                    ClipPlaceholderGlyph()
                 }
             // Duration badge (the spec's own): the recorded span when the
             // record carries one (the pure durationText rule — null

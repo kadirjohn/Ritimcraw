@@ -89,6 +89,13 @@
     <string name="share_multi_dialog_confirm">Kitaplığa ekle</string>
     <string name="share_multi_dialog_cancel">İptal</string>
     <string name="share_multi_cancelled">İçe aktarma iptal edildi</string>
+    <!-- TL-I1 (sahip isteği): paylaşım diyalogları paylaşılan videoların
+         ilk karelerini gösterir. Etiket dosyayı adlandırır; "+N" şeridin
+         çizmediği kare sayısıdır. -->
+    <string name="share_preview_cd">Önizleme: %1$s</string>
+    <string name="share_preview_cd_unnamed">Önizleme</string>
+    <string name="share_preview_more">+%1$d</string>
+    <string name="share_preview_more_cd">%1$d klip daha</string>
 
     <!-- DUP (sahip isteği 2026-11-29): kitaplıkta zaten olan bir dosyanın
          içe aktarılması, kayıt değişmeden önce sorar — kitaplıktaki kopya

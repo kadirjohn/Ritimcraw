@@ -89,6 +89,13 @@
     <string name="share_multi_dialog_confirm">Add to library</string>
     <string name="share_multi_dialog_cancel">Cancel</string>
     <string name="share_multi_cancelled">Import cancelled</string>
+    <!-- TL-I1 (owner request): the share dialogs show the shared videos'
+         first frames. The label names the file; "+N" counts the tiles the
+         strip does not draw. -->
+    <string name="share_preview_cd">Preview: %1$s</string>
+    <string name="share_preview_cd_unnamed">Preview</string>
+    <string name="share_preview_more">+%1$d</string>
+    <string name="share_preview_more_cd">%1$d more clips</string>
 
     <!-- DUP (owner request 2026-11-29): importing a file that is already
          in the library asks before the record changes — keep the library

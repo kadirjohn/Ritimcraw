@@ -724,6 +724,11 @@ class StaticA11yAuditTest {
         // (P2 RAW sensor clip map, 2026-11-29) +1: RawClipToggleButton's
         // glyph (the toggle's semantics block carries the description —
         // the ZebraToggleButton's own convention).
-        const val DECORATIVE_NULL_COUNT = 64
+        // (TL-I1 share/import thumbnails, 2026-12-01) +1: ClipPlaceholderGlyph's
+        // video glyph — the quiet "no frame yet" plate every thumbnail slot
+        // (Library row/grid, share dialogs) shares; the owning row/cell/tile
+        // carries the clip's label (the loaded preview Image is NOT
+        // decorative: it names the file) — reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 65
     }
 }
