@@ -414,6 +414,14 @@ echo "== building tests =="
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_cube_export.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_cube_export"
 
+# test_golden_frames: WP 0.3 golden frame harness - a fixed synthetic frame
+# through the existing node / legacy-stage / LUT / OpenDRT paths, compared to
+# core/tests/golden/data/*.golden (docs/GOLDEN_FRAMES.md). Normal mode only
+# compares (a missing golden fails); RITIM_GOLDEN_UPDATE=1 regenerates.
+# Synthetic only; the data dir is resolved from the source path, no cwd needs.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/golden/test_golden_frames.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_golden_frames"
+
 if [[ "${1:-}" == "--no-tests" ]]; then
   echo "== done (tests skipped): $BUILD/rawcli =="
   exit 0
@@ -521,6 +529,8 @@ echo "== running test_audio_fx =="
 "$BUILD/test_audio_fx"
 echo "== running test_cube_export =="
 "$BUILD/test_cube_export"
+echo "== running test_golden_frames =="
+"$BUILD/test_golden_frames"
 echo "== running bench_develop (real-clip case needs RAWEDIT_REALCLIP=1) =="
 (cd "$ROOT" && "$BUILD/bench_develop")
 
