@@ -109,4 +109,35 @@ class TimelineHapticsTest {
     fun scrub_empty_edge_list_does_not_tick() {
         assertFalse(TimelineHaptics.crossedEdge(from = 5.0, to = 15.0, edges = emptyList()))
     }
+
+    // ---- TL-M3: zoom limit tick ----
+
+    @Test
+    fun limit_tick_fires_on_entering_a_limit() {
+        assertTrue(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.NONE, TimelineZoom.Limit.MAX))
+        assertTrue(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.NONE, TimelineZoom.Limit.MIN))
+    }
+
+    @Test
+    fun limit_tick_does_not_spam_while_staying_at_the_limit() {
+        assertFalse(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.MAX, TimelineZoom.Limit.MAX))
+        assertFalse(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.MIN, TimelineZoom.Limit.MIN))
+    }
+
+    @Test
+    fun limit_tick_is_silent_when_leaving_or_free() {
+        assertFalse(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.MAX, TimelineZoom.Limit.NONE))
+        assertFalse(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.NONE, TimelineZoom.Limit.NONE))
+    }
+
+    @Test
+    fun limit_tick_fires_again_after_leaving_and_re_entering() {
+        // MAX -> NONE -> MAX: the second entry ticks.
+        assertTrue(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.NONE, TimelineZoom.Limit.MAX))
+    }
+
+    @Test
+    fun limit_tick_fires_when_jumping_straight_between_limits() {
+        assertTrue(TimelineHaptics.shouldLimitTick(TimelineZoom.Limit.MIN, TimelineZoom.Limit.MAX))
+    }
 }

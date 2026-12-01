@@ -672,6 +672,7 @@
     <string name="timeline_pause">Pause timeline</string>
     <string name="timeline_preview">Timeline preview</string>
     <string name="timeline_filmstrip">Clip preview frames</string>
+    <string name="timeline_zoom_fit">Zoom to fit</string>
     <string name="timeline_split">Split</string>
     <string name="timeline_split_at">Split at playhead</string>
     <string name="timeline_duplicate">Duplicate</string>

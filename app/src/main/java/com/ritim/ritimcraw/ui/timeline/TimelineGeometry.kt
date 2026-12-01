@@ -15,13 +15,14 @@ import kotlin.math.roundToInt
  * test rule — composables are owner-verified visually, the RULES are
  * tested). No Android imports.
  *
- * SCALE CHOICE (the mission's documented decision): v1 uses ONE FIXED
- * pixels-per-frame scale — no zoom, no fit-to-width. A fixed scale makes
- * every mapping in this file a pure multiply/divide with no recompose
- * feedback loop (a fit-to-width scale would change as clips are added,
- * re-laying-out mid-gesture). The value lives in the composable as a
- * constant; this file takes it as a parameter everywhere, so the rules
- * stay independent of the choice.
+ * SCALE (TL-M3): pxPerFrame is a PARAMETER everywhere in this file —
+ * the screen derives it from a saveable zoom ([TimelineZoom], pinch +
+ * fit-to-screen; first open is the old 4dp/frame). v1's fixed scale made
+ * every mapping a pure multiply/divide with no recompose feedback loop;
+ * that stays true — zoom just changes the one multiplier, and the rules
+ * here never needed to know. Gesture THRESHOLDS that used to be in
+ * frames (the snap pull) are now defined on screen distance and
+ * converted per scale ([snapThresholdFrames]).
  *
  * ROUNDING RULE: the model's timebase is whole FRAMES (Doubles that
  * land on the frame grid — see TimelineModel's TIMEBASE CONTRACT);
@@ -254,6 +255,11 @@ object TimelineGeometry {
     }
 
     /**
+     * LEGACY (TL-M3): the screen's ruler now uses the time-aligned
+     * [majorStepFramesFor] ladder + [labelStyleFor]/[timeLabelText];
+     * this frame-count ladder and [labelFieldsFor]/[majorLabelText]
+     * stay as the earlier API (their tests still lock it).
+     *
      * The major tick step for a ruler at [pxPerFrame]: the smallest
      * step from the 1-2-5 decade ladder whose major ticks are at least
      * [minMajorPx] apart on screen (the caller passes its measured
@@ -344,6 +350,246 @@ object TimelineGeometry {
         LabelFields.MM_SS -> Format.adaptiveTimecode(ptsUs, fps, 2)
         LabelFields.FULL -> Format.formatTimecode(ptsUs, fps)
         LabelFields.FRAMES -> tickFrame.toLong().toString()
+    }
+
+    // -----------------------------------------------------------------
+    // TL-M3: the TIME-ALIGNED, zoom-aware ruler
+    // -----------------------------------------------------------------
+
+    /**
+     * One ruler label's shape: [showHours] puts an `H:` field in front
+     * (decided by the TIMELINE's span, so one ruler never mixes label
+     * shapes), [fractionDigits] is the sub-second field's width — 0 for
+     * none, 2 for centiseconds ("salise"), 3 for milliseconds (only when
+     * one frame is shorter than a centisecond, fps > 100, so adjacent
+     * labels stay distinct). THE OWNER'S RULE, enforced by
+     * construction in [labelStyleFor]: fractionDigits > 0 ONLY while the
+     * major step is below one second.
+     */
+    data class RulerLabelStyle(val showHours: Boolean, val fractionDigits: Int)
+
+    private val SECOND_STEPS = intArrayOf(
+        1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 18000, 36000,
+    )
+
+    /**
+     * The ruler's major-step candidates in FRAMES at [fps], ascending:
+     * the sub-second ones (1, 2, 5, 10 frames, plus quarter- and
+     * half-second when they land on whole frames) then the wall-clock
+     * ladder 1s 2s 5s 10s 15s 30s 1m 2m 5m 10m 15m 30m 1h 2h 5h 10h.
+     * Every candidate >= 1 second is a whole number of seconds
+     * (frames % fps == 0), so those majors ALWAYS sit on round
+     * second/minute boundaries — the 1-2-5-in-frames ladder this
+     * replaces drifted off them (50 frames at 30fps = 1.67s).
+     */
+    fun rulerStepCandidatesFrames(fps: Int): List<Int> {
+        val safeFps = if (fps <= 0) Format.DEFAULT_FPS else fps
+        val sub = sortedSetOf(1, 2, 5, 10)
+        if (safeFps % 4 == 0) sub.add(safeFps / 4)
+        if (safeFps % 2 == 0) sub.add(safeFps / 2)
+        val out = ArrayList<Int>()
+        sub.filter { it < safeFps }.forEach { out.add(it) }
+        SECOND_STEPS.forEach { out.add(it * safeFps) }
+        return out
+    }
+
+    /**
+     * The label shape for a major step ([stepFrames] at [fps]) on a
+     * timeline [lengthFrames] long — see [RulerLabelStyle]. Regimes:
+     * FAR/MID (step >= 1s): `M:SS` (or `H:MM:SS` on an hour+ timeline),
+     * NO sub-second field, ever; NEAR (step < 1s): the same plus `.cc`
+     * (centiseconds; `.mmm` above 100fps).
+     *
+     * Sub-second display choice (documented): CENTISECONDS rather than
+     * `+12f` frame offsets — the owner asked for "salise", a time unit
+     * reads the same at 24/30/60fps (frame offsets would restart every
+     * second and need the fps to interpret), and the label is a plain
+     * sibling of the M:SS shape instead of a second notation.
+     */
+    fun labelStyleFor(stepFrames: Int, fps: Int, lengthFrames: Double): RulerLabelStyle {
+        val safeFps = if (fps <= 0) Format.DEFAULT_FPS else fps
+        val hours = lengthFrames.isFinite() && lengthFrames / safeFps >= 3600.0
+        val digits = when {
+            stepFrames >= safeFps -> 0
+            stepFrames.toLong() * 100 >= safeFps -> 2
+            else -> 3
+        }
+        return RulerLabelStyle(showHours = hours, fractionDigits = digits)
+    }
+
+    /**
+     * The spacing a label of [style] needs between majors, as a
+     * char-count scale of [basePx] (the measured width + gutter of the
+     * plain `M:SS` label, 4 chars): `0:00.00` is 7 chars, `0:00:00` 7,
+     * `0:00:00.00` 10. The composable passes a MEASURED width per style
+     * through [majorStepFramesFor]'s lambda instead when it can; this is
+     * the pure default (and what the tests use).
+     */
+    fun defaultMinMajorPx(style: RulerLabelStyle, basePx: Float): Float {
+        var chars = 4 // M:SS
+        if (style.showHours) chars += 3 // H: + one more digit field "0:00:00"
+        if (style.fractionDigits > 0) chars += 1 + style.fractionDigits
+        return basePx * chars / 4f
+    }
+
+    /**
+     * The major step (in FRAMES) for a ruler at [pxPerFrame]: the
+     * smallest [rulerStepCandidatesFrames] candidate whose majors are
+     * at least [minMajorPxFor]`(style)` apart on screen — the spacing
+     * budget depends on the label the candidate would carry (a
+     * `0:00.33` needs more room than a `0:05`). The top candidate is the
+     * fallback.
+     */
+    fun majorStepFramesFor(
+        pxPerFrame: Float,
+        fps: Int,
+        lengthFrames: Double,
+        minMajorPxFor: (RulerLabelStyle) -> Float,
+    ): Int {
+        val candidates = rulerStepCandidatesFrames(fps)
+        if (!pxPerFrame.isFinite() || pxPerFrame <= 0f) return candidates.last()
+        for (step in candidates) {
+            val style = labelStyleFor(step, fps, lengthFrames)
+            if (step * pxPerFrame >= minMajorPxFor(style)) return step
+        }
+        return candidates.last()
+    }
+
+    /**
+     * The text of one major tick's label (see [labelStyleFor]): the
+     * tick's frame on the project grid → `M:SS`, `H:MM:SS`, optionally
+     * `.cc`/`.mmm`. The time is rounded to the label's own precision
+     * IN WHOLE UNITS before splitting, so a rounding carry (0.996s →
+     * "1.00") rolls into the seconds/minutes instead of printing ".100".
+     * Locale-free by construction (plain digits).
+     */
+    fun timeLabelText(frame: Double, fps: Int, style: RulerLabelStyle): String {
+        val safeFps = if (fps <= 0) Format.DEFAULT_FPS else fps
+        val digits = style.fractionDigits.coerceIn(0, 3)
+        val unitsPerSecond = when (digits) {
+            0 -> 1L
+            2 -> 100L
+            3 -> 1000L
+            else -> 10L
+        }
+        val safeFrame = if (frame.isFinite() && frame > 0.0) frame else 0.0
+        val totalUnits = Math.round(safeFrame * unitsPerSecond / safeFps)
+        val totalSeconds = totalUnits / unitsPerSecond
+        val frac = totalUnits % unitsPerSecond
+        val seconds = totalSeconds % 60
+        val totalMinutes = totalSeconds / 60
+        val sb = StringBuilder()
+        if (style.showHours) {
+            sb.append(totalMinutes / 60).append(':')
+            sb.append((totalMinutes % 60).toString().padStart(2, '0'))
+        } else {
+            sb.append(totalMinutes)
+        }
+        sb.append(':').append(seconds.toString().padStart(2, '0'))
+        if (digits > 0) sb.append('.').append(frac.toString().padStart(digits, '0'))
+        return sb.toString()
+    }
+
+    /**
+     * How many minor intervals one major step is split into: the first
+     * of 4, 5, 2, 3 that divides [stepFrames] evenly (minors on whole
+     * frames, aligned to the majors) AND keeps the minor spacing at or
+     * above [minMinorPx]; 1 (no minors) otherwise.
+     */
+    fun minorDivisionsFor(stepFrames: Int, pxPerFrame: Float, minMinorPx: Float): Int {
+        if (stepFrames <= 1 || !pxPerFrame.isFinite() || pxPerFrame <= 0f) return 1
+        for (d in intArrayOf(4, 5, 2, 3)) {
+            if (stepFrames % d == 0 && (stepFrames / d) * pxPerFrame >= minMinorPx) return d
+        }
+        return 1
+    }
+
+    /**
+     * The ticks inside [fromFrame, toFrame] (clipped to 0..[lengthFrames]):
+     * majors at multiples of [stepFrames], minors at multiples of
+     * stepFrames/[divisions] — all on whole frames. Windowed so a long,
+     * zoomed-in ruler plans only what the screen can see, not every
+     * tick of a 200000px canvas. [divisions] must divide the step (as
+     * [minorDivisionsFor] guarantees); otherwise it degrades to 1.
+     */
+    fun rulerTicksIn(
+        lengthFrames: Double,
+        stepFrames: Int,
+        divisions: Int,
+        fromFrame: Double,
+        toFrame: Double,
+    ): List<RulerTick> {
+        if (!lengthFrames.isFinite() || lengthFrames <= 0.0 || stepFrames <= 0) return emptyList()
+        if (!fromFrame.isFinite() || !toFrame.isFinite()) return emptyList()
+        val d = if (divisions >= 1 && stepFrames % divisions == 0) divisions else 1
+        val sub = stepFrames / d
+        val lo = maxOf(fromFrame, 0.0)
+        val hi = minOf(toFrame, lengthFrames)
+        if (hi < lo) return emptyList()
+        val first = Math.ceil(lo / sub).toLong()
+        val last = Math.floor(hi / sub).toLong()
+        if (last < first) return emptyList()
+        val ticks = ArrayList<RulerTick>()
+        var i = first
+        while (i <= last) {
+            ticks.add(RulerTick((i * sub).toDouble(), major = (i * sub) % stepFrames == 0L))
+            i++
+        }
+        return ticks
+    }
+
+    /** A half-open-free frame window (inclusive both ends). */
+    data class FrameWindow(val start: Double, val end: Double)
+
+    /**
+     * The frames a scroll viewport shows: [scrollPx]..[scrollPx]+
+     * [viewportPx], widened by [marginPx] each side (so a label centred
+     * on a just-offscreen tick still paints), start floored at 0. A
+     * non-positive/NaN scale answers the empty window at 0.
+     */
+    fun visibleFrameWindow(
+        scrollPx: Float,
+        viewportPx: Float,
+        pxPerFrame: Float,
+        marginPx: Float,
+    ): FrameWindow {
+        if (!pxPerFrame.isFinite() || pxPerFrame <= 0f) return FrameWindow(0.0, 0.0)
+        val start = ((scrollPx - marginPx) / pxPerFrame).toDouble().coerceAtLeast(0.0)
+        val end = ((scrollPx + viewportPx + marginPx) / pxPerFrame).toDouble().coerceAtLeast(0.0)
+        return FrameWindow(start, end)
+    }
+
+    /**
+     * The snap pull as a CONSTANT ON-SCREEN DISTANCE converted to frames
+     * at the current scale (TL-M3: the old fixed 2-frame threshold is
+     * 8dp at the default zoom but 128dp at max zoom and a sliver when
+     * zoomed out). A non-positive/NaN scale or distance answers the old
+     * 2-frame threshold.
+     */
+    fun snapThresholdFrames(pxPerFrame: Float, thresholdPx: Float): Double {
+        if (!pxPerFrame.isFinite() || pxPerFrame <= 0f ||
+            !thresholdPx.isFinite() || thresholdPx <= 0f
+        ) {
+            return 2.0
+        }
+        return thresholdPx.toDouble() / pxPerFrame
+    }
+
+    /**
+     * Where a clip's label sits INSIDE the block so it stays readable
+     * on a very wide (zoomed-in) clip: it follows the viewport's left
+     * edge ([scrollPx] - [clipStartPx]) but never before the block's
+     * start and never past the point where it would hang off the end
+     * (a label wider than the block stays at 0).
+     */
+    fun stickyLabelOffsetPx(
+        scrollPx: Int,
+        clipStartPx: Int,
+        clipWidthPx: Int,
+        labelWidthPx: Int,
+    ): Int {
+        val maxOffset = (clipWidthPx - labelWidthPx).coerceAtLeast(0)
+        return (scrollPx - clipStartPx).coerceIn(0, maxOffset)
     }
 
     /**

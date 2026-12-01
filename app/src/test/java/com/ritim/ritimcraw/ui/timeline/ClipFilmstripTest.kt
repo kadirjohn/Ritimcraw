@@ -42,28 +42,71 @@ class ClipFilmstripTest {
         assertEquals(2, ClipFilmstrip.tileCount(widthPx = 65f, tileWidthPx = 64f))
         assertEquals(2, ClipFilmstrip.tileCount(widthPx = 128f, tileWidthPx = 64f))
         assertEquals(3, ClipFilmstrip.tileCount(widthPx = 129f, tileWidthPx = 64f))
-        // The cap's exact boundary: 512px = 8 tiles of 64px — at the cap,
-        // not over it.
+        // TL-M3: there is no longer a stretch-cap at 8 — zoom-in means a
+        // 512px block is still 8 tiles, and one more px is 9.
         assertEquals(8, ClipFilmstrip.tileCount(widthPx = 512f, tileWidthPx = 64f))
+        assertEquals(9, ClipFilmstrip.tileCount(widthPx = 513f, tileWidthPx = 64f))
     }
 
     @Test
-    fun tile_count_is_capped_per_clip() {
-        // The per-clip bound (Klipp's at-most-8 rule, kept): a very long
-        // clip never mints more tiles than the cap — the tiles stretch to
-        // cover the remainder instead of the count growing without bound.
-        assertEquals(
-            ClipFilmstrip.MAX_TILES_PER_CLIP,
-            ClipFilmstrip.tileCount(widthPx = 513f, tileWidthPx = 64f),
-        )
-        assertEquals(
-            ClipFilmstrip.MAX_TILES_PER_CLIP,
-            ClipFilmstrip.tileCount(widthPx = 10_000f, tileWidthPx = 64f),
-        )
+    fun tile_count_keeps_tiles_near_nominal_width_at_any_zoom() {
+        // TL-M3 (replaces the TL-M1 at-most-8 stretch rule): a zoomed-in
+        // clip keeps ~64px tiles instead of stretching 8 giant ones.
+        assertEquals(157, ClipFilmstrip.tileCount(widthPx = 10_000f, tileWidthPx = 64f))
+        val n = ClipFilmstrip.tileCount(widthPx = 150_000f, tileWidthPx = 192f)
+        assertEquals(782, n)
+        val span = ClipFilmstrip.tileSpan(150_000f, n, 5)
+        assertTrue(span.right - span.left in 150f..192f)
+    }
+
+    @Test
+    fun tile_count_has_a_safety_bound_for_absurd_widths() {
+        // The bound is a guard against Int overflow / a degenerate tiny
+        // tile width, NOT a visual cap.
         assertEquals(
             ClipFilmstrip.MAX_TILES_PER_CLIP,
             ClipFilmstrip.tileCount(widthPx = Float.MAX_VALUE, tileWidthPx = 64f),
         )
+        assertEquals(
+            ClipFilmstrip.MAX_TILES_PER_CLIP,
+            ClipFilmstrip.tileCount(widthPx = 10_000_000f, tileWidthPx = 1f),
+        )
+        assertTrue(ClipFilmstrip.MAX_TILES_PER_CLIP >= 4096)
+    }
+
+    // ---- TL-M3: only the visible window paints ----
+
+    @Test
+    fun visible_tiles_cover_exactly_the_window() {
+        // 100 tiles of 64px = 6400px. Window 640..1000 -> tiles 10..15.
+        assertEquals(10..15, ClipFilmstrip.visibleTileRange(6400f, 100, 640f, 1000f))
+    }
+
+    @Test
+    fun visible_tiles_clamp_to_the_block() {
+        assertEquals(0..2, ClipFilmstrip.visibleTileRange(6400f, 100, -500f, 150f))
+        assertEquals(98..99, ClipFilmstrip.visibleTileRange(6400f, 100, 6300f, 9000f))
+    }
+
+    @Test
+    fun visible_tiles_are_empty_when_the_window_misses_the_block() {
+        assertTrue(ClipFilmstrip.visibleTileRange(6400f, 100, 7000f, 8000f).isEmpty())
+        assertTrue(ClipFilmstrip.visibleTileRange(6400f, 100, -900f, -10f).isEmpty())
+    }
+
+    @Test
+    fun visible_tiles_degenerate_inputs_are_empty_or_whole() {
+        assertTrue(ClipFilmstrip.visibleTileRange(0f, 1, 0f, 100f).isEmpty())
+        assertTrue(ClipFilmstrip.visibleTileRange(6400f, 0, 0f, 100f).isEmpty())
+        assertTrue(ClipFilmstrip.visibleTileRange(6400f, 100, Float.NaN, 100f).isEmpty())
+        // a window touching a tile boundary exactly does not drag in the neighbor
+        assertEquals(1..1, ClipFilmstrip.visibleTileRange(6400f, 100, 64f, 128f))
+    }
+
+    @Test
+    fun visible_tile_count_is_bounded_by_the_window_not_the_clip() {
+        val r = ClipFilmstrip.visibleTileRange(190_000f, 2969, 50_000f, 52_000f)
+        assertTrue("was ${r.count()}", r.count() <= 34)
     }
 
     @Test
