@@ -66,4 +66,17 @@ object TimelineHaptics {
      */
     fun shouldLimitTick(previous: TimelineZoom.Limit, now: TimelineZoom.Limit): Boolean =
         now != TimelineZoom.Limit.NONE && now != previous
+
+    /**
+     * TL-M4b FRAME-STEP BOUNDARY TICK: does a frame step deserve a tick?
+     * Only on ARRIVING at an end of the timeline (0 going back, the last frame
+     * going forward — [TimelineFrameStep.atBoundary]): a hold that keeps
+     * auto-repeating against the wall stays silent (no per-step spam), and
+     * every ordinary mid-timeline step is silent too. The caller keeps the
+     * previous at-boundary state in a plain (non-recomposing) variable per
+     * press; a fresh press starts from "not at the boundary", so a tap on the
+     * wall itself ticks once — the "that is the end" answer.
+     */
+    fun shouldBoundaryTick(wasAtBoundary: Boolean, nowAtBoundary: Boolean): Boolean =
+        nowAtBoundary && !wasAtBoundary
 }

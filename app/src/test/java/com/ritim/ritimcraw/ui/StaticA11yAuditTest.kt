@@ -729,6 +729,14 @@ class StaticA11yAuditTest {
         // (Library row/grid, share dialogs) shares; the owning row/cell/tile
         // carries the clip's label (the loaded preview Image is NOT
         // decorative: it names the file) — reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 65
+        // (TL-M4b timeline chrome, 2026-12-01) 65 -> 61 (net -4): the old
+        // selected-clip operation row's FIVE decorative glyphs (Audio,
+        // Captions, Split, Duplicate, Remove — each beside OperationButton's
+        // own label Text) are gone with the row; the contextual toolbar adds
+        // ONE (ToolbarButton's icon: the column's own Text label and its
+        // semantics full name carry the accessible name) — reviewed,
+        // decorative. The new top bar / transport / "+" icons all carry real
+        // descriptions.
+        const val DECORATIVE_NULL_COUNT = 61
     }
 }

@@ -192,6 +192,86 @@ object TimelineGeometry {
     }
 
     /**
+     * TL-M4b TRIM TO PLAYHEAD: the edit that brings [clip]'s [edge] to the
+     * playhead, or null when it is not legal / would change nothing. The
+     * playhead is a TIMELINE frame, rounded to its whole frame (the rest
+     * position is whole; a mid-scrub fraction never trims off-grid); the edge
+     * moves by the delta between it and that frame — the SAME delta on both
+     * grids (the "two grids, one delta" rule), so the source position is the
+     * edge's current SOURCE position plus the delta. The rules, honestly:
+     *   - the playhead must lie STRICTLY inside the clip's timeline range
+     *     (outside = would extend, a model-refused trim; ON the edge = a
+     *     no-op); both checks run on the rounded frame, so 100.4 on a clip
+     *     starting at 100 is the edge, not an edit;
+     *   - strictly inside both ends guarantees the clip keeps >= 1 frame
+     *     (the model's own shrink-only guard agrees: TimelineOps.trim);
+     *   - NaN/infinite playhead or a missing clip -> null.
+     * The linked audio follows inside TimelineOps.trim (same edge, same delta);
+     * the edit is ONE history step. Enable state of the toolbar tool = non-null.
+     */
+    fun trimToPlayheadEdit(
+        clip: TimelineClip?,
+        edge: TrimEdge,
+        playheadFrame: Double,
+    ): TimelineEdit? {
+        if (clip == null || !playheadFrame.isFinite()) return null
+        val target = Math.round(playheadFrame).toDouble()
+        val t = clip.timelineRange
+        if (target <= t.start || target >= t.end) return null
+        val s = clip.sourceRange
+        val position = when (edge) {
+            TrimEdge.START -> s.start + (target - t.start)
+            TrimEdge.END -> s.end - (t.end - target)
+        }
+        return TimelineEdit.TrimClip(clip.id, edge, position)
+    }
+
+    /**
+     * TL-M4a follow-up F5: the furthest start a MOVE drag may put a clip at:
+     * the COMMITTED project's length (frozen at gesture start — the preview's
+     * own length grows with the dragged clip, which is exactly the runaway
+     * being closed) plus one viewport of frames, so a clip can be dragged past
+     * the end into open space but never chases itself forever. Degenerate
+     * inputs read as 0.
+     */
+    fun moveStartLimit(committedLength: Double, viewportFrames: Double): Double {
+        val len = if (committedLength.isFinite() && committedLength > 0.0) committedLength else 0.0
+        val vp = if (viewportFrames.isFinite() && viewportFrames > 0.0) viewportFrames else 0.0
+        return len + vp
+    }
+
+    /** A move drag's start held to 0..[moveStartLimit] (NaN -> 0). */
+    fun clampMoveStart(start: Double, committedLength: Double, viewportFrames: Double): Double {
+        if (start.isNaN()) return 0.0
+        return start.coerceIn(0.0, moveStartLimit(committedLength, viewportFrames))
+    }
+
+    /**
+     * TL-M4a follow-up F8: the ruler band's height in px — the minimum, or the
+     * playhead timecode's measured line height plus [paddingPx] of air when
+     * a big font scale makes that taller (fontScale 2.0 clipped the fixed
+     * 36dp band). Garbage text heights fall back to the minimum.
+     */
+    fun rulerHeightPx(textHeightPx: Float, minPx: Float, paddingPx: Float): Float {
+        val pad = if (paddingPx.isFinite() && paddingPx > 0f) paddingPx else 0f
+        val text = if (textHeightPx.isFinite() && textHeightPx > 0f) textHeightPx else 0f
+        return kotlin.math.max(minPx, text + pad)
+    }
+
+    /**
+     * TL-M4b: the lane height (dp) of the two track-density states. NORMAL is
+     * the TL-M2 look (56dp lane, 48dp clip); COMPACT is a lower, denser strip.
+     */
+    fun laneHeightDp(compact: Boolean): Float = if (compact) COMPACT_LANE_DP else NORMAL_LANE_DP
+
+    /** A clip block's height (dp) inside a lane of [laneDp]: 4dp of air each side. */
+    fun clipHeightDp(laneDp: Float): Float = laneDp - 2f * LANE_CLIP_INSET_DP
+
+    private const val NORMAL_LANE_DP = 56f
+    private const val COMPACT_LANE_DP = 40f
+    private const val LANE_CLIP_INSET_DP = 4f
+
+    /**
      * The operation row's enable rules (TL-03/04/05): which actions a
      * selection + playhead state makes legal. Pure booleans, tested:
      *   - Split needs a selected clip AND a playhead strictly inside

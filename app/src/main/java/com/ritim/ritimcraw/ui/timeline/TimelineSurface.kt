@@ -28,8 +28,10 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +56,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -63,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
@@ -76,6 +84,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -114,13 +123,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 
 /**
- * The ruler band's height: tall enough for the playhead's 16sp bold
- * timecode (titleMedium) at the system font scale.
+ * The ruler band's MINIMUM height: tall enough for the playhead's 16sp bold
+ * timecode (titleMedium) at the default font scale. The real height is
+ * [rememberRulerHeight] — it GROWS with the measured timecode line at a big
+ * font scale (TL-M4a follow-up F8: a fixed 36dp clipped it at fontScale 2.0).
  */
-internal val RulerHeight = 36.dp
+internal val RulerMinHeight = 36.dp
 
-/** One track lane's height. */
-internal val LaneHeight = 56.dp
+/** Air kept above + below the measured timecode line inside the ruler band. */
+private val RulerTextPadding = 8.dp
 
 /** Vertical gap between the ruler and the lanes (and between lanes). */
 internal val LaneSpacing = 4.dp
@@ -131,9 +142,6 @@ internal val LaneSpacing = 4.dp
  * for narrow clips — TimelineGestures.edgeHit).
  */
 internal val TrimHitZone = 48.dp
-
-/** One clip block's height. */
-private val ClipHeight = 48.dp
 
 /** A clip block's corner radius. */
 private val BlockCorner = 8.dp
@@ -183,6 +191,47 @@ internal fun timelineTracks(project: TimelineProject) =
         .filter { it.kind == TrackKind.VIDEO || it.kind == TrackKind.AUDIO }
         .sortedBy { it.index }
 
+/**
+ * A set of keys whose membership is OBSERVABLE snapshot state (TL-M4a
+ * follow-up F2): the filmstrip decode lock. Compose runtime 1.7 (this BOM)
+ * has no mutableStateSetOf, so the set is a MutableSet view over a
+ * snapshot-state map — `contains` reads the map, so a `snapshotFlow` over it
+ * re-evaluates when the key is added or removed. Mutated on the main thread
+ * only (the effects run there), so add-if-absent needs no further locking.
+ */
+internal class SnapshotKeySet : AbstractMutableSet<String>() {
+    private val map = mutableStateMapOf<String, Boolean>()
+    override val size: Int get() = map.size
+    override fun add(element: String): Boolean = map.put(element, true) == null
+    override fun remove(element: String): Boolean = map.remove(element) != null
+    override fun contains(element: String): Boolean = map.containsKey(element)
+    override fun clear() = map.clear()
+    override fun iterator(): MutableIterator<String> = map.keys.iterator()
+}
+
+/**
+ * The ruler band's real height (TL-M4a follow-up F8): at least [RulerMinHeight],
+ * more when the playhead timecode's measured line (a big font scale) needs it
+ * — [TimelineGeometry.rulerHeightPx]. Re-measured when the style, density or
+ * font scale changes; the screen and the surface share this ONE value (the
+ * pinned header spacer, the hit test and the surface layout must agree).
+ */
+@Composable
+internal fun rememberRulerHeight(): Dp {
+    val measurer = rememberTextMeasurer(cacheSize = 4)
+    val density = LocalDensity.current
+    val style = playheadMainStyle()
+    return remember(style, density.density, density.fontScale) {
+        val textPx = measurer.measure("0", style).size.height.toFloat()
+        val px = TimelineGeometry.rulerHeightPx(
+            textHeightPx = textPx,
+            minPx = with(density) { RulerMinHeight.toPx() },
+            paddingPx = with(density) { RulerTextPadding.toPx() },
+        )
+        with(density) { px.toDp() }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The surface
 // ---------------------------------------------------------------------------
@@ -216,6 +265,17 @@ internal class SurfaceActions(
     val onGestureCancel: (token: String) -> Unit,
     val onPinchStart: () -> Unit,
     val onPinch: (factor: Float) -> Unit,
+    /**
+     * TL-M4a follow-up F6: an accessibility (TalkBack) scroll of [dxPx] px
+     * (positive = forward in time). True when the playhead moved.
+     */
+    val onScrollBy: (dxPx: Float) -> Boolean,
+    /**
+     * TL-M4a follow-up F6: the trim handles' accessibility action — bring
+     * [edge] of clip [clipId] to the playhead (the toolbar's trim tools, so a
+     * TalkBack user trims without dragging). True when an edit was applied.
+     */
+    val onTrimToPlayhead: (clipId: String, edge: TrimEdge) -> Boolean,
 )
 
 /**
@@ -231,10 +291,12 @@ internal fun TimelineSurface(
     selectedClipId: String?,
     pxPerFrame: Float,
     viewportPx: Int,
+    rulerHeight: Dp,
+    laneHeight: Dp,
     playhead: () -> Double,
     sourceNames: Map<String, String>,
     filmstripCache: SnapshotStateMap<String, ImageBitmap>,
-    filmstripInFlight: MutableSet<String>,
+    filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
     actions: State<SurfaceActions>,
     onViewportChanged: (Int) -> Unit,
@@ -243,10 +305,29 @@ internal fun TimelineSurface(
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
     val tracks = remember(project) { timelineTracks(project) }
+    val scrollLabel = stringResource(R.string.timeline_scroll)
+    // The total readout yields to the playhead timecode when a big font makes
+    // the two collide (F8). Measured widths of the real strings; tnum digits
+    // make the playhead's widest form the timeline's own end timecode.
+    val readouts = rememberReadoutBands(length, fps)
+    val gutterPx = with(LocalDensity.current) { MajorLabelGutter.toPx() }
+    val showTotal = TimelineViewport.totalTimecodeFits(
+        viewportPx.toFloat(), readouts.playheadHalfPx, readouts.totalBandPx, gutterPx,
+    )
     Box(
         modifier = modifier
             .clipToBounds()
             .onSizeChanged { onViewportChanged(it.width) }
+            // F6: TalkBack scrolls the timeline by moving the playhead (the
+            // scroll position IS the playhead). Values are read lazily in the
+            // semantics phase — never a recomposition per frame.
+            .semantics {
+                horizontalScrollAxisRange = ScrollAxisRange(
+                    value = { playhead().toFloat() },
+                    maxValue = { length.toFloat() },
+                )
+                scrollBy(label = scrollLabel) { dx, _ -> actions.value.onScrollBy(dx) }
+            }
             .pointerInput(Unit) { detectTimelineGestures(actions) },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(LaneSpacing)) {
@@ -257,7 +338,7 @@ internal fun TimelineSurface(
                 playhead = playhead,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(RulerHeight),
+                    .height(rulerHeight),
             )
             tracks.forEach { track ->
                 key(track.id) {
@@ -268,6 +349,7 @@ internal fun TimelineSurface(
                         trackKind = track.kind,
                         pxPerFrame = pxPerFrame,
                         viewportPx = viewportPx,
+                        laneHeight = laneHeight,
                         playhead = playhead,
                         fps = fps,
                         selectedClipId = selectedClipId,
@@ -275,6 +357,7 @@ internal fun TimelineSurface(
                         filmstripCache = filmstripCache,
                         filmstripInFlight = filmstripInFlight,
                         sourceThumbnailAt = sourceThumbnailAt,
+                        actions = actions,
                     )
                 }
             }
@@ -287,15 +370,17 @@ internal fun TimelineSurface(
             fps = fps,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .height(RulerHeight),
+                .height(rulerHeight),
         )
-        TotalTimecode(
-            lengthFrames = length,
-            fps = fps,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .height(RulerHeight),
-        )
+        if (showTotal) {
+            TotalTimecode(
+                lengthFrames = length,
+                fps = fps,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .height(rulerHeight),
+            )
+        }
         // The playhead line: always at the viewport's centre, so it needs no
         // state at all (and is never recomposed by playback). Drawn OVER the
         // rows with NO gesture handlers — touches fall through to the one
@@ -305,7 +390,7 @@ internal fun TimelineSurface(
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = RulerHeight - PlayheadHeadSize / 2)
+                .padding(top = rulerHeight - PlayheadHeadSize / 2)
                 .width(PlayheadLineWidth)
                 .fillMaxHeight()
                 .background(playheadColor),
@@ -313,10 +398,37 @@ internal fun TimelineSurface(
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = RulerHeight - PlayheadHeadSize)
+                .padding(top = rulerHeight - PlayheadHeadSize)
                 .size(PlayheadHeadSize)
                 .background(playheadColor, CircleShape),
         )
+    }
+}
+
+/**
+ * The measured widths of the two ruler-band readouts, in px (F8): half of the
+ * playhead timecode (its widest plausible form: the timeline's own END
+ * timecode — tnum digits are all one width — plus the frame field) and the
+ * whole pinned total (text + its horizontal padding). Re-measured per
+ * length/fps/style/font scale, never per frame.
+ */
+private class ReadoutBands(val playheadHalfPx: Float, val totalBandPx: Float)
+
+@Composable
+private fun rememberReadoutBands(lengthFrames: Double, fps: Int): ReadoutBands {
+    val measurer = rememberTextMeasurer(cacheSize = 8)
+    val density = LocalDensity.current
+    val mainStyle = playheadMainStyle()
+    val frameStyle = playheadFrameStyle()
+    val totalStyle = totalTimecodeStyle()
+    return remember(lengthFrames, fps, mainStyle, frameStyle, totalStyle, density.density, density.fontScale) {
+        val end = TimelineGeometry.timecodeParts(lengthFrames, fps)
+        val playheadWidth = measurer.measure(end.main, mainStyle).size.width +
+            with(density) { TimecodeFieldGap.toPx() } +
+            measurer.measure(end.frames, frameStyle).size.width
+        val totalWidth = measurer.measure(end.main + " " + end.frames, totalStyle).size.width +
+            with(density) { (TotalTimecodePadding * 2).toPx() }
+        ReadoutBands(playheadHalfPx = playheadWidth / 2f, totalBandPx = totalWidth.toFloat())
     }
 }
 
@@ -706,13 +818,15 @@ private fun TimelineTrackLane(
     trackKind: TrackKind,
     pxPerFrame: Float,
     viewportPx: Int,
+    laneHeight: Dp,
     playhead: () -> Double,
     fps: Int,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
     filmstripCache: SnapshotStateMap<String, ImageBitmap>,
-    filmstripInFlight: MutableSet<String>,
+    filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
+    actions: State<SurfaceActions>,
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
@@ -729,7 +843,7 @@ private fun TimelineTrackLane(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(LaneHeight)
+            .height(laneHeight)
             .clipToBounds(),
     ) {
         composed.forEach { clip ->
@@ -738,6 +852,7 @@ private fun TimelineTrackLane(
                     clip = clip,
                     pxPerFrame = pxPerFrame,
                     viewportPx = viewportPx,
+                    clipHeight = TimelineGeometry.clipHeightDp(laneHeight.value).dp,
                     playhead = playhead,
                     fps = fps,
                     // The filmstrip's track gate (see ClipFilmstrip's KDoc,
@@ -757,6 +872,7 @@ private fun TimelineTrackLane(
                     filmstripCache = filmstripCache,
                     filmstripInFlight = filmstripInFlight,
                     sourceThumbnailAt = sourceThumbnailAt,
+                    actions = actions,
                 )
             }
         }
@@ -789,14 +905,16 @@ private fun ClipBlock(
     clip: TimelineClip,
     pxPerFrame: Float,
     viewportPx: Int,
+    clipHeight: Dp,
     playhead: () -> Double,
     fps: Int,
     showFilmstrip: Boolean,
     selected: Boolean,
     label: String,
     filmstripCache: SnapshotStateMap<String, ImageBitmap>,
-    filmstripInFlight: MutableSet<String>,
+    filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
+    actions: State<SurfaceActions>,
 ) {
     val density = LocalDensity.current
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
@@ -882,6 +1000,7 @@ private fun ClipBlock(
                     val filmstripDescription = stringResource(R.string.timeline_filmstrip)
                     ClipFilmstripCanvas(
                         bitmap = filmstrip,
+                        heightDp = clipHeight,
                         widthPx = fullWidthPx,
                         sliceOffsetPx = sliceOffset,
                         selected = selected,
@@ -943,13 +1062,19 @@ private fun ClipBlock(
                 if (selected) {
                     TrimHandleZone(
                         description = stringResource(R.string.timeline_trim_start),
+                        trimToPlayheadLabel = stringResource(R.string.timeline_trim_start_to_playhead),
+                        onTrimToPlayhead = { actions.value.onTrimToPlayhead(clip.id, TrimEdge.START) },
                         atStart = true,
+                        clipHeight = clipHeight,
                         rectNow = rectNow,
                         modifier = Modifier.align(Alignment.CenterStart),
                     )
                     TrimHandleZone(
                         description = stringResource(R.string.timeline_trim_end),
+                        trimToPlayheadLabel = stringResource(R.string.timeline_trim_end_to_playhead),
+                        onTrimToPlayhead = { actions.value.onTrimToPlayhead(clip.id, TrimEdge.END) },
                         atStart = false,
+                        clipHeight = clipHeight,
                         rectNow = rectNow,
                         modifier = Modifier.align(Alignment.CenterEnd),
                     )
@@ -963,7 +1088,7 @@ private fun ClipBlock(
             layout(constraints.maxWidth, constraints.maxHeight) {}
         } else {
             val w = r.width.roundToInt().coerceAtLeast(1)
-            val h = ClipHeight.roundToPx()
+            val h = clipHeight.roundToPx()
             val placeable = measurables[0].measure(Constraints.fixed(w, h))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 placeable.place(r.left.roundToInt(), (constraints.maxHeight - h) / 2)
@@ -980,7 +1105,10 @@ private fun ClipBlock(
 @Composable
 private fun TrimHandleZone(
     description: String,
+    trimToPlayheadLabel: String,
+    onTrimToPlayhead: () -> Boolean,
     atStart: Boolean,
+    clipHeight: Dp,
     rectNow: () -> TimelineViewport.ClipScreenRect?,
     modifier: Modifier = Modifier,
 ) {
@@ -996,8 +1124,15 @@ private fun TrimHandleZone(
                     layout(p.width, p.height) { p.place(0, 0) }
                 }
             }
-            .size(width = TrimHitZone, height = ClipHeight)
-            .semantics { contentDescription = description },
+            .size(width = TrimHitZone, height = clipHeight)
+            .semantics {
+                contentDescription = description
+                // F6: a screen-reader user trims without dragging — scroll the
+                // playhead to the cut point, then run this action.
+                customActions = listOf(
+                    CustomAccessibilityAction(trimToPlayheadLabel) { onTrimToPlayhead() },
+                )
+            },
     )
 }
 
@@ -1033,7 +1168,7 @@ internal object TimelineFilmstripTags {
 private fun filmstripBitmapFor(
     sourceId: String?,
     cache: SnapshotStateMap<String, ImageBitmap>,
-    inFlight: MutableSet<String>,
+    inFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
 ): ImageBitmap? {
     if (sourceId == null) return null
@@ -1045,31 +1180,32 @@ private fun filmstripBitmapFor(
     // when a path exists — a missing thumbnail composes NOTHING extra.
     val path = remember(sourceId) { sourceThumbnailAt(sourceId) }
     if (path == null) return null
-    // One in-flight decode per source ACROSS THE SCREEN: several clips
-    // of the same source compose in the same frame (a split clip, a
-    // duplicated clip) and each clip's LaunchedEffect would otherwise
-    // launch its own decode of the SAME PNG (audit F1 — the outcome is
-    // identical but the work is duplicated). The screen-level in-flight
-    // set is the single lock: the first clip in claims the decode, the
-    // rest see the claim and compose no second one; the claim is
-    // released on every exit path (decoded, failed, cancelled) so a
-    // later recomposition retries honestly.
-    if (!inFlight.add(sourceId)) return null
-    LaunchedEffect(path) {
-        try {
-            val decoded = withContext(Dispatchers.IO) {
-                try {
-                    BitmapFactory.decodeFile(path)
-                } catch (e: Exception) {
-                    null
-                }
-            }?.asImageBitmap()
-            if (decoded != null) {
-                cache[sourceId] = decoded
-            }
-        } finally {
-            inFlight.remove(sourceId)
-        }
+    // One decode per source ACROSS THE SCREEN (audit F1), with the lock
+    // claimed INSIDE the effect (TL-M4a follow-up F2): the claim used to be
+    // taken during composition, so an effect cancelled before its body ran
+    // (the clip scrolled out of the compose window, the project changed)
+    // stranded the key forever and every sibling clip of that source stayed
+    // filmstrip-less. [ClipFilmstrip.decodeExclusive] claims in the body,
+    // releases in a finally, and makes a sibling that lost the race WAIT for
+    // the release (snapshotFlow over the snapshot-state set) and then re-check
+    // the cache / try itself once. The decoded bitmap is cached BEFORE the
+    // lock is released, so a waiter always finds it.
+    LaunchedEffect(sourceId, path) {
+        ClipFilmstrip.decodeExclusive(
+            inFlight = inFlight,
+            key = sourceId,
+            cached = { cache[sourceId] },
+            awaitRelease = { snapshotFlow { sourceId in inFlight }.first { !it } },
+            decode = {
+                withContext(Dispatchers.IO) {
+                    try {
+                        BitmapFactory.decodeFile(path)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }?.asImageBitmap()?.also { cache[sourceId] = it }
+            },
+        )
     }
     return null
 }
@@ -1092,6 +1228,7 @@ private fun filmstripBitmapFor(
 @Composable
 private fun ClipFilmstripCanvas(
     bitmap: ImageBitmap,
+    heightDp: Dp,
     widthPx: Float,
     sliceOffsetPx: () -> Double,
     selected: Boolean,
@@ -1099,7 +1236,7 @@ private fun ClipFilmstripCanvas(
 ) {
     val density = LocalDensity.current
     val tileWidthPx = ClipFilmstrip.dpToPx(ClipFilmstrip.TILE_WIDTH_DP, density.density)
-    val heightPx = with(density) { ClipHeight.toPx() }
+    val heightPx = with(density) { heightDp.toPx() }
     val count = ClipFilmstrip.tileCount(widthPx, tileWidthPx)
     // The scrim rides the state the block already chose: the selected
     // block scrims with its primaryContainer, the unselected with its

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -25,12 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,9 +59,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.Access
@@ -98,7 +92,6 @@ import com.ritim.ritimcraw.engine.PreviewTiers
 import com.ritim.ritimcraw.engine.PtsTimeline
 import com.ritim.ritimcraw.engine.SourcePathDecision
 import com.ritim.ritimcraw.ui.theme.RitimTheme
-import com.ritim.ritimcraw.ui.theme.Tnum
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -215,9 +208,17 @@ import kotlinx.coroutines.launch
  * grading preview in the timeline waits for a later milestone);
  * audio-less sources play video-only.
  *
+ * CHROME (TL-M4b): the screen is TOP BAR (back + white Export pill) /
+ * PREVIEW / TRANSPORT ROW (track-density toggle, frame-back, play, frame-
+ * forward, undo, redo) / the ruler + lanes (with a round "+" at the last
+ * clip's end) / a contextual TOOLBAR (TimelineToolbar — its content is the
+ * pure TimelineToolbarModel). The pieces live in TimelineChrome.kt and
+ * TimelineToolbar.kt and call back through ONE State<ChromeActions>, so a
+ * playback-frame recomposition of this screen does not recompose them.
+ *
  * ADD PATH (v1's honest insert): nothing else in the app seeds the
  * timeline section yet, so this screen owns the minimal insert — the
- * top bar's add action opens a picker of the app's imported sources
+ * toolbar's / the "+" button's add action opens a picker of the app's imported sources
  * and appends the picked one to the video track at
  * [TimelineGeometry.appendStart], with a [TimelineIds.newId]-minted
  * id, through a recorded edit. The clip's duration is the source's
@@ -309,6 +310,10 @@ fun TimelineScreen(
         val playheadState = rememberSaveable { mutableStateOf(0.0) }
         var playheadFrame by playheadState
         var showAddDialog by rememberSaveable { mutableStateOf(false) }
+        // TL-M4b: lane density (the transport row's left toggle): compact vs
+        // the normal TL-M2 lanes. Saveable (a view preference like the zoom);
+        // the lane height animates between the two.
+        var compactTracks by rememberSaveable { mutableStateOf(false) }
         // The transport state (see KDoc, PREVIEW): saveable so process
         // death mid-play restores PAUSED, never a loop that thinks it
         // is running against a dead wall clock.
@@ -407,6 +412,14 @@ fun TimelineScreen(
         }
 
         val density = LocalDensity.current
+        // TL-M4a F8 + TL-M4b: the ruler band grows with the font scale; the lane
+        // height follows the density toggle (animated). ONE source of truth for
+        // the header spacer, the hit test and the surface layout.
+        val rulerHeight = rememberRulerHeight()
+        val laneHeight by animateDpAsState(
+            targetValue = TimelineGeometry.laneHeightDp(compactTracks).dp,
+            label = "timeline-lane-height",
+        )
 
         // ---- TL-M2: haptics (Klipp's discipline, Ritimcraw's chain) ----
         // The tick's haptic TYPE follows ThemeSlider's fallback chain:
@@ -503,7 +516,14 @@ fun TimelineScreen(
                 drag.fingerX, playheadFrame, centerXNow(), currentPxPerFrame(),
             )
             val delta = Math.round(fingerFrame - drag.downFrame).toDouble()
-            val start = TimelineGeometry.moveDragStart(clip, delta, drag.candidates, snapThresholdNow())
+            // F5: the target start is bounded too (committed length + one
+            // viewport, frozen at gesture start): dragging into open space past
+            // the end is fine, a runaway is not.
+            val start = TimelineGeometry.clampMoveStart(
+                TimelineGeometry.moveDragStart(clip, delta, drag.candidates, snapThresholdNow()),
+                drag.committedLength,
+                drag.viewportFrames,
+            )
             // TL-M2 snap tick: the drag's RAW position (pre-clamp, the
             // same input snapAppliedTo reads) landing on a NEW magnet
             // ticks — the finger feels the stick the eye sees. The
@@ -544,7 +564,16 @@ fun TimelineScreen(
                     maxFramesPerSec = maxFramesPerSec,
                 )
                 if (v != 0.0) {
-                    val next = TimelineViewport.clampPlayhead(playheadFrame + v * dt, liveLength())
+                    // F5: bounded by the limit FROZEN at gesture start — the
+                    // live length grows with the dragged clip and used to be
+                    // the only bound, so the scroll chased the clip forever.
+                    val next = TimelineViewport.autoScrollPlayhead(
+                        current = playheadFrame,
+                        velocityFramesPerSec = v,
+                        dtSec = dt,
+                        liveLength = liveLength(),
+                        moveLimit = TimelineGeometry.moveStartLimit(drag.committedLength, drag.viewportFrames),
+                    )
                     if (next != playheadFrame) {
                         playheadFrame = next
                         updateMove(clipId)
@@ -559,6 +588,8 @@ fun TimelineScreen(
             gestureStart("m:$clipId", TimelineOps.snapCandidates(project))
             if (drag.token != "m:$clipId") return
             drag.fingerX = fingerX
+            drag.committedLength = TimelineOps.resolveLength(project)
+            drag.viewportFrames = viewportWidthPx / currentPxPerFrame().toDouble()
             drag.downFrame = TimelineViewport.screenXToFrame(
                 fingerX, playheadFrame, centerXNow(), currentPxPerFrame(),
             )
@@ -788,10 +819,36 @@ fun TimelineScreen(
             }
         }
 
+        // ---- TL-M4b: trim to the playhead + the one-frame step ----
+        // Trim-to-playhead (the toolbar's Trim in / Trim out and the trim
+        // handles' accessibility actions): the pure rule decides legality and
+        // the edit; ONE history step, linked audio trimmed with the video by
+        // the model. True when an edit was applied.
+        fun trimToPlayhead(clipId: String, edge: TrimEdge): Boolean {
+            val edit = TimelineGeometry.trimToPlayheadEdit(project.clip(clipId), edge, playheadFrame)
+                ?: return false
+            applyEdit(edit)
+            return true
+        }
+
+        // One frame step (the transport's frame-back / frame-forward, also each
+        // repeat of a hold): playback is PAUSED first, then the playhead steps
+        // by exactly one whole frame (TimelineFrameStep) with no snapping and
+        // no ease — the frame-accurate tool. Returns whether the playhead now
+        // rests on the end it walked into (the single boundary tick's input).
+        fun stepFrame(direction: TimelineFrameStep.Direction): Boolean {
+            if (isPlaying) isPlaying = false
+            cancelMotion()
+            val len = liveLength()
+            val target = TimelineFrameStep.next(playheadFrame, direction, len)
+            playheadFrame = target
+            return TimelineFrameStep.atBoundary(target, direction, len)
+        }
+
         // ---- the single hit test (TimelineGestures.targetAt per lane) ----
         val trimZonePx = with(density) { TrimHitZone.toPx() }
-        val rulerHeightPx = with(density) { RulerHeight.toPx() }
-        val laneStridePx = with(density) { (LaneHeight + LaneSpacing).toPx() }
+        val rulerHeightPx = with(density) { rulerHeight.toPx() }
+        val laneStridePx = with(density) { (laneHeight + LaneSpacing).toPx() }
         fun hitTest(x: Float, y: Float): TimelineGestures.Target {
             if (y < rulerHeightPx) return TimelineGestures.Target(TimelineGestures.Hit.RULER)
             val shown = liveProject()
@@ -875,6 +932,23 @@ fun TimelineScreen(
                 onGestureCancel = ::gestureCancel,
                 onPinchStart = ::pinchStart,
                 onPinch = ::pinchBy,
+                // F6: TalkBack scroll = move the playhead (the scroll position).
+                onScrollBy = { dxPx ->
+                    val target = TimelineViewport.scrollByPixels(
+                        playheadFrame, dxPx, currentPxPerFrame(), liveLength(),
+                    )
+                    if (target == null) {
+                        false
+                    } else {
+                        isPlaying = false
+                        cancelMotion()
+                        playheadFrame = target
+                        true
+                    }
+                },
+                // F6: the trim handles' "trim to playhead" accessibility action
+                // (the toolbar's tool, same edit).
+                onTrimToPlayhead = { clipId, edge -> trimToPlayhead(clipId, edge) },
             ),
         )
         val onViewportChanged = remember { { width: Int -> viewportWidthPx = width } }
@@ -900,9 +974,11 @@ fun TimelineScreen(
         // changes only when clips are actually added/removed — the set's
         // equality absorbs the per-frame churn.
         val filmstripCache = remember { mutableStateMapOf<String, ImageBitmap>() }
-        // (audit F1) The screen-level in-flight decode lock: clips of the
-        // SAME source composing in the same frame share one decode.
-        val filmstripInFlight = remember { mutableSetOf<String>() }
+        // (audit F1 + TL-M4a follow-up F2) The screen-level in-flight decode
+        // lock: clips of the SAME source composing in the same frame share one
+        // decode. A snapshot-state set: a waiting sibling observes its release
+        // (ClipFilmstrip.decodeExclusive).
+        val filmstripInFlight = remember { SnapshotKeySet() }
         val filmstripActiveSources = remember(displayProject) {
             displayProject.clips.mapNotNull { it.sourceId }.toSet()
         }
@@ -1184,106 +1260,143 @@ fun TimelineScreen(
         }
         val captionFrame = plan?.outputFrameOf(playheadFrame) ?: 0
 
+        // ---- TL-M4b: the chrome's actions (play, split, toolbar, the chrome bundle) ----
+        // The transport (see KDoc, PREVIEW): pause when playing (pause keeps
+        // the position); a fresh play at the very end restarts from frame 0
+        // (the editor's rule). The paused-tier settle lands in the paused
+        // render effect (session/frame keys).
+        fun togglePlay() {
+            if (isPlaying) {
+                isPlaying = false
+            } else {
+                val p = plan
+                if (p != null && p.outputFrameOf(playheadFrame) >= p.totalFrames - 1) {
+                    playheadFrame = 0.0
+                }
+                cancelMotion()
+                isPlaying = true
+            }
+        }
+
+        // Split at the playhead (TL-05) — the toolbar's Split tool. The body is
+        // the pre-M4b operation row's, verbatim, moved into a function.
+        fun splitSelected() {
+            val sel = selected ?: return
+            if (!TimelineGeometry.canSplit(sel, playheadFrame)) return
+            // Mint BOTH ids up front (the mission
+            // rule: the transaction layer needs them
+            // before apply; the linked audio's right
+            // piece is addressed by id in the undo).
+            val rightId = TimelineIds.newId()
+            val audioRightId =
+                sel.linkedAudioId?.let { TimelineIds.newId() }
+            applyEdit(
+                TimelineEdit.SplitClip(
+                    clipId = sel.id,
+                    frame = playheadFrame,
+                    rightId = rightId,
+                    audioRightId = audioRightId,
+                ),
+            )
+            // SPLIT SETTINGS INHERITANCE (AUD-03):
+            // the audio right piece inherits the
+            // left piece's settings row — the same
+            // "mevcut ayarlar korunur" rule at split
+            // time. A missing left row means unity
+            // — afterSplit is a no-op, honestly.
+            // NOT an undo step (the audio write
+            // rule); undoing the split removes the
+            // right piece, and its row rides the
+            // removed id harmlessly.
+            //
+            // WHICH pieces exist is the SPLIT's
+            // decision, checked against the
+            // COMMITTED project after the apply —
+            // never assumed from the minted ids: a
+            // VIDEO split maps the edit point onto
+            // the linked audio and may leave it
+            // UNSPLIT (TimelineOps.split's honest
+            // rule), in which case NO audio right
+            // piece exists and minting its row
+            // would be dishonest state; a directly
+            // split AUDIO clip is its own left
+            // piece (the right piece's id is
+            // [rightId]).
+            val splitAudioLeft = sel.linkedAudioId
+            if (splitAudioLeft != null && audioRightId != null) {
+                // The linked pair split: only if the
+                // audio right piece REALLY exists.
+                if (project.clip(audioRightId) != null) {
+                    applyAudio { current ->
+                        AudioTrackOps.afterSplit(current, splitAudioLeft, audioRightId)
+                    }
+                }
+            } else if (splitAudioLeft == null && audioRightId == null &&
+                sel.trackId == audioTrackIdOf(project)
+            ) {
+                // A directly-split AUDIO clip (a
+                // video-only clip split mints no
+                // row — its id is not an audio
+                // clip's): the selected clip IS
+                // the audio, its left piece keeps
+                // the id.
+                applyAudio { current ->
+                    AudioTrackOps.afterSplit(current, sel.id, rightId)
+                }
+            }
+        }
+
+        // The toolbar's tools, each the pre-M4b action it replaces (or the new
+        // trim-to-playhead). The enabled state is the model's; this just runs.
+        fun runTool(action: TimelineToolbarModel.Action) {
+            val sel = project.clip(selectedClipId ?: "")
+            when (action) {
+                TimelineToolbarModel.Action.ADD -> showAddDialog = true
+                TimelineToolbarModel.Action.FIT -> toggleFit()
+                TimelineToolbarModel.Action.SPLIT -> splitSelected()
+                TimelineToolbarModel.Action.TRIM_START ->
+                    sel?.let { trimToPlayhead(it.id, TrimEdge.START) }
+                TimelineToolbarModel.Action.TRIM_END ->
+                    sel?.let { trimToPlayhead(it.id, TrimEdge.END) }
+                TimelineToolbarModel.Action.DUPLICATE ->
+                    sel?.let { applyEdit(TimelineEdit.DuplicateClip(it.id, TimelineIds.newId())) }
+                TimelineToolbarModel.Action.REMOVE ->
+                    sel?.let {
+                        applyEdit(TimelineEdit.RemoveClip(it.id))
+                        selectedClipId = null
+                    }
+                TimelineToolbarModel.Action.AUDIO -> showAudioSheet = true
+                TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
+            }
+        }
+
+        // ONE bundle behind a State for the chrome (see TimelineChrome): rebuilt
+        // every recomposition so the closures see fresh values; the chrome reads
+        // .value only inside event handlers, so a playback-frame recomposition
+        // of this screen never recomposes it.
+        val chromeActions = rememberUpdatedState(
+            ChromeActions(
+                onBack = saveAndClose,
+                // The COMMITTED project (never a drag preview): the export
+                // snapshots user intent at queue time. Always enabled, as before.
+                onExport = { onExportTimeline(project) },
+                onTogglePlay = ::togglePlay,
+                onFrameStep = ::stepFrame,
+                onBoundaryTick = ::tick,
+                onUndo = ::undo,
+                onRedo = ::redo,
+                onToggleTracks = { compactTracks = !compactTracks },
+                onAdd = { showAddDialog = true },
+                onTool = ::runTool,
+            ),
+        )
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = saveAndClose) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.timeline_back),
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.timeline_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    // The playhead readout: tnum so the digits never
-                    // reflow while scrubbing (DESIGN.md Typography).
-                    Text(
-                        text = stringResource(
-                            R.string.timeline_playhead_frame,
-                            playheadFrame.roundToInt(),
-                        ),
-                        style = MaterialTheme.typography.labelMedium.merge(Tnum),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(
-                            Icons.Filled.Add,
-                            contentDescription = stringResource(R.string.timeline_add),
-                        )
-                    }
-                    // The transport (see KDoc, PREVIEW): pause when
-                    // playing (pause keeps the position); a fresh play
-                    // at the very end restarts from frame 0 (the
-                    // editor's rule). The paused-tier settle lands in
-                    // the paused render effect (session/frame keys).
-                    IconButton(
-                        onClick = {
-                            if (isPlaying) {
-                                isPlaying = false
-                            } else {
-                                val p = plan
-                                if (p != null &&
-                                    p.outputFrameOf(playheadFrame) >= p.totalFrames - 1
-                                ) {
-                                    playheadFrame = 0.0
-                                }
-                                cancelMotion()
-                                isPlaying = true
-                            }
-                        },
-                        enabled = canPlay,
-                    ) {
-                        if (isPlaying) {
-                            Icon(
-                                painterResource(R.drawable.ic_pause),
-                                contentDescription = stringResource(R.string.timeline_pause),
-                            )
-                        } else {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(R.string.timeline_play),
-                            )
-                        }
-                    }
-                    // Timeline export (TL-EX): queue the COMMITTED project
-                    // (the same project save would persist — the export
-                    // snapshot must freeze intent, never a drag preview)
-                    // through the shell's serial export queue. Same glyph
-                    // as the editor's Export (the house icon language).
-                    IconButton(onClick = { onExportTimeline(project) }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ExitToApp,
-                            contentDescription = stringResource(R.string.timeline_export),
-                        )
-                    }
-                    IconButton(onClick = ::undo, enabled = canUndo) {
-                        Icon(
-                            painterResource(R.drawable.ic_undo),
-                            contentDescription = stringResource(R.string.timeline_undo),
-                        )
-                    }
-                    IconButton(onClick = ::redo, enabled = canRedo) {
-                        Icon(
-                            painterResource(R.drawable.ic_redo),
-                            contentDescription = stringResource(R.string.timeline_redo),
-                        )
-                    }
-                }
+                TimelineTopBar(actions = chromeActions)
                 // ---- the preview region (see KDoc, PREVIEW): ON TOP ----
                 // The owner's timeline layout: preview at the top, the
                 // video+audio track rows at the bottom. This region
@@ -1353,6 +1466,16 @@ fun TimelineScreen(
                         }
                     }
                 }
+                // The transport row (TL-M4b): between the preview and the tracks.
+                TimelineTransportRow(
+                    isPlaying = isPlaying,
+                    canPlay = canPlay,
+                    hasClips = displayProject.clips.isNotEmpty(),
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    compactTracks = compactTracks,
+                    actions = chromeActions,
+                )
                 if (displayProject.clips.isEmpty()) {
                     Spacer(Modifier.height(16.dp))
                 } else {
@@ -1371,195 +1494,66 @@ fun TimelineScreen(
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(LaneSpacing),
                         ) {
-                            Spacer(Modifier.height(RulerHeight))
+                            Spacer(Modifier.height(rulerHeight))
                             timelineTracks(displayProject).forEach { track ->
-                                TrackHeader(kind = track.kind)
+                                TrackHeader(kind = track.kind, laneHeight = laneHeight)
                             }
                         }
-                        TimelineSurface(
-                            project = displayProject,
-                            selectedClipId = selectedClipId,
-                            pxPerFrame = pxPerFrame,
-                            viewportPx = viewportWidthPx,
-                            playhead = playheadProvider,
-                            sourceNames = sourceNames,
-                            filmstripCache = filmstripCache,
-                            filmstripInFlight = filmstripInFlight,
-                            sourceThumbnailAt = sourceThumbnailAt,
-                            actions = surfaceActions,
-                            onViewportChanged = onViewportChanged,
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
-                        )
-                    }
-                }
-                // The selected-clip action row (TL-03/04/05) — the
-                // mission's "select clip → operation row": Split cuts
-                // at the playhead, Duplicate and Remove act on the
-                // selection. Trim and Move are direct gestures on the
-                // block. An audio clip (or a video clip with a linked
-                // audio) ALSO offers Audio — the settings sheet's
-                // entry (AUD-02/AUD-03).
-                if (selected != null) {
-                    // TL-M2: 4dp gaps (was 8) — five weight(1f) buttons on
-                    // a ~360dp phone need every dp of label width they can
-                    // get; short labels + tight gaps is the fix, FlowRow
-                    // rejected (a behavior change: row wrap would hide the
-                    // fifth button on the same screens this fixes).
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        // The audio settings entry: present ONLY for a
-                        // selection with an audio half (an audio clip,
-                        // or a video clip whose pair carries audio) —
-                        // a video-only clip honestly offers nothing
-                        // audio-shaped.
-                        if (selectedAudioClipId != null && selectedSourceId != null) {
-                            OperationButton(
-                                label = stringResource(R.string.timeline_audio),
-                                icon = {
-                                    Icon(
-                                        painterResource(R.drawable.ic_track_audio),
-                                        contentDescription = null,
-                                    )
-                                },
-                                enabled = true,
-                                modifier = Modifier.weight(1f),
-                                onClick = { showAudioSheet = true },
+                        ) {
+                            TimelineSurface(
+                                project = displayProject,
+                                selectedClipId = selectedClipId,
+                                pxPerFrame = pxPerFrame,
+                                viewportPx = viewportWidthPx,
+                                rulerHeight = rulerHeight,
+                                laneHeight = laneHeight,
+                                playhead = playheadProvider,
+                                sourceNames = sourceNames,
+                                filmstripCache = filmstripCache,
+                                filmstripInFlight = filmstripInFlight,
+                                sourceThumbnailAt = sourceThumbnailAt,
+                                actions = surfaceActions,
+                                onViewportChanged = onViewportChanged,
+                                modifier = Modifier.fillMaxSize(),
                             )
+                            // The round "+" at the last video clip's end: a
+                            // SIBLING overlay of the surface (never under its
+                            // gesture detector), same action as the toolbar's Add.
+                            val videoTrackId = displayProject.tracks
+                                .firstOrNull { it.kind == TrackKind.VIDEO }?.id
+                            if (videoTrackId != null) {
+                                TimelineAddButton(
+                                    endFrame = TimelineGeometry.appendStart(displayProject, videoTrackId),
+                                    videoLaneIndex = timelineTracks(displayProject)
+                                        .indexOfFirst { it.kind == TrackKind.VIDEO },
+                                    rulerHeight = rulerHeight,
+                                    laneHeight = laneHeight,
+                                    pxPerFrame = pxPerFrame,
+                                    playhead = playheadProvider,
+                                    actions = chromeActions,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
-                        // (F4-1) The caption edit entry: every selection
-                        // offers it (a caption track belongs to any
-                        // clip's span on the movie axis; the cue times
-                        // are movie-relative by the model's contract).
-                        OperationButton(
-                            label = stringResource(R.string.timeline_captions),
-                            icon = {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ExitToApp,
-                                    contentDescription = null,
-                                )
-                            },
-                            enabled = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = { showCaptionSheet = true },
-                        )
-                        OperationButton(
-                            label = stringResource(R.string.timeline_split),
-                            // TL-M2: "Böl"/"Split" alone does not say WHERE
-                            // the cut lands — the full sentence rides the
-                            // button's a11y name.
-                            contentDescription = stringResource(R.string.timeline_split_at),
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_split),
-                                    contentDescription = null,
-                                )
-                            },
-                            enabled = TimelineGeometry.canSplit(selected, playheadFrame),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                // Mint BOTH ids up front (the mission
-                                // rule: the transaction layer needs them
-                                // before apply; the linked audio's right
-                                // piece is addressed by id in the undo).
-                                val rightId = TimelineIds.newId()
-                                val audioRightId =
-                                    selected.linkedAudioId?.let { TimelineIds.newId() }
-                                applyEdit(
-                                    TimelineEdit.SplitClip(
-                                        clipId = selected.id,
-                                        frame = playheadFrame,
-                                        rightId = rightId,
-                                        audioRightId = audioRightId,
-                                    ),
-                                )
-                                // SPLIT SETTINGS INHERITANCE (AUD-03):
-                                // the audio right piece inherits the
-                                // left piece's settings row — the same
-                                // "mevcut ayarlar korunur" rule at split
-                                // time. A missing left row means unity
-                                // — afterSplit is a no-op, honestly.
-                                // NOT an undo step (the audio write
-                                // rule); undoing the split removes the
-                                // right piece, and its row rides the
-                                // removed id harmlessly.
-                                //
-                                // WHICH pieces exist is the SPLIT's
-                                // decision, checked against the
-                                // COMMITTED project after the apply —
-                                // never assumed from the minted ids: a
-                                // VIDEO split maps the edit point onto
-                                // the linked audio and may leave it
-                                // UNSPLIT (TimelineOps.split's honest
-                                // rule), in which case NO audio right
-                                // piece exists and minting its row
-                                // would be dishonest state; a directly
-                                // split AUDIO clip is its own left
-                                // piece (the right piece's id is
-                                // [rightId]).
-                                val splitAudioLeft = selected.linkedAudioId
-                                if (splitAudioLeft != null && audioRightId != null) {
-                                    // The linked pair split: only if the
-                                    // audio right piece REALLY exists.
-                                    if (project.clip(audioRightId) != null) {
-                                        applyAudio { current ->
-                                            AudioTrackOps.afterSplit(current, splitAudioLeft, audioRightId)
-                                        }
-                                    }
-                                } else if (splitAudioLeft == null && audioRightId == null &&
-                                    selected.trackId == audioTrackIdOf(project)
-                                ) {
-                                    // A directly-split AUDIO clip (a
-                                    // video-only clip split mints no
-                                    // row — its id is not an audio
-                                    // clip's): the selected clip IS
-                                    // the audio, its left piece keeps
-                                    // the id.
-                                    applyAudio { current ->
-                                        AudioTrackOps.afterSplit(current, selected.id, rightId)
-                                    }
-                                }
-                            },
-                        )
-                        OperationButton(
-                            label = stringResource(R.string.timeline_duplicate),
-                            icon = {
-                                Icon(
-                                    painterResource(R.drawable.ic_duplicate),
-                                    contentDescription = null,
-                                )
-                            },
-                            enabled = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                applyEdit(
-                                    TimelineEdit.DuplicateClip(
-                                        selected.id,
-                                        TimelineIds.newId(),
-                                    ),
-                                )
-                            },
-                        )
-                        OperationButton(
-                            label = stringResource(R.string.timeline_remove),
-                            icon = {
-                                Icon(Icons.Filled.Delete, contentDescription = null)
-                            },
-                            enabled = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                applyEdit(TimelineEdit.RemoveClip(selected.id))
-                                selectedClipId = null
-                            },
-                        )
                     }
                 }
+                // The contextual toolbar (TL-M4b) — replaces the selected-clip
+                // operation row. Content = TimelineToolbarModel (nothing selected:
+                // Add / Fit; a clip: Split, Trim in/out, Duplicate, Remove,
+                // [Audio], Captions). The audio entry needs a selection with an
+                // audio half (an audio clip, or a video clip whose pair carries
+                // audio) — a video-only clip honestly offers nothing audio-shaped.
+                TimelineToolbar(
+                    selected = selected,
+                    hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
+                    hasClips = displayProject.clips.isNotEmpty(),
+                    playhead = playheadProvider,
+                    actions = chromeActions,
+                )
             }
         }
         if (showAddDialog) {
@@ -1762,7 +1756,7 @@ private fun PreviewFrame.toImageBitmap(): androidx.compose.ui.graphics.ImageBitm
 
 /** The pinned track header: kind icon + label, fixed size. */
 @Composable
-private fun TrackHeader(kind: TrackKind) {
+private fun TrackHeader(kind: TrackKind, laneHeight: Dp) {
     val (iconRes, labelRes) = when (kind) {
         TrackKind.VIDEO -> R.drawable.ic_track_video to R.string.timeline_track_video
         TrackKind.AUDIO -> R.drawable.ic_track_audio to R.string.timeline_track_audio
@@ -1771,7 +1765,7 @@ private fun TrackHeader(kind: TrackKind) {
     Row(
         modifier = Modifier
             .width(TrackHeaderWidth)
-            .height(LaneHeight)
+            .height(laneHeight)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1788,56 +1782,6 @@ private fun TrackHeader(kind: TrackKind) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Operation row (TL-03/04/05)
-// ---------------------------------------------------------------------------
-
-/**
- * One operation button: a 48dp IconButton with the action's icon and
- * label stacked — the row's enabled state comes from the pure rules
- * (TimelineGeometry), so a refused action (playhead outside the clip)
- * never looks tappable.
- *
- * TL-M2: the visible label is the SHORT form (five weight(1f) buttons
- * on a ~360dp screen give each ~68dp — a long label clips, the owner
- * saw it), so a button whose short form loses meaning passes the FULL
- * text as [contentDescription] for screen readers (null = the label
- * itself already carries the whole meaning — the pre-TL-M2 behavior).
- * The description rides the IconButton's own modifier: the button is
- * the ACTION node, so its semantics — not the label Text's — are what
- * TalkBack reads for the tap target; the decorative glyph's null stays
- * inside the Icon call.
- */
-@Composable
-private fun OperationButton(
-    label: String,
-    icon: @Composable () -> Unit,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    contentDescription: String? = null,
-    onClick: () -> Unit,
-) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.semantics { this.contentDescription = contentDescription ?: label },
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            icon()
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-            )
-        }
     }
 }
 
@@ -1926,6 +1870,15 @@ private class DragGestureState {
     var fingerX: Float = 0f
     var downFrame: Double = 0.0
 
+    /**
+     * MOVE drags (TL-M4a follow-up F5): the COMMITTED project's length and the
+     * viewport's width in frames, frozen at the long press — the bound of the
+     * dragged start and of the edge auto-scroll (the preview's own length
+     * grows with the clip and must not be the bound).
+     */
+    var committedLength: Double = 0.0
+    var viewportFrames: Double = 0.0
+
     /** Snap candidates frozen at gesture start (TL-07). */
     var candidates: List<Double> = emptyList()
 
@@ -1942,6 +1895,8 @@ private class DragGestureState {
         accumulatedPx = 0f
         fingerX = 0f
         downFrame = 0.0
+        committedLength = 0.0
+        viewportFrames = 0.0
         lastSnap = null
     }
 
@@ -1950,6 +1905,8 @@ private class DragGestureState {
         accumulatedPx = 0f
         fingerX = 0f
         downFrame = 0.0
+        committedLength = 0.0
+        viewportFrames = 0.0
         candidates = emptyList()
         lastSnap = null
     }

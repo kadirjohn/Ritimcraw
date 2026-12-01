@@ -213,6 +213,46 @@ object ClipFilmstrip {
         if (cached.size <= max) emptySet()
         else cached - active
 
+    /**
+     * TL-M4a follow-up F2: the screen-level decode LOCK as a pure suspend
+     * rule. Clips of ONE source compose in the same frame; the first to claim
+     * [key] in [inFlight] decodes, the others WAIT for the release instead of
+     * silently giving up (the old claim-in-composition lost a sibling forever
+     * once the holder's effect was cancelled before its body ran).
+     *
+     * The claim happens HERE, inside the caller's coroutine (a LaunchedEffect
+     * body): there is no suspension between the successful `add` and the `try`,
+     * so a cancellation can never strand the key — either the body never ran
+     * (nothing claimed) or the `finally` releases it. After a wait the loop
+     * re-checks [cached] (the holder's success is reused, never re-decoded);
+     * a holder that failed or was cancelled leaves the key free and the waiter
+     * claims it and tries for itself — ONCE: a failing decode returns null, it
+     * is not retried in a loop.
+     *
+     * [awaitRelease] suspends until [key] has left [inFlight] (the screen backs
+     * it with `snapshotFlow` over a snapshot-state set; tests with a plain set
+     * and `yield`). [decode] returns the value to cache (null = failed).
+     */
+    suspend fun <T : Any> decodeExclusive(
+        inFlight: MutableSet<String>,
+        key: String,
+        cached: () -> T?,
+        awaitRelease: suspend () -> Unit,
+        decode: suspend () -> T?,
+    ): T? {
+        while (true) {
+            cached()?.let { return it }
+            if (inFlight.add(key)) {
+                try {
+                    return decode()
+                } finally {
+                    inFlight.remove(key)
+                }
+            }
+            awaitRelease()
+        }
+    }
+
     /** The center-crop source rect (see [centerCropSrcRect]). */
     data class TileSrcRect(val x: Int, val y: Int, val width: Int, val height: Int)
 }

@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- TL-M4b: trim the clip START to the playhead (edge bar + arrow toward the playhead). -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M4,4 h2 v16 h-2 z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M9,11 h8 v-3 l5,4 l-5,4 v-3 h-8 z" />
+</vector>

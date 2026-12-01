@@ -676,6 +676,19 @@
     <string name="timeline_remove">Kaldır</string>
     <string name="timeline_undo">Geri al</string>
     <string name="timeline_redo">Yinele</string>
+    <!-- TL-M4b: zaman çizelgesi çerçevesi (üst çubuk, oynatma satırı, bağlamsal araç çubuğu). Kısa görünen etiket; tam anlam erişilebilirlik adında. -->
+    <string name="timeline_export_short">Dışa aktar</string>
+    <string name="timeline_frame_prev">Önceki kare</string>
+    <string name="timeline_frame_next">Sonraki kare</string>
+    <string name="timeline_tracks_compact">Şeritleri daralt</string>
+    <string name="timeline_tracks_expand">Şeritleri genişlet</string>
+    <string name="timeline_tool_add">Ekle</string>
+    <string name="timeline_tool_fit">Sığdır</string>
+    <string name="timeline_tool_trim_start">Başı kırp</string>
+    <string name="timeline_tool_trim_end">Sonu kırp</string>
+    <string name="timeline_trim_start_to_playhead">Başlangıcı oynatma başına kırp</string>
+    <string name="timeline_trim_end_to_playhead">Sonu oynatma başına kırp</string>
+    <string name="timeline_scroll">Zaman çizelgesini kaydır</string>
     <string name="timeline_back">Projelere dön</string>
     <string name="timeline_empty">Bu zaman çizelgesi boş. Artı düğmesiyle bir klip ekleyin.</string>
     <string name="timeline_add">Klip ekle</string>

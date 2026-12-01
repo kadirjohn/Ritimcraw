@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
@@ -342,5 +350,146 @@ class ClipFilmstripTest {
         // readable); the value is a named constant so the device pass
         // can tune ONE place.
         assertEquals(0.5f, ClipFilmstrip.FILMSTRIP_ALPHA, 0f)
+    }
+
+    // ---- TL-M4a follow-up F2: the decode lock ----
+
+    private class Lab {
+        val inFlight = mutableSetOf<String>()
+        val cache = HashMap<String, String>()
+        var decodes = 0
+        val awaitRelease: suspend () -> Unit = { while ("s" in inFlight) yield() }
+    }
+
+    @Test
+    fun a_lone_caller_decodes_and_releases_the_lock() = runBlocking {
+        val lab = Lab()
+        val out = ClipFilmstrip.decodeExclusive(
+            lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+        ) { lab.decodes++; "bmp" }
+        assertEquals("bmp", out)
+        assertEquals(1, lab.decodes)
+        assertTrue(lab.inFlight.isEmpty())
+    }
+
+    @Test
+    fun a_cached_value_short_circuits_without_a_decode() = runBlocking {
+        val lab = Lab()
+        lab.cache["s"] = "ready"
+        val out = ClipFilmstrip.decodeExclusive(
+            lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+        ) { lab.decodes++; "bmp" }
+        assertEquals("ready", out)
+        assertEquals(0, lab.decodes)
+    }
+
+    @Test
+    fun a_sibling_waits_for_the_holder_and_reuses_its_result() = runBlocking {
+        val lab = Lab()
+        val gate = CompletableDeferred<Unit>()
+        val first = async {
+            ClipFilmstrip.decodeExclusive(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) {
+                lab.decodes++
+                gate.await()
+                "bmp".also { lab.cache["s"] = it }
+            }
+        }
+        yield() // the holder claims the lock and parks in its decode
+        assertTrue("s" in lab.inFlight)
+        val second = async {
+            ClipFilmstrip.decodeExclusive(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) { lab.decodes++; "second" }
+        }
+        yield()
+        gate.complete(Unit)
+        assertEquals("bmp", first.await())
+        assertEquals("bmp", second.await())
+        assertEquals(1, lab.decodes)
+        assertTrue(lab.inFlight.isEmpty())
+    }
+
+    @Test
+    fun a_cancelled_holder_releases_the_lock_and_the_waiting_sibling_retries() = runBlocking {
+        val lab = Lab()
+        val parked = CompletableDeferred<Unit>()
+        val holder: Job = launch {
+            ClipFilmstrip.decodeExclusive<String>(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) {
+                lab.decodes++
+                parked.complete(Unit)
+                CompletableDeferred<Unit>().await() // never finishes: cancelled below
+                "never"
+            }
+        }
+        parked.await()
+        val sibling = async {
+            ClipFilmstrip.decodeExclusive(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) { lab.decodes++; "retried".also { lab.cache["s"] = it } }
+        }
+        yield()
+        assertFalse("sibling must still be waiting", sibling.isCompleted)
+        holder.cancelAndJoin()
+        assertEquals("retried", sibling.await())
+        assertEquals(2, lab.decodes)
+        assertTrue(lab.inFlight.isEmpty())
+    }
+
+    @Test
+    fun a_failed_decode_releases_the_lock_and_the_sibling_tries_for_itself_once() = runBlocking {
+        val lab = Lab()
+        val gate = CompletableDeferred<Unit>()
+        val first = async {
+            ClipFilmstrip.decodeExclusive<String>(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) { lab.decodes++; gate.await(); null }
+        }
+        yield()
+        val second = async {
+            ClipFilmstrip.decodeExclusive<String>(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) { lab.decodes++; null }
+        }
+        yield()
+        gate.complete(Unit)
+        assertEquals(null, first.await())
+        assertEquals(null, second.await())
+        assertEquals(2, lab.decodes) // each tried once, no unbounded retry loop
+        assertTrue(lab.inFlight.isEmpty())
+    }
+
+    @Test
+    fun a_throwing_decode_still_releases_the_lock() = runBlocking {
+        val lab = Lab()
+        val thrown = try {
+            ClipFilmstrip.decodeExclusive<String>(
+                lab.inFlight, "s", { lab.cache["s"] }, lab.awaitRelease,
+            ) { throw IllegalStateException("boom") }
+            false
+        } catch (e: IllegalStateException) {
+            true
+        }
+        assertTrue(thrown)
+        assertTrue(lab.inFlight.isEmpty())
+    }
+
+    @Test
+    fun different_sources_do_not_block_each_other() = runBlocking {
+        val inFlight = mutableSetOf<String>()
+        val gate = CompletableDeferred<Unit>()
+        val a = async {
+            ClipFilmstrip.decodeExclusive(inFlight, "a", { null }, { while ("a" in inFlight) yield() }) {
+                gate.await(); "A"
+            }
+        }
+        yield()
+        val b = ClipFilmstrip.decodeExclusive(inFlight, "b", { null }, { while ("b" in inFlight) yield() }) { "B" }
+        assertEquals("B", b)
+        gate.complete(Unit)
+        assertEquals("A", a.await())
     }
 }

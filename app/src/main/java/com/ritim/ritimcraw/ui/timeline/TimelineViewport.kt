@@ -197,6 +197,105 @@ object TimelineViewport {
     }
 
     /**
+     * TL-M4a follow-up F5: one auto-scroll step of the MOVE drag. The playhead
+     * advances by [velocityFramesPerSec] x [dtSec] and is held to
+     * 0..min([liveLength], [moveLimit]) — [moveLimit] is the bound frozen at
+     * gesture start ([TimelineGeometry.moveStartLimit]); the live length grows
+     * with the dragged clip, so bounding by it alone let the scroll chase the
+     * clip forever. NaN velocity/dt = no movement.
+     */
+    fun autoScrollPlayhead(
+        current: Double,
+        velocityFramesPerSec: Double,
+        dtSec: Double,
+        liveLength: Double,
+        moveLimit: Double,
+    ): Double {
+        val ceiling = min(
+            if (liveLength.isFinite()) liveLength else 0.0,
+            if (moveLimit.isFinite()) moveLimit else 0.0,
+        )
+        val delta = if (velocityFramesPerSec.isFinite() && dtSec.isFinite()) {
+            velocityFramesPerSec * dtSec
+        } else {
+            0.0
+        }
+        return clampPlayhead(current + delta, ceiling)
+    }
+
+    /**
+     * TL-M4a follow-up F6: a TalkBack / accessibility `scrollBy` of [dxPx]
+     * (positive = later content = time forward) -> the new playhead, rounded
+     * to a whole frame and held to 0..[length]; null when nothing moved (a
+     * wall, a sub-frame scroll, garbage input) so the semantics action can
+     * answer `false`.
+     */
+    fun scrollByPixels(playhead: Double, dxPx: Float, pxPerFrame: Float, length: Double): Double? {
+        if (!playhead.isFinite() || !dxPx.isFinite() || !validScale(pxPerFrame)) return null
+        if (!length.isFinite() || length <= 0.0) return null
+        val target = clampPlayhead(Math.round(playhead + dxPx.toDouble() / pxPerFrame).toDouble(), length)
+        return if (target == playhead) null else target
+    }
+
+    /**
+     * TL-M4b: the left px of the "+" add button — [gapPx] right of the last
+     * clip's end — or null when that end is not inside the viewport
+     * (0..[viewportPx], edges included) or, with a [sizePx], when the whole
+     * button would not fit before the right edge: the button belongs to the
+     * visible clip end and is not drawn when the end has scrolled away.
+     * Garbage = null.
+     */
+    fun addButtonLeft(
+        endFrame: Double,
+        playhead: Double,
+        centerX: Float,
+        pxPerFrame: Float,
+        viewportPx: Float,
+        gapPx: Float,
+        sizePx: Float = 0f,
+    ): Float? {
+        if (!endFrame.isFinite() || !playhead.isFinite() || !validScale(pxPerFrame)) return null
+        if (!viewportPx.isFinite() || viewportPx <= 0f || !centerX.isFinite()) return null
+        val endX = frameToScreenXDouble(endFrame, playhead, centerX, pxPerFrame)
+        if (endX < 0.0 || endX > viewportPx.toDouble()) return null
+        val gap = if (gapPx.isFinite() && gapPx > 0f) gapPx else 0f
+        val size = if (sizePx.isFinite() && sizePx > 0f) sizePx else 0f
+        // (audit) the WHOLE button must fit: a half-cut "+" at the right edge
+        // is hidden until the end scrolls in (the toolbar's Add stays).
+        if (size > 0f && endX + gap + size > viewportPx.toDouble()) return null
+        return (endX + gap).toFloat()
+    }
+
+    /**
+     * TL-M4a follow-up F8: may the pinned total-duration readout be drawn? It
+     * yields (is hidden) when it would come within [gutterPx] of the playhead
+     * timecode in the middle — a big font scale makes the two readouts wide
+     * enough to collide on a phone. [playheadHalfPx] is the playhead
+     * readout's half width, [totalBandPx] the total readout's whole width.
+     * An unmeasured/garbage viewport cannot be judged: it stays visible.
+     */
+    fun totalTimecodeFits(
+        viewportPx: Float,
+        playheadHalfPx: Float,
+        totalBandPx: Float,
+        gutterPx: Float,
+    ): Boolean {
+        if (!viewportPx.isFinite() || viewportPx <= 0f ||
+            !playheadHalfPx.isFinite() || !totalBandPx.isFinite()
+        ) {
+            return true
+        }
+        val center = viewportPx / 2f
+        return !overlapsBand(
+            labelCenter = viewportPx - totalBandPx / 2f,
+            labelHalfWidth = totalBandPx / 2f,
+            bandStart = center - playheadHalfPx,
+            bandEnd = center + playheadHalfPx,
+            gutterPx = gutterPx,
+        )
+    }
+
+    /**
      * The playhead's snap: [TimelineOps.snap] (the SAME loop and tie rule
      * the clip drags use), named for what it snaps. A candidate within
      * [thresholdFrames] wins, ties toward the earlier point.
