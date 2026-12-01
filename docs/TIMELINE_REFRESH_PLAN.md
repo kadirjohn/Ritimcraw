@@ -2,6 +2,7 @@
 
 **Dal:** `timeline-new-refresh` · **Taban:** main `b35a9f22` (2 Aralık 2026) · **Durum:** PLAN — henüz kod yok
 **Girdiler:** sahip kararları (11 madde), [araştırma raporu](TIMELINE_REFRESH_RESEARCH.md), mevcut kod incelemesi
+**Sahip onayı (2 Aralık 2026):** §8'deki tüm varsayılan kararlar **onaylandı**. Lisans konusu **sona bırakıldı** (§2 D13, §4 WP 6.0). Çalışma **otonom süpervizör** ile yürür (§10).
 **Kapsam kuralı:** Bu dosyada ve bu çalışmanın tüm çıktılarında yalnızca **Ritimcraw** vardır.
 
 ---
@@ -53,9 +54,8 @@ Araştırmadan alınanlar **A**, araştırmadan **bilinçli sapmalar S**, bu pla
 | D9 (**V**) | Ses şeridi: varsayılan **3 görünür**, **üst sınır 8** (başlangıç mühendislik sınırı; 3/6/8 aktif kaynak testi cihaz aşamasında). | Araştırma "evrensel sınır bulunamadı" diyor; 8 makul başlangıç. Sahip "3'ten sonrası da eklenebilsin" dedi. |
 | D10 (A) | Light = **geniş pencere/sheet**, önizleme pencere içinde görünür; kısa yatay ekranda tam ekran, tablette yan panel. Sekmeler library ile aynı: Light / Color / Detail / Frame. Üstte **Klip / Proje** kapsam seçici. | Araştırma M + sahip kararı. |
 | D11 (A) | Timeline'a medya yalnızca **Library üzerinden** eklenir; klasör/dosya seçimi **önce Library girdisi** oluşturur. | Araştırma L + sahip kararı 7. |
-| D12 (A) | Film: **spektral referans masaüstünde sabitlenir**, mobilde per-pixel kısım tablolanır, grain/halation ayrı GPU pass. **Lisans kapısı (Faz 6'dan önce sahip kararı)**: GPL-3.0 kod / CC BY-SA veri. | Araştırma I. Ritimcraw'ın mevcut OpenDRT GPL-3.0-or-later portu da aynı envantere girer. |
-| D13 (V) | Sahip "lisans eklemesini tüm kodlar bittikten sonra yapacağız" demişti (library dışı proje için). Film için **lisans kapısı yine de Faz 6 başında** durur, çünkü film verisini APK'ya koymak yükümlülük doğurur. | Kod yazmadan önce yol seçilmeli. |
-
+| D12 (A) | Film: **spektral referans masaüstünde sabitlenir**, mobilde per-pixel kısım tablolanır, grain/halation ayrı GPU pass. **Lisans kararı sona bırakıldı (D13)**: GPL-3.0 kod / CC BY-SA veri; veri paketi hiçbir derlemeye gömülmez. | Araştırma I. Ritimcraw'ın mevcut OpenDRT GPL-3.0-or-later portu da aynı envantere girer. |
+| D13 (**güncel**) | **Lisans kararı sona bırakıldı** (sahip, 2 Aralık). Film **kodu/arayüzü** ve GPU geçişleri yazılır; **film veri paketi APK'ya gömülmez** — profil/tablo verisi ayrı, isteğe bağlı bir paketten yüklenir ve **hiçbir sürümde bundle edilmez** (debug dahil), lisans yolu seçilene kadar. Gerçek stok verisi yalnız yerel geliştirme makinesinde, repoya girmeden test edilir. Lisans yolu (§8 Q4) tüm fazlar bittikten sonra tek kez sorulur. | Kod yazımı lisans kararını beklemeden ilerler; yükümlülük doğuran dağıtım kararı ertelenir. |
 ---
 
 ## 3. Hedef mimari (özet)
@@ -173,7 +173,7 @@ Boyut: **S** (≤1 işçi, küçük) · **M** · **L**. Risk: ▲ düşük · �
 
 | WP | İş | Boyut/Risk |
 | --- | --- | --- |
-| **6.0** | **LİSANS KAPISI (sahip kararı):** (a) tüm uygulamayı GPL-3.0'a çekmek, (b) Apache-2.0 çekirdek + ayrı CC BY-SA film varlık paketi, (c) yalnız kendi ürettiğimiz/ölçtüğümüz veri. Seçilmeden 6.2'den sonrası **başlamaz**. 6.1 paralel yürüyebilir. | karar |
+| 6.0 | **Lisans kararı ERTELENDİ** (D13): kod ve arayüz yazılır; film veri paketi **hiçbir derlemeye gömülmez**; paket yükleyici/manifest hazırlanır. Lisans yolu tüm fazlar bitince sahibe tek soruyla sorulur. | atlandı |
 | 6.1 | **Masaüstü referans:** açık kaynak spektral film simülasyonunun sabit sürümü (commit) kurulur; seçilen stok çiftleri için referans çıktı ve golden patch'ler; HDR/SDR gri+doygun patch seti | M ▲▲ |
 | 6.2 | **Tablo üretim araç zinciri** (APK dışı, masaüstü araç): film+baskı çiftleri için per-pixel tablolar/LUT + manifest (kaynak, sürüm, hash, lisans, giriş/çıkış uzayı); paket biçimi + yükleme (ilk pakette sınırlı doğrulanmış çift, kalanı isteğe bağlı indirme/yükleme) | L ▲▲▲ |
 | 6.3 | **GPU per-pixel aşaması:** tablolardan film pozlama→negatif→baskı→tarama; giriş: DWG/DI'den profilin lineer giriş primaries'ine dönüşüm (D2), `inputSpace/outputSpace/outputReference` kaydı; çıkışta çift tonemap yok | L ▲▲▲ |
@@ -206,7 +206,7 @@ Faz 0 (paralel, küçük) ──► Faz 1 ──┬─► Faz 2 ──┐
 ```
 
 - **Hemen başlayabilir:** Faz 0 (hepsi), sonra Faz 1.1–1.2 (seri), Faz 4.1/4.5 (Faz 1'e çok az bağımlı; PCM çekirdeği ve waveform kendi dosyalarında).
-- **Seri zorunlu:** 1.1 → 1.2 → 1.3 (şema + depo + bağlama). 3.3 → 3.5 → 5.2/5.3. 5.4 → 5.5. 6.0 → 6.2+.
+- **Seri zorunlu:** 1.1 → 1.2 → 1.3 (şema + depo + bağlama). 3.3 → 3.5 → 5.2/5.3. 5.4 → 5.5. 6.1 → 6.2 → 6.3.
 - **Çakışma noktaları (aynı dosya, seri veya dikkatli merge):** `TimelineScreen.kt`/`TimelineSurface.kt` (1.6, 3.1, 3.4, 4.5, 5.5), `TimelineModel.kt`/`TimelineStore.kt` (1.2, 3.2, 5.1, 5.2), `AppNav.kt` (1.3, 2.3, 2.4 — her biri en fazla birkaç satır), `ClipEditorScreen.kt` (5.4 tek işçi, başka kimse dokunmaz).
 - **Aynı anda en fazla 2–3 işçi** (önceki turlarda 4 işçi hesap limitine takıldı; kurtarma: işçi thread'ine "kaldığın yerden devam" mesajı).
 
@@ -243,15 +243,15 @@ Sürekli ölçüm: her faz sonunda eski proje + sesli MP4 + renkli RAW geri dön
 
 ---
 
-## 8. Sahibe açık kalan küçük kararlar
+## 8. Küçük kararlar (hepsi onaylandı)
 
 | # | Soru | Varsayılan (itiraz edilmezse) |
 | --- | --- | --- |
 | Q1 | Resim klibi varsayılan süresi | **3 sn** (D8) |
 | Q2 | Ses şeridi üst sınırı | **8**, varsayılan 3 görünür (D9) |
 | Q3 | Fps için rasyonel değer (23.976/29.97/59.94) | Eklenir; maliyet büyükse WP 3.0'da ertelenir (D7) |
-| Q4 | **Film lisans yolu** (Faz 6'dan önce zorunlu) | (b) Apache-2.0 çekirdek + ayrı CC BY-SA varlık paketi önerilir; ama karar sende |
-| Q5 | Mevcut library'deki renk araçlarına ek olarak hangileri istenir: HSL eğrileri (hue-vs-hue/sat/lum), "density" (çıkarımlı doygunluk), waveform/vectorscope skopları | Plan dışı **sepet**: Faz 5 bitince seçilir; varsayılan HSL eğrileri + skoplar |
+| Q4 | **Film lisans yolu** | **Ertelendi** — tüm fazlar bitince tek soru (D13); o zamana kadar veri paketi hiçbir sürüme gömülmez |
+| Q5 | Ek renk araçları (HSL eğrileri, density, waveform/vectorscope) | **Süpervizör seçer** (soru sorulmaz): Faz 5 bitince HSL eğrileri + waveform/vectorscope eklenir; density yalnız zaman kalırsa |
 | Q6 | Çalışma renk uzayı: DWG/DI korunur (D2), ACES'e geçilmez | **Korunur** |
 
 ---
@@ -262,3 +262,20 @@ Sürekli ölçüm: her faz sonunda eski proje + sesli MP4 + renkli RAW geri dön
 2. **Faz 0** WP'leri (envanter, fixture, golden altyapısı, lisans envanteri, mixer denetimi) iki işçiyle başlatılır.
 3. Faz 0 bitince **Faz 1.1–1.3** tek işçiyle seri (veri güvenliği öncelikli), yanında Faz 4.1 (PCM çekirdeği) paralel.
 4. Her faz sonunda süpervizör kısa durum raporu verir; cihaz testi §7'ye kadar istenmez.
+
+---
+
+## 10. Süpervizör protokolü (otonom çalışma)
+
+**Canlı durum tahtası:** `/Users/kc4ca/Downloads/Ritimcraw-Timeline-Refresh-Plan.md` — bu planın segmentlere (WP) bölünmüş canlı kopyası. Süpervizör bir WP bittiğinde o satırı günceller (durum, commit, tarih, not).
+
+| Kural | Ayrıntı |
+| --- | --- |
+| Tik | Her **20 dakikada bir** süpervizör çalışır: tahtayı okur, çalışan işçilerin worktree'lerini (değişen dosya, ahead commit, son değişiklik zamanı) ve thread durumunu kontrol eder, biten işleri merge eder, bağımlılığı çözülen yeni WP'leri başlatır. |
+| Eşzamanlılık | En fazla **3 işçi** aynı anda. Hesap limiti (5 saatlik) işçi düşürürse: worktree'deki iş kurtarılır, işçi thread'ine "kaldığın yerden devam" mesajı gönderilir; limit sıfırlanana kadar bekler. |
+| Dal | İşçi dalı → `timeline-new-refresh` (entegrasyon worktree'si `/Users/kc4ca/.t3/worktrees/Ritimcraw/timeline-new-refresh`). **main'e hiç dokunulmaz**; tüm fazlar bitip sahip onaylayınca main'e alınır. |
+| Test/denetim | Makul seviye: WP başına iki kapı (gerekirse yalnız ilgili olan). Bağımsız denetçi yalnız 1.1 (kaydetme) ve 1.2 (göç) için hafif, tek seferlik. Süpervizör riskli mantığı kendisi okur. |
+| Sahibe soru | **Sorulmaz.** Belirsizlikte plan/karar günlüğüne ve varsayılanlara göre karar verilir, kararlar tahtaya yazılır. Tüm fazlar bittikten sonra **tek bir son mesaj**: sonuç özeti, lisans yolu (Q4), main'e alma onayı, cihaz kabul turu (§7). |
+| Cihaz | Kod bitene kadar cihaz testi/APK kurulumu yok. |
+| Kayıt | Her işlem `.planning/night-2026-11-29/QUEUE.md`'ye ve Downloads tahtasına işlenir; kararlar hafıza notunda tutulur. |
+
