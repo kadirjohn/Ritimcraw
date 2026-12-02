@@ -316,6 +316,30 @@ object TimelineGeometry {
         if (sourceFrameCount > 0) sourceFrameCount.toDouble() else UNKNOWN_DURATION_FRAMES
 
     /**
+     * WP 3.0: a NEW video clip's length on the PROJECT grid, through SECONDS —
+     * the source's frames last frameCount / sourceFps s, which is
+     * round(seconds * projectRate) project frames (at least 1). This is what
+     * the export's source mapping (pos * sourceFps / projectRate) needs to
+     * reach the source's last frame: a 30 fps source in a 60 fps project gets
+     * twice its frame count, not its frame count (the WP 2.4 bug). The rate is
+     * the measured fps, else derived from [durationUs] (last - first pts:
+     * (n - 1) intervals); neither known -> the old frame-count rule.
+     */
+    fun addDuration(
+        sourceFrameCount: Int,
+        sourceFps: Double?,
+        durationUs: Long,
+        projectRate: com.ritim.ritimcraw.data.timeline.FrameRate,
+    ): Double {
+        if (sourceFrameCount <= 0) return UNKNOWN_DURATION_FRAMES
+        val fps = sourceFps?.takeIf { it.isFinite() && it > 0.0 }
+            ?: if (sourceFrameCount > 1 && durationUs > 0L) (sourceFrameCount - 1) * 1_000_000.0 / durationUs else null
+        if (fps == null) return sourceFrameCount.toDouble()
+        val frames = Math.rint(projectRate.secondsToFrame(sourceFrameCount / fps))
+        return maxOf(1.0, frames)
+    }
+
+    /**
      * The ruler's tick plan (TL-17): major ticks every [majorStepFrames]
      * with their labels, minor ticks every major/2. The ruler spans
      * 0..resolveLength(project) — the model's own length rule, never a

@@ -2434,7 +2434,12 @@ fun AppNav(
             return@launch
         }
         val start = TimelineGeometry.appendStart(project, trackId)
-        val duration = TimelineGeometry.addDuration(source.frameCount)
+        val duration = TimelineGeometry.addDuration(
+            source.frameCount,
+            stores.metadata.get(source.id)?.fpsMeasured?.value,
+            source.durationUs,
+            project.output.rate,
+        )
         val clip = TimelineClip(
             id = TimelineIds.newId(),
             trackId = trackId,

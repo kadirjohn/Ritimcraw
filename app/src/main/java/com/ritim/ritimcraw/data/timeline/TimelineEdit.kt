@@ -305,6 +305,16 @@ sealed interface TimelineEdit {
     }
 
     /**
+     * WP 3.0 / 2.5: [Retime] to an EXACT rate (23.976 / 29.97 / 59.94 too) —
+     * [TimelineOps.retime] keeps every clip's time in seconds. ONE history
+     * step, undone by a snapshot like [Retime].
+     */
+    data class RetimeTo(val rate: FrameRate) : TimelineEdit {
+        override fun apply(project: TimelineProject) = TimelineOps.retime(project, rate)
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /**
      * The retime undo: puts a captured project back wholesale. Internal
      * to [Retime.inverse] — a user never constructs one; redo re-applies
      * the stored original [Retime] to the restored project.

@@ -134,13 +134,13 @@ internal fun DrawScope.drawWaveformSlice(
     sourceStartFrame: Double,
     sliceOffsetPx: Double,
     pxPerFrame: Float,
-    fps: Int,
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     gain: Float,
     color: Color,
     columnPx: Float,
 ) {
     val w = size.width
-    if (w <= 0f || pxPerFrame <= 0f || fps <= 0) return
+    if (w <= 0f || pxPerFrame <= 0f) return
     val columns = kotlin.math.ceil(w / columnPx).toInt().coerceAtLeast(1)
     scratch.ensure(columns)
     WaveformMapping.sourceSpan(

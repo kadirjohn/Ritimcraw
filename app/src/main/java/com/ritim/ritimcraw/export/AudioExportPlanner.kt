@@ -122,6 +122,8 @@ object AudioExportPlanner {
         inFrame: Int = 0,
         outFrame: Int = totalFrames,
         maxOpenDecoders: Int = 3,
+        /** WP 3.0: the exact grid rate (the window's frame -> sample edges); default [fps]/1. */
+        rate: com.ritim.ritimcraw.data.timeline.FrameRate = com.ritim.ritimcraw.data.timeline.FrameRate(maxOf(fps, 1)),
     ): AudioExportPrep {
         val audioTrackIds = project.tracks.filter { it.kind == TrackKind.AUDIO }.map { it.id }.toSet()
         val hasAudioClips = project.clips.any { it.trackId in audioTrackIds }
@@ -147,7 +149,7 @@ object AudioExportPlanner {
                 warnings = warnings,
             )
         }
-        val window = AudioExportWindow.of(plan.totalMixSamples, totalFrames, fps, plan.mixRateHz, inFrame, outFrame)
+        val window = AudioExportWindow.of(plan.totalMixSamples, totalFrames, rate, plan.mixRateHz, inFrame, outFrame)
         if (window.frames <= 0) {
             sources.close()
             return AudioExportPrep.VideoOnly(false, "the audio window is empty", warnings)

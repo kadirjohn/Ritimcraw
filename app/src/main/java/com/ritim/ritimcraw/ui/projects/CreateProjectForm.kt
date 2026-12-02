@@ -256,10 +256,6 @@ object CreateProjectRules {
 
     fun canCreate(form: CreateProjectForm): Boolean = errors(form).isEmpty()
 
-    /** The note under the fps chips: a fractional rate runs on the nominal integer grid until rational timing lands (D7). */
-    fun fractionalGrid(form: CreateProjectForm): Int? =
-        form.format.rate.takeIf { it.den != 1 }?.nominal
-
     // ------------------------------------------------------------ plan
 
     /**
@@ -292,6 +288,8 @@ object CreateProjectRules {
         source: MediaSource?,
         hasAudioPair: (MediaSource) -> Boolean,
         newId: () -> String,
+        /** WP 3.0: the source's measured fps — the clip's length goes through seconds (null = derived/unknown). */
+        sourceFps: (MediaSource) -> Double? = { null },
     ): CreatePlan {
         val errors = errors(form)
         if (errors.isNotEmpty()) return CreatePlan.Invalid(errors)
@@ -313,6 +311,7 @@ object CreateProjectRules {
                 playhead = 0.0,
                 hasAudioPair = hasAudioPair,
                 newId = newId,
+                sourceFps = sourceFps,
             ) ?: return CreatePlan.SourceUnavailable
             project = add.edit.apply(project)
         }

@@ -148,6 +148,7 @@ internal fun CreateProjectFlow(
             source = source,
             hasAudioPair = { s -> CreateProjectRules.hasAudioPair(host.metadataFor(s.id)) },
             newId = { TimelineIds.newId() },
+            sourceFps = { s -> host.metadataFor(s.id)?.fpsMeasured?.value },
         )
         if (plan is CreatePlan.Ready) onCreate(plan.request)
     }
@@ -242,9 +243,6 @@ internal fun CreateProjectFlow(
             selected = form.format.rate,
             onPick = { form = CreateProjectRules.withRate(form, it) },
         )
-        CreateProjectRules.fractionalGrid(form)?.let { grid ->
-            FormNote(stringResource(R.string.create_project_fps_fraction_note, grid))
-        }
         if (CreateFieldError.WIDTH_INVALID !in errors && CreateFieldError.HEIGHT_INVALID !in errors) {
             EncoderVerdictCard(
                 verdict = EncoderCapabilityCheck.check(form.format, encoders),
@@ -287,9 +285,6 @@ internal fun CreateProjectFlow(
             onCustom = { form = CreateProjectRules.withCustomBackground(form) },
             onText = { form = CreateProjectRules.withBackgroundText(form, it) },
         )
-        if (form.backgroundRgb != CreateProjectRules.BACKGROUND_PRESETS.first()) {
-            FormNote(stringResource(R.string.create_project_bg_note))
-        }
         Spacer(Modifier.heightIn(min = 16.dp))
     }
 }

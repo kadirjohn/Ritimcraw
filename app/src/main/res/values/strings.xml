@@ -868,9 +868,10 @@
     <string name="timeline_settings_custom_hint">The project\'s own size</string>
     <string name="timeline_settings_fps_value">%1$d fps</string>
     <string name="timeline_settings_fps_hint">The project\'s frame grid</string>
-    <string name="timeline_settings_help_resolution">The size of the movie the timeline exports. Clips are scaled to fill the frame; whatever overflows is cropped from the center.</string>
+    <string name="timeline_settings_help_resolution">The size of the movie the timeline exports. Fit and Fill clips re-fit the new frame on their own; a custom placement keeps its relative position and size. One undo brings everything back.</string>
     <string name="timeline_settings_help_fps">The project\'s frame rate. Changing it re-times every clip so the movie keeps its length in seconds; frames are repeated or skipped to fit, never blended. One undo brings everything back.</string>
-    <string name="timeline_settings_help_orientation">Swaps the width and height of the output. Clips are scaled to fill the new frame; whatever overflows is cropped from the center.</string>
+    <string name="timeline_settings_help_orientation">Swaps the width and height of the output. Fit and Fill clips re-fit the new frame on their own; a custom placement keeps its relative position.</string>
+    <string name="timeline_settings_help_background">Fills the canvas wherever no picture covers it (letterbox bars and gaps), in the preview and the export.</string>
     <string name="timeline_clip_info">Selected clip: %1$s</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
@@ -1312,7 +1313,6 @@
     <string name="create_project_output_size">Output: %1$d×%2$d</string>
     <string name="create_project_fps">Frame rate</string>
     <string name="create_project_fps_value">%1$s fps</string>
-    <string name="create_project_fps_fraction_note">Saved exactly. In this version the timeline and export still run on a %1$d fps grid.</string>
     <string name="create_project_delivery">Delivery</string>
     <string name="create_project_delivery_sdr">709 SDR</string>
     <string name="create_project_delivery_hlg">HLG</string>
@@ -1332,7 +1332,6 @@
     <string name="create_project_bg_custom">Custom</string>
     <string name="create_project_bg_hex">Colour (#RRGGBB)</string>
     <string name="create_project_bg_error">Enter the colour as #RRGGBB</string>
-    <string name="create_project_bg_note">Saved with the project. In this version the preview and export still fill empty canvas with black.</string>
     <string name="create_project_encoder_size">This device’s H.264 and HEVC encoders cannot make %1$d×%2$d.</string>
     <string name="create_project_encoder_rate">This device’s encoders cannot make %1$d×%2$d at %3$s fps.</string>
     <string name="create_project_encoder_alignment">This device’s encoders need a different size step than %1$d×%2$d.</string>

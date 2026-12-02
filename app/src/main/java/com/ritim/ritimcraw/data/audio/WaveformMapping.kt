@@ -30,6 +30,20 @@ object WaveformMapping {
         rateHz: Int,
         out: LongArray,
     ) {
+        require(fps > 0) { "project fps $fps is not a usable timebase" }
+        sourceSpan(sourceStartFrame, fromPx, toPx, pxPerFrame, com.ritim.ritimcraw.data.timeline.FrameRate(fps), rateHz, out)
+    }
+
+    /** WP 3.0: [sourceSpan] on the exact project rate. */
+    fun sourceSpan(
+        sourceStartFrame: Double,
+        fromPx: Double,
+        toPx: Double,
+        pxPerFrame: Double,
+        fps: com.ritim.ritimcraw.data.timeline.FrameRate,
+        rateHz: Int,
+        out: LongArray,
+    ) {
         require(pxPerFrame > 0.0) { "pxPerFrame must be > 0" }
         val a = AudioPlan.exactSampleAt(sourceStartFrame + fromPx / pxPerFrame, rateHz, fps)
         val b = AudioPlan.exactSampleAt(sourceStartFrame + toPx / pxPerFrame, rateHz, fps)

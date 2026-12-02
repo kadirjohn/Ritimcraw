@@ -118,8 +118,14 @@ data class Quarantined(
 /**
  * A project frame rate as an exact fraction (plan D7: the frame GRID model is
  * unchanged, the rate becomes rational so 23.976 / 29.97 / 59.94 are exact).
- * [value] is num/den. This WP only carries the rate; timing math still runs on
- * [TimelineOutput.fps].
+ * [value] is num/den.
+ *
+ * WP 3.0 (docs/RATIONAL_FPS.md): every frame <-> time conversion goes through
+ * the helpers below, so grid frame i is at EXACTLY i * den / num seconds. For a
+ * whole rate (den == 1) each helper performs the very same arithmetic the old
+ * Int-fps code did (`i * 1_000_000 / fps`, `f * 1e6 / fps`, `us * fps / 1e6`),
+ * so integer projects stay byte-identical. The frame COUNTER (timecode labels,
+ * ruler steps) still runs on [nominal]: 29.97 shows non-drop-frame timecode.
  */
 data class FrameRate(val num: Int, val den: Int = 1) {
     init {
@@ -130,6 +136,22 @@ data class FrameRate(val num: Int, val den: Int = 1) {
 
     /** The integer frame-grid rate: [value] rounded half up (30000/1001 -> 30). */
     val nominal: Int get() = Math.floor(value + 0.5).toInt()
+
+    /** Grid frame [frame] -> µs, floored, exact Long math (no drift: frame * den * 1e6 / num). */
+    fun frameToUs(frame: Long): Long =
+        if (den == 1) frame * 1_000_000L / num else Math.multiplyExact(frame, den.toLong() * 1_000_000L) / num
+
+    /** Grid position [frame] (fractional) -> µs as a Double. */
+    fun frameToUs(frame: Double): Double = frame * 1_000_000.0 * den / num
+
+    /** Grid position [frame] -> seconds. */
+    fun frameToSeconds(frame: Double): Double = frame * den / num
+
+    /** µs -> fractional grid position (the inverse of [frameToUs]). */
+    fun usToFrame(us: Double): Double = if (den == 1) us * num / 1_000_000.0 else us * num / (den * 1_000_000.0)
+
+    /** Seconds -> fractional grid position. */
+    fun secondsToFrame(seconds: Double): Double = if (den == 1) seconds * num else seconds * num / den
 
     companion object {
         val NTSC_23_976 = FrameRate(24000, 1001)
@@ -174,8 +196,11 @@ data class TimelineOutput(
     val width: Int = 1920,
     val height: Int = 1080,
     /**
-     * Frames per second of the PROJECT frame grid (the timebase) — the
-     * integer, NOMINAL rate every timing computation uses (29.97 -> 30).
+     * Frames per second of the PROJECT frame grid — the integer NOMINAL
+     * rate (29.97 -> 30): the frame COUNTER of timecode labels and ruler
+     * steps (non-drop-frame). Since WP 3.0 every frame <-> time conversion
+     * (export pts, audio samples, captions, playback, retime) uses the
+     * exact [rate]; for a whole rate the two are the same number.
      */
     val fps: Int = 30,
     /** 0 = landscape, 90 = portrait, 180/270 = the flips. */

@@ -427,10 +427,22 @@ object TimelineOps {
      */
     fun retime(project: TimelineProject, newFps: Int): TimelineProject {
         require(newFps > 0) { "project fps $newFps is not a usable timebase" }
-        val oldFps = project.output.fps
-        require(oldFps > 0) { "project fps $oldFps is not a usable timebase" }
-        if (newFps == oldFps) return project
-        val scale = newFps.toDouble() / oldFps.toDouble()
+        return retime(project, FrameRate(newFps))
+    }
+
+    /**
+     * WP 3.0: [retime] to an EXACT rate (29.97 = 30000/1001 included). The
+     * scale is the ratio of the real rates, so every clip keeps its position
+     * and length in SECONDS, each edge rounded to the new grid (the rules
+     * above, unchanged). Whole -> whole runs the very same Double scale as the
+     * Int overload. The same exact rate is a no-op (the same instance); a
+     * nominal-equal but different rate (30 <-> 29.97) DOES re-sample.
+     */
+    fun retime(project: TimelineProject, newRate: FrameRate): TimelineProject {
+        require(project.output.fps > 0) { "project fps ${project.output.fps} is not a usable timebase" }
+        val oldRate = project.output.rate
+        if (newRate == oldRate) return project
+        val scale = newRate.num.toDouble() * oldRate.den / (newRate.den.toDouble() * oldRate.num)
         fun grid(frame: Double): Double = kotlin.math.floor(frame * scale + 0.5)
         val clips = project.clips.map { clip ->
             val t = clip.timelineRange
@@ -446,7 +458,7 @@ object TimelineOps {
             )
         }
         return project.copy(
-            output = project.output.copy(fps = newFps),
+            output = project.output.withRate(newRate),
             clips = clips,
             projectEnd = project.projectEnd?.let(::grid),
             backgroundDuration = project.backgroundDuration?.let(::grid),

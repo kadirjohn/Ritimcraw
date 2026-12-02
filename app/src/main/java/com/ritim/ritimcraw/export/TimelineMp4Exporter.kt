@@ -195,7 +195,7 @@ class TimelineMp4Exporter(
      * cues) with a fake that records; the real draw (SubtitleBurnIn)
      * is the device leg — android.graphics does not run on the JVM.
      */
-    private val captionBurnIn: ((rgb: ByteArray, width: Int, height: Int, frame: Int, fps: Int, cues: List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
+    private val captionBurnIn: ((rgb: ByteArray, width: Int, height: Int, frame: Int, fps: com.ritim.ritimcraw.data.timeline.FrameRate, cues: List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
     /**
      * (WP 4.2) The audio seam: a FRESH [ExportAudioSources] per export attempt (the
      * exporter closes it — and every decoder it opened — on success, failure and
@@ -390,7 +390,7 @@ class TimelineMp4Exporter(
             )
         }
         stageLog?.invoke(
-            "timeline plan: frames=${plan.totalFrames} fps=${plan.fps} " +
+            "timeline plan: frames=${plan.totalFrames} fps=${plan.fps}" + (if (plan.rate.den != 1) " (${plan.rate.num}/${plan.rate.den})" else "") + " " +
                 "size=${plan.width}x${plan.height} entries=${plan.entries.size} " +
                 "skips=${plan.skips.size} audioSkipped=${plan.audioSkipped}"
         )
@@ -478,7 +478,10 @@ class TimelineMp4Exporter(
             planRun?.note("audio shape: not applied ($audioNote)")
         }
 
-        val black = blackI420(plan.width, plan.height)
+        // (WP 2.5) The gap frame: the project background. Black keeps the old
+        // packed Y=16 frame byte for byte; a colour is converted once the
+        // converter is resolved (below), through the same RGB -> I420 seam.
+        var black = blackI420(plan.width, plan.height)
         val rawWriter = try {
             writerFactory()
         } catch (e: Throwable) {
@@ -508,16 +511,16 @@ class TimelineMp4Exporter(
                 val hlgGate = if (planRun.current.dynamicRange == ExportDynamicRange.HLG) {
                     val facts = planRun.currentFacts()
                     if (facts.isEmpty()) null else HevcProbeSource.fromFacts(
-                        facts, plan.width, plan.height, plan.fps.toDouble(), apiLevel(),
+                        facts, plan.width, plan.height, plan.rate.value, apiLevel(),
                     )
                 } else {
                     null
                 }
                 val ep = planRun.planFor(
-                    plan.width, plan.height, plan.fps.toDouble(),
+                    plan.width, plan.height, plan.rate.value,
                     ExportContext(tenBitPathAvailable = false, hlgGate = hlgGate),
                 )
-                planRun.durationSec = plan.totalFrames / plan.fps.toDouble()
+                planRun.durationSec = plan.rate.frameToSeconds(plan.totalFrames.toDouble())
                 if (!ep.ok) throw IllegalStateException(ep.errorMessage())
                 // (BUG-05) The plan resolved: the converter now carries the
                 // plan's OWN color standard (BT.2020 weights for the
@@ -539,6 +542,10 @@ class TimelineMp4Exporter(
                 planRun?.audioOutChannels = audioSession.channels
             }
             planRun?.encoder = writer.encoderIdentity()
+            if (plan.backgroundRgb != 0) {
+                black = convertFrame(effectiveConverter, solidRgb(plan.width, plan.height, plan.backgroundRgb), plan.width, plan.height)
+                    .i420.copyOf()
+            }
             // Open-once cache: a source placed N times opens ONCE. The
             // handles map also REMEMBERS failures (-1 sentinel), the
             // geometry map holds each opened source's session info.
@@ -585,11 +592,11 @@ class TimelineMp4Exporter(
                             // projects (byte-identical, no allocation).
                             val burnIn = captionBurnIn
                             val cueCovered = burnIn != null && projectCues.isNotEmpty() &&
-                                SubtitleGrid.cuesAt(projectCues, done, plan.fps).isNotEmpty()
+                                SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
                             if (!cueCovered) {
                                 for (i in 0 until entry.frameCount) {
                                     writer.writeVideoFrame(
-                                        pts(done, plan.fps), gapI420,
+                                        pts(done, plan.rate), gapI420,
                                     )
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
@@ -600,14 +607,18 @@ class TimelineMp4Exporter(
                                 // straight black write for the rest.
                                 var f = 0
                                 while (f < entry.frameCount) {
-                                    if (SubtitleGrid.cuesAt(projectCues, done, plan.fps).isNotEmpty()) {
-                                        val rgb = gapRgb?.copyOf() ?: ByteArray(plan.width * plan.height * 3)
-                                        if (gapRgb == null) java.util.Arrays.fill(rgb, 16.toByte())
-                                        burnIn!!(rgb, plan.width, plan.height, done, plan.fps, projectCues)
+                                    if (SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()) {
+                                        // (WP 5.2) graded gap under a project grade, else (WP 2.5) the project background
+                                        val rgb = gapRgb?.copyOf() ?: if (plan.backgroundRgb != 0) {
+                                            solidRgb(plan.width, plan.height, plan.backgroundRgb)
+                                        } else {
+                                            ByteArray(plan.width * plan.height * 3).also { java.util.Arrays.fill(it, 16.toByte()) }
+                                        }
+                                        burnIn!!(rgb, plan.width, plan.height, done, plan.rate, projectCues)
                                         val converted = convertFrame(effectiveConverter, rgb, plan.width, plan.height)
-                                        writer.writeVideoFrame(pts(done, plan.fps), converted.i420)
+                                        writer.writeVideoFrame(pts(done, plan.rate), converted.i420)
                                     } else {
-                                        writer.writeVideoFrame(pts(done, plan.fps), gapI420)
+                                        writer.writeVideoFrame(pts(done, plan.rate), gapI420)
                                     }
                                     done++
                                     f++
@@ -629,7 +640,7 @@ class TimelineMp4Exporter(
                                 // entry's span is never skipped, the
                                 // movie keeps its length and timing).
                                 for (i in 0 until entry.frameCount) {
-                                    writer.writeVideoFrame(pts(done, plan.fps), black)
+                                    writer.writeVideoFrame(pts(done, plan.rate), black)
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                 }
@@ -701,7 +712,7 @@ class TimelineMp4Exporter(
                                     // The entry's frames render black: the
                                     // honest-completion rule (the analysis
                                     // contract: never unstabilized by accident).
-                                    writer.writeVideoFrame(pts(done, plan.fps), black)
+                                    writer.writeVideoFrame(pts(done, plan.rate), black)
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                     continue
@@ -744,17 +755,17 @@ class TimelineMp4Exporter(
                                             "timeline render: clip=${entry.clipId} frame=$f project stage " +
                                                 "failed code=${session.code()} stage=${session.stage()} — black"
                                         )
-                                        writer.writeVideoFrame(pts(done, plan.fps), black)
+                                        writer.writeVideoFrame(pts(done, plan.rate), black)
                                         done++
                                         onProgress?.invoke(done, plan.totalFrames)
                                         continue
                                     }
                                     val burnInW = captionBurnIn
                                     if (burnInW != null && projectCues.isNotEmpty()) {
-                                        burnInW(out, plan.width, plan.height, done, plan.fps, projectCues)
+                                        burnInW(out, plan.width, plan.height, done, plan.rate, projectCues)
                                     }
                                     val convertedW = convertFrame(effectiveConverter, out, plan.width, plan.height)
-                                    writer.writeVideoFrame(pts(done, plan.fps), convertedW.i420)
+                                    writer.writeVideoFrame(pts(done, plan.rate), convertedW.i420)
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                     continue
@@ -785,7 +796,7 @@ class TimelineMp4Exporter(
                                         )
                                         lastFrame = -1
                                         lastRgb = null
-                                        writer.writeVideoFrame(pts(done, plan.fps), black)
+                                        writer.writeVideoFrame(pts(done, plan.rate), black)
                                         done++
                                         onProgress?.invoke(done, plan.totalFrames)
                                         continue
@@ -817,7 +828,7 @@ class TimelineMp4Exporter(
                                         ?: ByteArray(plan.width * plan.height * 3).also { canvasBuf = it }
                                     CanvasCompositor.composeRgb888(
                                         rgb, placement.bufferWidth, placement.bufferHeight,
-                                        placement, buf, plan.width, plan.height,
+                                        placement, buf, plan.width, plan.height, plan.backgroundRgb,
                                     )
                                     buf
                                 }
@@ -845,13 +856,13 @@ class TimelineMp4Exporter(
                                 if (burnIn != null && projectCues.isNotEmpty()) {
                                     burnIn(
                                         scaled, plan.width, plan.height,
-                                        done, plan.fps, projectCues,
+                                        done, plan.rate, projectCues,
                                     )
                                 }
                                 val converted = convertFrame(
                                     effectiveConverter, scaled, plan.width, plan.height,
                                 )
-                                writer.writeVideoFrame(pts(done, plan.fps), converted.i420)
+                                writer.writeVideoFrame(pts(done, plan.rate), converted.i420)
                                 done++
                                 onProgress?.invoke(done, plan.totalFrames)
                             }
@@ -983,6 +994,7 @@ class TimelineMp4Exporter(
                 audio = audioProject(),
                 totalFrames = plan.totalFrames,
                 fps = plan.fps,
+                rate = plan.rate,
                 sources = factory(),
                 tracks = audioTracks(),
             )
@@ -1077,7 +1089,7 @@ class TimelineMp4Exporter(
         }
         if (raster == null) {
             for (i in 0 until entry.frameCount) {
-                writer.writeVideoFrame(pts(done, plan.fps), black)
+                writer.writeVideoFrame(pts(done, plan.rate), black)
                 done++
                 onProgress?.invoke(done, plan.totalFrames)
             }
@@ -1096,7 +1108,7 @@ class TimelineMp4Exporter(
         )
         var composed = ByteArray(plan.width * plan.height * 3)
         CanvasCompositor.composeRgb888(
-            base, raster.width, raster.height, placement, composed, plan.width, plan.height,
+            base, raster.width, raster.height, placement, composed, plan.width, plan.height, plan.backgroundRgb,
         )
         if (renderGraph.compositeStages.any { !it.isIdentity }) {
             renderGraph.runPostComposite(StageFrame.Rgb888(composed, plan.width, plan.height))
@@ -1117,15 +1129,15 @@ class TimelineMp4Exporter(
         val burnIn = captionBurnIn
         for (i in 0 until entry.frameCount) {
             val captioned = burnIn != null && projectCues.isNotEmpty() &&
-                SubtitleGrid.cuesAt(projectCues, done, plan.fps).isNotEmpty()
+                SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
             val frame = if (captioned) {
                 val rgb = composed.copyOf()
-                burnIn!!(rgb, plan.width, plan.height, done, plan.fps, projectCues)
+                burnIn!!(rgb, plan.width, plan.height, done, plan.rate, projectCues)
                 convertFrame(converter, rgb, plan.width, plan.height).i420
             } else {
                 i420 ?: convertFrame(converter, composed, plan.width, plan.height).i420.also { i420 = it }
             }
-            writer.writeVideoFrame(pts(done, plan.fps), frame)
+            writer.writeVideoFrame(pts(done, plan.rate), frame)
             done++
             onProgress?.invoke(done, plan.totalFrames)
         }
@@ -1191,8 +1203,12 @@ class TimelineMp4Exporter(
         )
     }
 
-    /** Output-grid pts: frame [i] at i seconds / fps, in microseconds. */
-    private fun pts(i: Int, fps: Int): Long = i.toLong() * 1_000_000L / fps
+    /**
+     * Output-grid pts (WP 3.0): frame [i] at i * den * 1e6 / num µs — exact Long
+     * math from the frame INDEX (never an accumulated duration), so a 29.97
+     * movie never drifts; a whole rate is the old i * 1e6 / fps, byte for byte.
+     */
+    private fun pts(i: Int, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Long = rate.frameToUs(i.toLong())
 
     /**
      * One frame's rotate + aspect-fill through the seam, plus the debug
@@ -1298,6 +1314,22 @@ class TimelineMp4Exporter(
          * The packed black I420 frame (YuvConverter.toI420 layout): Y=16
          * (limited-range black), U=V=128 (neutral chroma).
          */
+        /** (WP 2.5) A solid packed RGB888 frame of [rgb] (0xRRGGBB). */
+        fun solidRgb(width: Int, height: Int, rgb: Int): ByteArray {
+            val out = ByteArray(width * height * 3)
+            val r = ((rgb shr 16) and 0xFF).toByte()
+            val g = ((rgb shr 8) and 0xFF).toByte()
+            val b = (rgb and 0xFF).toByte()
+            var i = 0
+            while (i < out.size) {
+                out[i] = r
+                out[i + 1] = g
+                out[i + 2] = b
+                i += 3
+            }
+            return out
+        }
+
         fun blackI420(width: Int, height: Int): ByteArray {
             val cw = (width + 1) / 2
             val ch = (height + 1) / 2

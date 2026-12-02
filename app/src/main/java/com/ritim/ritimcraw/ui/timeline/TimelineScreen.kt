@@ -374,8 +374,8 @@ fun TimelineScreen(
         // (TL-P1) A project fps change (or its undo/redo) re-interprets every
         // frame number — the playhead too: keep its TIME, and stop playback
         // (a running loop was paced on the old grid).
-        fun followFpsChange(beforeFps: Int) {
-            val afterFps = history.project.output.fps
+        fun followFpsChange(beforeFps: com.ritim.ritimcraw.data.timeline.FrameRate) {
+            val afterFps = history.project.output.rate
             if (beforeFps != afterFps) {
                 isPlaying = false
                 playheadFrame = TimelineSettingsModel.rescalePlayhead(playheadFrame, beforeFps, afterFps)
@@ -396,7 +396,7 @@ fun TimelineScreen(
                 tellLocked(it)
                 return
             }
-            val beforeFps = history.project.output.fps
+            val beforeFps = history.project.output.rate
             project = history.apply(edit)
             followFpsChange(beforeFps)
             canUndo = history.canUndo
@@ -404,7 +404,7 @@ fun TimelineScreen(
         }
 
         fun undo() {
-            val beforeFps = history.project.output.fps
+            val beforeFps = history.project.output.rate
             project = history.undo()
             followFpsChange(beforeFps)
             canUndo = history.canUndo
@@ -412,7 +412,7 @@ fun TimelineScreen(
         }
 
         fun redo() {
-            val beforeFps = history.project.output.fps
+            val beforeFps = history.project.output.rate
             project = history.redo()
             followFpsChange(beforeFps)
             canUndo = history.canUndo
@@ -445,6 +445,7 @@ fun TimelineScreen(
                         audioSummary.sampleRateHz > 0
                 },
                 newId = { TimelineIds.newId() },
+                sourceFps = { source -> metadata.get(source.id)?.fpsMeasured?.value },
             ) ?: return false
             applyEdit(plan.edit)
             selectedClipId = plan.selectClipId
@@ -1703,6 +1704,7 @@ fun TimelineScreen(
                             StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
                         },
                         frameMode = framedSource != null,
+                        backgroundRgb = com.ritim.ritimcraw.data.timeline.TimelineOutputFields.backgroundRgb(displayProject.output),
                     ) {
                         // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.
                         if (framedSource != null && frameClip != null) {
@@ -1723,7 +1725,7 @@ fun TimelineScreen(
                             CaptionPreviewOverlay(
                                 cues = movieCues,
                                 frame = captionFrame,
-                                fps = displayProject.output.fps,
+                                fps = displayProject.output.rate,
                                 frameWidthPx = canvas.width,
                                 frameHeightPx = canvas.height,
                                 modifier = Modifier.fillMaxSize(),
@@ -2075,7 +2077,7 @@ fun TimelineScreen(
                 initialCues = selectedClip.subtitleCues,
                 addAtSec = CaptionSheetState.playheadSec(
                     playheadFrame,
-                    displayProject.output.fps,
+                    displayProject.output.rate,
                 ),
                 onImportSrt = {
                     srtPicker.launch(

@@ -92,9 +92,9 @@ Girdi `SourceFacts.of(kaynak, metadata kaydı)`: depolanan boyut (kayıtta yoksa
 
 **Dürüstlük notları** (alan yalnız varsayılan dışındayken gösterilir; TL-P1 "sadece çıktıya ulaşanı sun" kuralının oluşturma için uyarlaması — sahip bu alanları istedi, sheet kaydedileni ve bu sürümde etkisini açıkça söyler):
 
-* **Kesirli fps** (23.976/29.97/59.94): rasyonel değer kaydedilir; zaman çizelgesi ve dışa aktarma WP 3.0'a kadar **nominal tam sayı ızgarasında** (24/30/60) çalışır — not: "Bu sürümde … %d fps ızgarasında çalışır".
-* **HLG/PQ:** kaydedilir; timeline dışa aktarımı bugün `hdr/transfer` okumuyor → "hâlâ 709 SDR üretir".
-* **Siyah dışı arka plan:** kaydedilir; kanvas dışı/boş alan önizleme ve export'ta bugün siyah (CLIP_TRANSFORM.md) → not.
+* **Kesirli fps** (23.976/29.97/59.94): WP 3.0'dan beri **uçtan uca rasyonel** (export PTS, ses, altyazı, oynatma — [RATIONAL_FPS.md](RATIONAL_FPS.md)); not kaldırıldı.
+* **HLG/PQ:** kaydedilir; timeline dışa aktarımı bugün `hdr/transfer` okumuyor → "hâlâ 709 SDR üretir" (renk aşaması WP 5.3; not hem oluşturma hem ayar sheet'inde kalır).
+* **Arka plan:** WP 2.5'ten beri önizleme ve export kanvasının boş alanını (FIT/CUSTOM boşluğu, boşluk kareleri) bu renk doldurur; not kaldırıldı.
 * **Resim süresi:** resim klipleri `SourceKindRules.IMAGE_CLIPS_ENABLED` açılana dek eklenemez → medya panelinin "Resim klipleri bir sonraki güncellemede" metni bayrak kapalıyken gösterilir (3.2 bayrağı açınca kendiliğinden kalkar).
 
 ## 5. Kodlayıcı yetenek kontrolü
@@ -124,7 +124,7 @@ Girdi `SourceFacts.of(kaynak, metadata kaydı)`: depolanan boyut (kayıtta yoksa
 4. **Videodan başlat:** `MediaPanelPlanner.plan(proje, VIDEO, [kaynak], playhead 0, hasAudioPair, newId)` — WP 2.3'ün video ekleme kuralı aynen: ilk video şeridinin sonu (= kare 0), süre = `frameCount` (bilinmiyorsa 90 karelik yer tutucu), metadata'da ses **KNOWN-present + gerçek örnekleme hızı** ise linked pair (`CreateProjectRules.hasAudioPair` = TimelineScreen'in AUD-06 kapısı). Kaynak yok / çevrimdışı / id uyuşmuyor → `SourceUnavailable` (kart "Seçilen video artık Kitaplıkta kullanılamıyor", "Oluştur" kapalı).
 5. `Ready(CreateProjectRequest(name, autoNumber, project))` → presenter `repo.create(ad, {timeline: encodeSection(project)})` → **tek yazım, revizyon 1** (boş projenin ayrı bir revizyonu yok — PROJECTS_SCREEN.md §8 isteği) → `Open(id)`.
 
-Bilinen sınır (2.3'ten devralınan, değişmedi): klip süresi kaynağın kare sayısıdır, proje ızgarasına dönüştürülmez. Öneri proje fps'ini kaynağınkine eşitlediği için videodan başlatmada doğrudur; kullanıcı fps'i elle değiştirirse (ör. 30 fps kaynak, 60 fps proje) klip proje karesi cinsinden yanlış uzunlukta yerleşir — 2.3 kuralının genel sorunu, kaynak-hızı dönüşümü planlayıcıya ait (3.x).
+Klip süresi (WP 3.0 ile düzeldi): kaynak süresi **saniye** üzerinden proje ızgarasına çevrilir — `TimelineGeometry.addDuration(kareSayısı, ölçülenFps, durationUs, output.rate)` = round(kare / kaynakFps × proje hızı). 30 fps kaynak 60 fps projede 2× kare alır. Ölçülen fps yoksa `durationUs`'tan (son−ilk pts) türetilir, o da yoksa eski kare sayısı kuralı. Aynı yol: medya paneli, oluşturma sheet'i, paylaşım ile ekleme.
 
 ## 7. 2.5 için yeniden kullanılabilir bileşenler
 
@@ -143,6 +143,17 @@ Bilinen sınır (2.3'ten devralınan, değişmedi): klip süresi kaynağın kare
 | `FormSectionLabel`, `FormNote` | başlık / not satırı |
 
 Saf taraf: `ProjectFormats.fromOutput(output)` mevcut bir projenin çıktısını forma çevirir (hazır şekil+basamak tam eşleşirse o, değilse Özel); `ProjectFormat.applyTo(output)` geri yazar (extras korunur); `DeliveryProfile.of(output)`; `TimelineOutputFields` okuyucuları. 2.5'te fps değişimi `retime` olmalı (TL-P1 kuralı) — `applyTo` yalnız oluşturma içindir, var olan projede çıplak alan kopyası klipleri yeniden yorumlar.
+
+### 7.1 WP 2.5 — ayar sheet'i (uygulandı)
+
+`TimelineSettingsSheet` kök listesi: En-boy, Çözünürlük, Yön, Fps, Teslim, Arka plan, Resim süresi. Alt sayfalar yukarıdaki seçicileri **olduğu gibi** çizer (kopya yok); seçim alt sayfada kalır (çip seçili görünür), geri oku listeye döner. Model `TimelineSettingsModel.editFor` her seçimi **tek undo adımına** çevirir:
+
+* Fps → `TimelineEdit.RetimeTo(FrameRate)` (rasyonel; saniye korunur, snapshot ile geri alınır).
+* En-boy / basamak / yön → `SetOutput` (yalnız boyut). Klip düzenlemesi gerekmez: FIT/FILL her render'da kanvastan yeniden hesaplanır, CUSTOM kanvasa normalize (CLIP_TRANSFORM.md).
+* Teslim → `SetOutput` (yalnız `colorSpace/transfer/hdr`); HLG/PQ notu kalır.
+* Arka plan → `SetOutput` (`output.background`); Özel hex yalnız **tam** renkte bir adım yazar (tuş başına değil).
+* Resim süresi → `SetOutput` (`output.stillDurationUs`); yalnız yeni eklenen resimleri etkiler.
+* Özel boyutlu projede çözünürlük sayfası boyutu salt gösterir (Özel G×Y düzenleme bu sheet'te yok — bilinen sınır).
 
 ## 8. Şema eklemeleri
 

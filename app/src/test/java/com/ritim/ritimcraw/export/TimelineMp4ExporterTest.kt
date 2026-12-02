@@ -249,7 +249,7 @@ class TimelineMp4ExporterTest {
         engine: ExecutorService = freshEngine(),
         converter: RgbToI420? = null,
         rotateScale: RgbRotateScale = NativeRgbRotateScale,
-        captionBurnIn: ((ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
+        captionBurnIn: ((ByteArray, Int, Int, Int, com.ritim.ritimcraw.data.timeline.FrameRate, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
         encoderFacts: () -> List<EncoderFacts> = { emptyList() },
         apiLevel: () -> Int = { 34 },
         audioSources: (() -> ExportAudioSources)? = null,
@@ -1431,7 +1431,7 @@ class TimelineMp4ExporterTest {
     /** A recording fake burn-in: the (frame, cues) pairs the walk drew. */
     private class RecordingBurnIn {
         val calls = ArrayList<Pair<Int, List<String>>>()
-        val operator: (ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit =
+        val operator: (ByteArray, Int, Int, Int, com.ritim.ritimcraw.data.timeline.FrameRate, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit =
             { _, _, _, frame, _, cues -> calls.add(frame to cues.map { it.cue.cleanText }) }
     }
 

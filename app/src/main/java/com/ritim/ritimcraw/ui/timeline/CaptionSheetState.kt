@@ -145,4 +145,8 @@ object CaptionSheetState {
     /** The playhead's second, for the sheet's add position (frame -> us -> s, one conversion). */
     fun playheadSec(playheadFrame: Double, fps: Int): Double =
         (playheadFrame * 1_000_000.0 / fps) / 1_000_000.0
+
+    /** WP 3.0: [playheadSec] on the exact project rate (29.97: frame * 1001 / 30000 s). */
+    fun playheadSec(playheadFrame: Double, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Double =
+        rate.frameToUs(playheadFrame) / 1_000_000.0
 }
