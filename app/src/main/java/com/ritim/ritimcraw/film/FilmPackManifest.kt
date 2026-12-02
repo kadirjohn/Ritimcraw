@@ -12,7 +12,7 @@ import com.ritim.ritimcraw.data.project2.JsonValue
  * Plan D13: a pack built from the film reference carries film data. The app
  * NEVER bundles one (no assets/, no res/raw) — packs arrive only through the
  * user's own pick ([FilmPackStore.importFrom]). This class holds metadata
- * only; the licence records stay readable for the later licence screen.
+ * only; the licence records feed the Licenses screen's installed-packs section.
  */
 data class FilmPackManifest(
     val schema: String,

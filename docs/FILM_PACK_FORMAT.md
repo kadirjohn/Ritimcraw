@@ -215,7 +215,7 @@ Kurallar (v1):
   `pack.version`: boş olmayan dize (≤ 32). Depoda kimlik = `pack.id`.
 - `source.url` + `source.commit` zorunlu (sentetik paketlerde `synthetic:…`).
 - `licenses[]`: `name` + lisans **metninin** SHA-256'sı (zorunlu); `applies_to`
-  (`code`/`data`) ve `file` isteğe bağlı. İleride lisans ekranı bunları gösterir.
+  (`code`/`data`) ve `file` isteğe bağlı. Lisanslar ekranı bunları "Yüklü film paketleri" bölümünde gösterir (WP 7.4).
 - `tables[]` boş olamaz; `kind=lut3d`, `dtype=float16le`,
   `layout=rgb_r_fastest` (giriş (r,g,b) → `((b·N)+g)·N+r`, düğüm i = kod
   i/(N−1)), `channels=3`, `2 ≤ size ≤ 129`,

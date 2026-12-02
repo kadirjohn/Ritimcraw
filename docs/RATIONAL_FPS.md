@@ -33,7 +33,7 @@ Kaynak klip süresi **saniye** üzerinden: `round(kareSayısı / kaynakFps × ra
 
 ## 5. Ayarlar (2.5) ve arka plan
 
-Ayar sheet'i ve tek-undo kuralları: [CREATE_PROJECT.md](CREATE_PROJECT.md) §7.1. Arka plan rengi (`output.background`) artık: `CanvasCompositor` boş pikselleri, export boşluk kareleri (siyahta eski Y=16 karesi bayt-eşit; renkte aynı RGB→I420 dönüştürücüden bir kez), altyazılı boşluk kareleri ve önizleme kanvası. HLG/PQ teslimi renk aşamasına WP 5.3'te bağlanır.
+Ayar sheet'i ve tek-undo kuralları: [CREATE_PROJECT.md](CREATE_PROJECT.md) §7.1. Arka plan rengi (`output.background`) artık: `CanvasCompositor` boş pikselleri, export boşluk kareleri (siyahta eski Y=16 karesi bayt-eşit; renkte aynı RGB→I420 dönüştürücüden bir kez), altyazılı boşluk kareleri ve önizleme kanvası. HLG/PQ teslimi henüz yok: WP 5.3 renk aşamasını bağladı, timeline export hâlâ SDR Rec.709 yazar ([CREATE_PROJECT.md](CREATE_PROJECT.md)).
 
 ## 6. Testler
 

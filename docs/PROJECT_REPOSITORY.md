@@ -1,7 +1,7 @@
 # ProjectRepository (WP 1.1)
 
 Çoklu proje kalıcılığı çekirdeği. Yalnız veri katmanı: `app/src/main/java/com/ritim/ritimcraw/data/project2/`.
-Henüz hiçbir üretim kodu çağırmaz; UI/AppNav/göç sırasıyla WP 1.5 / 1.3 / 1.2.
+Üretim kodu bunu WP 1.2 (göç), WP 1.3 (AppNav proje bağı) ve WP 1.5 (Projects ekranı) ile kullanır.
 
 ## Dosya düzeni
 
