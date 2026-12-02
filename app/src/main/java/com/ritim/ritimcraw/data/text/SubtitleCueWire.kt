@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.data.text
 
+import com.ritim.ritimcraw.data.JsonWire
 import kotlin.math.roundToInt
 
 /**
@@ -104,24 +105,8 @@ object SubtitleCueWire {
         }
     }
 
-    /** JSON string quoting (the house ProjectJson.quote rules: escapes, control chars, always double quotes). */
-    private fun quote(s: String): String {
-        val sb = StringBuilder("\"")
-        for (c in s) {
-            when (c) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                '\b' -> sb.append("\\b")
-                '' -> sb.append("\\f")
-                else -> if (c < ' ') sb.append("\\u%04x".format(c.code)) else sb.append(c)
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
+    /** JSON string quoting: the one shared writer, [JsonWire.quote]. */
+    private fun quote(s: String): String = JsonWire.quote(s)
 }
 
 /**

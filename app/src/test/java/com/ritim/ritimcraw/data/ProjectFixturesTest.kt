@@ -29,8 +29,9 @@ import java.io.File
  *  - `device_project_anonymised.json` — a real device file, anonymised
  *    (ids, file names, URIs, LUT/gyro names replaced; structure, field
  *    names, number distribution and section order kept). It is byte-for-byte
- *    what the app wrote, including 20 RAW control characters inside string
- *    values (see [known_issue_quote_writes_raw_control_characters]).
+ *    what the app wrote BEFORE WP 1.0, including 20 RAW control characters
+ *    inside string values (kept as the legacy file the lenient reader must
+ *    still open; see [quote_escapes_control_characters_since_wp_1_0]).
  *  - `device_project_anonymised_escaped.json` — the same file with only
  *    those control characters escaped (strict-JSON-valid).
  *  - `timeline_v1_*.json` / `project_v2_*.json` — small hand-made files in
@@ -346,47 +347,63 @@ class ProjectFixturesTest {
     }
 
     /**
-     * KNOWN ISSUE (docs/TIMELINE_REFRESH_INVENTORY.md, BULGU): [ProjectJson.quote]
-     * escapes only '"' and '\\'. A newline (or any control character) inside a
-     * string is written RAW, which is not valid JSON (RFC 8259 §7). The app's own
-     * [JsonParser] accepts it, so nothing breaks in-app — but any standard parser
-     * (and a future kotlinx/Moshi reader, the Faz 7 archive) rejects the file.
-     * FLIP THIS TEST when quote() is fixed (expected then: "\"a\\nb\"").
+     * FIXED in WP 1.0 (docs/TIMELINE_REFRESH_INVENTORY.md §1.4, plan D16): the
+     * app used to write control characters RAW (invalid JSON, RFC 8259 §7).
+     * [ProjectJson.quote] now routes to the one [JsonWire.quote] writer; the
+     * full matrix lives in JsonWireTest.
      */
     @Test
-    fun known_issue_quote_writes_raw_control_characters() {
-        assertEquals("\"a\nb\"", ProjectJson.quote("a\nb"))
-        assertEquals("\"t\tb\"", ProjectJson.quote("t\tb"))
-        assertEquals("\"q\\\"b\\\\\"", ProjectJson.quote("q\"b\\")) // the two it does escape
+    fun quote_escapes_control_characters_since_wp_1_0() {
+        assertEquals("\"a\\nb\"", ProjectJson.quote("a\nb"))
+        assertEquals("\"t\\tb\"", ProjectJson.quote("t\tb"))
+        assertEquals("\"q\\\"b\\\\\"", ProjectJson.quote("q\"b\\"))
+        assertEquals("\"\\u0001\"", ProjectJson.quote("\u0001"))
     }
 
     /**
-     * KNOWN ISSUE, second half: because every store re-renders the OTHER sections
-     * through [ProjectJson.renderRaw] (-> quote), even a strictly VALID file is
-     * silently de-escaped by the next unrelated write: the escaped fixture
-     * becomes invalid after one timeline save. FLIP when quote() is fixed.
+     * FIXED in WP 1.0, second half: every store re-renders the OTHER sections
+     * through [ProjectJson.renderRaw] (-> quote); a strictly VALID file used to
+     * be de-escaped by the next unrelated write. It now stays valid.
      */
     @Test
-    fun known_issue_any_store_write_turns_a_valid_file_into_an_invalid_one() {
+    fun a_store_write_keeps_a_valid_file_valid() {
         val f = install("device_project_anonymised_escaped.json")
         assertFalse(hasRawControlInString(f.readText(Charsets.UTF_8)))
+        assertTrue(StrictJson.isValid(f.readText(Charsets.UTF_8)))
         TimelineStore(f).save(TimelineStore(f).load())
-        assertTrue(hasRawControlInString(f.readText(Charsets.UTF_8)))
-        // Still readable by the app, with identical data.
+        assertFalse(hasRawControlInString(f.readText(Charsets.UTF_8)))
+        assertTrue(StrictJson.isValid(f.readText(Charsets.UTF_8)))
         assertEquals(12, ExportStore(f).all().size)
     }
 
-    /** The second writer that does NOT go through ProjectJson.quote escapes properly. */
+    /**
+     * The LEGACY raw file (written by builds before WP 1.0) is still read by
+     * the lenient parser, with identical data, and the first store write heals
+     * it into strict JSON.
+     */
     @Test
-    fun caption_cue_text_is_escaped_at_write_but_de_escaped_by_a_later_merge() {
+    fun legacy_raw_file_still_reads_and_is_healed_by_the_next_write() {
+        val f = install("device_project_anonymised.json")
+        assertTrue(hasRawControlInString(f.readText(Charsets.UTF_8)))
+        assertFalse(StrictJson.isValid(f.readText(Charsets.UTF_8)))
+        val before = ExportStore(f).all()
+        assertEquals(12, before.size)
+        TimelineStore(f).save(TimelineStore(f).load())
+        assertTrue(StrictJson.isValid(f.readText(Charsets.UTF_8)))
+        assertEquals(before, ExportStore(f).all())
+    }
+
+    /** SubtitleCueWire's correct escape now survives a later unrelated merge. */
+    @Test
+    fun caption_cue_text_stays_escaped_through_a_later_merge() {
         val f = install("timeline_v1_multi_clip_captions.json")
-        // Fixture as written by SubtitleCueWire: the newline is the two chars \ n.
         assertFalse(hasRawControlInString(f.readText(Charsets.UTF_8)))
         assertTrue(f.readText(Charsets.UTF_8).contains("Line one\\nLine two"))
-        // An unrelated store (AudioStore) rewrites the file: the cue's escape is lost.
+        // An unrelated store (AudioStore) rewrites the file: the cue's escape is KEPT.
         AudioStore(f).save(AudioStore(f).load())
-        assertTrue(hasRawControlInString(f.readText(Charsets.UTF_8)))
-        // Data is unchanged for the app.
+        assertFalse(hasRawControlInString(f.readText(Charsets.UTF_8)))
+        assertTrue(f.readText(Charsets.UTF_8).contains("Line one\\nLine two"))
+        assertTrue(StrictJson.isValid(f.readText(Charsets.UTF_8)))
         assertEquals(
             "Line one\nLine two",
             TimelineStore(f).load().clip("c-1")!!.subtitleCues!![0].cue.cleanText,
