@@ -251,6 +251,8 @@ internal fun TrackMenuSheet(
     onMove: (up: Boolean) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
+    /** WP 4.6: audio rows — "Add audio" opens the media panel's Audio filter for this track. */
+    onAddAudio: (() -> Unit)? = null,
 ) {
     val nav = rememberRitimSheetNav()
     var name by rememberSaveable { mutableStateOf(currentName) }
@@ -285,6 +287,7 @@ internal fun TrackMenuSheet(
                 onRenamePage = { name = currentName; nav.push(RenamePage) },
                 onSolo = onSolo, onLock = onLock, onMove = onMove,
                 onDelete = { onDelete(); onDismiss() },
+                onAddAudio = onAddAudio?.let { add -> { add(); onDismiss() } },
             )
         }
     }
@@ -305,7 +308,11 @@ private fun ColumnScope.MenuBody(
     onLock: (Boolean) -> Unit,
     onMove: (up: Boolean) -> Unit,
     onDelete: () -> Unit,
+    onAddAudio: (() -> Unit)? = null,
 ) {
+    if (onAddAudio != null) {
+        MenuRow(stringResource(R.string.timeline_track_add_audio_clip), enabled = true, onClick = onAddAudio)
+    }
     MenuRow(stringResource(R.string.timeline_track_rename), enabled = true, onClick = onRenamePage)
     if (showSolo) SwitchRow(stringResource(R.string.timeline_track_solo), solo, onSolo)
     SwitchRow(stringResource(R.string.timeline_track_lock), locked, onLock)

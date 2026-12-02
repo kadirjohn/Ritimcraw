@@ -232,6 +232,24 @@ Kayıt anındaki ilk "eklendi" bildirimi (zaten bağlı cihazlar) değişim say�
 * Bellek baskısında (`onTrimMemory`) önbellek kendiliğinden boşaltılmaz (tavan yine geçerli).
 * Video şeridindeki kendi sesin waveform'u yok (waveform yalnız AUDIO şeridi bloklarında çizilir).
 
+### 8.4 Klip ses alanları ve "Sesi ayır" (WP 4.3)
+
+* **Klip alanları tek yerde:** seviye (`gainDb`), pan (−1..+1, sabit güç), fade in/out (ms; mixer'da örnek
+  hassas, klipten uzunsa render'da kırpılır) — klibin `AudioClip` satırı (`AudioProject`, kimlikle birleşir).
+  Mix (`ClipAudioState.of`), export ve waveform aynı satırı okur; ikinci kaynak yok. Satır yoksa birim.
+* **Bağlı çift:** video `linkedAudioId` → ses klibi (otorite); iki yarı da `linkId = "l-<videoId>"` taşır
+  (1.2 şeması; split'in sağ parçaları ve çoğaltma **yeni** çift kimliği alır). Taşı / trim / böl / çoğalt / sil
+  **birlikte** (ses yarısından yapılan da çifte uygulanır); karşı şerit kilitliyse düzenleme reddedilir + uyarı.
+* **Sesi ayır** (`TimelineEdit.DetachAudio`): bağ kopar, ses bağımsız klip olur (başka ses şeridine taşınabilir);
+  video `extras.detachedAudioId` alır → `AudioPlan.playsOwnAudio` false → videonun **kendi sesi çalmaz**.
+  Sonuç: tek ses, **çift ses yok** — kural `TimelineAudioMix.plan` içinde, önizleme = export. İşaret D17
+  extras'ında kaydedilir/yüklenir (yeniden açınca çift ses dönmez); split/çoğaltma işareti taşır.
+* Ses yarısı tek başına silinmek istenirse önce **Ayır**, sonra **Sil** (video sessiz kalır — silinen ses
+  geri gelmez kuralı).
+* Kaynak başına AUD-02 link kaydı (DETACHED/REMOVED) kapısı değişmedi; timeline'daki eski "Bağlı ses"
+  düğmeleri kaldırıldı (klip düzeyi **Ayır** onların yerini aldı). Eski bir projede kalmış kaynak kaydı için
+  geri yükleme UI'ı artık yok (bilinen boşluk).
+
 ## 9. Cihazda doğrulanacaklar
 
 * **A/V senkronu:** dudak senkronu / alkış testi; `getTimestamp` ile seçilen karenin sesle hizası,
@@ -253,6 +271,8 @@ Kayıt anındaki ilk "eklendi" bildirimi (zaten bağlı cihazlar) değişim say�
   çok klipli projede bellek (native heap) ve LRU tahliyesi; sniff'in SAF/`content://` URI'lerinde çalışması;
   önizleme + waveform + export'un aynı anda farklı native `Source` açmasının (ayrı iş parçacıkları) güvenli
   olduğu.
+* **WP 4.3 — Ayır:** bağlı çiftte Ayır'dan sonra tek ses (çift yok), ayrılan sesin başka şeride taşınınca
+  aynı yerde çalması; seviye/pan/fade'in önizleme ve export'ta aynı duyulması (doğrulanmadı — cihaz yok).
 * **WP 4.8 — bağlantısız video:** eski (ses yarısı olmayan) bir video klibinin sesi önizlemede ve export'ta
   çalıyor mu; bağlı çiftte çift ses olmadığı; ses yarısı silinmiş klibin sessiz kaldığı; DETACHED/REMOVED.
 

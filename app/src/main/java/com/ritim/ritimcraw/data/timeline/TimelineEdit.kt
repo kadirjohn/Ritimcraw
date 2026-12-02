@@ -42,6 +42,18 @@ package com.ritim.ritimcraw.data.timeline
  */
 sealed interface TimelineEdit {
 
+    companion object {
+        /**
+         * WP 4.3: the edit that deletes [clipId] — with its linked partner when it is
+         * one half of a live A/V pair (one undo step). To delete only the sound, the
+         * user detaches it first ("Sesi ayır").
+         */
+        fun removeLinked(project: TimelineProject, clipId: String): TimelineEdit {
+            val partner = TimelineOps.linkedPartner(project, clipId) ?: return RemoveClip(clipId)
+            return Batch(listOf(RemoveClip(clipId), RemoveClip(partner.id)))
+        }
+    }
+
     /** Applies the transaction; returns the SAME project on a no-op. */
     fun apply(project: TimelineProject): TimelineProject
 
@@ -75,8 +87,14 @@ sealed interface TimelineEdit {
      * clip on the audio lane.
      */
     data class AddClipPair(val video: TimelineClip, val audio: TimelineClip) : TimelineEdit {
-        override fun apply(project: TimelineProject): TimelineProject =
-            TimelineOps.add(TimelineOps.add(project, video.copy(linkedAudioId = audio.id)), audio)
+        override fun apply(project: TimelineProject): TimelineProject {
+            // WP 4.3: both halves carry the pair's shared linkId (schema 1.2).
+            val lid = video.linkId ?: TimelineOps.pairLinkId(video.id)
+            return TimelineOps.add(
+                TimelineOps.add(project, video.copy(linkedAudioId = audio.id, linkId = lid)),
+                audio.copy(linkId = lid),
+            )
+        }
 
         override fun inverse(project: TimelineProject): TimelineEdit =
             RemoveClipPair(video.id, audio.id)
@@ -156,9 +174,30 @@ sealed interface TimelineEdit {
      * Duplicates a clip under a fresh id (caller-minted). The inverse
      * removes the duplicate, leaving the original untouched.
      */
-    data class DuplicateClip(val clipId: String, val newId: String) : TimelineEdit {
-        override fun apply(project: TimelineProject) = TimelineOps.duplicate(project, clipId, newId)
-        override fun inverse(project: TimelineProject) = RemoveClip(newId)
+    data class DuplicateClip(val clipId: String, val newId: String, val partnerNewId: String? = null) : TimelineEdit {
+        override fun apply(project: TimelineProject) = TimelineOps.duplicate(project, clipId, newId, partnerNewId)
+        override fun inverse(project: TimelineProject): TimelineEdit =
+            if (partnerNewId != null) RemoveClipPair(newId, partnerNewId) else RemoveClip(newId)
+    }
+
+    /**
+     * WP 4.3 "Sesi ayır": breaks the pair [clipId] belongs to ([TimelineOps.detachAudio]):
+     * the audio becomes an independent clip, the video's own sound stays silent. One
+     * undo step restores the link exactly (the pre-edit project).
+     */
+    data class DetachAudio(val clipId: String) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            TimelineOps.detachAudio(project, clipId) ?: project
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /** WP 4.6 "Kaynağı değiştir" ([TimelineOps.replaceSource]); one undo step. */
+    data class ReplaceAudioSource(val clipId: String, val sourceId: String, val sourceFrames: Double) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            TimelineOps.replaceSource(project, clipId, sourceId, sourceFrames) ?: project
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
     }
 
     // -------------------------------------------------------------

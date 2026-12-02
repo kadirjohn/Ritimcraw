@@ -118,9 +118,9 @@ tarifle (`TimelineAudioMix`) gerçek zamanlı karıştırıp tek `AudioTrack`'e 
 `EditorAudioPlayback` ile çal" yolu timeline'da kapatıldı (kütüphanedeki tek-klip editörü değişmedi).
 
 Diğer notlar (WP 4.6 için):
-- Ses ayarları sheet'i (AUD-03) örnekleme hızını video metadata kaydından okur; AUDIO kaynakta bu kayıt
-  `notVideo` (tümü UNKNOWN) olduğundan kontroller **devre dışı** görünür. 4.6 hızı `MediaSource.audio`'dan
-  okumalı.
+- (WP 4.6, giderildi) Ses ayarlarının hız kapısı AUDIO kaynakta `MediaSource.audio.sampleRateHz`'i okur
+  (video metadata kaydı yalnız video kaynakta). "Ses ekle" / "Kaynağı değiştir": `docs/AUDIO_CLIP_OPTIONS.md`;
+  planlayıcının `targetTrackId` parametresi sesi yalnız o şeride yerleştirir.
 - Ses klibinin dalga formu WP 4.5'te (bu dalgada W4.5).
 
 ## 6. Resim (WP 3.2 kancası)

@@ -874,19 +874,22 @@
     <string name="timeline_audio_fade_in">Açılış geçişi</string>
     <string name="timeline_audio_fade_out">Kapanış geçişi</string>
     <string name="timeline_audio_unknown_rate">Bu klibin örnek hızı henüz bilinmiyor. Kaynak tarandığında ses ayarları açılır.</string>
-    <string name="timeline_audio_link_title">Bağlı ses</string>
     <string name="timeline_audio_state_attached">Bağlı</string>
-    <string name="timeline_audio_state_attached_hint">Bu klibin sesi videoyla birlikte oynar ve dışa aktarılır.</string>
     <string name="timeline_audio_state_detached">Ayrılmış</string>
-    <string name="timeline_audio_state_detached_hint">Ses kenara ayrıldı. Yeniden kullanmak için geri yükleyin.</string>
     <string name="timeline_audio_state_removed">Kaldırılmış</string>
-    <string name="timeline_audio_state_removed_hint">Bu kaynak için ses kaldırıldı. Bu, buradan geri alınamaz.</string>
     <string name="timeline_audio_state_linked_edited">Düzenlenmiş bir kayda bağlı</string>
-    <string name="timeline_audio_state_linked_edited_hint">Özgün ses yerine düzenlenmiş bir ses kaydı oynar.</string>
     <string name="timeline_audio_detach">Ayır</string>
-    <string name="timeline_audio_restore">Geri yükle</string>
-    <string name="timeline_audio_relink">Düzenlenmiş sesi bağla</string>
-    <string name="timeline_audio_relink_hint">Düzenlenmiş bir ses kaydını bağlama, ses düzenleme aşamasıyla gelecek (sonrası).</string>
+    <string name="timeline_audio_level">Seviye</string>
+    <string name="timeline_audio_pan">Pan</string>
+    <string name="timeline_tool_detach">Ayır</string>
+    <string name="timeline_audio_detach_desc">Sesi ayır</string>
+    <string name="timeline_tool_replace">Değiştir</string>
+    <string name="timeline_audio_replace_desc">Ses kaynağını değiştir</string>
+    <string name="timeline_tool_move_track">Şerit</string>
+    <string name="timeline_audio_move_desc">Başka ses şeridine taşı</string>
+    <string name="timeline_audio_move_title">Şeride taşı</string>
+    <string name="timeline_track_add_audio_clip">Ses ekle</string>
+    <string name="timeline_audio_param_hint">Sıfırlamak için çift dokunun. Her sürükleme tek geri alma adımı.</string>
     <!-- Timeline export (TL-EX): the top-bar action that queues the
          timeline's video track as an MP4 through the export queue. -->
     <string name="timeline_export">Zaman çizelgesini dışa aktar</string>

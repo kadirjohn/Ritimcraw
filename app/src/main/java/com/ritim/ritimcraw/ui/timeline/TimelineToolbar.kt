@@ -29,7 +29,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -67,8 +73,13 @@ internal fun TimelineToolbar(
     playhead: () -> Double,
     actions: State<ChromeActions>,
     modifier: Modifier = Modifier,
+    // WP 4.3/4.6: the audio clip bar's facts (TimelineToolbarModel.State).
+    audioClip: Boolean = false,
+    linked: Boolean = false,
+    audioEditable: Boolean = true,
+    canMoveTrack: Boolean = false,
 ) {
-    val items by remember(selected, hasAudioHalf, hasClips, playhead) {
+    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack) {
         derivedStateOf {
             TimelineToolbarModel.items(
                 TimelineToolbarModel.State(
@@ -77,6 +88,10 @@ internal fun TimelineToolbar(
                     hasAudioHalf = hasAudioHalf,
                     hasClips = hasClips,
                     canFrame = selected != null && FrameModeMath.canFrame(selected),
+                    audioClip = audioClip,
+                    linked = linked,
+                    audioEditable = audioEditable,
+                    canMoveTrack = canMoveTrack,
                 ),
             )
         }
@@ -183,6 +198,13 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.CAPTIONS -> R.string.timeline_captions
     Action.SETTINGS -> R.string.timeline_tool_settings
     Action.FRAME -> R.string.timeline_tool_frame
+    Action.LEVEL -> R.string.timeline_audio_level
+    Action.PAN -> R.string.timeline_audio_pan
+    Action.FADE_IN -> R.string.timeline_audio_fade_in
+    Action.FADE_OUT -> R.string.timeline_audio_fade_out
+    Action.DETACH -> R.string.timeline_tool_detach
+    Action.REPLACE_SOURCE -> R.string.timeline_tool_replace
+    Action.MOVE_TRACK -> R.string.timeline_tool_move_track
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -198,6 +220,13 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.CAPTIONS -> R.string.timeline_captions_edit
     Action.SETTINGS -> R.string.timeline_settings_title
     Action.FRAME -> R.string.timeline_frame_desc
+    Action.LEVEL -> R.string.timeline_audio_level
+    Action.PAN -> R.string.timeline_audio_pan
+    Action.FADE_IN -> R.string.timeline_audio_fade_in
+    Action.FADE_OUT -> R.string.timeline_audio_fade_out
+    Action.DETACH -> R.string.timeline_audio_detach_desc
+    Action.REPLACE_SOURCE -> R.string.timeline_audio_replace_desc
+    Action.MOVE_TRACK -> R.string.timeline_audio_move_desc
 }
 
 @Composable
@@ -213,4 +242,53 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.CAPTIONS -> painterResource(R.drawable.ic_captions)
     Action.SETTINGS -> rememberVectorPainter(Icons.Filled.Settings)
     Action.FRAME -> painterResource(R.drawable.ic_frame_crop)
+    Action.LEVEL -> rememberVectorPainter(AudioGlyphs.level)
+    Action.PAN -> rememberVectorPainter(AudioGlyphs.pan)
+    Action.FADE_IN -> rememberVectorPainter(AudioGlyphs.fadeIn)
+    Action.FADE_OUT -> rememberVectorPainter(AudioGlyphs.fadeOut)
+    Action.DETACH -> rememberVectorPainter(AudioGlyphs.detach)
+    Action.REPLACE_SOURCE -> rememberVectorPainter(AudioGlyphs.replace)
+    Action.MOVE_TRACK -> rememberVectorPainter(AudioGlyphs.moveTrack)
+}
+
+/** WP 4.6: the audio clip tools' 24-unit stroke glyphs (icons-core has no audio set). */
+private object AudioGlyphs {
+    private fun glyph(name: String, vararg paths: String): ImageVector = ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        paths.forEach {
+            addPath(
+                pathData = addPathNodes(it),
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.75f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+    }.build()
+
+    /** Speaker + level arc. */
+    val level = glyph("level", "M4 9.5h3.5L12 6v12l-4.5-3.5H4z", "M15.5 9a4 4 0 0 1 0 6", "M18 6.5a7.5 7.5 0 0 1 0 11")
+    /** Left/right arrows around a centre mark. */
+    val pan = glyph("pan", "M3 12h18", "M6 9l-3 3 3 3", "M18 9l3 3-3 3", "M12 8v8")
+    /** Rising ramp. */
+    val fadeIn = glyph("fadeIn", "M3 19L13 6h8", "M3 19h18")
+    /** Falling ramp. */
+    val fadeOut = glyph("fadeOut", "M3 6h8l10 13", "M3 19h18")
+    /** A link broken in two. */
+    val detach = glyph(
+        "detach",
+        "M10 7l1.5-1.5a3.5 3.5 0 0 1 5 5L15 12",
+        "M14 17l-1.5 1.5a3.5 3.5 0 0 1-5-5L9 12",
+        "M4 4l3 3", "M17 17l3 3",
+    )
+    /** Two opposed arrows (swap). */
+    val replace = glyph("replace", "M4 8h14", "M15 5l3 3-3 3", "M20 16H6", "M9 13l-3 3 3 3")
+    /** Up/down arrows (another track). */
+    val moveTrack = glyph("moveTrack", "M8 4v16", "M5 7l3-3 3 3", "M16 20V4", "M13 17l3 3 3-3")
 }
