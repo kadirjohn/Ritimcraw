@@ -816,11 +816,8 @@ fun AppNav(
             clipInfoFor = { fingerprint ->
                 val rec = recordFor(fingerprint) ?: return@ProxyRuntime null
                 val meta = metaFor(rec.id)
-                val kind = if (rec.kind == com.ritim.ritimcraw.data.SourceKind.ENCODED) {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.ENCODED
-                } else {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW
-                }
+                // WP 2.2: audio / image / unknown kinds have no proxy.
+                val kind = com.ritim.ritimcraw.proxy.ProxySourceKind.of(rec.kind) ?: return@ProxyRuntime null
                 com.ritim.ritimcraw.proxy.ProxyClipInfo(
                     kind = kind,
                     width = meta?.resolution?.value?.substringBefore('x')?.toIntOrNull() ?: rec.width,
@@ -835,11 +832,8 @@ fun AppNav(
                 // A clip without an honest frame count cannot be VALIDATED
                 // against its source — no signature, no build (never a guess).
                 if (frames <= 0L) return@ProxyRuntime null
-                val kind = if (rec.kind == com.ritim.ritimcraw.data.SourceKind.ENCODED) {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.ENCODED
-                } else {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW
-                }
+                // WP 2.2: audio / image / unknown kinds have no proxy.
+                val kind = com.ritim.ritimcraw.proxy.ProxySourceKind.of(rec.kind) ?: return@ProxyRuntime null
                 // The MCRAW kind's own signature (the 2026-11-28 brief): the
                 // proxy's transfer is ITS OWN (the neutral develop coded
                 // through the log-like proxy curve), so the color key names
@@ -1322,6 +1316,13 @@ fun AppNav(
     // the import, and the UI surface is a later stage's (the mission's
     // file boundary kept ui/library untouched).
     suspend fun probeMetadata(source: MediaSource) {
+        // WP 2.2: audio / image facts live on the source record (their own probes).
+        if (!com.ritim.ritimcraw.data.SourceKindRules.hasVideoMetadata(source.kind)) {
+            if (com.ritim.ritimcraw.ui.library.SourceImportRunner.probeAndPersist(context, stores.sources, source) != null) {
+                sources = stores.sources.all()
+            }
+            return
+        }
         val uri = source.uri
         val record = MetadataExtractor().probe(
             source.id,
@@ -1754,6 +1755,7 @@ fun AppNav(
         // FeatureFlags.GYRO_STABILIZATION_ENABLED): no folder hint, no
         // GyroTree query, no GyroMatcher, no jniGyroSyncProbe at import.
         if (!StabilizationGate.gyroWorkAllowed()) return false
+        if (!com.ritim.ritimcraw.data.SourceKindRules.canAttachGyro(source.kind)) return false // WP 2.2
         if (source.gyroId.isNotBlank()) return true
         val folder = gyroFolder
         if (folder == null) {
@@ -1869,7 +1871,11 @@ fun AppNav(
                 val withGyro = autoMatchGyro(imported)
                 Toast.makeText(
                     context,
-                    if (withGyro) gyroImportedWithText else importDoneText,
+                    when (imported.kind) { // WP 2.2: the honest kind word
+                        SourceKind.AUDIO -> context.getString(R.string.library_import_done_audio)
+                        SourceKind.IMAGE -> context.getString(R.string.library_import_done_image)
+                        else -> if (withGyro) gyroImportedWithText else importDoneText
+                    },
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -2124,7 +2130,11 @@ fun AppNav(
             } catch (e: Throwable) {
                 null
             }
-            val kind = ShareIntents.kindFor(sniffed)
+            val sniffedKind = ShareIntents.kindFor(sniffed, name)
+            // WP 2.2: an audio file must pass the WP 4.7 probe (AudioImportAdvice).
+            val kind = if (sniffedKind == SourceKind.AUDIO &&
+                com.ritim.ritimcraw.ui.library.SourceImportRunner.gate(context, uri) !is com.ritim.ritimcraw.data.ImportGateVerdict.Accept
+            ) null else sniffedKind
             val size = try {
                 resolver.size(uri)
             } catch (e: Throwable) {
@@ -2182,7 +2192,8 @@ fun AppNav(
                                     // editor-or-timeline question on
                                     // overwrite (the single-import shape).
                                     if (remaining.isEmpty() &&
-                                        policy == DuplicatePolicy.REFRESH
+                                        policy == DuplicatePolicy.REFRESH &&
+                                        com.ritim.ritimcraw.data.SourceKindRules.opensEditor(imported.kind)
                                     ) {
                                         shareDialog = imported
                                     }
@@ -2246,7 +2257,12 @@ fun AppNav(
         // MCRAW burst still gets the honest question); anything else
         // announces through the shell snackbar (the enqueue feedback's
         // surface — it shows over whatever screen is composed).
-        val single = if (importedCount == 1 && rejectedCount == 0) firstImported else null
+        // WP 2.2: the editor-or-timeline question is for video only.
+        val single = if (importedCount == 1 && rejectedCount == 0) {
+            firstImported?.takeIf { com.ritim.ritimcraw.data.SourceKindRules.opensEditor(it.kind) }
+        } else {
+            null
+        }
         if (single != null) {
             shareDialog = single
         } else {

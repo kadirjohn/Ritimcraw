@@ -4,8 +4,6 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 
-enum class SourceKind { MCRAW, ENCODED }
-
 /**
  * The live status of a cataloged clip's backing document (spec IN-12 /
  * IN-16), decided by the collection refresh pass:
@@ -98,6 +96,21 @@ data class MediaSource(
      * non-blank so older project.json files stay byte-identical.
      */
     val originalName: String = "",
+    /**
+     * The RAW kind string of an [SourceKind.UNKNOWN] record (WP 2.2 / D17):
+     * a newer build's kind this build cannot read. Written back verbatim so
+     * the round trip never loses it; blank for every known kind.
+     */
+    val unknownKind: String = "",
+    /** The audio facts of an [SourceKind.AUDIO] source (WP 2.2); null until probed. */
+    val audio: AudioSourceInfo? = null,
+    /** The image facts of an [SourceKind.IMAGE] source (WP 2.2); null until probed. */
+    val image: ImageSourceInfo? = null,
+    /**
+     * Record keys this build does not read (a newer build's fields), in
+     * file order — written back unchanged after the known keys (D17).
+     */
+    val extras: Map<String, Any?> = emptyMap(),
 ) {
     /** True when the engine pass has filled in the format-line stats. */
     val hasStats: Boolean
@@ -338,10 +351,15 @@ class SourceRepository(
         kind: SourceKind = SourceKind.MCRAW,
         policy: DuplicatePolicy = DuplicatePolicy.REFRESH,
     ): MediaSource {
-        val fingerprint = fingerprintOf(uri)
+        val head = HeadCapture()
+        val fingerprint = fingerprintOf(uri, head)
         // The clip's real file name (owner request 2026-11-11 §2b): null when
         // the resolver cannot name it — the id is the display fallback.
         val name = resolver.displayName(uri)
+        // WP 2.2: the file's own bytes (the fingerprint's head, no extra
+        // read) prove AUDIO / IMAGE; [SourceKindRules.importKind] lets that
+        // evidence win over the name's video rule.
+        val byteKind = MediaSignatures.kindOf(head.bytes, resolver.size(uri), name)
         // The honest kind from the name's own extension (M1): positive
         // EVIDENCE only — null when the resolver could not name the file,
         // in which case the caller's [kind] parameter decides a NEW
@@ -365,7 +383,7 @@ class SourceRepository(
             // no name never overrides the record's own kind). Only a real
             // difference rewrites the field, an equal kind stays
             // byte-identical (no spurious project.json rewrite).
-            val updatedKind = nameKind ?: existing.kind
+            val updatedKind = SourceKindRules.importKind(byteKind, nameKind, existing.kind, kind)
             val updated = existing.copy(
                 uri = uri,
                 access = Access.OK,
@@ -381,7 +399,7 @@ class SourceRepository(
             id = idFrom(fingerprint),
             uri = uri,
             fingerprint = fingerprint,
-            kind = nameKind ?: kind,
+            kind = SourceKindRules.importKind(byteKind, nameKind, null, kind),
             access = Access.OK,
             displayName = name ?: "",
             originalName = name ?: "",
@@ -479,6 +497,9 @@ class SourceRepository(
             else -> name
         }
         val healedKind = when {
+            // WP 2.2: the name rule is a VIDEO rule — an AUDIO / IMAGE /
+            // UNKNOWN record is never re-classified by its name.
+            !SourceKindRules.isVideo(record.kind) -> record.kind
             nameKind == null -> record.kind // no evidence, never touch
             nameKind == record.kind -> record.kind // equal, byte-identical
             else -> nameKind
@@ -656,26 +677,28 @@ class SourceRepository(
         durationUs: Long,
         containerOrientationDeg: Int = -1,
     ): MediaSource? {
-        val sources = load().toMutableList()
-        val index = sources.indexOfFirst { it.id == id }
-        if (index < 0) return null
-        val current = sources[index]
-        val updated = current.copy(
-            width = if (width > 0) width else current.width,
-            height = if (height > 0) height else current.height,
-            frameCount = if (frameCount > 0) frameCount else current.frameCount,
-            cfa = if (cfa.isNotBlank()) cfa else current.cfa,
-            durationUs = if (durationUs > 0L) durationUs else current.durationUs,
-            containerOrientationDeg = if (containerOrientationDeg >= 0) {
-                RotationState.normalize(containerOrientationDeg)
-            } else {
-                current.containerOrientationDeg
-            },
-        )
-        if (updated == current) return current
-        sources[index] = updated
-        write(sources)
-        return updated
+        return synchronized(factsLock) {
+            val sources = load().toMutableList()
+            val index = sources.indexOfFirst { it.id == id }
+            if (index < 0) return null
+            val current = sources[index]
+            val updated = current.copy(
+                width = if (width > 0) width else current.width,
+                height = if (height > 0) height else current.height,
+                frameCount = if (frameCount > 0) frameCount else current.frameCount,
+                cfa = if (cfa.isNotBlank()) cfa else current.cfa,
+                durationUs = if (durationUs > 0L) durationUs else current.durationUs,
+                containerOrientationDeg = if (containerOrientationDeg >= 0) {
+                    RotationState.normalize(containerOrientationDeg)
+                } else {
+                    current.containerOrientationDeg
+                },
+            )
+            if (updated == current) return current
+            sources[index] = updated
+            write(sources)
+            updated
+        }
     }
 
     /**
@@ -796,6 +819,67 @@ class SourceRepository(
         return updated
     }
 
+    /**
+     * Persists the audio probe's facts (WP 2.2) on an AUDIO record: the
+     * duration into [MediaSource.durationUs] (0 = unknown, keeps the old
+     * value) and the rest into [MediaSource.audio]. No-op (no write) when
+     * nothing changed; null when the record is missing or not AUDIO.
+     */
+    fun setAudioInfo(id: String, durationUs: Long, info: AudioSourceInfo): MediaSource? {
+        return synchronized(factsLock) {
+            val sources = load().toMutableList()
+            val index = sources.indexOfFirst { it.id == id }
+            if (index < 0) return null
+            val current = sources[index]
+            if (current.kind != SourceKind.AUDIO) return null
+            val updated = current.copy(
+                durationUs = if (durationUs > 0L) durationUs else current.durationUs,
+                // A newer build's keys inside the object survive a re-probe.
+                audio = info.copy(extras = current.audio?.extras.orEmpty() + info.extras),
+            )
+            if (updated == current) return current
+            sources[index] = updated
+            write(sources)
+            updated
+        }
+    }
+
+    /**
+     * Persists the image probe's facts (WP 2.2) on an IMAGE record: the
+     * stored pixel size into width/height, the EXIF rotation into
+     * [MediaSource.containerOrientationDeg] (so the existing aspect rules
+     * size the tile upright) and the rest into [MediaSource.image].
+     * Unknown sizes (<= 0) keep the old values. Null when the record is
+     * missing or not IMAGE.
+     */
+    fun setImageInfo(id: String, width: Int, height: Int, info: ImageSourceInfo): MediaSource? {
+        return synchronized(factsLock) {
+            val sources = load().toMutableList()
+            val index = sources.indexOfFirst { it.id == id }
+            if (index < 0) return null
+            val current = sources[index]
+            if (current.kind != SourceKind.IMAGE) return null
+            val updated = current.copy(
+                width = if (width > 0) width else current.width,
+                height = if (height > 0) height else current.height,
+                containerOrientationDeg = ImageOrientation.rotationDegrees(info.exifOrientation),
+                image = info.copy(extras = current.image?.extras.orEmpty() + info.extras),
+            )
+            if (updated == current) return current
+            sources[index] = updated
+            write(sources)
+            updated
+        }
+    }
+
+    /**
+     * Serializes the background FACT writers (WP 2.2): the thumbnail pass's
+     * [backfillStats] and the image/audio facts pass run concurrently after
+     * an import, and each is a load-modify-write of the same file — without
+     * the lock the later write could drop the earlier one's fields.
+     */
+    private val factsLock = Any()
+
     // ---- fingerprint ----
 
     /**
@@ -803,7 +887,12 @@ class SourceRepository(
      * first MiB keeps import fast on multi-GB clips; the size disambiguates
      * files that share a MiB prefix.
      */
-    private fun fingerprintOf(uri: String): String {
+    /** Receives the bytes the fingerprint read (the import's kind sniff reuses them). */
+    private class HeadCapture {
+        var bytes: ByteArray = ByteArray(0)
+    }
+
+    private fun fingerprintOf(uri: String, capture: HeadCapture? = null): String {
         val head = ByteArray(FINGERPRINT_BYTES)
         var read = 0
         resolver.open(uri).use { input ->
@@ -813,6 +902,7 @@ class SourceRepository(
                 read += n
             }
         }
+        capture?.bytes = head.copyOf(minOf(read, SNIFF_BYTES))
         val md = MessageDigest.getInstance("SHA-256")
         md.update(head, 0, read)
         md.update(resolver.size(uri).toString().toByteArray(Charsets.UTF_8))
@@ -847,6 +937,16 @@ class SourceRepository(
         const val FINGERPRINT_BYTES = 1024 * 1024
         const val ID_HEX_CHARS = 16
 
+        /** How much of the fingerprint's head the import's kind sniff keeps (the share gate's budget). */
+        internal const val SNIFF_BYTES = 4096
+
+        /** The record keys this build reads; anything else is preserved raw (D17). */
+        private val KNOWN_KEYS = setOf(
+            "id", "uri", "fingerprint", "kind", "access", "displayName", "width", "height",
+            "frameCount", "cfa", "durationUs", "manualRotationDeg", "containerOrientationDeg",
+            "gyroId", "originalName", "audio", "image",
+        )
+
         /**
          * Renders the whole project.json with the given sources, preserving any
          * "grades" and "exports" sections already in [existingText]
@@ -870,7 +970,7 @@ class SourceRepository(
                 sb.append("{\"id\":").append(jsonString(s.id))
                     .append(",\"uri\":").append(jsonString(s.uri))
                     .append(",\"fingerprint\":").append(jsonString(s.fingerprint))
-                    .append(",\"kind\":\"").append(s.kind.name).append('"')
+                    .append(",\"kind\":").append(jsonString(SourceKind.toWire(s.kind, s.unknownKind)))
                     .append(",\"access\":\"").append(s.access.name).append('"')
                 if (s.displayName.isNotBlank()) {
                     // The real file name (owner request §2b), omitted when
@@ -913,6 +1013,18 @@ class SourceRepository(
                     // omitted while unknown so older files stay byte-identical.
                     sb.append(",\"originalName\":").append(jsonString(s.originalName))
                 }
+                // WP 2.2: the new kinds' facts, omitted while unknown so
+                // video records stay byte-identical.
+                s.audio?.let { a ->
+                    sb.append(",\"audio\":")
+                    a.render(sb)
+                }
+                s.image?.let { im ->
+                    sb.append(",\"image\":")
+                    im.render(sb)
+                }
+                // D17: a newer build's keys, unchanged, after ours.
+                appendExtras(sb, s.extras)
                 sb.append('}')
             }
             sb.append(']')
@@ -965,12 +1077,15 @@ class SourceRepository(
             val arr = root["sources"] as? List<*> ?: return emptyList()
             return arr.mapNotNull { item ->
                 val m = item as? Map<*, *> ?: return@mapNotNull null
+                // WP 2.2 / D17: an unrecognized kind string is UNKNOWN (kept
+                // raw), never the MCRAW default — that default stays only
+                // for a missing/blank kind (pre-field records).
+                val (kind, unknownKind) = SourceKind.fromWire(m["kind"])
                 MediaSource(
                     id = m["id"] as? String ?: return@mapNotNull null,
                     uri = m["uri"] as? String ?: return@mapNotNull null,
                     fingerprint = m["fingerprint"] as? String ?: "",
-                    kind = runCatching { SourceKind.valueOf(m["kind"] as? String ?: "") }
-                        .getOrDefault(SourceKind.MCRAW),
+                    kind = kind,
                     access = runCatching { Access.valueOf(m["access"] as? String ?: "") }
                         .getOrDefault(Access.OK),
                     // Absent in records written before §2b: blank display
@@ -997,6 +1112,10 @@ class SourceRepository(
                     // no-op).
                     gyroId = m["gyroId"] as? String ?: "",
                     originalName = m["originalName"] as? String ?: "",
+                    unknownKind = unknownKind,
+                    audio = AudioSourceInfo.parse(m["audio"]),
+                    image = ImageSourceInfo.parse(m["image"]),
+                    extras = extrasOf(m, KNOWN_KEYS),
                 )
             }
         }

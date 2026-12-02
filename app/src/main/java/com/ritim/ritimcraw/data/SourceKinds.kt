@@ -1,0 +1,130 @@
+package com.ritim.ritimcraw.data
+
+/**
+ * What a cataloged source IS (WP 2.2, docs/SOURCE_KINDS.md).
+ *
+ * Wire form: the "kind" string of a sources-section record is the enum
+ * [name] for every known kind ("MCRAW", "ENCODED", "AUDIO", "IMAGE" —
+ * the upper-case pattern the first two kinds have always been written
+ * with). [UNKNOWN] is never written as such: it marks a record whose
+ * kind string this build does not recognize (a newer build's kind), and
+ * the record keeps the RAW string in [MediaSource.unknownKind] so it is
+ * written back byte-for-byte (D17: unknown values are preserved, never
+ * coerced to MCRAW).
+ */
+enum class SourceKind {
+    /** A MotionCam .mcraw container (and, today, a DNG through the same path). */
+    MCRAW,
+
+    /** An encoded video container (mp4/mov/...): the MediaCodec path. */
+    ENCODED,
+
+    /** An audio file (mp3, aac, m4a, wav, flac, ogg/opus ...). Never opened by the color editor. */
+    AUDIO,
+
+    /** A still image (jpeg, png, webp, heif/heic, avif, gif). Never opened by the color editor. */
+    IMAGE,
+
+    /** A kind this build does not know: shown as "unsupported source", never opened. */
+    UNKNOWN,
+    ;
+
+    companion object {
+        /** The kinds this build writes by name. */
+        private val KNOWN: Map<String, SourceKind> =
+            listOf(MCRAW, ENCODED, AUDIO, IMAGE).associateBy { it.name }
+
+        /**
+         * The kind of a record's raw "kind" value plus the raw string to keep
+         * for a kind this build does not know (blank otherwise).
+         *
+         *  - an exact known name → that kind;
+         *  - absent / not a string / blank → [MCRAW] (the legacy default every
+         *    build before WP 2.2 applied; such records predate the field's
+         *    other values and are MotionCam clips);
+         *  - any other string → [UNKNOWN], raw value kept for the round trip.
+         */
+        fun fromWire(raw: Any?): Pair<SourceKind, String> {
+            val s = raw as? String ?: return MCRAW to ""
+            if (s.isBlank()) return MCRAW to ""
+            val known = KNOWN[s] ?: return UNKNOWN to s
+            return known to ""
+        }
+
+        /** The string written for [kind]; [unknownRaw] is the preserved value of an [UNKNOWN] record. */
+        fun toWire(kind: SourceKind, unknownRaw: String): String =
+            if (kind == UNKNOWN) unknownRaw.ifBlank { UNKNOWN.name } else kind.name
+    }
+}
+
+/**
+ * What each kind may do (WP 2.2) — the ONE table every consumer asks, so
+ * a new kind can never slip into a video-only path by a forgotten branch.
+ * Every function is an exhaustive `when` (the compiler forces the next
+ * kind to answer here).
+ */
+object SourceKindRules {
+
+    /** A video source the engine (MCRAW session / MediaCodec) can open. */
+    fun isVideo(kind: SourceKind): Boolean = when (kind) {
+        SourceKind.MCRAW, SourceKind.ENCODED -> true
+        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.UNKNOWN -> false
+    }
+
+    /** Tapping the Library row opens the color editor (video only); the rest get the info sheet. */
+    fun opensEditor(kind: SourceKind): Boolean = isVideo(kind)
+
+    /** May go through the per-clip MP4/photo export (the editor's export): video only. */
+    fun canExport(kind: SourceKind): Boolean = isVideo(kind)
+
+    /**
+     * May be placed on the timeline by the CURRENT add dialog (WP 2.2: none
+     * of the new kinds — audio/image placement is WP 2.3/3.2/4.6's).
+     */
+    fun canAddToTimeline(kind: SourceKind): Boolean = isVideo(kind)
+
+    /** May get a proxy build (the proxy engines decode video only). */
+    fun canProxy(kind: SourceKind): Boolean = isVideo(kind)
+
+    /** May take a .gcsv gyro attachment / orientation auto-match. */
+    fun canAttachGyro(kind: SourceKind): Boolean = kind == SourceKind.MCRAW
+
+    /**
+     * Gets a decoded bitmap icon from the thumbnail pass. AUDIO shows a
+     * glyph (a real waveform is WP 4.5's), UNKNOWN is never opened.
+     */
+    fun hasBitmapThumbnail(kind: SourceKind): Boolean = when (kind) {
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.IMAGE -> true
+        SourceKind.AUDIO, SourceKind.UNKNOWN -> false
+    }
+
+    /** The video metadata probe (MetadataExtractor) applies. */
+    fun hasVideoMetadata(kind: SourceKind): Boolean = isVideo(kind)
+
+    /**
+     * The kind a fresh import (or a same-bytes re-import of [existing])
+     * gets (WP 2.2):
+     *
+     *  - the file's own bytes proving [SourceKind.AUDIO] / [SourceKind.IMAGE]
+     *    win (a "song.mp3" must never become MCRAW because its name is not
+     *    a video name) — except over an [SourceKind.UNKNOWN] record: a
+     *    newer build classified it, this build never overrides that;
+     *  - otherwise the existing record's non-video kind is kept (the
+     *    name-based video rule never drags an AUDIO/IMAGE/UNKNOWN record
+     *    into the video path);
+     *  - otherwise the video rule as before: the name's kind
+     *    ([VideoTree.kindFor], null when the name did not resolve), then the
+     *    existing record's / caller's kind.
+     */
+    fun importKind(
+        byteKind: SourceKind?,
+        nameKind: SourceKind?,
+        existing: SourceKind?,
+        requested: SourceKind,
+    ): SourceKind {
+        if (existing == SourceKind.UNKNOWN) return SourceKind.UNKNOWN
+        if (byteKind == SourceKind.AUDIO || byteKind == SourceKind.IMAGE) return byteKind
+        if (existing != null && !isVideo(existing)) return existing
+        return nameKind ?: existing ?: requested
+    }
+}

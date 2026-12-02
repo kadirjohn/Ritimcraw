@@ -2068,6 +2068,15 @@ object SourcePathDecision {
     /** Container mime that routes to the encoded path. */
     const val MP4_MIME = "video/mp4"
 
+    /**
+     * WP 2.2: the video path of [kind], or null for a kind no video engine
+     * opens (audio / image / unknown). Callers that can see a non-video
+     * source ask this instead of [decide], whose fallback would otherwise
+     * route such a file to the MCRAW decoder.
+     */
+    fun decideOrNull(kind: SourceKind, mime: String?): SourcePath? =
+        if (com.ritim.ritimcraw.data.SourceKindRules.isVideo(kind)) decide(kind, mime) else null
+
     fun decide(kind: SourceKind, mime: String?): SourcePath = when {
         kind == SourceKind.ENCODED -> SourcePath.ENCODED
         mime == null -> SourcePath.MCRAW
