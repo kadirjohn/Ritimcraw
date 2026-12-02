@@ -4157,6 +4157,27 @@ const rawedit::FilmLut* filmLutFor(jlong handle) {
     auto it = gFilmLuts.find(handle);
     return it == gFilmLuts.end() ? nullptr : it->second.get();
 }
+
+// WP 6.4: the spatial knobs wire (FilmSpatialArgs.wire, 8 floats: grain
+// amount/sizeUm/chroma, halation amount/radiusMm/threshold, diffusion
+// amount/radiusMm) + filmSeed + the project output frame. null = all off.
+rawedit::FilmSpatial filmSpatialFrom(JNIEnv* env, jfloatArray wire, jint seed, jint frameIndex) {
+    rawedit::FilmSpatial s;
+    s.seed = static_cast<uint32_t>(seed);
+    s.frameIndex = static_cast<uint32_t>(frameIndex);
+    if (wire == nullptr || env->GetArrayLength(wire) < 8) return s;
+    float v[8];
+    env->GetFloatArrayRegion(wire, 0, 8, v);
+    s.grain.amount = v[0];
+    s.grain.sizeUm = v[1];
+    s.grain.chroma = v[2];
+    s.halation.amount = v[3];
+    s.halation.radiusMm = v[4];
+    s.halation.threshold = v[5];
+    s.diffusion.amount = v[6];
+    s.diffusion.radiusMm = v[7];
+    return s;
+}
 } // namespace
 
 // [halfBuffer]: a DIRECT buffer of size^3*3 float16 values (native order,
@@ -4195,10 +4216,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmLutFree(JNIEnv*, jclass, 
 JNIEXPORT jboolean JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmStageWorking(
         JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
-        jlong filmLut, jfloat exposureEv, jfloat strength) {
+        jlong filmLut, jfloat exposureEv, jfloat strength,
+        jfloatArray spatial, jint seed, jint frameIndex) {
     const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
     if (w <= 0 || h <= 0 || n != static_cast<jsize>(w) * static_cast<jsize>(h) * 3) return JNI_FALSE;
-    const rawedit::FilmParams film{filmLutFor(filmLut), exposureEv, strength};
+    const rawedit::FilmParams film{filmLutFor(filmLut), exposureEv, strength,
+                                   filmSpatialFrom(env, spatial, seed, frameIndex)};
     if (film.lut == nullptr) return JNI_FALSE;
     if (!film.active()) return JNI_TRUE;
     try {
@@ -4224,7 +4247,8 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
         JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
         jfloatArray projectChainWire,
-        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode) {
+        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+        jfloatArray filmSpatial, jint filmSeed, jint frameIndex) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageDevelop;
     const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
@@ -4259,7 +4283,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
         // project nodes; [displayEncode] = a film already ran on this frame
         // (a clip film, D5) — the output is the display encode either way.
         if (displayEncode) out.mode = rawedit::ProjectOutput::Mode::DisplayEncode;
-        rawedit::FilmParams film{filmLutFor(filmLut), filmExposureEv, filmStrength};
+        rawedit::FilmParams film{filmLutFor(filmLut), filmExposureEv, filmStrength,
+                                 filmSpatialFrom(env, filmSpatial, filmSeed, frameIndex)};
         const size_t nodeCount = chain ? static_cast<size_t>(chain->nodeCount) : 0;
         if (!rawedit::applyProjectStage(img, nodeCount == 0 ? nullptr : chain->nodes.data(),
                                         nodeCount, out, film.lut != nullptr ? &film : nullptr)) {

@@ -187,3 +187,115 @@ TEST_CASE("project stage: a film forces the display encode (no second tonemap) a
     REQUIRE(applyProjectStage(z, nullptr, 0, ProjectOutput{}, &zero));
     CHECK(z.rgb[0] == plain.rgb[0]);
 }
+
+// ---- WP 6.4 spatial passes ------------------------------------------------
+
+TEST_CASE("grain: deterministic per seed+frame+coordinate, physical scale independent of resolution") {
+    // The shared vector (FilmSpatialShaderTest transcribes FILM_GRAIN to the same numbers).
+    CHECK(filmGrainHash(0u) == 0u);
+    CHECK(filmGrainHash(1u) == 0x688990c0u);
+    CHECK(filmGrainHash(0xdeadbeefu) == 0xe628c683u);
+    const float n0 = filmGrainNoise(1234u, 7u, 0u, 3.25f, 9.5f);
+    CHECK(n0 == doctest::Approx(-0.231340528f).epsilon(1e-6));
+    CHECK(filmGrainNoise(99u, 42u, 2u, 0.125f, 17.75f) == doctest::Approx(0.408946037f).epsilon(1e-6));
+    CHECK(n0 == filmGrainNoise(1234u, 7u, 0u, 3.25f, 9.5f));
+    CHECK(n0 != filmGrainNoise(1234u, 8u, 0u, 3.25f, 9.5f)); // next frame: new grain
+    CHECK(n0 != filmGrainNoise(1235u, 7u, 0u, 3.25f, 9.5f)); // other seed: new grain
+
+    FilmSpatial s;
+    s.seed = 99u;
+    s.frameIndex = 42u;
+    s.grain.amount = 1.0f;
+    s.grain.chroma = 0.5f;
+    // 50 cells across the frame: >= 1 px per cell at both widths (no attenuation).
+    s.grain.sizeUm = kFilmFrameWidthMm * 1000.0f / 50.0f;
+    auto at = [&](uint32_t x, uint32_t y, uint32_t w) {
+        float rgb[3] = {0.18f, 0.18f, 0.18f};
+        filmGrainPixel(s, x, y, w, rgb);
+        return std::vector<float>{rgb[0], rgb[1], rgb[2]};
+    };
+    // Pixel (x, y) of a 100-wide render and (3x+1, 3y+1) of a 300-wide one share
+    // the frame-normalized centre: the same grain value.
+    int differs = 0;
+    for (uint32_t y = 0; y < 50; y += 7)
+        for (uint32_t x = 0; x < 100; x += 3) {
+            const auto a = at(x, y, 100), b = at(3 * x + 1, 3 * y + 1, 300);
+            for (int c = 0; c < 3; ++c) CHECK(a[c] == doctest::Approx(b[c]).epsilon(1e-5));
+            if (std::fabs(a[0] - 0.18f) > 1e-4f) ++differs;
+        }
+    CHECK(differs > 100); // grain is really there
+
+    // Finer than a pixel: a 200-wide render ~ the 1200-wide render box-downscaled
+    // 6x (statistically: the same grain contrast). A non-integer cell count so
+    // the pixel centres sweep every phase of the lattice.
+    s.grain.sizeUm = kFilmFrameWidthMm * 1000.0f / 613.0f;
+    s.grain.chroma = 0.0f;
+    auto stdev = [](const std::vector<double>& v) {
+        double m = 0, q = 0;
+        for (double x : v) m += x;
+        m /= v.size();
+        for (double x : v) q += (x - m) * (x - m);
+        return std::sqrt(q / v.size());
+    };
+    std::vector<double> small, big;
+    for (uint32_t y = 0; y < 100; ++y)
+        for (uint32_t x = 0; x < 200; ++x) small.push_back(std::log2(at(x, y, 200)[0]));
+    for (uint32_t y = 0; y < 100; ++y)
+        for (uint32_t x = 0; x < 200; ++x) {
+            double acc = 0;
+            for (uint32_t j = 0; j < 6; ++j)
+                for (uint32_t i = 0; i < 6; ++i) acc += at(x * 6 + i, y * 6 + j, 1200)[0];
+            big.push_back(std::log2(acc / 36.0));
+        }
+    const double ratio = stdev(small) / stdev(big);
+    MESSAGE("grain contrast small/downscaled-big = " << ratio);
+    CHECK(ratio > 0.75);
+    CHECK(ratio < 1.33);
+}
+
+TEST_CASE("halation: energy of the blurred highlight mask, red-weighted, bounded; zero knobs = the 6.3 stage") {
+    ImageF img;
+    img.w = 64;
+    img.h = 64;
+    img.rgb.assign(64 * 64 * 3, 0.0f);
+    for (int y = 30; y < 34; ++y)
+        for (int x = 30; x < 34; ++x)
+            for (int c = 0; c < 3; ++c) img.rgb[(y * 64 + x) * 3 + c] = 4.0f; // luma 4 vs threshold 1
+    const ImageF before = img;
+    FilmSpatial s;
+    s.halation.amount = 0.5f;
+    s.halation.radiusMm = 1.2f; // ~3.1 px sigma at 64 px wide
+    applyFilmOptics(img, s, 1.0f);
+    double added[3] = {0, 0, 0}, far = 0;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const float d = img.rgb[(y * 64 + x) * 3 + c] - before.rgb[(y * 64 + x) * 3 + c];
+                CHECK(d >= 0.0f);
+                added[c] += d;
+                if (std::abs(x - 32) > 16 || std::abs(y - 32) > 16) far += d;
+            }
+    const double mask = 16 * 3.0; // 16 px of (4 - 1)
+    CHECK(added[0] == doctest::Approx(0.5 * mask).epsilon(0.05)); // the blur keeps the mask's energy
+    CHECK(added[1] == doctest::Approx(0.3 * added[0]).epsilon(1e-3));
+    CHECK(added[2] < added[1]);
+    CHECK(far < 1e-3 * added[0]); // nothing beyond ~5 sigma
+
+    // Below the threshold nothing changes; zero spatial knobs = the 6.3 per-pixel stage bit for bit.
+    ImageF dim = before;
+    for (float& v : dim.rgb) v *= 0.2f; // luma 0.8 < 1
+    const ImageF dimBefore = dim;
+    applyFilmOptics(dim, s, 1.0f);
+    CHECK(dim.rgb == dimBefore.rgb);
+    const FilmLut lut = identityLut(17);
+    FilmParams p{&lut, 0.3f, 0.7f};
+    ImageF a = dimBefore;
+    applyFilmStage(a, p);
+    for (size_t i = 0; i < dimBefore.rgb.size(); i += 3) {
+        float dwg[3], film[3], back[3];
+        linear709ToDwg(&dimBefore.rgb[i], dwg);
+        filmPixelDwg(p, dwg, film);
+        dwgToLinear709(film, back);
+        for (int c = 0; c < 3; ++c) CHECK(a.rgb[i + c] == back[c]);
+    }
+}

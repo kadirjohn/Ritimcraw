@@ -667,6 +667,9 @@ class NativeSource private constructor(
             filmExposureEv: Float,
             filmStrength: Float,
             displayEncode: Boolean,
+            filmSpatial: FloatArray?,
+            filmSeed: Int,
+            frameIndex: Int,
         ): ByteArray?
 
         /** WP 6.3: a film table (direct buffer of size^3*3 float16 bits) -> native handle; 0 = refused. */
@@ -683,6 +686,9 @@ class NativeSource private constructor(
             filmLut: Long,
             exposureEv: Float,
             strength: Float,
+            spatial: FloatArray?,
+            seed: Int,
+            frameIndex: Int,
         ): Boolean
 
         /** WP 5.2: display-referred RGB888 (Rec.709 OETF codes) -> 16-bit working codes. */
@@ -2143,7 +2149,11 @@ class NativeSource private constructor(
         internal fun jniProjectStage(
             working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
             filmLut: Long = 0L, filmExposureEv: Float = 0f, filmStrength: Float = 0f, displayEncode: Boolean = false,
-        ): ByteArray? = nativeProjectStage(working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode)
+            filmSpatial: FloatArray? = null, filmSeed: Int = 0, frameIndex: Int = 0,
+        ): ByteArray? = nativeProjectStage(
+            working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode,
+            filmSpatial, filmSeed, frameIndex,
+        )
 
         /** JNI bridge (WP 6.3): see nativeFilmLutLoad / nativeFilmLutFree / nativeFilmStageWorking. */
         internal fun jniFilmLutLoad(halfBuffer: java.nio.ByteBuffer, size: Int, log2Values: Boolean): Long =
@@ -2153,7 +2163,8 @@ class NativeSource private constructor(
 
         internal fun jniFilmStageWorking(
             working: ShortArray, width: Int, height: Int, filmLut: Long, exposureEv: Float, strength: Float,
-        ): Boolean = nativeFilmStageWorking(working, width, height, filmLut, exposureEv, strength)
+            spatial: FloatArray? = null, seed: Int = 0, frameIndex: Int = 0,
+        ): Boolean = nativeFilmStageWorking(working, width, height, filmLut, exposureEv, strength, spatial, seed, frameIndex)
 
         /** JNI bridge (WP 5.2): see nativeDisplayToWorking. */
         internal fun jniDisplayToWorking(rgb: ByteArray): ShortArray? = nativeDisplayToWorking(rgb)

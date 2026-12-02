@@ -4,8 +4,26 @@ import com.ritim.ritimcraw.engine.NativeSource
 import com.ritim.ritimcraw.film.FilmLut3D
 import com.ritim.ritimcraw.film.FilmTableDescriptor
 
-/** WP 6.3: one resolved film for a native call — a loaded table handle + the FilmSpec's per-pixel knobs. */
-data class FilmStageArgs(val lutHandle: Long, val exposureEv: Float, val strength: Float)
+/**
+ * WP 6.3: one resolved film for a native call — a loaded table handle + the FilmSpec's per-pixel knobs.
+ * WP 6.4: [spatial] = the 8-float spatial wire (null = no spatial pass, the 6.3 stage), [seed] = filmSeed (u32).
+ */
+data class FilmStageArgs(
+    val lutHandle: Long,
+    val exposureEv: Float,
+    val strength: Float,
+    val spatial: FloatArray? = null,
+    val seed: Int = 0,
+) {
+    companion object {
+        /** rawedit filmSpatialFrom's order (jni_bridge.cpp). */
+        fun spatialWire(f: com.ritim.ritimcraw.data.grade2.FilmSpec): FloatArray = floatArrayOf(
+            f.grain.amount, f.grain.sizeUm, f.grain.chroma,
+            f.halation.amount, f.halation.radiusMm, f.halation.threshold,
+            f.diffusion.amount, f.diffusion.radiusMm,
+        )
+    }
+}
 
 /**
  * WP 5.2 (docs/PROJECT_GRADE.md): the native boundary of the timeline's PROJECT STAGE, as an interface so
@@ -37,8 +55,21 @@ interface ProjectStageSession {
     ): ByteArray? =
         if (film == null && !displayEncode) projectToDisplay(working, width, height, chainWire) else null
 
+    /**
+     * WP 6.4: [projectToDisplay] for project output frame [frameIndex] (the film grain's frame). The default
+     * (fakes) ignores the frame.
+     */
+    fun projectToDisplay(
+        working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+        film: FilmStageArgs?, displayEncode: Boolean, frameIndex: Int,
+    ): ByteArray? = projectToDisplay(working, width, height, chainWire, film, displayEncode)
+
     /** WP 6.3: the CLIP film on a clip working frame, in place. False = not applied (the caller reports it). */
     fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean = false
+
+    /** WP 6.4: [applyFilm] at project output frame [frameIndex] (real width x height: the spatial passes). */
+    fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs, frameIndex: Int): Boolean =
+        applyFilm(working, width, height, film)
 
     /** WP 6.3: uploads a film table; 0 = refused / no native film stage. */
     fun loadFilmLut(lut: FilmLut3D): Long = 0L
@@ -77,17 +108,28 @@ internal object NativeProjectStage : ProjectStageSession {
     override fun projectToDisplay(
         working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
         film: FilmStageArgs?, displayEncode: Boolean,
+    ): ByteArray? = projectToDisplay(working, width, height, chainWire, film, displayEncode, 0)
+
+    override fun projectToDisplay(
+        working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+        film: FilmStageArgs?, displayEncode: Boolean, frameIndex: Int,
     ): ByteArray? {
         requireNative()
         return NativeSource.jniProjectStage(
             working, width, height, chainWire,
             film?.lutHandle ?: 0L, film?.exposureEv ?: 0f, film?.strength ?: 0f, displayEncode,
+            film?.spatial, film?.seed ?: 0, frameIndex,
         )
     }
 
-    override fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean {
+    override fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean =
+        applyFilm(working, width, height, film, 0)
+
+    override fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs, frameIndex: Int): Boolean {
         requireNative()
-        return NativeSource.jniFilmStageWorking(working, width, height, film.lutHandle, film.exposureEv, film.strength)
+        return NativeSource.jniFilmStageWorking(
+            working, width, height, film.lutHandle, film.exposureEv, film.strength, film.spatial, film.seed, frameIndex,
+        )
     }
 
     override fun loadFilmLut(lut: FilmLut3D): Long {

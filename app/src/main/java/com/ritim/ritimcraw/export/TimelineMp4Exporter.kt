@@ -738,8 +738,13 @@ class TimelineMp4Exporter(
                                         val frameGrade = if (laneNeutral) grade
                                         else ExposureKeyframeUi.gradeAtFrame(grade, lane, f, lanePts)
                                         val w = renderWorking(handle, f, frameGrade, lutPath, stabArg, inputs, entry.clipId)
+                                        // (WP 6.4) The real frame dims (the spatial passes) and the output
+                                        // frame index (the grain).
+                                        val dims = placement?.takeIf { p ->
+                                            w != null && p.bufferWidth > 0 && w.size == p.bufferWidth * p.bufferHeight * 3
+                                        }?.let { it.bufferWidth to it.bufferHeight }
                                         if (w != null && clipFilm != null && !clipFilmFailed &&
-                                            !projectStage.applyFilm(w, w.size / 3, 1, clipFilm)
+                                            !projectStage.applyFilm(w, dims?.first ?: (w.size / 3), dims?.second ?: 1, clipFilm, done)
                                         ) {
                                             clipFilmFailed = true
                                             stageLog?.invoke("timeline film: clip=${entry.clipId} the film stage failed — rendered without it")
@@ -767,7 +772,7 @@ class TimelineMp4Exporter(
                                         }
                                         projectStage.projectToDisplay(
                                             canvas, plan.width, plan.height, stagePlan?.chainWire,
-                                            entryProjectFilm, clipFilm != null && !clipFilmFailed,
+                                            entryProjectFilm, clipFilm != null && !clipFilmFailed, done,
                                         )
                                     }
                                     if (out == null) {
@@ -1096,7 +1101,7 @@ class TimelineMp4Exporter(
             // (WP 5.2) A still is display-referred (Rec.709 codes): into the working space through the
             // inverse OETF, then the project stage like every other frame.
             val graded = projectStage.displayToWorking(composed)
-                ?.let { projectStage.projectToDisplay(it, plan.width, plan.height, stagePlan.chainWire, projectFilm, false) }
+                ?.let { projectStage.projectToDisplay(it, plan.width, plan.height, stagePlan.chainWire, projectFilm, false, done) }
             if (graded != null) composed = graded
             else stageLog?.invoke("timeline still: clip=${entry.clipId} project stage failed — ungraded")
         }

@@ -17,7 +17,7 @@ import org.junit.Test
 /** WP 6.5 (docs/FILM_STAGE.md): FilmSpec on the clip snapshot and the project grade, and the D5 rule. */
 class FilmSpecWireTest {
 
-    private val film = FilmSpec("ritimcraw.film.core", "FR-A", strength = 0.8f, exposure = -0.5f, grain = 0.3f)
+    private val film = FilmSpec("ritimcraw.film.core", "FR-A", strength = 0.8f, exposure = -0.5f, grain = com.ritim.ritimcraw.data.grade2.FilmGrain(amount = 0.3f), seed = 77L)
 
     @Test
     fun clip_and_project_films_round_trip_and_keep_unknown_members() {

@@ -57,7 +57,8 @@ internal class FilmRunTables(
     private val handles = HashMap<Pair<String, String>, Long>()
     private val told = HashSet<Pair<String, String>>()
 
-    fun args(spec: FilmSpec?): FilmStageArgs? {
+    /** [ownerId]: the clip id (or "project") the filmSeed derives from when the spec stores none (WP 6.4). */
+    fun args(spec: FilmSpec?, ownerId: String = "project"): FilmStageArgs? {
         if (spec == null || !spec.active) return null
         val key = spec.packId to spec.pairCode
         val handle = handles.getOrPut(key) {
@@ -69,8 +70,11 @@ internal class FilmRunTables(
             }
         }
         if (handle == 0L) return null
-        if (spec.pendingSpatial && told.add(key)) onNote("film '${spec.pairCode}': grain/halation/diffusion are stored but not rendered yet")
-        return FilmStageArgs(handle, spec.exposure, spec.strength)
+        return FilmStageArgs(
+            handle, spec.exposure, spec.strength,
+            spatial = if (spec.spatialActive) FilmStageArgs.spatialWire(spec) else null,
+            seed = (spec.seed ?: FilmSpec.seedFor(ownerId)).toInt(),
+        )
     }
 
     override fun close() {
