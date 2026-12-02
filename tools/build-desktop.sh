@@ -533,6 +533,8 @@ echo "== running test_golden_frames =="
 "$BUILD/test_golden_frames"
 echo "== running bench_develop (real-clip case needs RAWEDIT_REALCLIP=1) =="
 (cd "$ROOT" && "$BUILD/bench_develop")
+echo "== film reference (WP 6.1; skipped when no local reference) =="
+bash "$ROOT/tools/film-ref/gate.sh"
 
 echo
 echo "ALL TESTS DONE. Binaries in $BUILD:"

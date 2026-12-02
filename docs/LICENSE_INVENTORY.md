@@ -193,6 +193,8 @@ Plan D12/D13: film **kodu/arayüzü** yazılır; **veri paketi hiçbir derlemeye
 
 Bugünkü durum: F1 zaten APK'da (OpenDRT). Film verisi için sahibin ayrı kararı bekleniyor; bu belge bağımsızdır.
 
+WP 6.1 (masaüstü film referansı, `docs/FILM_REFERENCE.md`): referansın kodu, profil/tablo verisi ve ürettiği golden çıktılar **yalnız geliştirme makinesinde** (`~/.ritimcraw-dev/film-ref/`), ayrı bir süreç olarak çalışır; repoya ve APK'ya girmez. Repoya giren `tools/film-ref/` yalnız Ritimcraw'ın kendi araçları, sentetik patch tanımı ve profil **hash'leridir** (veri değil). `FilmReferenceDataGuardTest` bunu her Android kapısında doğrular. F4'ün "APK'da mı?" sütunu değişmedi: **Hayır**.
+
 ---
 
 ## 7. Boşluk listesi (yalnız işaretleme; yapılacak iş değil)
