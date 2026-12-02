@@ -1,6 +1,11 @@
 package com.ritim.ritimcraw.export
 
 import com.ritim.ritimcraw.engine.NativeSource
+import com.ritim.ritimcraw.film.FilmLut3D
+import com.ritim.ritimcraw.film.FilmTableDescriptor
+
+/** WP 6.3: one resolved film for a native call — a loaded table handle + the FilmSpec's per-pixel knobs. */
+data class FilmStageArgs(val lutHandle: Long, val exposureEv: Float, val strength: Float)
 
 /**
  * WP 5.2 (docs/PROJECT_GRADE.md): the native boundary of the timeline's PROJECT STAGE, as an interface so
@@ -19,6 +24,27 @@ interface ProjectStageSession {
 
     /** A display-referred RGB888 frame (Rec.709 OETF codes: a still, a fallback render) as working codes. */
     fun displayToWorking(rgb: ByteArray): ShortArray?
+
+    /**
+     * WP 6.3 (docs/FILM_STAGE.md): [projectToDisplay] with the project FILM ([film], null = none) after the
+     * project nodes; [displayEncode] = a film already ran on these pixels (a clip film, D5). Any film → the
+     * output is the display encode only (no second tonemap). The default (fakes, pre-6.3 sessions) renders
+     * without a film and refuses (null) when a film was asked for — never a silent film-less frame.
+     */
+    fun projectToDisplay(
+        working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+        film: FilmStageArgs?, displayEncode: Boolean,
+    ): ByteArray? =
+        if (film == null && !displayEncode) projectToDisplay(working, width, height, chainWire) else null
+
+    /** WP 6.3: the CLIP film on a clip working frame, in place. False = not applied (the caller reports it). */
+    fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean = false
+
+    /** WP 6.3: uploads a film table; 0 = refused / no native film stage. */
+    fun loadFilmLut(lut: FilmLut3D): Long = 0L
+
+    /** WP 6.3: frees a [loadFilmLut] handle. */
+    fun releaseFilmLut(handle: Long) {}
 
     /** The working code of linear black (rawedit::workingBlackCode). */
     val blackCode: Short get() = WORKING_BLACK
@@ -46,5 +72,33 @@ internal object NativeProjectStage : ProjectStageSession {
     override fun displayToWorking(rgb: ByteArray): ShortArray? {
         requireNative()
         return NativeSource.jniDisplayToWorking(rgb)
+    }
+
+    override fun projectToDisplay(
+        working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+        film: FilmStageArgs?, displayEncode: Boolean,
+    ): ByteArray? {
+        requireNative()
+        return NativeSource.jniProjectStage(
+            working, width, height, chainWire,
+            film?.lutHandle ?: 0L, film?.exposureEv ?: 0f, film?.strength ?: 0f, displayEncode,
+        )
+    }
+
+    override fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean {
+        requireNative()
+        return NativeSource.jniFilmStageWorking(working, width, height, film.lutHandle, film.exposureEv, film.strength)
+    }
+
+    override fun loadFilmLut(lut: FilmLut3D): Long {
+        requireNative()
+        // Format v1 tables: DI shaper + tetrahedral only (the reader's closed set); the value encoding rides.
+        return NativeSource.jniFilmLutLoad(
+            lut.halfBuffer(), lut.size, lut.descriptor.valueEncoding == FilmTableDescriptor.ValueEncoding.LOG2,
+        )
+    }
+
+    override fun releaseFilmLut(handle: Long) {
+        if (handle != 0L && NativeSource.nativeAvailable) NativeSource.jniFilmLutFree(handle)
     }
 }

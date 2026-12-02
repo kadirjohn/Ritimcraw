@@ -39,6 +39,7 @@
 
 #include <rawedit/ColorModel.h>
 #include <rawedit/Develop.h>
+#include <rawedit/FilmStage.h>
 #include <rawedit/OpenDrt.h>
 
 namespace rawedit {
@@ -73,6 +74,11 @@ struct ProjectOutput {
     enum class Mode {
         Rec709Oetf, // the legacy tail: linearToRec709 (unclamped; the quantize clamps)
         OpenDrt,    // nodes -> DWG linear -> the baked OpenDRT table
+        // WP 6.3 (docs/FILM_STAGE.md): a film print is DISPLAY-referred
+        // linear light, so the output is a display encode only — Rec.709
+        // primaries, clamp to [0, 1], the inverse BT.1886 EOTF (x^(1/2.4)).
+        // No tonemap, no OETF. Forced whenever a film ran on the frame.
+        DisplayEncode,
     };
     Mode mode = Mode::Rec709Oetf;
     OpenDrtSpec drt; // read only for Mode::OpenDrt
@@ -80,11 +86,18 @@ struct ProjectOutput {
 
 // The project stage on one working frame: [img] is linear Rec.709 (as
 // unpackWorkingDi16 returns it); the project's node chain runs (in DI,
-// applyNodes), then the ONE output transform; [img] ends as display code
-// values (unclamped floats; quantizeDisplayRgb888 clamps). An empty chain
-// with Rec709Oetf touches the pixels only through the OETF. Returns false
-// (image untouched) when the chain exceeds the N1 limits.
-bool applyProjectStage(ImageF& img, const GradeNode* nodes, size_t n, const ProjectOutput& out);
+// applyNodes), then the project FILM ([film], WP 6.3; null/inactive = no
+// film), then the ONE output transform; [img] ends as display code values
+// (unclamped floats; quantizeDisplayRgb888 clamps). An active film forces
+// the DisplayEncode output (the print is display-referred: no second
+// tonemap). An empty chain with Rec709Oetf and no film touches the pixels
+// only through the OETF. Returns false (image untouched) when the chain
+// exceeds the N1 limits.
+bool applyProjectStage(ImageF& img, const GradeNode* nodes, size_t n, const ProjectOutput& out,
+                       const FilmParams* film = nullptr);
+
+// The DisplayEncode output on one linear Rec.709 value (clamp + 1/2.4).
+float displayEncodeBt1886(float linear);
 
 // Display code values -> RGB888, the export tail's own clamp + round
 // (v < 0 -> 0, v > 1 -> 1, byte = v * 255 + 0.5 truncated).

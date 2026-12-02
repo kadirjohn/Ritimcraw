@@ -126,6 +126,9 @@ object GlesShaderValidator {
 
         /** CANVAS_TRANSFORM - GLSL ES 3.00 fragment, the WP 3.3 project-canvas placement (CanvasCompositor's twin). */
         CANVAS_TRANSFORM("#version 300 es"),
+
+        /** FILM_STAGE - GLSL ES 3.00 fragment, the WP 6.3 film per-pixel stage (rawedit::filmPixelDwg's twin). */
+        FILM_STAGE("#version 300 es"),
     }
 
     /**
@@ -196,6 +199,7 @@ object GlesShaderValidator {
             Kind.RECOVERY_BLOCK_UP -> recoveryBlockUpProblems(stripped, out)
             Kind.RECOVERY_COMPOSITE -> recoveryCompositeProblems(stripped, out)
             Kind.CANVAS_TRANSFORM -> canvasTransformProblems(stripped, out)
+            Kind.FILM_STAGE -> filmStageProblems(stripped, out)
         }
         return out
     }
@@ -2533,6 +2537,37 @@ object GlesShaderValidator {
         for ((text, why) in required) {
             if (!s.contains(text)) out += "missing `$text` ($why)"
         }
+    }
+
+    /**
+     * FILM_STAGE's contract (WP 6.3) — rawedit::filmPixelDwg / FilmLut3D.sample as a GLSL pass: the pack's
+     * DI shaper constants, the axis clamp, texelFetch-only tetrahedral taps, exp2 AFTER the interpolation,
+     * the pre-shaper exposure gain, the DI strength mix. The numeric agreement is FilmStageShaderTest's
+     * transcription against FilmLut3D.sample.
+     */
+    private fun filmStageProblems(s: String, out: MutableList<String>) {
+        val required = listOf(
+            "uniform highp sampler3D uFilmLut;" to "the film table, a 3D texture",
+            "uniform int uFilmSize;" to "the table size N",
+            "uniform float uFilmGain;" to "exp2(exposure), host-computed",
+            "uniform float uFilmStrength;" to "the DI mix",
+            "uniform mat3 uToDwg;" to "709 -> DWG (row-major)",
+            "uniform mat3 uFromDwg;" to "DWG -> 709 (row-major)",
+            "out vec4 oCol;" to "the single color output",
+            "x <= 0.00262409 ? x * 10.44426855 : (log2(x + 0.0075) + 7.0) * 0.07329248" to "the DI shaper (FilmShaper)",
+            "c <= 0.02740668 ? c / 10.44426855 : exp2(c / 0.07329248 - 7.0) - 0.0075" to "the DI shaper's inverse",
+            "return min(int(c * float(uFilmSize - 1)), uFilmSize - 2);" to "the axis index clamp",
+            "return texelFetch(uFilmLut, p, 0).rgb;" to "texelFetch taps (no hardware filtering)",
+            "w.x * filmNode(i) + w.y * filmNode(i + a) + w.z * filmNode(i + m) + w.w * filmNode(i + ivec3(1))" to
+                "the four tetrahedral taps",
+            "return uFilmLog2 ? exp2(v) : v;" to "the value decode AFTER the interpolation",
+            "vec3 print = filmLookup(dwg * uFilmGain);" to "the exposure before the shaper",
+            "vec3 mixed = a + (b - a) * uFilmStrength;" to "the strength mix in DI",
+        )
+        for ((text, why) in required) {
+            if (!s.contains(text)) out += "missing `$text` ($why)"
+        }
+        if (s.contains("texture(uFilmLut")) out += "the film table must be tapped with texelFetch (tetrahedral), never texture()"
     }
 
     private fun warpProblems(s: String, out: MutableList<String>) {

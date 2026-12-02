@@ -22,6 +22,7 @@
 #include <mutex>
 #include <new>
 #include <map>
+#include <unordered_map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -38,6 +39,7 @@
 #include <rawedit/ImageStab.h>
 #include <rawedit/Lut.h>
 #include <rawedit/OpenDrt.h>
+#include <rawedit/FilmStage.h>
 #include <rawedit/ProjectStage.h>
 #include <rawedit/Orientation.h>
 #include <rawedit/OrientationEstimate.h>
@@ -4141,6 +4143,78 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameWorkingParcel(
                            rawLevelsFromParcel(decoded), /*working=*/true));
 }
 
+// WP 6.3 (docs/FILM_STAGE.md): film tables loaded from a user-imported pack
+// (FilmPackStore -> FilmLut3D.halfBuffer, D13: never bundled). A handle is
+// an opaque id; the export frees it when the run ends. 0 = no table.
+namespace {
+std::mutex gFilmLutMutex;
+std::unordered_map<jlong, std::unique_ptr<rawedit::FilmLut>> gFilmLuts;
+jlong gNextFilmLut = 1;
+
+const rawedit::FilmLut* filmLutFor(jlong handle) {
+    if (handle == 0) return nullptr;
+    std::lock_guard<std::mutex> lock(gFilmLutMutex);
+    auto it = gFilmLuts.find(handle);
+    return it == gFilmLuts.end() ? nullptr : it->second.get();
+}
+} // namespace
+
+// [halfBuffer]: a DIRECT buffer of size^3*3 float16 values (native order,
+// table order, RGB interleaved). Returns the handle, 0 on a bad table.
+JNIEXPORT jlong JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmLutLoad(
+        JNIEnv* env, jclass, jobject halfBuffer, jint size, jboolean log2Values) {
+    if (halfBuffer == nullptr) return 0;
+    const auto* data = static_cast<const uint16_t*>(env->GetDirectBufferAddress(halfBuffer));
+    const jlong bytes = env->GetDirectBufferCapacity(halfBuffer);
+    if (data == nullptr || bytes <= 0) return 0;
+    try {
+        auto lut = std::make_unique<rawedit::FilmLut>();
+        if (!rawedit::filmLutFromHalf(data, static_cast<size_t>(bytes / 2), size,
+                                      log2Values == JNI_TRUE, lut.get())) {
+            return 0;
+        }
+        std::lock_guard<std::mutex> lock(gFilmLutMutex);
+        const jlong h = gNextFilmLut++;
+        gFilmLuts[h] = std::move(lut);
+        return h;
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmLutFree(JNIEnv*, jclass, jlong handle) {
+    std::lock_guard<std::mutex> lock(gFilmLutMutex);
+    gFilmLuts.erase(handle);
+}
+
+// The CLIP film on one clip working frame (w * h * 3 working codes), IN
+// PLACE: after the clip's nodes (the working door), before the composite
+// (plan D4). False when the frame/handle is bad (the frame stays as is).
+JNIEXPORT jboolean JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmStageWorking(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jlong filmLut, jfloat exposureEv, jfloat strength) {
+    const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
+    if (w <= 0 || h <= 0 || n != static_cast<jsize>(w) * static_cast<jsize>(h) * 3) return JNI_FALSE;
+    const rawedit::FilmParams film{filmLutFor(filmLut), exposureEv, strength};
+    if (film.lut == nullptr) return JNI_FALSE;
+    if (!film.active()) return JNI_TRUE;
+    try {
+        std::vector<uint16_t> codes(static_cast<size_t>(n));
+        env->GetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<jshort*>(codes.data()));
+        rawedit::ImageF img = rawedit::unpackWorkingDi16(codes.data(), static_cast<uint32_t>(w),
+                                                         static_cast<uint32_t>(h));
+        rawedit::applyFilmStage(img, film);
+        rawedit::packWorkingDi16(img, codes.data());
+        env->SetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<const jshort*>(codes.data()));
+        return JNI_TRUE;
+    } catch (const std::bad_alloc&) {
+        return JNI_FALSE;
+    }
+}
+
 // WP 5.2: the PROJECT STAGE on one composed working frame (w * h * 3
 // shorts): the project node chain (null wire = no nodes, the Rec.709 OETF
 // output; a wire's outputMode 1 = the OpenDRT output) and then the ONE
@@ -4149,7 +4223,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameWorkingParcel(
 JNIEXPORT jbyteArray JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
         JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
-        jfloatArray projectChainWire) {
+        jfloatArray projectChainWire,
+        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageDevelop;
     const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
@@ -4180,9 +4255,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
                 : chain->drtDisplay == 1 ? rawedit::OpenDrtDisplay::SdrRec1886
                 : rawedit::OpenDrtDisplay::SdrSrgb22;
         }
+        // WP 6.3 (docs/FILM_STAGE.md): the project film (0 = none) after the
+        // project nodes; [displayEncode] = a film already ran on this frame
+        // (a clip film, D5) — the output is the display encode either way.
+        if (displayEncode) out.mode = rawedit::ProjectOutput::Mode::DisplayEncode;
+        rawedit::FilmParams film{filmLutFor(filmLut), filmExposureEv, filmStrength};
         const size_t nodeCount = chain ? static_cast<size_t>(chain->nodeCount) : 0;
         if (!rawedit::applyProjectStage(img, nodeCount == 0 ? nullptr : chain->nodes.data(),
-                                        nodeCount, out)) {
+                                        nodeCount, out, film.lut != nullptr ? &film : nullptr)) {
             setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
                      "project stage: the project node chain exceeds the N1 limits "
                      "(recovery: cap the chain at 8 nodes)");

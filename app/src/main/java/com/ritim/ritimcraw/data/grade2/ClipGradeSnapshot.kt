@@ -40,6 +40,11 @@ data class ClipGradeSnapshot(
     val sourceGradeRevision: String? = null,
     val takenAtMs: Long? = null,
     val legacyRenderer: Int? = null,
+    /**
+     * WP 6.5: the CLIP film (docs/FILM_STAGE.md), the clip value's `film` member; null = none. Not part of
+     * the library grade (nor of [revisionOf]): a refresh from the library keeps the clip's film.
+     */
+    val film: FilmSpec? = null,
 ) {
     companion object {
         /** The snapshot wrapper this build writes and reads (`snapshot.v`). */

@@ -235,6 +235,11 @@ class TimelineMp4Exporter(
      * transform). A timeline without one never calls it: its frames stay byte-identical to before.
      */
     private val projectStage: ProjectStageSession = NativeProjectStage,
+    /**
+     * (WP 6.3, docs/FILM_STAGE.md) Where clip/project films find their tables (the user's imported packs,
+     * D13). A film whose pack/pair is missing is skipped with a report note; the default has no packs.
+     */
+    private val filmLuts: FilmLutSource = FilmLutSource.NONE,
 ) {
 
     /**
@@ -411,6 +416,13 @@ class TimelineMp4Exporter(
         } else if (ProjectGrades.readOnly(project)) {
             stageLog?.invoke("timeline project grade: unreadable — not rendered (each clip keeps its own output)")
         }
+        // (WP 6.3) The run's film tables (uploaded once per pair, released at the end). The project film's
+        // arguments: null = no project film, or it cannot run (noted).
+        val films = FilmRunTables(filmLuts, projectStage) { note ->
+            stageLog?.invoke("timeline $note")
+            planRun?.note(note)
+        }
+        val projectFilm: FilmStageArgs? = stagePlan?.film?.let { films.args(it) }
         // (WP 4.2) The audio leg is prepared BEFORE the writer starts: the writer's
         // track layout (audio track or not) is decided by what can really be mixed.
         val audioPrep: AudioExportPrep? = prepareAudio(project, plan)
@@ -476,6 +488,7 @@ class TimelineMp4Exporter(
             writerFactory()
         } catch (e: Throwable) {
             audioSession?.close()
+            films.close()
             throw e
         }
         // (WP 4.2) The video loop talks to [writer]; with audio it is the lock-step
@@ -560,7 +573,7 @@ class TimelineMp4Exporter(
             }?.let { sp ->
                 projectStage.projectToDisplay(
                     ShortArray(plan.width * plan.height * 3) { projectStage.blackCode },
-                    plan.width, plan.height, sp.chainWire,
+                    plan.width, plan.height, sp.chainWire, projectFilm, false,
                 ) ?: null.also { stageLog?.invoke("timeline project grade: the gap frame failed — plain black") }
             }
             val gapI420: ByteArray = gapRgb?.let { convertFrame(effectiveConverter, it, plan.width, plan.height).i420 } ?: black
@@ -619,7 +632,7 @@ class TimelineMp4Exporter(
                         is TimelineExportPlan.Entry.Still -> {
                             done = writeStill(
                                 entry, stills, transforms, plan, projectCues,
-                                effectiveConverter, writer, black, done, onProgress, stagePlan,
+                                effectiveConverter, writer, black, done, onProgress, stagePlan, projectFilm,
                             )
                         }
                         is TimelineExportPlan.Entry.Clip -> {
@@ -637,8 +650,13 @@ class TimelineMp4Exporter(
                                 continue
                             }
                             val inputs = clipGrades.getOrPut(entry.clipId) {
-                                clipRenderInputs(project.clip(entry.clipId), entry.clipId, entry.sourceId, library, stagePlan != null)
+                                clipRenderInputs(project.clip(entry.clipId), entry.clipId, entry.sourceId, library, stagePlan != null, films)
                             }
+                            // (WP 6.3/6.5) The clip film (null = none / cannot run) and D5: a clip with its own
+                            // film skips the project film; any film -> the display-encode output.
+                            val clipFilm = inputs.film
+                            val entryProjectFilm = if (clipFilm != null) null else projectFilm
+                            var clipFilmFailed = false
                             val grade = inputs.gradeK
                             val lutPath = inputs.lutPath
                             val chainWire = inputs.chainWire
@@ -707,9 +725,12 @@ class TimelineMp4Exporter(
                                     onProgress?.invoke(done, plan.totalFrames)
                                     continue
                                 }
-                                if (stagePlan != null) {
+                                if (stagePlan != null || clipFilm != null) {
                                     // (WP 5.2) The project stage path: working frame -> POST_CLIP ->
                                     // working composite -> POST_COMPOSITE -> project nodes + ONE output.
+                                    // (WP 6.3) A clip film runs on the working frame right after the clip's
+                                    // nodes (before POST_CLIP and the composite, plan D4); a clip film alone
+                                    // (no project grade) takes this path too, with no project nodes.
                                     val gi = geometry[entry.sourceId]
                                     val working = if (f == lastFrame && lastWorking != null) {
                                         lastWorking
@@ -717,6 +738,12 @@ class TimelineMp4Exporter(
                                         val frameGrade = if (laneNeutral) grade
                                         else ExposureKeyframeUi.gradeAtFrame(grade, lane, f, lanePts)
                                         val w = renderWorking(handle, f, frameGrade, lutPath, stabArg, inputs, entry.clipId)
+                                        if (w != null && clipFilm != null && !clipFilmFailed &&
+                                            !projectStage.applyFilm(w, w.size / 3, 1, clipFilm)
+                                        ) {
+                                            clipFilmFailed = true
+                                            stageLog?.invoke("timeline film: clip=${entry.clipId} the film stage failed — rendered without it")
+                                        }
                                         if (w != null && stagesActive) {
                                             renderGraph.runPostClip(
                                                 entry.clipId, StageFrame.Working16(w, gi?.width ?: 0, gi?.height ?: 0),
@@ -738,7 +765,10 @@ class TimelineMp4Exporter(
                                         if (stagesActive && renderGraph.compositeStages.any { !it.isIdentity }) {
                                             renderGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height))
                                         }
-                                        projectStage.projectToDisplay(canvas, plan.width, plan.height, stagePlan.chainWire)
+                                        projectStage.projectToDisplay(
+                                            canvas, plan.width, plan.height, stagePlan?.chainWire,
+                                            entryProjectFilm, clipFilm != null && !clipFilmFailed,
+                                        )
                                     }
                                     if (out == null) {
                                         stageLog?.invoke(
@@ -884,6 +914,7 @@ class TimelineMp4Exporter(
                 rawWriter.release()
             } finally {
                 audioSession?.close()
+                films.close()
             }
         }
     }
@@ -924,8 +955,9 @@ class TimelineMp4Exporter(
         sourceId: String,
         library: GradeLibrary,
         working: Boolean = false,
+        films: FilmRunTables? = null,
     ): ClipRenderInputs =
-        TimelineColorParams.clipInputs(clip, clipId, sourceId, library, lutPathFor, working, stageLog)
+        TimelineColorParams.clipInputs(clip, clipId, sourceId, library, lutPathFor, working, stageLog, films)
 
     /**
      * (WP 4.2) Builds the audio leg: the offline mix session, or the honest video-only
@@ -1015,6 +1047,7 @@ class TimelineMp4Exporter(
         doneIn: Int,
         onProgress: ((framesDone: Int, framesTotal: Int) -> Unit)?,
         stagePlan: ProjectStagePlan? = null,
+        projectFilm: FilmStageArgs? = null,
     ): Int {
         var done = doneIn
         val raster = if (stills.containsKey(entry.sourceId)) {
@@ -1063,7 +1096,7 @@ class TimelineMp4Exporter(
             // (WP 5.2) A still is display-referred (Rec.709 codes): into the working space through the
             // inverse OETF, then the project stage like every other frame.
             val graded = projectStage.displayToWorking(composed)
-                ?.let { projectStage.projectToDisplay(it, plan.width, plan.height, stagePlan.chainWire) }
+                ?.let { projectStage.projectToDisplay(it, plan.width, plan.height, stagePlan.chainWire, projectFilm, false) }
             if (graded != null) composed = graded
             else stageLog?.invoke("timeline still: clip=${entry.clipId} project stage failed — ungraded")
         }

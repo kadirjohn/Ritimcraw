@@ -91,15 +91,29 @@ void displayRgb888ToWorkingDi16(const uint8_t* rgb, size_t pixels, uint16_t* out
     }
 }
 
-bool applyProjectStage(ImageF& img, const GradeNode* nodes, size_t n, const ProjectOutput& out) {
-    const bool drt = out.mode == ProjectOutput::Mode::OpenDrt;
+float displayEncodeBt1886(float v) {
+    if (!(v > 0.0f)) return 0.0f;
+    if (v >= 1.0f) return 1.0f;
+    return std::pow(v, 1.0f / 2.4f);
+}
+
+bool applyProjectStage(ImageF& img, const GradeNode* nodes, size_t n, const ProjectOutput& out,
+                       const FilmParams* film) {
+    const bool filmOn = film != nullptr && film->active();
+    const ProjectOutput::Mode mode = filmOn ? ProjectOutput::Mode::DisplayEncode : out.mode;
+    const bool drt = mode == ProjectOutput::Mode::OpenDrt;
     if (!applyNodes(img, n == 0 ? nullptr : nodes, n,
                     drt ? NodesOutput::DwgLinear : NodesOutput::Rec709Linear)) {
         return false;
     }
+    if (filmOn) applyFilmStage(img, *film); // linear 709 in, linear 709 (display-referred) out
     if (drt) {
         // The SAME baked table the clip path's export tail samples.
         applyOpenDrtBaked(img, *bakedOpenDrtLut(out.drt));
+        return true;
+    }
+    if (mode == ProjectOutput::Mode::DisplayEncode) {
+        for (float& v : img.rgb) v = displayEncodeBt1886(v);
         return true;
     }
     for (float& v : img.rgb) v = linearToRec709(v);

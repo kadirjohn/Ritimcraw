@@ -99,7 +99,7 @@ internal class TimelinePreviewColor(
             }
             return TimelinePreviewColor(stage, wire, bypass) { clipId, sourceId ->
                 TimelineColorParams.clipInputs(
-                    project.clip(clipId), clipId, sourceId, library, lutPathFor, working = stage != null,
+                    project.clip(clipId), clipId, sourceId, library, lutPathFor, workingIn = stage != null,
                 )
             }
         }

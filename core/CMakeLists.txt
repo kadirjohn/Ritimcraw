@@ -74,6 +74,7 @@ add_library(rawedit STATIC
     src/Yuv.cpp
     src/CubeExport.cpp
     src/ProjectStage.cpp
+    src/FilmStage.cpp
     src/AudioNormalize.cpp
     src/AudioReshape.cpp
     src/DngSequenceWriter.cpp
@@ -260,6 +261,10 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     target_include_directories(test_audio_reshape PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_audio_reshape PRIVATE rawedit)
     target_compile_options(test_audio_reshape PRIVATE -ffp-contract=off)
+    # test_film_stage: WP 6.3 film per-pixel stage (synthetic only, D13).
+    add_executable(test_film_stage tests/test_film_stage.cpp)
+    target_include_directories(test_film_stage PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_film_stage PRIVATE rawedit)
     # bench_develop: M1 developCpu serial-vs-parallel measurement on the
     # real clip (RAWEDIT_REALCLIP-gated, mirrors tools/build-desktop.sh);
     # asserts byte-exactness, reports (never asserts) the speedup.
@@ -296,5 +301,6 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     add_test(NAME audio_reshape COMMAND test_audio_reshape)
     add_test(NAME cube_export COMMAND test_cube_export)
     add_test(NAME golden_frames COMMAND test_golden_frames)
+    add_test(NAME film_stage COMMAND test_film_stage)
     add_test(NAME bench_develop COMMAND bench_develop)
 endif()

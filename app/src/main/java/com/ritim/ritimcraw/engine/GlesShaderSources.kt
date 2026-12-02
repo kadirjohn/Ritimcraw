@@ -3741,4 +3741,96 @@ void main() {
     oCol = vec4(top + (bot - top) * ay, 1.0);
 }
 """
+
+
+    /**
+     * WP 6.3 (docs/FILM_STAGE.md): the film per-pixel stage as a GLSL ES 3.00 pass — the GPU twin of
+     * rawedit::filmPixelDwg (core/src/FilmStage.cpp) and of the CPU reference FilmLut3D.sample: DI shaper,
+     * TETRAHEDRAL lookup by texelFetch (no hardware filtering: LINEAR is trilinear and measured too coarse at
+     * 49^3), stored-value decode (exp2) AFTER the interpolation, then the strength mix in DI. The table is
+     * uploaded as an N^3 RGB16F/RGBA16F 3D texture straight from FilmLut3D.halfBuffer (x = r fastest, the
+     * pack's layout). Input/output: linear Rec.709 (the develop chain's space); the output transform stays
+     * the chain's ONE tail (display encode while a film runs). Preview wiring: WP 6.6.
+     */
+    const val FILM_STAGE: String = """#version 300 es
+
+// Film per-pixel stage (WP 6.3) - rawedit::filmPixelDwg's GPU twin.
+
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+
+uniform highp sampler2D uSrc;      // linear Rec.709 frame (unit 1)
+uniform highp sampler3D uFilmLut;  // N^3 RGB16F table, stored values, texelFetch only (unit 2)
+uniform int uFilmSize;             // N
+uniform bool uFilmLog2;            // value_encoding log2 (exp2 after the interpolation)
+uniform float uFilmGain;           // exp2(exposure EV), host-computed
+uniform float uFilmStrength;       // 0..1: DI mix of the print with the input
+uniform mat3 uToDwg;               // 709 -> DWG, row-major (transpose=GL_TRUE)
+uniform mat3 uFromDwg;             // DWG -> 709, row-major (transpose=GL_TRUE)
+
+out vec4 oCol;
+
+float filmShaper(float x) {
+    return x <= 0.00262409 ? x * 10.44426855 : (log2(x + 0.0075) + 7.0) * 0.07329248;
+}
+
+float filmUnshaper(float c) {
+    return c <= 0.02740668 ? c / 10.44426855 : exp2(c / 0.07329248 - 7.0) - 0.0075;
+}
+
+int filmAxis(float c) {
+    if (!(c > 0.0)) return 0;
+    if (c >= 1.0) return uFilmSize - 2;
+    return min(int(c * float(uFilmSize - 1)), uFilmSize - 2);
+}
+
+float filmFrac(float c, int i) {
+    if (!(c > 0.0)) return 0.0;
+    if (c >= 1.0) return 1.0;
+    return c * float(uFilmSize - 1) - float(i);
+}
+
+vec3 filmNode(ivec3 p) {
+    return texelFetch(uFilmLut, p, 0).rgb;
+}
+
+vec3 filmLookup(vec3 dwg) {
+    vec3 c = vec3(filmShaper(dwg.r), filmShaper(dwg.g), filmShaper(dwg.b));
+    ivec3 i = ivec3(filmAxis(c.r), filmAxis(c.g), filmAxis(c.b));
+    vec3 f = vec3(filmFrac(c.r, i.r), filmFrac(c.g, i.g), filmFrac(c.b, i.b));
+    ivec3 a;
+    ivec3 m;
+    vec4 w;
+    if (f.r >= f.g && f.g >= f.b) {
+        a = ivec3(1, 0, 0); m = ivec3(1, 1, 0); w = vec4(1.0 - f.r, f.r - f.g, f.g - f.b, f.b);
+    } else if (f.r >= f.b && f.b >= f.g) {
+        a = ivec3(1, 0, 0); m = ivec3(1, 0, 1); w = vec4(1.0 - f.r, f.r - f.b, f.b - f.g, f.g);
+    } else if (f.b >= f.r && f.r >= f.g) {
+        a = ivec3(0, 0, 1); m = ivec3(1, 0, 1); w = vec4(1.0 - f.b, f.b - f.r, f.r - f.g, f.g);
+    } else if (f.g >= f.r && f.r >= f.b) {
+        a = ivec3(0, 1, 0); m = ivec3(1, 1, 0); w = vec4(1.0 - f.g, f.g - f.r, f.r - f.b, f.b);
+    } else if (f.g >= f.b && f.b >= f.r) {
+        a = ivec3(0, 1, 0); m = ivec3(0, 1, 1); w = vec4(1.0 - f.g, f.g - f.b, f.b - f.r, f.r);
+    } else {
+        a = ivec3(0, 0, 1); m = ivec3(0, 1, 1); w = vec4(1.0 - f.b, f.b - f.g, f.g - f.r, f.r);
+    }
+    vec3 v = w.x * filmNode(i) + w.y * filmNode(i + a) + w.z * filmNode(i + m) + w.w * filmNode(i + ivec3(1));
+    return uFilmLog2 ? exp2(v) : v;
+}
+
+vec3 filmStage(vec3 dwg) {
+    vec3 print = filmLookup(dwg * uFilmGain);
+    if (uFilmStrength >= 0.9999) return print;
+    vec3 a = vec3(filmShaper(dwg.r), filmShaper(dwg.g), filmShaper(dwg.b));
+    vec3 b = vec3(filmShaper(print.r), filmShaper(print.g), filmShaper(print.b));
+    vec3 mixed = a + (b - a) * uFilmStrength;
+    return vec3(filmUnshaper(mixed.r), filmUnshaper(mixed.g), filmUnshaper(mixed.b));
+}
+
+void main() {
+    vec3 lin = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0).rgb;
+    oCol = vec4(uFromDwg * filmStage(uToDwg * lin), 1.0);
+}
+"""
 }

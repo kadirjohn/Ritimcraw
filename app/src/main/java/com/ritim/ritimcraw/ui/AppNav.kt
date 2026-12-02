@@ -684,6 +684,13 @@ fun AppNav(
                         }, w, h)
                     }
                 },
+                // (WP 6.3) Films read the user's imported packs (D13: never bundled); a fresh store per
+                // lookup — the run itself caches one table upload per pair.
+                filmLuts = com.ritim.ritimcraw.export.FilmLutSource { packId, pairCode ->
+                    com.ritim.ritimcraw.export.FilmLutSource.of(
+                        com.ritim.ritimcraw.film.FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)),
+                    ).lookup(packId, pairCode)
+                },
             ),
             io = object : ExportIo {
                 override fun sourceFd(job: ExportJob): Int {

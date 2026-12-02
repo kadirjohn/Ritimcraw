@@ -20,6 +20,8 @@ internal class ClipRenderInputs(
     val chainWire: FloatArray?,
     /** (WP 5.2) The clip chain WITHOUT its output transform (the working-frame render); unused otherwise. */
     val workingChainWire: FloatArray? = null,
+    /** (WP 6.3) The clip film's native arguments; null = no clip film (or it cannot run, noted). */
+    val film: FilmStageArgs? = null,
 )
 
 /**
@@ -41,8 +43,9 @@ internal object TimelineColorParams {
         sourceId: String,
         library: GradeLibrary,
         lutPathFor: (String?) -> String?,
-        working: Boolean,
+        workingIn: Boolean,
         log: ((String) -> Unit)? = null,
+        films: FilmRunTables? = null,
     ): ClipRenderInputs {
         val render = if (clip != null) {
             ClipGradeSnapshots.renderGrade(clip, library)
@@ -60,7 +63,20 @@ internal object TimelineColorParams {
         for (id in ClipGradeSnapshots.missingLuts(render.grade, library)) {
             log?.invoke("timeline grade: clip=$clipId LUT '$id' is missing — bypassed")
         }
-        val gradeK = render.gradeK
+        // (WP 6.3) A clip film owns the clip's look tail: the print is display-referred, so the legacy
+        // tonemap and the stage-24 output LUT are not rendered (no second tonemap) and the frame takes the
+        // working path (output stripped; the display encode comes after the composite).
+        val film = films?.args(render.film)
+        if (render.film?.active == true) {
+            log?.invoke("timeline film: clip=$clipId pair=${render.film.pairCode} " + (if (film != null) "applied" else "skipped"))
+        }
+        val working = workingIn || film != null
+        val gradeK = if (film != null && (render.gradeK.tonemap != 0 || !render.gradeK.lutId.isNullOrBlank())) {
+            log?.invoke("timeline film: clip=$clipId the legacy tonemap / output LUT are not rendered under a film")
+            render.gradeK.copy(tonemap = 0, lutId = null)
+        } else {
+            render.gradeK
+        }
         val lutId = if (gradeK.lutId.isNullOrBlank()) null else gradeK.lutId
         val lutPath = lutPathFor(lutId)
         val chainWire = if (render.legacyRenderer) {
@@ -77,7 +93,7 @@ internal object TimelineColorParams {
         }
         val workingChainWire = if (!working || render.legacyRenderer) null
         else ExportStore.chainWireFor(ProjectGrades.withoutOutput(render.grade))
-        return ClipRenderInputs(render, gradeK, lutPath, chainWire, workingChainWire)
+        return ClipRenderInputs(render, gradeK, lutPath, chainWire, workingChainWire, film)
     }
 
     /**

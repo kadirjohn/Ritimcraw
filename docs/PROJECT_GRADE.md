@@ -52,7 +52,7 @@ Düğüm/çıkış kayıtları `GradeV2Fiber`'in kendisi. Tümü varsayılan →
 
 * **5.3 (önizleme):** aynı sıra: klip çalışma karesi → kompozit → `ProjectGrades.renderPlan(project, clipOutputs, lutExists)` → `ProjectStageSession.projectToDisplay(working, w, h, plan.chainWire)`; bypass: `clips` = klip zinciri teli null + nötr develop, `project` = plan düğümsüz (`ProjectStagePlan.nodes` boş tel; çıkış aynı kalır). GPU'da aynı tel `NodeChainWire` biçiminde.
 * **5.5 (Light modu):** `ProjectGradeEditorState(projectId, history, onProject, inheritedOutput = { ProjectGrades.inheritedOutput(...).first })`; `capabilities.visibleTabs` Frame'i gizler, `flatGrade=false` Light kaydırıcılarını gizler.
-* **6.5 (proje filmi):** §3 RenderGraph notu.
+* **6.5 (proje filmi):** yapıldı — `docs/FILM_STAGE.md` (proje düğümleri → proje filmi → tek çıkış; `applyProjectStage` film parametresi).
 
 ## 8. Cihazda doğrulanacaklar
 
