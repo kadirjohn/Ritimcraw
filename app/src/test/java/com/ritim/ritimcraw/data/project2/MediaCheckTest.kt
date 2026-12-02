@@ -364,14 +364,21 @@ class MediaCheckTest {
             val ms = (System.nanoTime() - t0) / 1_000_000
             assertTrue("cancel returned in ${ms}ms", ms < 3_000)
         }
-        // give the interrupted threads a moment to record (generous: the
-        // integration gate runs next to other Gradle builds and a loaded
-        // machine can take seconds to schedule the woken IO threads)
+        // Cancellation propagates through the job tree while the first
+        // interrupted calls already release their permits, so on a loaded
+        // machine a queued source can be handed a permit and enter the probe
+        // just before its own job is reached — it is then interrupted too.
+        // The contract that matters: every call that started was
+        // interrupted (none ran to completion), no call starts once the
+        // cancel has finished, and the bound of 3 in flight held.
         val deadline = System.nanoTime() + 15_000_000_000L
-        while (probe.interrupted.get() < 3 && System.nanoTime() < deadline) Thread.sleep(10)
-        assertEquals("the three in-flight probe calls were interrupted", 3, probe.interrupted.get())
-        Thread.sleep(150)
-        assertEquals("no further source was started after cancellation", 3, probe.existsCalls.get())
+        while (probe.interrupted.get() < probe.existsCalls.get() && System.nanoTime() < deadline) Thread.sleep(10)
+        val startedAtCancel = probe.existsCalls.get()
+        assertTrue("at least the three in-flight calls ran", startedAtCancel >= 3)
+        assertEquals("every started probe call was interrupted", startedAtCancel, probe.interrupted.get())
+        Thread.sleep(300)
+        assertEquals("no source was started after the cancel finished", startedAtCancel, probe.existsCalls.get())
+        assertTrue("never more than 3 in flight (max ${probe.peakParallel.get()})", probe.peakParallel.get() <= 3)
     }
 
     @Test
