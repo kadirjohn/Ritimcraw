@@ -9,11 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,15 +26,16 @@ import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.audio.AudioLinkState
 import com.ritim.ritimcraw.data.audio.AudioProject
+import com.ritim.ritimcraw.ui.components.RitimSheet
+import com.ritim.ritimcraw.ui.components.RitimSheetSize
 import com.ritim.ritimcraw.ui.theme.Tnum
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * The audio settings sheet (AUD-03's per-clip settings + AUD-02's link
- * controls) — the audio model's first settings UI. FramePickerSheet
- * style: a ModalBottomSheet with a titleSmall title, the whole body one
- * scrollable column.
+ * controls) — the audio model's first settings UI. A [RitimSheet] (the
+ * shared sheet shell, WP 2.1) whose body is one scrollable column.
  *
  * SETTINGS (AUD-03): gain dB, fade-in ms, fade-out ms for ONE audio
  * timeline clip, handed to [onSettings] when a slider settles (the
@@ -92,7 +89,6 @@ import kotlin.math.roundToInt
  * @param onDismiss closes the sheet (nothing further happens; every
  *   action already saved).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudioSettingsSheet(
     clipId: String,
@@ -119,142 +115,138 @@ fun AudioSettingsSheet(
     var fadeInMs by remember { mutableStateOf((row?.fadeInMs ?: 0).toFloat()) }
     var fadeOutMs by remember { mutableStateOf((row?.fadeOutMs ?: 0).toFloat()) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-        ) {
+    // WP 2.1: the shared shell supplies the title row + close button and
+    // the scroll; every action here saves at once, so the sheet is never
+    // "dirty" and closes without a discard prompt.
+    RitimSheet(
+        title = stringResource(R.string.timeline_audio_settings),
+        onDismiss = onDismiss,
+        size = RitimSheetSize.Compact,
+    ) {
+        if (!settingsEnabled) {
             Text(
-                stringResource(R.string.timeline_audio_settings),
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            if (!settingsEnabled) {
-                Text(
-                    stringResource(R.string.timeline_audio_unknown_rate),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-            AudioSliderRow(
-                label = stringResource(R.string.timeline_audio_gain),
-                valueLabel = formatDb(gainDb),
-                value = gainDb,
-                valueRange = GainRange,
-                step = GainStepDb,
-                enabled = settingsEnabled,
-                onValueChange = { gainDb = it },
-                onCommit = {
-                    onSettings(gainDb, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
-                },
-                onReset = {
-                    gainDb = 0f
-                    onSettings(0f, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
-                },
-            )
-            AudioSliderRow(
-                label = stringResource(R.string.timeline_audio_fade_in),
-                valueLabel = formatMs(fadeInMs.roundToInt()),
-                value = fadeInMs,
-                valueRange = FadeRange,
-                step = FadeStepMs,
-                enabled = settingsEnabled,
-                onValueChange = { fadeInMs = it },
-                onCommit = {
-                    onSettings(gainDb, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
-                },
-                onReset = {
-                    fadeInMs = 0f
-                    onSettings(gainDb, 0, fadeOutMs.roundToInt())
-                },
-            )
-            AudioSliderRow(
-                label = stringResource(R.string.timeline_audio_fade_out),
-                valueLabel = formatMs(fadeOutMs.roundToInt()),
-                value = fadeOutMs,
-                valueRange = FadeRange,
-                step = FadeStepMs,
-                enabled = settingsEnabled,
-                onValueChange = { fadeOutMs = it },
-                onCommit = {
-                    onSettings(gainDb, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
-                },
-                onReset = {
-                    fadeOutMs = 0f
-                    onSettings(gainDb, fadeInMs.roundToInt(), 0)
-                },
-            )
-
-            // ---- AUD-02: the source's link state ----
-            val link = audioProject.link(sourceId)
-            Text(
-                stringResource(R.string.timeline_audio_link_title),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            Text(
-                text = stringResource(linkStateLabel(link.state)),
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            Text(
-                text = stringResource(linkStateHint(link.state)),
+                stringResource(R.string.timeline_audio_unknown_rate),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            // The state machine's actions, enabled per its transition
-            // rules: Detach (ATTACHED/LINKED_EDITED -> DETACHED),
-            // Restore (DETACHED/LINKED_EDITED -> ATTACHED; REFUSED on
-            // REMOVED — the no-resurrection invariant), Remove (any
-            // state -> REMOVED). Disabled means "no meaningful
-            // transition from here", never hidden.
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    onClick = onDetach,
-                    enabled = link.state == AudioLinkState.ATTACHED ||
-                        link.state == AudioLinkState.LINKED_EDITED,
-                ) {
-                    Text(stringResource(R.string.timeline_audio_detach))
-                }
-                TextButton(
-                    onClick = onRestore,
-                    enabled = link.state == AudioLinkState.DETACHED ||
-                        link.state == AudioLinkState.LINKED_EDITED,
-                ) {
-                    Text(stringResource(R.string.timeline_audio_restore))
-                }
-                TextButton(
-                    onClick = onRemove,
-                    enabled = link.state != AudioLinkState.REMOVED,
-                ) {
-                    Text(stringResource(R.string.timeline_remove))
-                }
-            }
-            // RE-LINK (AUD-02): rendered, honestly DISABLED — binding
-            // an edited audio recording requires the edited-audio
-            // store, a later milestone. The hint says so in plain
-            // words; no fake entry.
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
-            ) {
-                TextButton(onClick = {}, enabled = false) {
-                    Text(stringResource(R.string.timeline_audio_relink))
-                }
-            }
-            Text(
-                stringResource(R.string.timeline_audio_relink_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            Spacer(Modifier.height(16.dp))
         }
+        AudioSliderRow(
+            label = stringResource(R.string.timeline_audio_gain),
+            valueLabel = formatDb(gainDb),
+            value = gainDb,
+            valueRange = GainRange,
+            step = GainStepDb,
+            enabled = settingsEnabled,
+            onValueChange = { gainDb = it },
+            onCommit = {
+                onSettings(gainDb, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
+            },
+            onReset = {
+                gainDb = 0f
+                onSettings(0f, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
+            },
+        )
+        AudioSliderRow(
+            label = stringResource(R.string.timeline_audio_fade_in),
+            valueLabel = formatMs(fadeInMs.roundToInt()),
+            value = fadeInMs,
+            valueRange = FadeRange,
+            step = FadeStepMs,
+            enabled = settingsEnabled,
+            onValueChange = { fadeInMs = it },
+            onCommit = {
+                onSettings(gainDb, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
+            },
+            onReset = {
+                fadeInMs = 0f
+                onSettings(gainDb, 0, fadeOutMs.roundToInt())
+            },
+        )
+        AudioSliderRow(
+            label = stringResource(R.string.timeline_audio_fade_out),
+            valueLabel = formatMs(fadeOutMs.roundToInt()),
+            value = fadeOutMs,
+            valueRange = FadeRange,
+            step = FadeStepMs,
+            enabled = settingsEnabled,
+            onValueChange = { fadeOutMs = it },
+            onCommit = {
+                onSettings(gainDb, fadeInMs.roundToInt(), fadeOutMs.roundToInt())
+            },
+            onReset = {
+                fadeOutMs = 0f
+                onSettings(gainDb, fadeInMs.roundToInt(), 0)
+            },
+        )
+
+        // ---- AUD-02: the source's link state ----
+        val link = audioProject.link(sourceId)
+        Text(
+            stringResource(R.string.timeline_audio_link_title),
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        Text(
+            text = stringResource(linkStateLabel(link.state)),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Text(
+            text = stringResource(linkStateHint(link.state)),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        // The state machine's actions, enabled per its transition
+        // rules: Detach (ATTACHED/LINKED_EDITED -> DETACHED),
+        // Restore (DETACHED/LINKED_EDITED -> ATTACHED; REFUSED on
+        // REMOVED — the no-resurrection invariant), Remove (any
+        // state -> REMOVED). Disabled means "no meaningful
+        // transition from here", never hidden.
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextButton(
+                onClick = onDetach,
+                enabled = link.state == AudioLinkState.ATTACHED ||
+                    link.state == AudioLinkState.LINKED_EDITED,
+            ) {
+                Text(stringResource(R.string.timeline_audio_detach))
+            }
+            TextButton(
+                onClick = onRestore,
+                enabled = link.state == AudioLinkState.DETACHED ||
+                    link.state == AudioLinkState.LINKED_EDITED,
+            ) {
+                Text(stringResource(R.string.timeline_audio_restore))
+            }
+            TextButton(
+                onClick = onRemove,
+                enabled = link.state != AudioLinkState.REMOVED,
+            ) {
+                Text(stringResource(R.string.timeline_remove))
+            }
+        }
+        // RE-LINK (AUD-02): rendered, honestly DISABLED — binding
+        // an edited audio recording requires the edited-audio
+        // store, a later milestone. The hint says so in plain
+        // words; no fake entry.
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) {
+            TextButton(onClick = {}, enabled = false) {
+                Text(stringResource(R.string.timeline_audio_relink))
+            }
+        }
+        Text(
+            stringResource(R.string.timeline_audio_relink_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        Spacer(Modifier.height(16.dp))
     }
 }
 

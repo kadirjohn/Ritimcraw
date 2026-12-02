@@ -3,17 +3,11 @@ package com.ritim.ritimcraw.ui.timeline
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -31,12 +25,15 @@ import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.text.CueStyle
 import com.ritim.ritimcraw.data.text.StyledCue
+import com.ritim.ritimcraw.ui.components.RitimSheet
+import com.ritim.ritimcraw.ui.components.RitimSheetSize
 
 /**
  * The caption EDIT SHEET (F4-1, brif item 1): one clip's whole cue list
  * — add / edit text / edit timing / simple style / remove — in one
- * ModalBottomSheet (the AudioSettingsSheet pattern: titleSmall title,
- * one scrollable column, one 48dp+ target per action).
+ * [RitimSheet] (WP 2.1 shared shell: title row + close button, one
+ * scrolling column, the Save/Cancel bar pinned below, keyboard insets
+ * owned by the shell; one 48dp+ target per action).
  *
  * THE SESSION MODEL (the sheet's own KDoc rule): the sheet holds a
  * WORKING LIST seeded from [initialCues]; every field edit rewrites one
@@ -63,9 +60,9 @@ import com.ritim.ritimcraw.data.text.StyledCue
  * @param onSave the COMMIT: the surviving styled cue list (null = the
  *   session emptied the track — the screen stores null, the no-cues
  *   state, never an empty list).
- * @param onDismiss Cancel / outside tap: nothing further happens.
+ * @param onDismiss Cancel / close / outside tap (after the shell's
+ *   discard confirm when the session has edits): nothing further happens.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CaptionSheet(
     initialCues: List<StyledCue>?,
@@ -81,122 +78,115 @@ fun CaptionSheet(
     // The last action's honest hint (a refused timing edit), cleared on
     // the next action.
     var hintRes by rememberSaveable { mutableStateOf<Int?>(null) }
+    // WP 2.1: a swipe / scrim tap / back / X on a session with edits asks
+    // "Discard changes?" first (the shell's dirty guard); the explicit
+    // Cancel button below is the author's own discard and closes at once.
+    val dirty = CaptionSheetState.isDirty(initialCues, working)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-        ) {
+    RitimSheet(
+        title = stringResource(R.string.timeline_captions_edit),
+        onDismiss = onDismiss,
+        size = RitimSheetSize.Tall,
+        dirty = dirty,
+        footer = {
+            // The session footer: the surviving count (the commit rule's
+            // own number) + Save/Cancel, pinned under the scrolling list.
             Text(
-                stringResource(R.string.timeline_captions_edit),
-                style = MaterialTheme.typography.titleSmall,
+                stringResource(
+                    R.string.timeline_captions_saved_hint,
+                    CaptionSheetState.survivingCount(working),
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 8.dp),
+            )
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.timeline_captions_cancel))
+            }
+            TextButton(
+                onClick = { onSave(CaptionSheetState.commitOf(working)) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.timeline_captions_save))
+            }
+        },
+    ) {
+        // The add + import row: two actions, both 48dp+.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextButton(
+                onClick = {
+                    working = working +
+                        CaptionSheetState.newCueAt(addAtSec)
+                    hintRes = null
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.timeline_captions_add))
+            }
+            TextButton(
+                onClick = onImportSrt,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.timeline_captions_import))
+            }
+        }
+        hintRes?.let { res ->
+            Text(
+                stringResource(res),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            )
+        }
+        if (working.isEmpty()) {
+            Text(
+                stringResource(R.string.timeline_captions_none),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            // The add + import row: two actions, both 48dp+.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    onClick = {
-                        working = working +
-                            CaptionSheetState.newCueAt(addAtSec)
-                        hintRes = null
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(stringResource(R.string.timeline_captions_add))
-                }
-                TextButton(
-                    onClick = onImportSrt,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(stringResource(R.string.timeline_captions_import))
-                }
-            }
-            hintRes?.let { res ->
-                Text(
-                    stringResource(res),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-            if (working.isEmpty()) {
-                Text(
-                    stringResource(R.string.timeline_captions_none),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            working.forEachIndexed { index, cue ->
-                CueEditorCard(
-                    cue = cue,
-                    onText = { text ->
-                        // The refused edit keeps the field: the pure rule's
-                        // null is the sheet's honest hint, never a silent
-                        // revert (the field the author sees stays theirs).
-                        val next = CaptionSheetState.withText(working[index], text)
-                        if (next != null) {
-                            working = working.toMutableList().also { it[index] = next }
-                            hintRes = null
-                        } else {
-                            hintRes = R.string.timeline_captions_none
-                        }
-                    },
-                    onTiming = { startSec, endSec ->
-                        val next = CaptionSheetState.withTiming(working[index], startSec, endSec)
-                        if (next != null) {
-                            working = working.toMutableList().also { it[index] = next }
-                            hintRes = null
-                        } else {
-                            hintRes = R.string.timeline_captions_timing_bad
-                        }
-                    },
-                    onStyle = { next ->
+        }
+        working.forEachIndexed { index, cue ->
+            CueEditorCard(
+                cue = cue,
+                onText = { text ->
+                    // The refused edit keeps the field: the pure rule's
+                    // null is the sheet's honest hint, never a silent
+                    // revert (the field the author sees stays theirs).
+                    val next = CaptionSheetState.withText(working[index], text)
+                    if (next != null) {
                         working = working.toMutableList().also { it[index] = next }
-                    },
-                    onRemove = {
-                        working = working.filterIndexed { i, _ -> i != index }
-                    },
-                )
-            }
-            // The session footer: the surviving count (the commit rule's
-            // own number) + Save/Cancel.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(
-                        R.string.timeline_captions_saved_hint,
-                        CaptionSheetState.survivingCount(working),
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(stringResource(R.string.timeline_captions_cancel))
-                }
-                TextButton(
-                    onClick = { onSave(CaptionSheetState.commitOf(working)) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(stringResource(R.string.timeline_captions_save))
-                }
-            }
-            Spacer(Modifier.height(16.dp))
+                        hintRes = null
+                    } else {
+                        hintRes = R.string.timeline_captions_none
+                    }
+                },
+                onTiming = { startSec, endSec ->
+                    val next = CaptionSheetState.withTiming(working[index], startSec, endSec)
+                    if (next != null) {
+                        working = working.toMutableList().also { it[index] = next }
+                        hintRes = null
+                    } else {
+                        hintRes = R.string.timeline_captions_timing_bad
+                    }
+                },
+                onStyle = { next ->
+                    working = working.toMutableList().also { it[index] = next }
+                },
+                onRemove = {
+                    working = working.filterIndexed { i, _ -> i != index }
+                },
+            )
         }
     }
 }

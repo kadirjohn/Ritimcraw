@@ -163,6 +163,7 @@ import com.ritim.ritimcraw.ui.components.NavExports
 import com.ritim.ritimcraw.ui.components.NavLibrary
 import com.ritim.ritimcraw.ui.components.NavProjects
 import com.ritim.ritimcraw.ui.components.NavSettings
+import com.ritim.ritimcraw.ui.components.RitimSheet
 import com.ritim.ritimcraw.ui.components.SystemMonitorBar
 import com.ritim.ritimcraw.ui.editor.ClipEditorScreen
 import com.ritim.ritimcraw.ui.exports.ExportsScreen
@@ -2279,55 +2280,54 @@ fun AppNav(
     // dismiss = library. An MCRAW burst (≤ 30 frames, the D-F photo
     // rule) still asks honestly — the timeline answer adds the clip,
     // the editor answer opens whatever the record holds.
+    // WP 2.1: a bottom sheet now (the shared RitimSheet shell — pickers
+    // open from the bottom, only short confirms stay dialogs); the same
+    // preview, body copy, two rows and "Later" action as the old dialog.
     shareDialog?.let { shared ->
-        AlertDialog(
-            onDismissRequest = { shareDialog = null },
-            title = { Text(stringResource(R.string.share_dialog_title)) },
-            text = {
-                // Audit #3: the preview adds ~108dp — in landscape the last
-                // row must stay reachable, so the column scrolls.
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    // TL-I1: the imported clip's first frame leads the dialog.
-                    SharedClipPreview(
-                        sourceId = shared.id,
-                        displayName = shared.displayOrId,
-                        revision = thumbnailRevision,
-                        thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                    Text(stringResource(R.string.share_dialog_body))
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.share_open_editor)) },
-                        supportingContent = { Text(shared.displayOrId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable {
-                                shareDialog = null
-                                destination = Destination.LIBRARY
-                                editorSourceId = shared.id
-                            },
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.share_add_to_timeline)) },
-                        supportingContent = { Text(shared.displayOrId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable {
-                                shareDialog = null
-                                addToTimeline(shared)
-                            },
-                    )
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
+        RitimSheet(
+            title = stringResource(R.string.share_dialog_title),
+            onDismiss = { shareDialog = null },
+            footer = {
                 TextButton(onClick = { shareDialog = null }) {
                     Text(stringResource(R.string.share_dialog_cancel))
                 }
             },
-        )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                // TL-I1: the imported clip's first frame leads the sheet.
+                SharedClipPreview(
+                    sourceId = shared.id,
+                    displayName = shared.displayOrId,
+                    revision = thumbnailRevision,
+                    thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                Text(stringResource(R.string.share_dialog_body))
+            }
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.share_open_editor)) },
+                supportingContent = { Text(shared.displayOrId) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable {
+                        shareDialog = null
+                        destination = Destination.LIBRARY
+                        editorSourceId = shared.id
+                    },
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.share_add_to_timeline)) },
+                supportingContent = { Text(shared.displayOrId) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable {
+                        shareDialog = null
+                        addToTimeline(shared)
+                    },
+            )
+        }
     }
 
     // S-CONF · the multi-share confirmation (owner request 2026-11-29):
@@ -2364,8 +2364,12 @@ fun AppNav(
     pendingMultiShare?.let { request ->
         val count = ShareIntents.multiShareConfirmation(request.uris) ?: request.uris.size
         val sharePreviewFresh = remember(request) { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
-        AlertDialog(
-            onDismissRequest = {
+        // WP 2.1: a bottom sheet (the shared RitimSheet shell). Every escape
+        // (X, back, scrim, swipe) is the old dialog's dismiss: nothing is
+        // imported and the cancellation snackbar says so.
+        RitimSheet(
+            title = stringResource(R.string.share_multi_dialog_title, count),
+            onDismiss = {
                 pendingMultiShare = null
                 dropSharePreviews(request.uris)
                 ShareLog.i("share multi dismissed count=${request.uris.size}")
@@ -2376,89 +2380,7 @@ fun AppNav(
                     )
                 }
             },
-            title = { Text(stringResource(R.string.share_multi_dialog_title, count)) },
-            text = {
-                Column {
-                    SharePreviewStripRow(
-                        uris = request.uris,
-                        resolveTarget = { uri ->
-                            withContext(Dispatchers.IO) {
-                                val mime = try {
-                                    context.contentResolver.getType(Uri.parse(uri))
-                                } catch (e: Exception) {
-                                    null
-                                }
-                                val name = try {
-                                    AndroidUriResolver(context).displayName(uri)
-                                } catch (e: Throwable) {
-                                    null
-                                }
-                                val verdict = SharePreviewStrip.target(mime, request.mime, name)
-                                // Audit #1: the name/MIME verdict is a hint; the
-                                // file's own head bytes (the import's byte gate,
-                                // 4 KB) decide before the decoder ever sees it.
-                                if (verdict.previewName == null) {
-                                    verdict
-                                } else {
-                                    val sniffed = try {
-                                        val resolver = AndroidUriResolver(context)
-                                        val head = ByteArray(ShareIntents.SNIFF_HEAD_BYTES)
-                                        var read = 0
-                                        resolver.open(uri).use { input ->
-                                            while (read < head.size) {
-                                                val n = input.read(head, read, head.size - read)
-                                                if (n < 0) break
-                                                read += n
-                                            }
-                                        }
-                                        ShareIntents.sniff(head.copyOf(read), resolver.size(uri))
-                                    } catch (e: Throwable) {
-                                        ShareIntents.Sniff.UNKNOWN
-                                    }
-                                    SharePreviewStrip.gateBySniff(verdict, sniffed)
-                                }
-                            }
-                        },
-                        previewAt = { uri ->
-                            // First look per request drops a stale cached frame
-                            // (a provider may reuse one uri for new content).
-                            if (sharePreviewFresh.add(uri)) thumbnailStore.removeFolder(uri)
-                            thumbnailStore.folderFileFor(uri)?.absolutePath
-                        },
-                        generate = { uri, previewName ->
-                            folderThumbnails.preview(
-                                uri = uri,
-                                displayName = previewName,
-                                fdProvider = {
-                                    try {
-                                        context.contentResolver
-                                            .openFileDescriptor(Uri.parse(uri), "r")
-                                            ?.detachFd() ?: -1
-                                    } catch (e: Exception) {
-                                        -1
-                                    }
-                                },
-                                gate = folderPreviewGate,
-                            )
-                            withContext(Dispatchers.IO) {
-                                thumbnailStore.trimFolder(folderPreviewRetention)
-                            }
-                        },
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                    Text(stringResource(R.string.share_multi_dialog_body))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingMultiShare = null
-                    dropSharePreviews(request.uris)
-                    scope.launch { runShareImport(request) }
-                }) {
-                    Text(stringResource(R.string.share_multi_dialog_confirm))
-                }
-            },
-            dismissButton = {
+            footer = {
                 TextButton(onClick = {
                     pendingMultiShare = null
                     dropSharePreviews(request.uris)
@@ -2472,8 +2394,86 @@ fun AppNav(
                 }) {
                     Text(stringResource(R.string.share_multi_dialog_cancel))
                 }
+                TextButton(onClick = {
+                    pendingMultiShare = null
+                    dropSharePreviews(request.uris)
+                    scope.launch { runShareImport(request) }
+                }) {
+                    Text(stringResource(R.string.share_multi_dialog_confirm))
+                }
             },
-        )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                SharePreviewStripRow(
+                    uris = request.uris,
+                    resolveTarget = { uri ->
+                        withContext(Dispatchers.IO) {
+                            val mime = try {
+                                context.contentResolver.getType(Uri.parse(uri))
+                            } catch (e: Exception) {
+                                null
+                            }
+                            val name = try {
+                                AndroidUriResolver(context).displayName(uri)
+                            } catch (e: Throwable) {
+                                null
+                            }
+                            val verdict = SharePreviewStrip.target(mime, request.mime, name)
+                            // Audit #1: the name/MIME verdict is a hint; the
+                            // file's own head bytes (the import's byte gate,
+                            // 4 KB) decide before the decoder ever sees it.
+                            if (verdict.previewName == null) {
+                                verdict
+                            } else {
+                                val sniffed = try {
+                                    val resolver = AndroidUriResolver(context)
+                                    val head = ByteArray(ShareIntents.SNIFF_HEAD_BYTES)
+                                    var read = 0
+                                    resolver.open(uri).use { input ->
+                                        while (read < head.size) {
+                                            val n = input.read(head, read, head.size - read)
+                                            if (n < 0) break
+                                            read += n
+                                        }
+                                    }
+                                    ShareIntents.sniff(head.copyOf(read), resolver.size(uri))
+                                } catch (e: Throwable) {
+                                    ShareIntents.Sniff.UNKNOWN
+                                }
+                                SharePreviewStrip.gateBySniff(verdict, sniffed)
+                            }
+                        }
+                    },
+                    previewAt = { uri ->
+                        // First look per request drops a stale cached frame
+                        // (a provider may reuse one uri for new content).
+                        if (sharePreviewFresh.add(uri)) thumbnailStore.removeFolder(uri)
+                        thumbnailStore.folderFileFor(uri)?.absolutePath
+                    },
+                    generate = { uri, previewName ->
+                        folderThumbnails.preview(
+                            uri = uri,
+                            displayName = previewName,
+                            fdProvider = {
+                                try {
+                                    context.contentResolver
+                                        .openFileDescriptor(Uri.parse(uri), "r")
+                                        ?.detachFd() ?: -1
+                                } catch (e: Exception) {
+                                    -1
+                                }
+                            },
+                            gate = folderPreviewGate,
+                        )
+                        withContext(Dispatchers.IO) {
+                            thumbnailStore.trimFolder(folderPreviewRetention)
+                        }
+                    },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                Text(stringResource(R.string.share_multi_dialog_body))
+            }
+        }
     }
 
     // DUP · the duplicate-ask dialog (owner request 2026-11-29): "This
