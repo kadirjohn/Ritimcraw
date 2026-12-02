@@ -275,3 +275,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **HIZLANDIRMA (03-12):** 7.3 + 7.5 çıkarıldı (➖), 6.7 cihaz turuna; çiftler: 1.6+2.5, 4.3+4.6, 5.6+5.7. Tahmin ~8–10 saat.
 **WP 3.1 ✅ (03-12):** W3.1 f9ee6c95 → merge **575e07e4**; 5918/0 (worker). Kabul: 1 video şeridi sınırı (plan tek katman), eski projede sanal ses satırları. **W3.0** (3.0+2.5) açıldı; çalışanlar W5.2, W2.6, W3.0.
 **WP 2.6 ✅ (03-12):** W2.6 01d90131 → merge **b2c7ec8c**; 5922/0 (worker). Entegrasyon 575e07e4 EXIT 0. **W3.4** (Frame modu) açıldı; çalışanlar W5.2, W3.0, W3.4.
+**WP 5.2 ✅ (03-12):** W5.2 d7339aff → merge **7c53d6fc** (TimelineEdit çakışması: iki taraf korundu). Entegrasyon Android EXIT 0 + masaüstü 53 SUCCESS. **W5.3** (önizlemede renk) açıldı; çalışanlar W3.0, W3.4, W5.3.
