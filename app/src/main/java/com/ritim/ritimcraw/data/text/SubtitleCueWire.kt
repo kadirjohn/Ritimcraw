@@ -166,4 +166,16 @@ object SubtitleGrid {
             val end = maxOf(frameOf(styled.cue.endUs, fps), start + 1)
             frame >= start && frame < end
         }
+
+    /** WP 3.0: [frameOf] on the exact project rate (round(us * num / (den * 1e6))); whole rates = the Int rule. */
+    fun frameOf(us: Long, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Int =
+        if (rate.den == 1) frameOf(us, rate.num) else rate.usToFrame(us.toDouble()).roundToInt()
+
+    /** WP 3.0: [cuesAt] on the exact project rate. */
+    fun cuesAt(cues: List<StyledCue>, frame: Int, rate: com.ritim.ritimcraw.data.timeline.FrameRate): List<StyledCue> =
+        if (rate.den == 1) cuesAt(cues, frame, rate.num) else cues.filter { styled ->
+            val start = frameOf(styled.cue.startUs, rate)
+            val end = maxOf(frameOf(styled.cue.endUs, rate), start + 1)
+            frame >= start && frame < end
+        }
 }

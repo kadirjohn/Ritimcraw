@@ -381,7 +381,7 @@ internal fun TimelineSurface(
                         viewportPx = viewportPx,
                         laneHeight = laneHeight,
                         playhead = playhead,
-                        fps = fps,
+                        fps = project.output.rate,
                         selectedClipId = selectedClipId,
                         sourceNames = sourceNames,
                         filmstripCache = filmstripCache,
@@ -889,7 +889,7 @@ private fun TimelineTrackLane(
     viewportPx: Int,
     laneHeight: Dp,
     playhead: () -> Double,
-    fps: Int,
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
     filmstripCache: SnapshotStateMap<String, ImageBitmap>,
@@ -991,7 +991,7 @@ private fun ClipBlock(
     viewportPx: Int,
     clipHeight: Dp,
     playhead: () -> Double,
-    fps: Int,
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     showFilmstrip: Boolean,
     selected: Boolean,
     label: String,
@@ -1155,9 +1155,9 @@ private fun ClipBlock(
                         val off = sliceOffset()
                         for (i in cues.indices) {
                             val cue = cues[i].cue
-                            val x0 = (cue.startUs * fps / 1_000_000.0 - clip.timelineRange.start) *
+                            val x0 = (fps.usToFrame(cue.startUs.toDouble()) - clip.timelineRange.start) *
                                 pxPerFrame - off
-                            val x1 = (cue.endUs * fps / 1_000_000.0 - clip.timelineRange.start) *
+                            val x1 = (fps.usToFrame(cue.endUs.toDouble()) - clip.timelineRange.start) *
                                 pxPerFrame - off
                             val left = max(x0, 0.0)
                             val right = min(x1, size.width.toDouble())

@@ -14,7 +14,8 @@ import kotlin.math.floor
  *
  *   (sx, sy) = canvasToSource * (x + 0.5, y + 0.5)
  *
- * outside the placement's sourceClip (the crop, in buffer px) -> BLACK
+ * outside the placement's sourceClip (the crop, in buffer px) -> the
+ * project BACKGROUND (black by default; WP 2.5)
  * (letterbox / pillarbox / the uncovered corners of a rotation); inside ->
  * bilinear over pixel centers (sx - 0.5, sy - 0.5), clamped to the clip's
  * own pixel span (a crop edge never bleeds the cropped-away pixels in —
@@ -41,7 +42,12 @@ object CanvasCompositor {
         out: ByteArray,
         outW: Int,
         outH: Int,
+        /** (WP 2.5) The empty area's colour, 0xRRGGBB (output.background); 0 = black, the old bytes. */
+        backgroundRgb: Int = 0x000000,
     ) {
+        val bgR = ((backgroundRgb shr 16) and 0xFF).toByte()
+        val bgG = ((backgroundRgb shr 8) and 0xFF).toByte()
+        val bgB = (backgroundRgb and 0xFF).toByte()
         require(srcW > 0 && srcH > 0 && src.size >= srcW * srcH * 3) {
             "source $srcW x $srcH does not fit ${src.size} bytes"
         }
@@ -75,9 +81,9 @@ object CanvasCompositor {
                 if (xSpan.isEmpty() || ySpan.isEmpty() ||
                     sx < clip.left || sx >= clip.right || sy < clip.top || sy >= clip.bottom
                 ) {
-                    out[oi++] = 0
-                    out[oi++] = 0
-                    out[oi++] = 0
+                    out[oi++] = bgR
+                    out[oi++] = bgG
+                    out[oi++] = bgB
                     continue
                 }
                 val fx = (sx - 0.5).coerceIn(minX, maxX)

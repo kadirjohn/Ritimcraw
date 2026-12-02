@@ -124,9 +124,7 @@ class CreateProjectFormTest {
     fun rate_choices_delivery_still_and_background() {
         var f = r.initial(proposed)
         assertEquals(ProjectFormats.FPS_PRESETS, r.rateChoices(f))
-        assertNull(r.fractionalGrid(f))
         f = r.withRate(f, FrameRate.NTSC_59_94)
-        assertEquals(60, r.fractionalGrid(f))
         val odd = f.copy(format = f.format.copy(rate = FrameRate(48)))
         assertEquals(10, r.rateChoices(odd).size)
         f = r.withDelivery(f, DeliveryProfile.PQ)

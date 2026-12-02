@@ -67,6 +67,8 @@ fun ProjectCanvasPreview(
      */
     still: Bitmap? = null,
     stillFrame: SourceFrame? = null,
+    /** (WP 2.5) The project background (0xRRGGBB): the canvas' empty area, as the export fills it. */
+    backgroundRgb: Int = 0x000000,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -74,7 +76,7 @@ fun ProjectCanvasPreview(
             modifier = Modifier
                 .aspectRatio(canvas.aspect)
                 .clipToBounds()
-                .background(Color.Black)
+                .background(Color(0xFF000000L or (backgroundRgb.toLong() and 0xFFFFFFL)))
                 .semantics { this.contentDescription = contentDescription },
         ) {
             if (still != null && stillFrame != null && !still.isRecycled) {

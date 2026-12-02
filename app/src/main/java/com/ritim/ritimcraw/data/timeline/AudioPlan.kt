@@ -31,8 +31,9 @@ import kotlin.math.sin
  * window, the mix-domain span, and the per-sample mix gains.
  *
  * TIME CONTRACT (reused, not forked): the project frame grid IS the
- * timebase. A grid position g (frames, project fps) is the time
- * g / fps seconds; in samples at rate R that is round(g * R / fps).
+ * timebase. A grid position g (frames, project rate num/den) is the time
+ * g * den / num seconds; in samples at rate R that is round(g * R * den / num)
+ * (WP 3.0 — whole rates: den = 1, the old round(g * R / fps)).
  * The conversion goes THROUGH AudioTrackOps.exportStartMs +
  * msToSamples — the AUD-06 single conversion point — never through a
  * private multiply. [AudioPlan.sampleAt] is that composition; the
@@ -69,13 +70,24 @@ object AudioPlan {
      * in [projectFrames]; EDGE-NEAREST (round), the audio twin of the
      * video export's frame-nearest mapping.
      */
-    fun sampleAt(projectFrames: Double, rateHz: Int, projectFps: Int): Long {
+    fun sampleAt(projectFrames: Double, rateHz: Int, projectFps: Int): Long =
+        sampleAt(projectFrames, rateHz, gridRate(projectFps))
+
+    /**
+     * WP 3.0: [sampleAt] on the EXACT project rate — g frames are g * den / num
+     * seconds, so a 29.97 project's audio never drifts against its video
+     * (both read the same rational clock). Whole rates: identical numbers.
+     */
+    fun sampleAt(projectFrames: Double, rateHz: Int, projectRate: FrameRate): Long {
         require(rateHz > 0) { "rate $rateHz must be > 0 (AUD-06: never assumed)" }
-        val ms = AudioTrackOps.exportStartMs(projectFrames, projectFps)
-            ?: throw IllegalArgumentException(
-                "project fps $projectFps is not a usable timebase",
-            )
+        val ms = AudioTrackOps.exportStartMs(projectFrames, projectRate)
         return AudioTrackOps.msToSamples(ms, rateHz)
+    }
+
+    /** An Int fps as a rate; a non-positive one fails loud (never a guessed grid). */
+    private fun gridRate(projectFps: Int): FrameRate {
+        require(projectFps > 0) { "project fps $projectFps is not a usable timebase" }
+        return FrameRate(projectFps)
     }
 
     /**
@@ -101,6 +113,14 @@ object AudioPlan {
         sourceRateHz: Int,
         mixRateHz: Int,
         projectFps: Int,
+    ): AudioPlacement = placementOf(clip, sourceRateHz, mixRateHz, gridRate(projectFps))
+
+    /** WP 3.0: [placementOf] on the exact project rate. */
+    fun placementOf(
+        clip: TimelineClip,
+        sourceRateHz: Int,
+        mixRateHz: Int,
+        projectFps: FrameRate,
     ): AudioPlacement = AudioPlacement(
         sourceRateHz = sourceRateHz,
         mixRateHz = mixRateHz,
@@ -122,12 +142,13 @@ object AudioPlan {
      * is how the mixer and [sourceSampleAtMixOffset] stop disagreeing by up
      * to one sample (inventory §7.4 G8).
      */
-    fun exactSampleAt(projectFrames: Double, rateHz: Int, projectFps: Int): Double {
+    fun exactSampleAt(projectFrames: Double, rateHz: Int, projectFps: Int): Double =
+        exactSampleAt(projectFrames, rateHz, gridRate(projectFps))
+
+    /** WP 3.0: [exactSampleAt] on the exact project rate. */
+    fun exactSampleAt(projectFrames: Double, rateHz: Int, projectRate: FrameRate): Double {
         require(rateHz > 0) { "rate $rateHz must be > 0 (AUD-06: never assumed)" }
-        val ms = AudioTrackOps.exportStartMs(projectFrames, projectFps)
-            ?: throw IllegalArgumentException(
-                "project fps $projectFps is not a usable timebase",
-            )
+        val ms = AudioTrackOps.exportStartMs(projectFrames, projectRate)
         return ms * rateHz / 1000.0
     }
 
@@ -153,9 +174,18 @@ object AudioPlan {
         placement: AudioPlacement,
         mixOffset: Long,
         projectFps: Int,
+    ): Long = sourceSampleAtMixOffset(clip, placement, mixOffset, gridRate(projectFps))
+
+    /** WP 3.0: [sourceSampleAtMixOffset] on the exact project rate (j = offset * num / (den * mixRate)). */
+    fun sourceSampleAtMixOffset(
+        clip: TimelineClip,
+        placement: AudioPlacement,
+        mixOffset: Long,
+        projectRate: FrameRate,
     ): Long {
-        val j = mixOffset.toDouble() * projectFps / placement.mixRateHz
-        return sampleAt(clip.sourceRange.start + j, placement.sourceRateHz, projectFps)
+        val j = if (projectRate.den == 1) mixOffset.toDouble() * projectRate.num / placement.mixRateHz
+        else mixOffset.toDouble() * projectRate.num / projectRate.den / placement.mixRateHz
+        return sampleAt(clip.sourceRange.start + j, placement.sourceRateHz, projectRate)
     }
 
     /**
@@ -398,8 +428,9 @@ object AudioPlan {
         videoOwnAudio: Boolean = false,
     ): AudioMixPlan {
         require(mixRateHz > 0) { "mix rate $mixRateHz must be > 0" }
-        val fps = project.output.fps
-        require(fps > 0) { "project fps $fps is not a usable timebase" }
+        require(project.output.fps > 0) { "project fps ${project.output.fps} is not a usable timebase" }
+        // WP 3.0: the exact rate (29.97 = 30000/1001), the video's own clock.
+        val fps = project.output.rate
         val audioTrackIds = project.tracks
             .filter { it.kind == TrackKind.AUDIO }
             .map { it.id }

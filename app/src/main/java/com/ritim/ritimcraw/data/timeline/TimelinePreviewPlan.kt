@@ -32,8 +32,8 @@ import kotlin.math.roundToInt
  * and a playhead on an empty timeline answers black, never an index
  * past the end.
  *
- * PLAYBACK GRID: the movie's timebase is the project fps — output
- * frame i lands at i * 1_000_000 us / fps (the exporter's own pts
+ * PLAYBACK GRID: the movie's timebase is the project rate — output
+ * frame i lands at rate.frameToUs(i) = i * den * 1e6 / num (the exporter's own pts
  * rule; the preview plays the same grid the muxer writes). [ptsUs]
  * hands that uniform grid to the playback loop as the LongArray the
  * editor's PtsTimeline pacing already consumes.
@@ -64,6 +64,10 @@ class TimelinePreviewPlan(
     val canvasHeight: Int = 0,
     /** (WP 3.3) Each clip's decoded transform by clip id (missing -> FILL, the legacy look). */
     val transforms: Map<String, ClipTransform> = emptyMap(),
+    /** (WP 3.0) The exact grid rate; [fps] is its nominal. Default: [fps]/1 (a hand-built plan). */
+    val rate: FrameRate = FrameRate(maxOf(fps, 1)),
+    /** (WP 2.5) The canvas' empty-area colour (0xRRGGBB, output.background). */
+    val backgroundRgb: Int = 0x000000,
 ) {
 
     /** (WP 3.3) [clipId]'s transform: the decoded one, or the default (FILL). */
@@ -186,7 +190,7 @@ class TimelinePreviewPlan(
      * by construction; an empty plan answers an empty array.
      */
     fun ptsUs(): LongArray =
-        LongArray(totalFrames) { i -> i.toLong() * 1_000_000L / fps }
+        LongArray(totalFrames) { i -> rate.frameToUs(i.toLong()) }
 
     companion object {
 
@@ -223,6 +227,8 @@ class TimelinePreviewPlan(
                 // The exporter decodes the same field the same way
                 // (ClipTransformWire.decode): one transform, two executors.
                 transforms = project.clips.associate { it.id to ClipTransformWire.decode(it.transform) },
+                rate = export.rate,
+                backgroundRgb = export.backgroundRgb,
             )
         }
     }

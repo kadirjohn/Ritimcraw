@@ -844,9 +844,10 @@
     <string name="timeline_settings_custom_hint">Projenin kendi boyutu</string>
     <string name="timeline_settings_fps_value">%1$d fps</string>
     <string name="timeline_settings_fps_hint">Projenin kare ızgarası</string>
-    <string name="timeline_settings_help_resolution">Zaman çizelgesinin dışa aktardığı filmin boyutu. Klipler kareyi dolduracak şekilde ölçeklenir; taşan kısım ortadan kırpılır.</string>
+    <string name="timeline_settings_help_resolution">Zaman çizelgesinin dışa aktardığı filmin boyutu. Sığdır ve Doldur klipleri yeni kareye kendiliğinden yeniden oturur; özel yerleşim göreli konumunu ve boyutunu korur. Tek geri alma her şeyi geri getirir.</string>
     <string name="timeline_settings_help_fps">Projenin kare hızı. Değiştirmek her klibi yeniden zamanlar; film saniye cinsinden aynı uzunlukta kalır, kareler uyması için tekrarlanır ya da atlanır, karıştırılmaz. Tek bir geri alma her şeyi geri getirir.</string>
-    <string name="timeline_settings_help_orientation">Çıktının genişlik ve yüksekliğini yer değiştirir. Klipler yeni kareyi dolduracak şekilde ölçeklenir; taşan kısım ortadan kırpılır.</string>
+    <string name="timeline_settings_help_orientation">Çıktının genişlik ve yüksekliğini yer değiştirir. Sığdır ve Doldur klipleri yeni kareye kendiliğinden yeniden oturur; özel yerleşim göreli konumunu korur.</string>
+    <string name="timeline_settings_help_background">Kanvasta resmin örtmediği her yeri (sinema şeritleri ve boşluklar) önizlemede ve dışa aktarmada doldurur.</string>
     <string name="timeline_clip_info">Seçili klip: %1$s</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
@@ -1282,7 +1283,6 @@
     <string name="create_project_output_size">Çıktı: %1$d×%2$d</string>
     <string name="create_project_fps">Kare hızı</string>
     <string name="create_project_fps_value">%1$s fps</string>
-    <string name="create_project_fps_fraction_note">Tam değer kaydedilir. Bu sürümde zaman çizelgesi ve dışa aktarma hâlâ %1$d fps ızgarasında çalışır.</string>
     <string name="create_project_delivery">Teslim profili</string>
     <string name="create_project_delivery_sdr">709 SDR</string>
     <string name="create_project_delivery_hlg">HLG</string>
@@ -1302,7 +1302,6 @@
     <string name="create_project_bg_custom">Özel</string>
     <string name="create_project_bg_hex">Renk (#RRGGBB)</string>
     <string name="create_project_bg_error">Rengi #RRGGBB biçiminde girin</string>
-    <string name="create_project_bg_note">Projeyle kaydedilir. Bu sürümde önizleme ve dışa aktarma kanvasın boş kısmını hâlâ siyahla doldurur.</string>
     <string name="create_project_encoder_size">Bu cihazın H.264 ve HEVC kodlayıcıları %1$d×%2$d üretemiyor.</string>
     <string name="create_project_encoder_rate">Bu cihazın kodlayıcıları %1$d×%2$d boyutunu %3$s fps’te üretemiyor.</string>
     <string name="create_project_encoder_alignment">Bu cihazın kodlayıcıları %1$d×%2$d yerine farklı bir boyut adımı istiyor.</string>

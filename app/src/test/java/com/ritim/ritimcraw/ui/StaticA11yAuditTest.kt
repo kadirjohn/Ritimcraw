@@ -754,6 +754,9 @@ class StaticA11yAuditTest {
         // kind glyph (Video / Audio / Image), beside the row's own label Text
         // in the row's clickable; the old add dialog's thumbnail Image moved
         // into AddClipThumb unchanged (net 0) — reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 67
+        // (WP 2.5 settings sheet, 2026-12-02) 67 -> 66 (-1): the sheet's
+        // private OptionRow (its selected-check icon) is gone — the sub-pages
+        // now draw the WP 2.4 chip pickers.
+        const val DECORATIVE_NULL_COUNT = 66
     }
 }

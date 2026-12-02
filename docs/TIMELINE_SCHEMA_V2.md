@@ -49,7 +49,7 @@ Global dosyanın kök sürümü **yükseltilmedi** (envanter R1.2 seçenek b): e
 
 ### 2.1 Rasyonel fps (D7)
 
-* `fps: Int` **nominal kare ızgarası** olarak kalır; bütün zamanlama hesabı onunla çalışır → bu WP'de davranış değişmez.
+* `fps: Int` **nominal kare sayacı** olarak kalır (zaman kodu etiketi, cetvel adımı; NDF). **WP 3.0'dan beri** kare↔zaman dönüşümlerinin hepsi (export PTS, ses örneği, altyazı, oynatma, retime) `rate` ile yapılır — bkz. [RATIONAL_FPS.md](RATIONAL_FPS.md). Tamsayı fps'te iki değer aynıdır, çıktı bayt-eşittir.
 * `TimelineOutput.rate` (`FrameRate(num, den)`): `fpsNum/fpsDen` yalnız **`fps` ile uyumluysa** (`round(num/den) == fps`) geçerlidir; değilse `fps/1` kullanılır. Böylece `output.copy(fps = 24)` gibi yalnız Int bilen bir düzenleme eski çifti sessizce geçersiz kılar, tutarsızlık oluşmaz. Tutarlı değişiklik için `withRate(FrameRate)`.
 * Okuma: `fps: 29.97` (Double) → `fps=30`, `30000/1001` (**eskiden 29'a kesiliyordu**). `fps` Int + `fpsNum/fpsDen` → uyumluysa kabul. Uyumsuzsa **tamsayı `fps` kazanır**, ham çift `output.extras["invalid:fpsNum"/"invalid:fpsDen"]` altında korunur, rapor `FPS_RATIONAL_INCONSISTENT`. Yalnız çift varsa (fps yok) çift ikisini de belirler. Geçersiz (≤0, >100000, tür hatası) → 30 + ham değer `invalid:fps`.
 * Eşleme (`FrameRate.fromDecimal`): 23.976→24000/1001, 29.97→30000/1001, 47.952, 59.94→60000/1001, 119.88; tam sayılar → n/1; diğer kesirler indirgenmiş binde (12.5→25/2).
@@ -63,7 +63,7 @@ Global dosyanın kök sürümü **yükseltilmedi** (envanter R1.2 seçenek b): e
 
 | Alan | Tip | Varsayılan (yok / yanlış tür) | Not |
 | --- | --- | --- | --- |
-| `output.background` | `"#RRGGBB"` dizgesi | `#000000` (siyah) | kanvasın boş alanı; bugün önizleme/export hâlâ siyah çizer (okuyucu sonraki WP) |
+| `output.background` | `"#RRGGBB"` dizgesi | `#000000` (siyah) | kanvasın boş alanı (FIT/CUSTOM boşluğu, boşluk kareleri); WP 2.5'ten beri önizleme (`ProjectCanvasPreview`) ve export (`CanvasCompositor`, boşluk karesi) bu rengi çizer |
 | `output.stillDurationUs` | tam sayı µs, 100 000…600 000 000 | 3 000 000 (3 sn, plan §8) | resim kliplerinin varsayılan süresi (W3.2 okur) |
 
 * **Sürüm artışı yok, model/tel değişmedi:** iki alan `TimelineOutput.extras` (D17 kanalı) içinde taşınır; tipli okuma/yazma `data/timeline/TimelineOutputFields.kt`. 1.2'den beri her sürüm onları bilinmeyen alan olarak korur ve aynen geri yazar; eski bir sürümde açılan proje bu ayarları kaybetmez.
@@ -139,7 +139,7 @@ Depo eklemeleri: `createWithId(id, ...)` (var olan projeyi asla ezmez; yalnız b
 
 **3.x (resim/ses klibi, transform, rasyonel zaman)**
 * `ClipKind`, `linkId`, `transform` yer tutucuları yorumlanmaya başlarken **yeni tür eklemek eski sürümleri bozmaz**: bilinmeyen `kind` karantinaya girer, bilinmeyen `TrackKind` `UnknownTrack` olur — ama bu yalnız **bu WP'yi içeren** sürümlerde geçerli. Yeni tür eklemeden önce bu sürümün yayıncı olduğundan emin ol.
-* `TimelineOps.retime`/`AudioPlan.sampleAt`/`exportStartMs` hâlâ Int fps kullanır; `output.rate` hazır (D7, WP 3.0). Rasyonel kullanıma geçerken `rate.nominal == fps` değişmezini koru.
+* WP 3.0: `TimelineOps.retime`/`AudioPlan.sampleAt`/`exportStartMs` `FrameRate` aşırı yüklemeleriyle rasyonel; Int sürümler `FrameRate(fps)`'e devreder. `rate.nominal == fps` değişmezi `withRate` ile korunur.
 * `TimelineOps.split` yeni klip alanlarını (kind/grade/transform/extras) sağ parçaya kopyalar, `linkId`'yi atar: A/V çiftini `linkId` ile bağlarken split'in sağ çifte **yeni** `linkId` vermesi 3.x'in işi.
 * Yeni `TimelineClip` alanı eklerken: `TimelineWire` `decodeClip`/`encodeClip` + `extras` çakışmasını (`putIfAbsent`) güncelle; `TimelineSchemaFuzzTest` gözden geçir.
 

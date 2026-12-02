@@ -49,8 +49,8 @@ fun CaptionPreviewOverlay(
     cues: List<StyledCue>,
     /** The output frame index the playhead sits on (the plan's own answer). */
     frame: Int,
-    /** The project's fps — the µs -> frame rule's timebase. */
-    fps: Int,
+    /** The project's exact rate (WP 3.0) — the µs -> frame rule's timebase. */
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     /** The preview frame's own width/height (the fitted rect's aspect source). */
     frameWidthPx: Int,
     frameHeightPx: Int,

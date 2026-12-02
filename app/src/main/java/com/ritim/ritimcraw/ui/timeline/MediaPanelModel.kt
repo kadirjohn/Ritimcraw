@@ -353,6 +353,8 @@ object MediaPanelPlanner {
         hasAudioPair: (MediaSource) -> Boolean,
         newId: () -> String,
         gradeSnapshotFor: ((sourceId: String) -> com.ritim.ritimcraw.data.project2.JsonValue?)? = null,
+        /** WP 3.0: the source's measured fps (null = unknown: derived from durationUs, else the frame count). */
+        sourceFps: (MediaSource) -> Double? = { null },
     ): MediaAddPlan? {
         if (!type.addable) return null
         val sources = picked.filter { type.matches(it.kind) && it.access == Access.OK }
@@ -366,7 +368,7 @@ object MediaPanelPlanner {
                 val audioTrackId = project.tracks.firstOrNull { it.kind == TrackKind.AUDIO }?.id
                 for (s in sources) {
                     val start = TimelineGeometry.appendStart(current, videoTrackId)
-                    val duration = TimelineGeometry.addDuration(s.frameCount)
+                    val duration = TimelineGeometry.addDuration(s.frameCount, sourceFps(s), s.durationUs, project.output.rate)
                     val clip = TimelineClip(
                         id = newId(),
                         trackId = videoTrackId,
@@ -399,7 +401,7 @@ object MediaPanelPlanner {
                 if (audioTracks.isEmpty()) return null
                 var from = playhead.coerceAtLeast(0.0)
                 for (s in sources) {
-                    val duration = audioDurationFrames(s.durationUs, project.output.fps)
+                    val duration = audioDurationFrames(s.durationUs, project.output.rate)
                     var bestTrack = audioTracks[0].id
                     var bestStart = Double.POSITIVE_INFINITY
                     for (t in audioTracks) {
@@ -455,6 +457,12 @@ object MediaPanelPlanner {
     fun audioDurationFrames(durationUs: Long, fps: Int): Double {
         if (durationUs <= 0L || fps <= 0) return TimelineGeometry.UNKNOWN_DURATION_FRAMES
         return floor(durationUs.toDouble() * fps / 1_000_000.0).coerceAtLeast(1.0)
+    }
+
+    /** WP 3.0: [audioDurationFrames] on the exact project rate (floor(durationUs * num / (den * 1e6))). */
+    fun audioDurationFrames(durationUs: Long, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Double {
+        if (durationUs <= 0L) return TimelineGeometry.UNKNOWN_DURATION_FRAMES
+        return floor(rate.usToFrame(durationUs.toDouble())).coerceAtLeast(1.0)
     }
 
     /**

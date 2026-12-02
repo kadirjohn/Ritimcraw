@@ -70,7 +70,7 @@ class SubtitleBurnIn(
         width: Int,
         height: Int,
         frame: Int,
-        fps: Int,
+        fps: com.ritim.ritimcraw.data.timeline.FrameRate,
         cues: List<StyledCue>,
     ) {
         if (cues.isEmpty()) return

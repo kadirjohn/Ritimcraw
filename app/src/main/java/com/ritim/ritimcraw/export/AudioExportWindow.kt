@@ -60,10 +60,23 @@ data class AudioExportWindow(
             inFrame: Int = 0,
             outFrame: Int = totalFrames,
         ): AudioExportWindow {
+            require(fps > 0) { "project fps $fps is not a usable timebase" }
+            return of(totalMixSamples, totalFrames, com.ritim.ritimcraw.data.timeline.FrameRate(fps), mixRateHz, inFrame, outFrame)
+        }
+
+        /** WP 3.0: the window on the exact project rate (29.97: frame edges at i * 1001 / 30000 s). */
+        fun of(
+            totalMixSamples: Long,
+            totalFrames: Int,
+            rate: com.ritim.ritimcraw.data.timeline.FrameRate,
+            mixRateHz: Int,
+            inFrame: Int = 0,
+            outFrame: Int = totalFrames,
+        ): AudioExportWindow {
             val inF = inFrame.coerceIn(0, totalFrames)
             val outF = outFrame.coerceIn(0, totalFrames)
-            val start = AudioPlan.sampleAt(inF.toDouble(), mixRateHz, fps).coerceIn(0L, totalMixSamples)
-            val videoEnd = AudioPlan.sampleAt(outF.toDouble(), mixRateHz, fps)
+            val start = AudioPlan.sampleAt(inF.toDouble(), mixRateHz, rate).coerceIn(0L, totalMixSamples)
+            val videoEnd = AudioPlan.sampleAt(outF.toDouble(), mixRateHz, rate)
             val end = minOf(totalMixSamples, videoEnd).coerceAtLeast(start)
             val frames = end - start
             val edge = (mixRateHz.toLong() * EDGE_FADE_MS / 1000).toInt().coerceAtLeast(1)

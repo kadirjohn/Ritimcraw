@@ -85,6 +85,13 @@ data class TimelineExportPlan(
     val skips: List<ClipSkip>,
     /** True when the project holds AUDIO-track clips (the audio leg, not this plan, handles them). */
     val audioSkipped: Boolean,
+    /**
+     * (WP 3.0) The EXACT grid rate (output.rate); [fps] is its nominal. Output
+     * frame i is at rate.frameToUs(i) — the movie's pts. Default [fps]/1.
+     */
+    val rate: FrameRate = FrameRate(maxOf(fps, 1)),
+    /** (WP 2.5) The canvas' empty-area colour, 0xRRGGBB (output.background); 0 = black. */
+    val backgroundRgb: Int = 0x000000,
 ) {
     /**
      * One run of output frames: a clip's decoded frames, or a black gap.
@@ -182,6 +189,9 @@ data class TimelineExportPlan(
         ): TimelineExportPlan {
             val projectFps = project.output.fps
             require(projectFps > 0) { "project fps $projectFps is not a usable timebase" }
+            // WP 3.0: the exact rate drives the source mapping (den == 1: the same Double as before).
+            val projectRate = project.output.rate
+            val projectRateValue = projectRate.value
             val width = (project.output.width / 2) * 2
             val height = (project.output.height / 2) * 2
             require(width >= 2 && height >= 2) {
@@ -263,7 +273,7 @@ data class TimelineExportPlan(
                 val sourceFrames = ArrayList<Int>(outEnd - outStart)
                 for (i in 0 until (outEnd - outStart)) {
                     val pos = clip.sourceRange.start + (j0 + i)
-                    val f = (pos * sourceFps / projectFps).roundToInt()
+                    val f = (pos * sourceFps / projectRateValue).roundToInt()
                     sourceFrames.add(f.coerceIn(0, realFrames - 1))
                 }
                 entries.add(Entry.Clip(clip.id, gate.sourceId, outStart, sourceFrames))
@@ -283,6 +293,8 @@ data class TimelineExportPlan(
                 entries = entries,
                 skips = skips,
                 audioSkipped = audioSkipped,
+                rate = projectRate,
+                backgroundRgb = TimelineOutputFields.backgroundRgb(project.output),
             )
         }
 
