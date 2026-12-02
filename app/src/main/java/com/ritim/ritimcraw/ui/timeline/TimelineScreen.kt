@@ -1,8 +1,6 @@
 package com.ritim.ritimcraw.ui.timeline
 
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.Animatable
@@ -52,11 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -74,7 +70,11 @@ import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.audio.AudioTrackOps
 import com.ritim.ritimcraw.data.metadata.FieldStatus
 import com.ritim.ritimcraw.data.metadata.MetadataStore
+import com.ritim.ritimcraw.data.timeline.CanvasSize
+import com.ritim.ritimcraw.data.timeline.ClipTransform
 import com.ritim.ritimcraw.data.timeline.FrameRange
+import com.ritim.ritimcraw.data.timeline.RenderGraph
+import com.ritim.ritimcraw.data.timeline.StageFrame
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineHistory
@@ -1086,6 +1086,21 @@ fun TimelineScreen(
         // not belong in a Bundle anyway.
         var previewFrame by remember { mutableStateOf<PreviewFrame?>(null) }
 
+        // (WP 3.5) The render graph the preview walks — the SAME graph the
+        // export walks (RenderGraph.IDENTITY in this WP: no stage runs, the
+        // frames are unchanged). POST_CLIP runs on each freshly rendered
+        // frame; the POST_COMPOSITE slot is the canvas draw's (see
+        // ProjectCanvasPreview / docs/CLIP_TRANSFORM.md — a non-identity
+        // composite stage needs the GL composite WP 5.2 brings).
+        val renderGraph = PreviewRenderGraph
+        val currentClipId by rememberUpdatedState(clipAt?.clipId)
+        fun postClip(clipId: String?, pf: PreviewFrame): PreviewFrame {
+            if (clipId != null && !renderGraph.isIdentityFor(clipId)) {
+                renderGraph.runPostClip(clipId, StageFrame.Argb(pf.argb, pf.width, pf.height))
+            }
+            return pf
+        }
+
         /** Renders one plan position at [maxDim] (the loop's tick). */
         suspend fun renderPlanFrame(outputFrame: Int, maxDim: Int) {
             val at = plan?.atOutputFrame(outputFrame) ?: return
@@ -1100,7 +1115,7 @@ fun TimelineScreen(
                         previewFrame = null
                     } else {
                         s.render(f.sourceFrame, NeutralGrade, maxDim)
-                            .getOrNull()?.let { previewFrame = it }
+                            .getOrNull()?.let { previewFrame = postClip(f.clipId, it) }
                     }
                 }
             }
@@ -1192,7 +1207,7 @@ fun TimelineScreen(
                         s.renderCached(
                             t.sourceFrame, NeutralGrade, tier.maxDim,
                             renderClass = tier.renderClass,
-                        ).getOrNull()
+                        ).getOrNull()?.let { postClip(currentClipId, it) }
                     },
                     publish = { previewFrame = it },
                 )
@@ -1480,48 +1495,54 @@ fun TimelineScreen(
                 // shows what the playhead sits on — the plan's frame
                 // through the session, or black (a gap, an unopened
                 // clip, an empty timeline renders its honest empty
-                // text over the black). Fit inside a black letterboxed
-                // box (the editor's PreviewSurface display pattern):
-                // never stretch, never crop.
+                // text over the black). (WP 3.3) The region draws the
+                // PROJECT CANVAS (ProjectCanvasPreview): a box of the
+                // export's own output aspect, the clip placed in it by
+                // its ClipTransform through the same TransformMath the
+                // export samples — letterbox, pillarbox and the output
+                // crop now show here exactly as they encode (TL-P1).
                 Box(
                     modifier = Modifier
                         .weight(PreviewWeight)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .clipToBounds()
-                        .background(Color.Black),
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                     contentAlignment = Alignment.Center,
                 ) {
                     val f = previewFrame
-                    if (f != null) {
-                        Image(
-                            bitmap = remember(f) { f.toImageBitmap() },
-                            contentDescription = stringResource(R.string.timeline_preview),
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else if (displayProject.clips.isEmpty()) {
+                    val canvas = CanvasSize.of(displayProject.output) ?: FallbackCanvas
+                    ProjectCanvasPreview(
+                        frame = f,
+                        canvas = canvas,
+                        transform = clipAt?.let { plan?.transformOf(it.clipId) } ?: ClipTransform.DEFAULT,
+                        metadataOrientationDeg = session?.orientationDeg ?: 0,
+                        contentDescription = stringResource(R.string.timeline_preview),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        // (F4-1) The caption overlay: the movie's cue track
+                        // at the playhead's frame, drawn OVER the canvas in
+                        // the UI layer (the GPU preview chain untouched).
+                        // It sits on the CANVAS — the frame the export
+                        // burns captions into — never on a letterbox bar
+                        // outside it. A frame with no visible cues
+                        // composes nothing.
+                        if (movieCues.isNotEmpty()) {
+                            CaptionPreviewOverlay(
+                                cues = movieCues,
+                                frame = captionFrame,
+                                fps = displayProject.output.fps,
+                                frameWidthPx = canvas.width,
+                                frameHeightPx = canvas.height,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    if (f == null && displayProject.clips.isEmpty()) {
                         Text(
                             stringResource(R.string.timeline_empty),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // (F4-1) The caption overlay: the movie's cue track
-                    // at the playhead's frame, drawn OVER the preview in
-                    // the UI layer (the GPU preview chain untouched).
-                    // The fitted rect follows the preview frame's own
-                    // aspect — captions sit on the picture, never in a
-                    // letterbox bar. A frame with no visible cues
-                    // composes nothing.
-                    if (movieCues.isNotEmpty()) {
-                        CaptionPreviewOverlay(
-                            cues = movieCues,
-                            frame = captionFrame,
-                            fps = displayProject.output.fps,
-                            frameWidthPx = f?.width ?: 0,
-                            frameHeightPx = f?.height ?: 0,
-                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                     // TL-M3: zoom-to-fit toggle, pinned to the preview's
@@ -1791,6 +1812,12 @@ fun TimelineScreen(
  * lanes stay finger-grabbable at the bottom.
  */
 private const val PreviewWeight = 0.4f
+
+/** (WP 3.5) The timeline preview's render graph: the export's default, the empty graph. */
+private val PreviewRenderGraph: RenderGraph = RenderGraph.IDENTITY
+
+/** (WP 3.3) The canvas shown when the project's output size is unusable (the export refuses it too). */
+private val FallbackCanvas = CanvasSize(1920, 1080)
 private const val TracksWeight = 0.6f
 
 /**
@@ -1853,15 +1880,6 @@ private val TrackHeaderWidth = 88.dp
 /** The audio track's id, or null when the project has no audio track. */
 private fun audioTrackIdOf(project: TimelineProject): String? =
     project.tracks.firstOrNull { it.kind == TrackKind.AUDIO }?.id
-
-/**
- * One rendered frame → a Compose bitmap (the editor PreviewSurface's
- * private helper, mirrored here — the timeline's preview display is
- * the same Image/ContentScale.Fit pattern over the same PreviewFrame
- * shape, and ui/editor is not this screen's to import from).
- */
-private fun PreviewFrame.toImageBitmap(): androidx.compose.ui.graphics.ImageBitmap =
-    Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888).asImageBitmap()
 
 // ---------------------------------------------------------------------------
 // Track header + lane + clip blocks (TL-03)

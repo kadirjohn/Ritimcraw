@@ -253,6 +253,8 @@ class TimelineMp4ExporterTest {
         encoderFacts: () -> List<EncoderFacts> = { emptyList() },
         apiLevel: () -> Int = { 34 },
         audioSources: (() -> ExportAudioSources)? = null,
+        renderGraph: com.ritim.ritimcraw.data.timeline.RenderGraph =
+            com.ritim.ritimcraw.data.timeline.RenderGraph.IDENTITY,
     ): TimelineMp4Exporter {
         val fdOf = sources.keys.withIndex().associate { (i, id) -> id to 10 + i }
         return TimelineMp4Exporter(
@@ -271,6 +273,7 @@ class TimelineMp4ExporterTest {
             encoderFacts = encoderFacts,
             apiLevel = apiLevel,
             audioSources = audioSources,
+            renderGraph = renderGraph,
         )
     }
 
@@ -1537,4 +1540,149 @@ class TimelineMp4ExporterTest {
         assertEquals(0, frame[1].toInt() and 0xFF) // G = 0
         assertEquals(255, frame[2].toInt() and 0xFF) // B = 255
     }
+
+    // ---- WP 3.3: clip transforms on the project canvas ----
+
+    /** A noisy (non-solid) session so framing differences show in the bytes. */
+    private class NoiseSession(w: Int, h: Int, deg: Int = 0) : FakeSession(w, h, deg) {
+        private val w0 = w
+        private val h0 = h
+        override fun renderFrame(
+            handle: Long,
+            frameIndex: Int,
+            grade: GradeK,
+            lutPath: String?,
+            gyroPath: String?,
+            chainWire: FloatArray?,
+        ): ByteArray? {
+            super.renderFrame(handle, frameIndex, grade, lutPath, gyroPath, chainWire) ?: return null
+            val r = kotlin.random.Random(handle.toInt() * 1000 + frameIndex)
+            return ByteArray(w0 * h0 * 3) { r.nextInt(256).toByte() }
+        }
+    }
+
+    private fun projectWithTransform(transform: com.ritim.ritimcraw.data.project2.JsonValue?): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 8, height = 8, fps = 30),
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(
+                TimelineClip("a", "v", "s1", FrameRange(0.0, 3.0), FrameRange(0.0, 3.0), transform = transform),
+            ),
+        )
+
+    @Test
+    fun legacy_project_and_explicit_default_transform_export_byte_identically() {
+        // The visual-invariance proof for old projects: a clip WITHOUT the
+        // transform field (every pre-3.3 file) and the same clip with an
+        // explicit default transform (FILL, a newer build's unknown key kept)
+        // walk the SAME legacy rotate + fill seam and write the SAME bytes.
+        val explicitDefault = com.ritim.ritimcraw.data.timeline.ClipTransformWire.encode(
+            com.ritim.ritimcraw.data.timeline.ClipTransform.DEFAULT,
+            com.ritim.ritimcraw.data.project2.JsonValues.parse("""{"future":1}"""),
+        )
+        assertNotNull(explicitDefault)
+        val runs = listOf(null, explicitDefault).map { tr ->
+            val seamCalls = AtomicInteger()
+            val seam = RgbRotateScale { rgb, inW, inH, deg, outW, outH ->
+                seamCalls.incrementAndGet()
+                NativeRgbRotateScale.rotateScale(rgb, inW, inH, deg, outW, outH)
+            }
+            val writer = FakeWriter()
+            val e = exporter(NoiseSession(12, 6, 90), writer, rotateScale = seam)
+            val out = File(tmp.newFolder(), "t.mp4")
+            val result = runBlocking { e.export(timelineJob(projectWithTransform(tr)), out) }
+            assertEquals(State.DONE, result.state)
+            assertEquals(3, seamCalls.get()) // every clip frame through the legacy seam
+            writer.frames
+        }
+        assertEquals(runs[0].size, runs[1].size)
+        for (i in runs[0].indices) assertTrue("frame $i", runs[0][i].contentEquals(runs[1][i]))
+        // And the legacy bytes are exactly rotate(90) + aspectFill of the decode.
+        val decoded = kotlin.random.Random(10 * 1000 + 0).let { r -> ByteArray(12 * 6 * 3) { r.nextInt(256).toByte() } }
+        val up = RotationState.rotateRgb888(decoded, 12, 6, 90)
+        val legacy = RgbScale.aspectFill(up.rgb, up.width, up.height, 8, 8)
+        assertTrue(runs[0][0].contentEquals(YuvConverter.toI420(legacy, 8, 8)))
+    }
+
+    @Test
+    fun a_fit_transform_takes_the_canvas_compositor_with_black_bars() {
+        val fit = com.ritim.ritimcraw.data.timeline.ClipTransform(
+            mode = com.ritim.ritimcraw.data.timeline.ClipTransform.Mode.FIT,
+        )
+        val seamCalls = AtomicInteger()
+        val seam = RgbRotateScale { rgb, inW, inH, deg, outW, outH ->
+            seamCalls.incrementAndGet()
+            NativeRgbRotateScale.rotateScale(rgb, inW, inH, deg, outW, outH)
+        }
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        // 16x8 (2:1) source into an 8x8 canvas: FIT -> content rows 2..5, bars above/below.
+        val e = exporter(FakeSession(16, 8, 0, Triple(200, 200, 200)), writer, stageLog = lines::add, rotateScale = seam)
+        val out = File(tmp.root, "fit.mp4")
+        val result = runBlocking {
+            e.export(timelineJob(projectWithTransform(com.ritim.ritimcraw.data.timeline.ClipTransformWire.encode(fit))), out)
+        }
+        assertEquals(State.DONE, result.state)
+        assertEquals(0, seamCalls.get()) // never the legacy fill
+        assertTrue(lines.any { it.startsWith("timeline transform: clip=a fit") })
+        // The written frame is exactly the compositor's canvas, converted.
+        val src = ByteArray(16 * 8 * 3) { 200.toByte() }
+        val placement = com.ritim.ritimcraw.data.timeline.TransformMath.place(
+            fit,
+            com.ritim.ritimcraw.data.timeline.SourceFrame(
+                16, 8,
+                com.ritim.ritimcraw.data.timeline.SourceOrientation.IDENTITY,
+                com.ritim.ritimcraw.data.timeline.SourceOrientation.IDENTITY,
+            ),
+            8.0, 8.0,
+        )
+        val canvas = ByteArray(8 * 8 * 3)
+        com.ritim.ritimcraw.data.timeline.CanvasCompositor.composeRgb888(src, 16, 8, placement, canvas, 8, 8)
+        assertEquals(0, canvas[0].toInt()) // the top bar is black
+        assertEquals(200, canvas[(4 * 8 + 4) * 3].toInt() and 0xFF) // the picture
+        assertTrue(writer.frames[0].contentEquals(YuvConverter.toI420(canvas, 8, 8)))
+    }
+
+    @Test
+    fun render_graph_stages_run_once_per_decode_and_once_per_composed_frame() {
+        val clipStage = object : com.ritim.ritimcraw.data.timeline.RenderStage {
+            override val id = "clip"
+            override val isIdentity = false
+            var calls = 0
+            override fun apply(frame: com.ritim.ritimcraw.data.timeline.StageFrame) {
+                calls++
+            }
+        }
+        val compositeStage = object : com.ritim.ritimcraw.data.timeline.RenderStage {
+            override val id = "project"
+            override val isIdentity = false
+            var calls = 0
+            override fun apply(frame: com.ritim.ritimcraw.data.timeline.StageFrame) {
+                calls++
+                // In place: the whole canvas goes white.
+                java.util.Arrays.fill((frame as com.ritim.ritimcraw.data.timeline.StageFrame.Rgb888).rgb, 255.toByte())
+            }
+        }
+        val graph = com.ritim.ritimcraw.data.timeline.RenderGraph(
+            clipStages = { listOf(clipStage) },
+            compositeStages = listOf(compositeStage),
+        )
+        val session = FakeSession()
+        val writer = FakeWriter()
+        // Source at 15 fps on a 30 fps grid: every decoded frame repeats.
+        val e = exporter(
+            session, writer, renderGraph = graph,
+            fps = mapOf("s1" to 15.0, "s2" to 15.0),
+        )
+        val out = File(tmp.root, "graph.mp4")
+        val result = runBlocking { e.export(timelineJob(twoClipProject()), out) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(session.rendered.size, clipStage.calls) // once per DECODE
+        assertEquals(6, compositeStage.calls) // once per composed clip frame
+        assertTrue(session.rendered.size < 6) // the repeats reused the decode
+        val white = YuvConverter.toI420(ByteArray(4 * 4 * 3) { 255.toByte() }, 4, 4)
+        assertTrue(writer.frames[0].contentEquals(white))
+        assertFalse(writer.frames[3].contentEquals(white)) // a gap is not composed
+    }
+
 }

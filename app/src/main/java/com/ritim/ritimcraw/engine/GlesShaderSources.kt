@@ -3670,4 +3670,75 @@ void main() {
     oCol = vec4(rgb, 1.0);
 }
 """
+
+    /**
+     * WP 3.3 — the PROJECT-CANVAS TRANSFORM pass: draws one clip's developed
+     * frame onto the project canvas by its placement (data/timeline
+     * TransformMath.place). The GPU twin of CanvasCompositor.composeRgb888,
+     * verbatim (the CPU reference; locked by GlesShaderValidatorTest's
+     * contract and CanvasCompositorTest's twin transcription):
+     *
+     *  - uM is the placement's canvasToSource map, uploaded row-major with
+     *    transpose=GL_TRUE (Affine2D.toRowMajor3x3 — the WARP / uCam2rgb
+     *    idiom), tapped at the canvas pixel CENTER: gl_FragCoord.xy is
+     *    (x + 0.5, y + 0.5) in CPU row order (no flip, the chain's rule);
+     *  - outside uClip (the crop in buffer px; half-open) -> opaque BLACK:
+     *    letterbox, pillarbox, the uncovered corners of a rotation;
+     *  - inside: bilinear over pixel centers, clamped to uSpan (the clip's
+     *    inclusive pixel span — a crop edge never bleeds cropped-away
+     *    pixels in), RgbScale's tap order: the top/bottom row lerp, then
+     *    the vertical lerp.
+     *
+     * NOT WIRED YET (honest): the timeline preview draws the same placement
+     * through the UI canvas and the timeline export samples it on the CPU;
+     * this pass is the GL composite WP 5.2/5.3 plug in (docs/CLIP_TRANSFORM.md).
+     * Device compile pending — visually unverified.
+     */
+    const val CANVAS_TRANSFORM: String = """#version 300 es
+
+// Project-canvas transform (WP 3.3) - the GPU twin of
+// CanvasCompositor.composeRgb888 (data/timeline/CanvasCompositor.kt),
+// verbatim. uM = the placement's canvasToSource, row-major
+// (transpose=GL_TRUE). See the Kotlin doc above for the contract.
+
+precision highp float;
+precision highp int;
+
+uniform highp sampler2D uSrc;  // the clip's developed frame (unit 1)
+uniform ivec2 uCanvasSize;     // the canvas (render target) in pixels
+uniform mat3 uM;               // canvasToSource, row-major
+uniform vec4 uClip;            // sourceClip: left, top, right, bottom (buffer px)
+uniform ivec4 uSpan;           // the clip's pixel span: minX, minY, maxX, maxY (inclusive)
+
+out vec4 oCol;
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    if (g.x >= uCanvasSize.x || g.y >= uCanvasSize.y) discard;
+    // The canvas pixel center through the inverse-sampling map.
+    vec3 p = uM * vec3(gl_FragCoord.xy, 1.0);
+    // Outside the clip (or an empty span): black, alpha 1.
+    if (uSpan.x > uSpan.z || uSpan.y > uSpan.w ||
+        p.x < uClip.x || p.x >= uClip.z || p.y < uClip.y || p.y >= uClip.w) {
+        oCol = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    // Bilinear over pixel centers, clamped to the clip's own span.
+    float fx = clamp(p.x - 0.5, float(uSpan.x), float(uSpan.z));
+    float fy = clamp(p.y - 0.5, float(uSpan.y), float(uSpan.w));
+    int x0 = int(floor(fx));
+    int y0 = int(floor(fy));
+    int x1 = x0 + 1 <= uSpan.z ? x0 + 1 : x0;
+    int y1 = y0 + 1 <= uSpan.w ? y0 + 1 : y0;
+    float ax = fx - float(x0);
+    float ay = fy - float(y0);
+    vec3 p00 = texelFetch(uSrc, ivec2(x0, y0), 0).rgb;
+    vec3 p01 = texelFetch(uSrc, ivec2(x1, y0), 0).rgb;
+    vec3 p10 = texelFetch(uSrc, ivec2(x0, y1), 0).rgb;
+    vec3 p11 = texelFetch(uSrc, ivec2(x1, y1), 0).rgb;
+    vec3 top = p00 + (p01 - p00) * ax;
+    vec3 bot = p10 + (p11 - p10) * ax;
+    oCol = vec4(top + (bot - top) * ay, 1.0);
+}
+"""
 }

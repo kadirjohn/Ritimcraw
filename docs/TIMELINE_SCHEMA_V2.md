@@ -41,7 +41,7 @@ Global dosyanın kök sürümü **yükseltilmedi** (envanter R1.2 seçenek b): e
 | `clip.kind` | `ClipKind {VIDEO, AUDIO, IMAGE, TEXT}` (VIDEO) | **yer tutucu**, yorumlanmaz; tel adı `ClipKind.wire` (Kotlin adına bağlı değil). Bilinmeyen değer → klip karantinaya (§3) |
 | `clip.linkId` | `String?` | bağlı A/V çifti kimliği; **yer tutucu** |
 | `clip.grade` | `JsonValue?` | 5.x'in dolduracağı opak değer; **yer tutucu** |
-| `clip.transform` | `JsonValue?` | 3.x'in dolduracağı opak değer; **yer tutucu** |
+| `clip.transform` | `JsonValue?` | WP 3.3: `ClipTransformWire` ile okunur/yazılır (eksik → FILL = eski export görünümü; bilinmeyen anahtar korunur) — `docs/CLIP_TRANSFORM.md`. Alan opak saklanmaya devam eder |
 | `output.fpsNum/fpsDen` | `Int/Int` (0/0 = tamsayı `fps`/1) | D7 rasyonel fps; aşağıda |
 | `*.extras` | `Map<String, JsonValue>` | okunan ama anlaşılmayan alanlar; aynen geri yazılır |
 

@@ -123,6 +123,9 @@ object GlesShaderValidator {
 
         /** RECOVERY_COMPOSITE - GLSL ES 3.00 fragment, ratio selection + estimate + camera matrix. */
         RECOVERY_COMPOSITE("#version 300 es"),
+
+        /** CANVAS_TRANSFORM - GLSL ES 3.00 fragment, the WP 3.3 project-canvas placement (CanvasCompositor's twin). */
+        CANVAS_TRANSFORM("#version 300 es"),
     }
 
     /**
@@ -192,6 +195,7 @@ object GlesShaderValidator {
             Kind.RECOVERY_BLOCK0 -> recoveryBlock0Problems(stripped, out)
             Kind.RECOVERY_BLOCK_UP -> recoveryBlockUpProblems(stripped, out)
             Kind.RECOVERY_COMPOSITE -> recoveryCompositeProblems(stripped, out)
+            Kind.CANVAS_TRANSFORM -> canvasTransformProblems(stripped, out)
         }
         return out
     }
@@ -2496,6 +2500,41 @@ object GlesShaderValidator {
      * entirely for an inactive/identity/degenerate plan — the pass's
      * absence is the identity).
      */
+    /**
+     * CANVAS_TRANSFORM's contract (WP 3.3) — CanvasCompositor.composeRgb888
+     * as a GLSL pass: the row-major canvasToSource map tapped at the pixel
+     * center, the half-open clip test with the black outside, the span
+     * clamp, and RgbScale's bilinear tap order. A silent edit of either
+     * twin surfaces here (the CPU side is pinned by CanvasCompositorTest).
+     */
+    private fun canvasTransformProblems(s: String, out: MutableList<String>) {
+        val required = listOf(
+            "uniform highp sampler2D uSrc;" to "the clip's developed frame on unit 1",
+            "uniform ivec2 uCanvasSize;" to "the render target's size (the discard guard)",
+            "uniform mat3 uM;" to "canvasToSource, uploaded row-major with transpose=GL_TRUE",
+            "uniform vec4 uClip;" to "the placement's sourceClip (buffer px)",
+            "uniform ivec4 uSpan;" to "the clip's inclusive pixel span (the bilinear clamp)",
+            "out vec4 oCol;" to "the single color output",
+            "vec3 p = uM * vec3(gl_FragCoord.xy, 1.0);" to
+                "the pixel-center tap (gl_FragCoord.xy = x + 0.5, y + 0.5)",
+            "p.x < uClip.x || p.x >= uClip.z || p.y < uClip.y || p.y >= uClip.w" to
+                "the half-open clip test (CanvasCompositor's sx < left || sx >= right)",
+            "oCol = vec4(0.0, 0.0, 0.0, 1.0);" to "opaque black outside the clip",
+            "float fx = clamp(p.x - 0.5, float(uSpan.x), float(uSpan.z));" to
+                "the x span clamp over pixel centers",
+            "float fy = clamp(p.y - 0.5, float(uSpan.y), float(uSpan.w));" to
+                "the y span clamp over pixel centers",
+            "int x1 = x0 + 1 <= uSpan.z ? x0 + 1 : x0;" to "the x edge clamp",
+            "int y1 = y0 + 1 <= uSpan.w ? y0 + 1 : y0;" to "the y edge clamp",
+            "vec3 top = p00 + (p01 - p00) * ax;" to "the top-row lerp",
+            "vec3 bot = p10 + (p11 - p10) * ax;" to "the bottom-row lerp",
+            "oCol = vec4(top + (bot - top) * ay, 1.0);" to "the vertical lerp, alpha 1",
+        )
+        for ((text, why) in required) {
+            if (!s.contains(text)) out += "missing `$text` ($why)"
+        }
+    }
+
     private fun warpProblems(s: String, out: MutableList<String>) {
         if (!s.contains("uniform highp sampler2D uSrc;")) {
             out += "missing `uniform highp sampler2D uSrc;` (the session " +
