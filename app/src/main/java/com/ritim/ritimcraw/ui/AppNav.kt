@@ -631,6 +631,19 @@ fun AppNav(
                 captionBurnIn = { rgb, w, h, frame, fps, cues ->
                     timelineCaptionBurnIn.drawFrame(rgb, w, h, frame, fps, cues)
                 },
+                // (WP 4.2) The AUDIBLE export: the project's audio clips are mixed
+                // offline (48 kHz stereo, -1 dBFS limiter), AAC-LC encoded and muxed
+                // beside the video. The source audio is read through MediaExtractor +
+                // MediaCodec straight from the Library's uri (the persisted audio
+                // project — links, per-clip settings, master — is read LIVE at run time,
+                // the same world the preview mixes). Track mute/solo/gain arrive with
+                // WP 4.3 through the exporter's audioTracks seam.
+                audioSources = {
+                    com.ritim.ritimcraw.export.MediaCodecExportAudioSources(context) { sourceId ->
+                        stores.sources.get(sourceId)?.uri
+                    }
+                },
+                audioProject = { stores.audio.load() },
             ),
             io = object : ExportIo {
                 override fun sourceFd(job: ExportJob): Int {

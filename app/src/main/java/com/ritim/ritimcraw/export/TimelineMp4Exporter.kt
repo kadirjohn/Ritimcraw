@@ -30,10 +30,17 @@ import kotlin.coroutines.suspendCoroutine
  * convert, submit at the output grid's pts.
  *
  * V1 LIMITS (honest, KDoc'd — the scope of THIS milestone):
- *  - AUDIO: VIDEO-ONLY. The plan's [TimelineExportPlan.audioSkipped]
- *    marker (true when the project holds AUDIO-track clips) is logged to
- *    the stage log — the audio was consciously left out, not lost.
- *    Mixing placed PCM at per-clip rates/gains/fades is AUD-05/07.
+ *  - AUDIO (WP 4.2, docs/AUDIO_EXPORT.md): when [audioSources] is wired the
+ *    export is AUDIBLE — the project's AUDIO-track clips (a video clip's own
+ *    sound is its linked/bound AUDIO clip) are mixed OFFLINE at 48 kHz stereo by
+ *    the streaming mixer (−1 dBFS master limiter), AAC-LC encoded and muxed as a
+ *    second track, fed in lock-step with the video (AudioInterleavingWriter).
+ *    Audio PTS come from the SAMPLE INDEX (PcmTime), video PTS from the frame
+ *    grid; both clocks start at project t=0. A source that cannot be decoded is
+ *    silence + a warning; if none can, the export falls back to VIDEO-ONLY and
+ *    says so ([AudioExportPrep.VideoOnly.skipped]). Without the seam (JVM tests,
+ *    pre-4.2 wiring) the export stays video-only and logs the plan's
+ *    [TimelineExportPlan.audioSkipped] marker as before.
  *  - TIMING: output pts are the OUTPUT grid's — frame i lands at
  *    i * 1_000_000 us / plan.fps — because the movie's timebase is the
  *    project's frame grid (TimelineModel's TIMEBASE contract), not any
@@ -156,6 +163,21 @@ class TimelineMp4Exporter(
      * is the device leg — android.graphics does not run on the JVM.
      */
     private val captionBurnIn: ((rgb: ByteArray, width: Int, height: Int, frame: Int, fps: Int, cues: List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
+    /**
+     * (WP 4.2) The audio seam: a FRESH [ExportAudioSources] per export attempt (the
+     * exporter closes it — and every decoder it opened — on success, failure and
+     * cancel). Null = no audio decoding wired: video-only, exactly the pre-4.2 export.
+     */
+    private val audioSources: (() -> ExportAudioSources)? = null,
+    /** (WP 4.2) The persisted audio project (link states, per-clip settings, master), read live at run time. */
+    private val audioProject: () -> com.ritim.ritimcraw.data.audio.AudioProject = {
+        com.ritim.ritimcraw.data.audio.AudioProject()
+    },
+    /**
+     * (WP 4.2) The per-track mix states. Today every track is open at 0 dB (the default
+     * empty list); WP 4.3 supplies mute/solo/gain through this seam.
+     */
+    private val audioTracks: () -> List<com.ritim.ritimcraw.data.timeline.TrackAudioState> = { emptyList() },
 ) {
 
     /**
@@ -316,8 +338,18 @@ class TimelineMp4Exporter(
                 "timeline skip: clip=${s.clipId} source=${s.sourceId} reason=${s.reason}"
             )
         }
-        if (plan.audioSkipped) {
-            stageLog?.invoke("timeline audio: skipped (v1 exports the video track only)")
+        // (WP 4.2) The audio leg is prepared BEFORE the writer starts: the writer's
+        // track layout (audio track or not) is decided by what can really be mixed.
+        val audioPrep: AudioExportPrep? = prepareAudio(project, plan)
+        val audioSession = (audioPrep as? AudioExportPrep.Active)?.session
+        if (audioPrep is AudioExportPrep.VideoOnly) {
+            // The honest report: a wanted-but-impossible audio leg is a NOTE in the trail
+            // (the file is video-only and says why), never a silent drop.
+            if (audioPrep.skipped) planRun?.note("audio skipped: ${audioPrep.reason}")
+            audioPrep.warnings.take(MAX_AUDIO_WARNINGS).forEach { planRun?.note("audio warning: $it") }
+        }
+        if (audioSources == null && plan.audioSkipped) {
+            stageLog?.invoke("timeline audio: skipped (no audio decoder wired — video track only)")
         }
         // (F4-1) The movie's caption track: EVERY clip's styled cues,
         // flattened in timeline order. The cues are PROJECT-RELATIVE by
@@ -349,21 +381,32 @@ class TimelineMp4Exporter(
         // export — the honest line says so, and the report carries no
         // output audio shape.
         val settings = planRun?.settings
+        val audioNote = if (audioSession != null) {
+            "the timeline mix has no loudness/shape pass yet — fixed 48 kHz stereo AAC"
+        } else {
+            "timeline has no audio track in this export"
+        }
         if (settings?.loudnessTargetLufs != null) {
-            stageLog?.invoke(
-                "timeline loudness: not applied (v1 exports the video track only)"
-            )
-            planRun?.note("loudness: not applied (timeline has no audio track in v1)")
+            stageLog?.invoke("timeline loudness: not applied ($audioNote)")
+            planRun?.note("loudness: not applied ($audioNote)")
         }
         if (settings?.audioSampleRateHz != null || settings?.audioChannels != null) {
-            stageLog?.invoke(
-                "timeline audio shape: not applied (v1 exports the video track only)"
-            )
-            planRun?.note("audio shape: not applied (timeline has no audio track in v1)")
+            stageLog?.invoke("timeline audio shape: not applied ($audioNote)")
+            planRun?.note("audio shape: not applied ($audioNote)")
         }
 
         val black = blackI420(plan.width, plan.height)
-        val writer = writerFactory()
+        val rawWriter = try {
+            writerFactory()
+        } catch (e: Throwable) {
+            audioSession?.close()
+            throw e
+        }
+        // (WP 4.2) The video loop talks to [writer]; with audio it is the lock-step
+        // decorator whose feeder writes the mix into the RAW writer's audio track.
+        val audioFeeder = audioSession?.newFeeder { ptsUs, pcm -> rawWriter.writeAudioBlock(ptsUs, pcm) }
+        val writer: Mp4MediaWriter =
+            if (audioFeeder != null) AudioInterleavingWriter(rawWriter, audioFeeder) else rawWriter
         // (BUG-05) The converter the walk runs: the constructor's injected
         // seam when present (JVM tests — never replaced), else the
         // factory's pick from the resolved plan's color standard. SDR and
@@ -400,11 +443,18 @@ class TimelineMp4Exporter(
                 writer.expectVideoConfig()
                 writer.configureVideo(ep)
             }
-            // Video-only: 0/0 sample rate/channels (the writer contract).
+            // Video-only: 0/0 sample rate/channels (the writer contract); with the
+            // audio leg active: the mix's 48 kHz stereo (AAC-LC at the plan's kbps).
             writer.start(
                 partial.absolutePath, plan.width, plan.height,
-                0, 0, 0,
+                0,
+                audioSession?.mixRateHz ?: 0,
+                audioSession?.channels ?: 0,
             )
+            if (audioSession != null) {
+                planRun?.audioOutSampleRateHz = audioSession.mixRateHz
+                planRun?.audioOutChannels = audioSession.channels
+            }
             planRun?.encoder = writer.encoderIdentity()
             // Open-once cache: a source placed N times opens ONCE. The
             // handles map also REMEMBERS failures (-1 sentinel), the
@@ -599,9 +649,70 @@ class TimelineMp4Exporter(
                     )
                 )
             }
+            if (audioFeeder != null) reportAudio(audioFeeder, audioSession!!, planRun)
         } finally {
-            writer.release()
+            // Cancel, failure and success all land here: the encoders/muxer first, then
+            // every audio decoder (the pool + the provider) — nothing leaks.
+            try {
+                rawWriter.release()
+            } finally {
+                audioSession?.close()
+            }
         }
+    }
+
+    /**
+     * (WP 4.2) Builds the audio leg: the offline mix session, or the honest video-only
+     * outcome. Never throws — an audio problem must not fail the export — and every
+     * warning lands in the stage log AND the report's step trail.
+     */
+    private fun prepareAudio(project: com.ritim.ritimcraw.data.timeline.TimelineProject, plan: TimelineExportPlan): AudioExportPrep? {
+        val factory = audioSources ?: return null
+        val prep = try {
+            AudioExportPlanner.prepare(
+                project = project,
+                audio = audioProject(),
+                totalFrames = plan.totalFrames,
+                fps = plan.fps,
+                sources = factory(),
+                tracks = audioTracks(),
+            )
+        } catch (e: Throwable) {
+            AudioExportPrep.VideoOnly(
+                skipped = true,
+                reason = "the audio leg could not be prepared (${e.message ?: e.javaClass.simpleName})",
+                warnings = emptyList(),
+            )
+        }
+        when (prep) {
+            is AudioExportPrep.Active -> {
+                val w = prep.session.window
+                stageLog?.invoke(
+                    "timeline audio: mixing ${prep.session.mixPlan.placed.size} clip(s) " +
+                        "${prep.session.mixRateHz} Hz stereo, samples [${w.startSample}, ${w.endSample})"
+                )
+                prep.session.warnings.forEach { stageLog?.invoke("timeline audio warning: $it") }
+            }
+            is AudioExportPrep.VideoOnly -> {
+                if (prep.skipped) stageLog?.invoke("timeline audio: skipped (${prep.reason}) — video-only")
+                prep.warnings.forEach { stageLog?.invoke("timeline audio warning: $it") }
+            }
+        }
+        return prep
+    }
+
+    /** Level-safety + warning summary of a finished audio leg, into the log and the report trail. */
+    private fun reportAudio(
+        feeder: AudioExportFeeder,
+        session: AudioExportSession,
+        planRun: ExportPlanRun?,
+    ) {
+        val line = "audio: ${feeder.blocksWritten} blocks, limiter max reduction " +
+            "${"%.1f".format(feeder.limiterMaxReductionDb)} dB, clipped ${feeder.clippedSamples}, " +
+            "mix failures ${feeder.mixFailures}, failed sources ${session.failedSources.size}"
+        stageLog?.invoke("timeline $line")
+        planRun?.note(line)
+        session.warnings.take(MAX_AUDIO_WARNINGS).forEach { planRun?.note("audio warning: $it") }
     }
 
     /**
@@ -746,6 +857,9 @@ class TimelineMp4Exporter(
     }
 
     companion object {
+
+        /** At most this many audio warnings enter the report's (bounded) step trail. */
+        private const val MAX_AUDIO_WARNINGS = 3
 
         /**
          * The packed black I420 frame (YuvConverter.toI420 layout): Y=16

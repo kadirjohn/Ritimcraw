@@ -60,11 +60,12 @@ import kotlin.math.roundToInt
  *  - Output dimensions are EVEN-SNAPPED (encoders want even YUV sizes):
  *    width and height round down to their largest even value.
  *
- * AUDIO: v1 exports the VIDEO track only. [audioSkipped] is true when
- * the project holds any AUDIO-track clip — the plan-level marker that
- * tells the exporter (and the user, through its stage log) the audio
- * was consciously left out of this export, not lost. Mixing placed PCM
- * at per-clip rates/gains/fades is a later milestone (AUD-05/07).
+ * AUDIO: this plan is the VIDEO recipe only. [audioSkipped] is the plan-level
+ * MARKER that the project holds AUDIO-track clips the video walk does not
+ * carry — since WP 4.2 those are mixed by the exporter's separate audio leg
+ * (export/AudioExportPlanner, docs/AUDIO_EXPORT.md), which decides the REAL
+ * outcome (mixed / video-only fallback / honest skip with a reason). Without
+ * a wired audio leg the exporter still logs this marker as "skipped".
  */
 data class TimelineExportPlan(
     /** The output frame grid's fps (TimelineOutput.fps, the timebase). */
@@ -82,7 +83,7 @@ data class TimelineExportPlan(
     val entries: List<Entry>,
     /** Clips that render as black, with the honest reason each was skipped. */
     val skips: List<ClipSkip>,
-    /** True when the project holds AUDIO-track clips v1 does not mux. */
+    /** True when the project holds AUDIO-track clips (the audio leg, not this plan, handles them). */
     val audioSkipped: Boolean,
 ) {
     /**
