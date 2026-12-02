@@ -255,7 +255,63 @@ Bu gözlemler Faz 1 göçünün **kaçınılmaz giriş durumudur**: sarkan bağ,
 
 ## 7. Ses mixer denetimi
 
-*(WP 0.5 — bu bölüm ilgili commit'te eklenir.)*
+**Kapsam:** `data/timeline/AudioMixer.kt` (243 satır), `AudioPlan.kt` (526), testleri `AudioMixerTest`/`AudioPlanTest`. Soru: bu **saf** mixer, plan D6'nın iki tüketicisi için (gerçek zamanlı önizleme sink'i + offline export) yeterli mi?
+
+### 7.1 Bugünkü durum
+
+- **Hiçbir üretim tüketicisi yok.** `AudioMixer` ve `AudioPlan.mixPlan` yalnızca testlerde çağrılır (`grep`: `main/` içinde başka başvuru yok). Timeline export'ta **ses hiç yok**: `TimelineExportPlan.audioSkipped` (`TimelineExport.kt:63-65,182`) + stage log "v1 exports the video track only" (`TimelineMp4Exporter.kt:319-362`). Önizlemede yalnızca **geçerli klibin özgün sesi** `EditorAudioPlayback` ile çalar (`engine/EditorAudio.kt`: `MediaExtractor` kaynağı + `AudioTrack` sink'i, tek klip, mixer'dan bağımsız).
+- Yerel çekirdekte (C++) **bağlanmamış ama hazır** parçalar var: `StreamResampler` (kesin rasyonel konum, blok-sınırından bağımsız; `Resample.h`), BS.775 downmix, look-ahead limiter/compressor (`Dynamics.cpp` — APK'ya **bağlanmamış**, §LICENSE), loudness/true-peak (`Loudness.cpp`, APK'da), `AudioReshape` (tüm klip PCM'i için remix+resample, JNI `nativeAudioReshape`). Kotlin mixer ile **aynı kuralları paylaşmıyorlar** (aşağıda G3).
+
+### 7.2 Sözleşme (kodun gerçekte yaptığı)
+
+| Konu | Davranış | Yer |
+| --- | --- | --- |
+| Girdi biçimi | `PcmSource`: örnek türü **Int16** (`Short`), kanal 1..N, hız bağımsız; erişim **rastgele** `sample(frame, channel)`; kaynak tamamen bellekte (`InterleavedPcm(ShortArray)`) | `AudioMixer.kt:53-76` |
+| Çıktı biçimi | **Int16, interleaved stereo**, `AudioMixPlan.mixRateHz` (varsayılan 48000); `MixBlock` + ölçüler: peak L/R, `clippedSamples`, `sumSquares` (RMS) | `:86-109` |
+| Zaman | tüm yerleşim `AudioPlan.sampleAt` = kare → **ms (Double) → yuvarlama** (`AudioTrackOps.exportStartMs/msToSamples`); uçlar bağımsız yuvarlanır, 30 fps'te 44.1/48 kHz tam bölünür, diğer fps'te aralık ±1 örnek | `AudioPlan.kt:72-79`, `AudioTrackOps.kt:262,308` |
+| Kaynak penceresi | `[sourceStartSample, sourceEndSample)` ve `[0, frameCount)` dışı **sessizlik** (sarma/tekrar yok); linear'de pencere sonunda son örnek tutulur | `:145-177` |
+| Eşit hız | **birebir geçiş** (`sourceStart + offset`, enterpolasyon yok); testle kilitli | `:153-157` |
+| Farklı hız | konum = `sourceStart + offset·srcRate/mixRate` (**kesirli, mutlak ofsetten**), `LINEAR` (varsayılan) veya `NEAREST` | `:158-179` |
+| Resampler durumu | **durumsuz**: konum yalnızca mutlak ofsetin fonksiyonu → blok sınırı, blok boyutu ve arama (seek) faz atlaması üretmez; testle kilitli (`blocks_render_the_same_samples_as_one_big_render` + yeni testler) | — |
+| Kanal eşleme | mono → iki kanala kopya; stereo → kendi kanalları; **>2 kanal → yalnız ilk ikisi** (downmix yok) | `:229-234`, KDoc `:48-52` |
+| Klip zinciri | `gain(dB) → pan → fade`, mute kısa devre; **sabit-güç pan** (cos/sin) — merkezde her kanal ×0.7071 | `AudioPlan.kt:149-204` |
+| Fade | doğrusal, saklanan niyet klip aralığına kısılır; giriş 0→1, çıkış bitiş kenarında 0 | `:169-185` |
+| Toplama/master | çift duyarlıkta toplam × master gain (mute), sonra `saturate` = **sert kırpma** [-1,1]; kırpma sayacı doymadan önceki değerle | `AudioMixer.kt:187-208`, `AudioPlan.kt:214` |
+| Niceleme | `round(x·32768)` + clamp; **dither yok** | `:241` |
+| Blok boyutu | tüketicinin seçimi (`blocks(plan, n)`; export için 1024 öneriliyor) | `:217` |
+| Eksik kaynak | sessizlik + `missingSources`; `mixPlan` kapıları: kaynak yok / hız bilinmiyor (`RATE_UNKNOWN`, asla 48000 varsayımı yok) / `LINK_NOT_ATTACHED` | `AudioPlan.kt:285-336` |
+
+### 7.3 İki tüketici için yeterlilik
+
+| Gereksinim | Offline export | Gerçek zamanlı önizleme |
+| --- | --- | --- |
+| Örnek-tam, blok-bağımsız matematik | **Yeterli** (test kilitli) | **Yeterli** (rastgele erişim = seek/scrub bedavaya) |
+| Eşit hızda bit-exact geçiş | Yeterli — **ama** varsayılan pan'da değil (G2) | aynı |
+| Bellek | **Yetersiz** (G1) | **Yetersiz** (G1) |
+| Hız (CPU) | uygun (çevrimdışı) | **Belirsiz/riskli** (G5) |
+| Çok şerit/klip toplama | Yeterli (N klip, çift duyarlık toplam) | aynı |
+| Limiter/headroom | **Eksik** (G4) | **Eksik** (G4) |
+| Saat/PTS | PTS örnek indeksinden (`k·1e6/rate`) türetilebilir; mixer örnek indekslidir | Mixer saat vermez; `AudioTrack.getTimestamp` bağlaması **yok** (G8) |
+
+### 7.4 Açıklar listesi
+
+- **G1 — Tüm kaynak PCM bellekte.** `PcmSource` rastgele erişimli ve tam tampon (`InterleavedPcm.pcm: ShortArray`; `(frame·channels + channel).toInt()` → **2³¹ Short** üstünde taşar, ≈6 saat stereo 48 kHz). Mevcut kaynak `NativeSource.jniReadAudio` = klibin **tamamı** `ShortArray`. Uzun müzik/mp4 sesi için akışlı `PcmSource` + sınırlı decoder havuzu + halka tamponu gerekir (WP 4.1). Mixer arayüzü (`sample(frame, ch)`) akışa uyarlanabilir ama **önceden-okuma penceresi** sözleşmesi tanımsız.
+- **G2 — Varsayılan klip −3.01 dB ve "pan" stereo'da denge değil.** Sabit-güç pan, stereo kaynağa mono gibi uygulanır: pan 0'da her kanal ×0.7071 (test: `characterise_stereo_source_at_default_pan_…`). Yani **varsayılan ayarlı stereo videonun sesi export'ta özgününden 3 dB kısık** çıkar; `equal_rate_passthrough_is_bit_exact` testi bu yüzden `pan = -1` kullanır. Yerel `AudioReshape` ise mono→stereo'yu **birim kazançla** kopyalar (dual-mono +3 dB). Üç farklı konvansiyon; Faz 4'te **tek** kural (stereo için balans, mono için sabit-güç, ya da yalnızca mono→stereo'da düşüş) seçilmeli.
+- **G3 — Yerel DSP ile Kotlin mixer ayrık.** Durumlu rasyonel resampler, BS.775 downmix, look-ahead limiter hazır (C++) ama Kotlin mixer'a bağlı değil. Plan D6 "tek mixer" diyor: ya bu C++ parçalar JNI ile mixer'ın içine alınır ya Kotlin mixer'a yeniden yazılır; iki ayrı mixer olmamalı.
+- **G4 — Limiter/headroom yok, sert kırpma, dither yok.** Çok şeritli toplam kolayca kırpılır (test: `characterise_output_is_int16_with_no_dither_and_no_limiter`); kırpma yalnızca **sayılır**. Plan 4.2 "limiter + headroom" ister. Float32 ara çıkış yok (AAC kodlayıcı için Int16 yeterli).
+- **G5 — Örnek başına pahalı matematik.** `clipGains` her örnek için `10^(dB/20)` (`pow`), `cos`, `sin` ve `fadeGain` içinde iki `msToSamples` (yuvarlama) hesaplar (`AudioMixer.kt:149`); sabitler klip başına bir kez hesaplanabilir (gain, pan sabit; fade yalnız kenarlarda değişir). 48 kHz × N klip × ~5 aşkın işlev gerçek zamanda telefonda ölçülmedi.
+- **G6 — Alias karşıtı filtre yok.** Aşağı örnekleme (96→48 kHz) ara örnekleri atlar; mix Nyquist'inin üstündeki içerik **katlanır** (test: `characterise_downsampling_has_no_anti_alias_filter`: ±1000 dönüşümlü 96 kHz sinyal DC'ye düşer). 44.1→48 yukarı örnekleme için doğrusal enterpolasyon kabul edilebilir (plan §6.3 dinleme kararı sahibin); 96 kHz kaynak için yeterli değil.
+- **G7 — >2 kanal atılıyor**, ITU downmix matrisi yok (test: `characterise_channels_beyond_two_…`). Telefon kaynakları pratikte mono/stereo; yine de kapı (`channels > 2` → kullanıcıya bildir) yok.
+- **G8 — Saat/senkron sözleşmesi tanımsız.** Mixer sürekli bir "ses saati"ne bağlı değil; önizleme için `AudioTrack.getTimestamp` + video karesi seçimi (WP 4.4), export için PTS'in örnek indeksinden (`floor(k·1e6/rate)`) türemesi henüz kodda yok. `AudioPlan.sourceSampleAtMixOffset` (ızgara-doğru kaynak konumu) var ama **mixer onu kullanmıyor**: mixer `sourceStartSample + offset·ratio` kullanır. İki formül kare gridi bölünmediğinde (örn. 29.97/24 fps ya da 44.1 kHz) ≤1 örnek farklı olabilir; hangisinin kanonik olduğu belirlenmeli.
+- **G9 — Şerit düzeyi durum yok.** `mixPlan` yalnızca `TrackKind.AUDIO` şeritlerinden klip toplar; şerit mute/solo/gain (plan 3.1/4.3) ve master dışında grup seviyesi yok. Solo/mute kuralı mixer'a değil plana girmeli (klip durumu + şerit bayrağı → etkin durum).
+- **G10 — Ses süresi ≠ kare süresi.** Mix aralığı ve kaynak penceresi bağımsız yuvarlanır: `mixSampleCount` ile `sourceSampleCount` ±1 örnek farklı olabilir; eşit hızda son örnek sessiz kalabilir (kaynak penceresi önce biter). Tek örnek, duyulmaz; ama "örnek-tam" iddiası için not düşülmeli.
+- **G11 — Fade'ler doğrusal;** klik/çatırtı kontrolü (ve crossfade) cihaz dinleme kararında (plan §6.3 madde 1); kılavuz yok.
+- **G12 — Ölçüler blok başına.** `MixBlock` zirve/RMS/kırpma blok düzeyinde; loudness (BS.1770) yerel çekirdekte var, mixer çıktısına bağlı değil.
+
+### 7.5 Eklenen host testleri (davranış değişmeden; `AudioMixerTest`, 8 yeni)
+
+`equal_rate_passthrough_is_bit_exact_for_any_block_size`, `cross_rate_blocks_of_any_size_equal_one_render_and_a_seek_equals_the_slice`, `many_overlapping_clips_sum_exactly_below_full_scale`, `a_clip_may_start_inside_a_block_and_end_inside_another`, ve G2/G7/G6/G4'ü sabitleyen `characterise_*` testleri. `characterise_*` adlı testler **bilinen açıkları** sabitler; Faz 4 davranışı bilerek değiştirdiğinde ters çevrilmelidir.
+
 
 ---
 

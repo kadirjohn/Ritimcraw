@@ -168,4 +168,123 @@ class AudioMixerTest {
         }
         assertEquals(whole.pcm.toList(), parts)
     }
+
+    // ---- WP 0.5 (Faz 0 mixer contract audit, docs/TIMELINE_REFRESH_INVENTORY.md §7) ----
+    // Host tests that pin TODAY's behaviour without changing it. Tests named
+    // characterise_* document a gap or convention the Faz 4 consumers must know;
+    // when Faz 4 changes the behaviour on purpose, flip the test.
+
+    @Test
+    fun equal_rate_passthrough_is_bit_exact_for_any_block_size() {
+        val src = mono(48000, 1000) { (it * 331 % 65536) - 32768 }
+        val p = plan(1000, placed("a", "s", 48000, 0, 1000, 0, 1000))
+        for (blockFrames in listOf(1, 7, 64, 333, 1024)) {
+            val out = AudioMixer.blocks(p, blockFrames).flatMap { (s, n) ->
+                val b = AudioMixer.renderBlock(p, MasterAudioState(), s, n, { src })
+                (0 until n).map { left(b, it) }
+            }
+            assertEquals("block=$blockFrames", (0 until 1000).map { src.sample(it.toLong(), 0).toInt() }, out)
+        }
+    }
+
+    @Test
+    fun cross_rate_blocks_of_any_size_equal_one_render_and_a_seek_equals_the_slice() {
+        // The linear resampler is STATELESS (position = f(absolute offset)), so block cuts
+        // and a mid-stream start cannot introduce a phase jump.
+        val src = mono(44100, 600) { (it * 97) % 20000 - 10000 }
+        val p = plan(700, placed("a", "s", 44100, 0, 600, 30, 678, ClipAudioState(pan = -1f)))
+        val whole = AudioMixer.renderBlock(p, MasterAudioState(), 0, 700, { src }).pcm.toList()
+        for (blockFrames in listOf(1, 5, 333)) {
+            val parts = AudioMixer.blocks(p, blockFrames).flatMap { (s, n) ->
+                AudioMixer.renderBlock(p, MasterAudioState(), s, n, { src }).pcm.toList()
+            }
+            assertEquals("block=$blockFrames", whole, parts)
+        }
+        val seek = AudioMixer.renderBlock(p, MasterAudioState(), 123, 50, { src }).pcm.toList()
+        assertEquals(whole.subList(123 * 2, 173 * 2), seek)
+    }
+
+    @Test
+    fun many_overlapping_clips_sum_exactly_below_full_scale() {
+        val a = mono(48000, 8) { 1000 }
+        val b = mono(48000, 8) { 2000 }
+        val c = mono(48000, 8) { 3000 }
+        val p = plan(
+            8,
+            placed("a", "sa", 48000, 0, 8, 0, 8),
+            placed("b", "sb", 48000, 0, 8, 0, 8),
+            placed("c", "sc", 48000, 0, 8, 0, 8),
+        )
+        val b0 = AudioMixer.renderBlock(p, MasterAudioState(), 0, 8, { id -> mapOf("sa" to a, "sb" to b, "sc" to c)[id] })
+        for (i in 0 until 8) assertEquals(6000, left(b0, i))
+        assertEquals(0, b0.clippedSamples)
+    }
+
+    @Test
+    fun a_clip_may_start_inside_a_block_and_end_inside_another() {
+        val src = mono(48000, 20) { 500 + it }
+        val p = plan(40, placed("a", "s", 48000, 0, 20, 13, 33))
+        val blocks = AudioMixer.blocks(p, 16)
+        val out = blocks.flatMap { (s, n) ->
+            val b = AudioMixer.renderBlock(p, MasterAudioState(), s, n, { src })
+            (0 until n).map { left(b, it) }
+        }
+        for (i in 0 until 13) assertEquals(0, out[i])
+        for (i in 13 until 33) assertEquals(500 + (i - 13), out[i])
+        for (i in 33 until 40) assertEquals(0, out[i])
+    }
+
+    @Test
+    fun characterise_stereo_source_at_default_pan_is_attenuated_3_dB_per_channel() {
+        // GAP: the constant-power PAN law is applied to a STEREO source as if it were mono.
+        // A default clip (pan 0, gain 0 dB) is NOT unity: every channel is x0.7071 (-3.01 dB),
+        // and "pan" is not a balance control for stereo. The native reshape path
+        // (core Resample.h: stereo->mono k=1/sqrt2, mono->stereo UNITY copy) uses a different
+        // convention. Faz 4 must decide ONE convention for preview and export.
+        val pcm = ShortArray(4) { if (it % 2 == 0) 10000 else -6000 }
+        val src = AudioMixer.InterleavedPcm(48000, 2, pcm)
+        val p = plan(2, placed("a", "s", 48000, 0, 2, 0, 2, ClipAudioState()))
+        val b = AudioMixer.renderBlock(p, MasterAudioState(), 0, 2, { src })
+        assertEquals(7071.0, left(b, 0).toDouble(), 1.0)
+        assertEquals(-4243.0, right(b, 0).toDouble(), 1.0)
+    }
+
+    @Test
+    fun characterise_channels_beyond_two_are_dropped_not_downmixed() {
+        // GAP: a 5.1 source contributes only its first two channels (documented in
+        // PcmSource); no ITU downmix matrix, no LFE/centre fold.
+        val frame = shortArrayOf(1000, 2000, 3000, 4000, 5000, 6000)
+        val src = AudioMixer.InterleavedPcm(48000, 6, frame)
+        val hardLeft = plan(1, placed("a", "s", 48000, 0, 1, 0, 1, ClipAudioState(pan = -1f)))
+        val hardRight = plan(1, placed("a", "s", 48000, 0, 1, 0, 1, ClipAudioState(pan = 1f)))
+        assertEquals(1000, left(AudioMixer.renderBlock(hardLeft, MasterAudioState(), 0, 1, { src }), 0))
+        assertEquals(2000, right(AudioMixer.renderBlock(hardRight, MasterAudioState(), 0, 1, { src }), 0))
+    }
+
+    @Test
+    fun characterise_downsampling_has_no_anti_alias_filter() {
+        // GAP: 96 kHz -> 48 kHz reads every second source sample (linear interpolation at an
+        // integer position). A source tone at the mix Nyquist (+1000,-1000,... at 96 kHz = 48 kHz
+        // tone, above the 24 kHz output Nyquist) folds to DC instead of being filtered out.
+        val src = mono(96000, 40) { if (it % 2 == 0) 1000 else -1000 }
+        val p = plan(20, placed("a", "s", 96000, 0, 40, 0, 20))
+        val b = AudioMixer.renderBlock(p, MasterAudioState(), 0, 20, { src })
+        for (i in 0 until 20) assertEquals(1000, left(b, i))
+    }
+
+    @Test
+    fun characterise_output_is_int16_with_no_dither_and_no_limiter() {
+        // GAP: the mix quantises float -> int16 by rounding (no dither) and saturates with a
+        // HARD clip (no look-ahead limiter, no headroom). 3 x 20000 clips to full scale.
+        val loud = mono(48000, 4) { 20000 }
+        val p = plan(
+            4,
+            placed("a", "s1", 48000, 0, 4, 0, 4),
+            placed("b", "s2", 48000, 0, 4, 0, 4),
+            placed("c", "s3", 48000, 0, 4, 0, 4),
+        )
+        val b = AudioMixer.renderBlock(p, MasterAudioState(), 0, 4, { loud })
+        for (i in 0 until 4) assertEquals(32767, left(b, i))
+        assertEquals(4, b.clippedSamples)
+    }
 }
