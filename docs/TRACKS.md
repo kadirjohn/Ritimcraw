@@ -54,3 +54,12 @@
 4. Kilitli şeritte taşı/trim/split/sil → Toast, klip yerinde.
 5. Menü: yeniden adlandır, taşı, sil + undo; sanal A2/A3'e dokununca gerçek şerit oluşması.
 6. Yeni proje 3 ses şeridiyle açılır; eski proje 3 satır (sanal) gösterir.
+
+## Erişilebilirlik (WP 7.2)
+
+- **Klip bloğu = tek TalkBack odağı:** "<tür> klibi, <ad>, başlangıç <zaman> kare <ff>, süre <zaman> kare <ff>"; seçili durumu `selected`, çevrimdışı/erişilemez durumu `stateDescription`. Çift dokunma = seç/seçimi kaldır (dokunma ile aynı).
+- **Özel eylemler** (jestsiz düzenleme, `SurfaceActions.onClipAction`): Oynatma başında böl, Klibi sil, Başı kırp ±1 kare, Sonu kırp ±1 kare, Taşı ±1 kare. Her eylem o klibi seçer ve araç çubuğunun aynı düzenlemesini tek geçmiş adımı olarak uygular (kilitli şerit reddi, bağlı A/V çifti kuralları aynen).
+- Kırpma tutamaçları ayrı odak durağı olarak kalır ("Başı/sonu oynatma başına kırp").
+- Şerit başlıkları `heading()` — TalkBack başlık gezinmesi şeritleri dolaşır.
+- RitimSheet: TalkBack açıkken sheet/alt sayfa açılınca odak başlığa gider; Ayarlar sheet'i kapanınca odak araç çubuğundaki Ayarlar düğmesine döner (`RitimSheetTrigger`).
+- Büyük yazı: üst çubuk ve Export hapı `heightIn(min)`, araç çubuğu yüksekliği etiket satırının fontScale fazlası kadar büyür, sheet başlığı 3 satır, Light kapsam seçici `widthIn(min)`.

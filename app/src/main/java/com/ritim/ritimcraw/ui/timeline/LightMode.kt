@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
@@ -168,7 +169,8 @@ internal fun LightModePanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val scopes = LightModeModel.Scope.entries
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.width(180.dp)) {
+            // WP 7.2: grows with a large font instead of clipping "Project".
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.widthIn(min = 180.dp)) {
                 scopes.forEachIndexed { index, s ->
                     SegmentedButton(
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = scopes.size),

@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import com.ritim.ritimcraw.ui.components.RitimSheetTrigger
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -79,6 +80,7 @@ internal fun TimelineSettingsSheet(
     output: TimelineOutput,
     onChange: (Change) -> Unit,
     onDismiss: () -> Unit,
+    trigger: RitimSheetTrigger? = null,
 ) {
     // The sub-page lives in the shell's saved page stack (the shared
     // RitimSheet owns back handling, the header and the slide).
@@ -88,6 +90,7 @@ internal fun TimelineSettingsSheet(
         onDismiss = onDismiss,
         size = RitimSheetSize.Tall,
         nav = nav,
+        trigger = trigger,
         pageTitle = { key ->
             when (SettingsPage.fromKey(key)) {
                 SettingsPage.ASPECT -> stringResource(R.string.create_project_aspect)
