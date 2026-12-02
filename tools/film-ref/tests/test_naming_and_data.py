@@ -26,8 +26,11 @@ def tool_files():
 
 
 def checked_files():
-    extra = [REPO / "tools" / "build-desktop.sh", REPO / ".gitignore"]
+    extra = [REPO / "tools" / "build-desktop.sh", REPO / ".gitignore", REPO / "docs" / "FILM_PACK_FORMAT.md"]
     extra += list((REPO / "app" / "src" / "test").rglob("FilmReference*Test.kt"))
+    # WP 6.2 loader and its tests: no reference or stock names either.
+    for src in ("main", "test"):
+        extra += list((REPO / "app" / "src" / src / "java" / "com" / "ritim" / "ritimcraw" / "film").glob("*.kt"))
     return tool_files() + [p for p in extra if p.exists()]
 
 
@@ -72,8 +75,12 @@ class ToolDirContentTest(unittest.TestCase):
                 self.assertIn(f.name, ALLOWED_JSON, f)
             self.assertLess(f.stat().st_size, 256 * 1024, f"{f} is suspiciously large")
 
+    def test_no_pack_or_table_files_anywhere_in_tools(self):
+        for f in tool_files():
+            self.assertNotIn(f.suffix, {".rfp", ".f16", ".f32"}, f"film pack/table in the repository: {f}")
+
     def test_no_local_dirs_inside_tools(self):
-        for name in ("golden", "src", "venv"):
+        for name in ("golden", "src", "venv", "tables", "packs"):
             self.assertFalse((TOOLS / name).exists(), f"tools/film-ref/{name} must live in the local dir")
 
 

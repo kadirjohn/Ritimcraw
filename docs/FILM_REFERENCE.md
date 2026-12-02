@@ -49,6 +49,10 @@ Repo (`tools/film-ref/`):
 | `manifest.schema.json`, `manifest.example.json` | Yerel manifestin şeması ve örneği (veri değil, sahte değerler) |
 | `filmref/` | Ortak stdlib modülleri: `colour_math`, `patches`, `manifest`, `golden`, `compare_core`, `paths`, `source` |
 | `tests/` | Python `unittest` (sentetik referansla; gerçek kurulum gerekmez) |
+| `build_tables.py` | **WP 6.2:** çift başına per-pixel 3D LUT üretimi + `table` katmanı doğrulaması (`docs/FILM_PACK_FORMAT.md`) |
+| `pack.py` | **WP 6.2:** `.rfp` film paketi kur / incele / doğrula; biçim test vektörü |
+| `filmref/{shaper,lut3d,filmpack}.py` | **WP 6.2:** DI shaper, LUT düzeni + float16 + enterpolasyon, paket biçimi v1 |
+| `testvectors/filmpack_v1.txt` | **WP 6.2:** paket biçiminin sentetik, hex test vektörü (Python ↔ Kotlin) |
 
 Yerel (`~/.ritimcraw-dev/film-ref/`, repo dışı):
 
@@ -59,6 +63,9 @@ manifest.json           kaynak URL, commit, sürüm, lisans adları + dosya hash
                         veri dosyası hash'leri, ortam, çift adları, golden hash'leri
 golden/<FR-x>/output.f32  float32 LE, N×3, patches.json sırası
 golden/<FR-x>/meta.json   uzaylar, boyut, hash, patch id listesi
+tables/<FR-x>.lut3d.f16   WP 6.2: 49³ float16 film tablosu (build_tables.py)
+tables/index.json         tablo tanımları + doğrulama sayıları
+packs/<id>-<sürüm>.rfp    WP 6.2: film paketi (pack.py build) — APK'ya hiç girmez
 ```
 
 ## Adımlar
@@ -195,6 +202,14 @@ tartar. Sınırlar 6.2'de ölçülen gerçek hatayla daraltılabilir, gevşetile
    bilinçli olarak atlar.
 
 Kapının doctest `SUCCESS` sayısı değişmez (53); film adımı kendi satırını basar.
+
+## Tablolar ve paket (WP 6.2)
+
+Bu golden'lar `table` katmanının hedefidir: `build_tables.py` 4 çifti 49³
+tetrahedral / log2 değer / DaVinci Intermediate shaper ile tablolar ve
+hepsi geçer (ΔE2000 ort. 0,10–0,12, maks 0,29–0,46; ΔE_ITP maks 1,13–1,53).
+Seçim gerekçesi, ölçüm tablosu, paket biçimi (`.rfp`) ve uygulama içi
+yükleyici: `docs/FILM_PACK_FORMAT.md`.
 
 ## Lisans notu (hukuki görüş değil)
 

@@ -195,6 +195,8 @@ Bugünkü durum: F1 zaten APK'da (OpenDRT). Film verisi için sahibin ayrı kara
 
 WP 6.1 (masaüstü film referansı, `docs/FILM_REFERENCE.md`): referansın kodu, profil/tablo verisi ve ürettiği golden çıktılar **yalnız geliştirme makinesinde** (`~/.ritimcraw-dev/film-ref/`), ayrı bir süreç olarak çalışır; repoya ve APK'ya girmez. Repoya giren `tools/film-ref/` yalnız Ritimcraw'ın kendi araçları, sentetik patch tanımı ve profil **hash'leridir** (veri değil). `FilmReferenceDataGuardTest` bunu her Android kapısında doğrular. F4'ün "APK'da mı?" sütunu değişmedi: **Hayır**.
 
+WP 6.2 (film tabloları + `.rfp` paket biçimi + uygulama içi yükleyici, `docs/FILM_PACK_FORMAT.md`): üretilen tablolar ve paketler profil verisinden türediği için **veri lisansına tabi** sayılır ve yalnız yerelde durur (`~/.ritimcraw-dev/film-ref/tables|packs/`). Paket manifesti kaynak URL + commit ile lisans adlarını ve lisans **metinlerinin** SHA-256'sını taşır (ileride lisans ekranı için okunur). APK'ya yalnız Ritimcraw'ın kendi yükleyici kodu girer (veri yok); paket yalnız kullanıcının seçtiği dosyadan uygulama özel dizinine kopyalanır. Koruma testi `.rfp`/`.f16` dosyalarını repo ağacında yasaklar. F4'ün "APK'da mı?" sütunu değişmedi: **Hayır**.
+
 ---
 
 ## 7. Boşluk listesi (yalnız işaretleme; yapılacak iş değil)
