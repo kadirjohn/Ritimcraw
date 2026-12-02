@@ -41,7 +41,18 @@ class LibraryClipGradeEditorState(
     private val onSelectNode: (Int) -> Unit,
     private val applyNodesEdit: (List<GradeNodeV2>) -> Unit,
     private val applyOutputEdit: (OutputTransformV2) -> Unit,
+    /** WP 6.6: the source's library film (LibraryFilmStore); null = none. */
+    override val film: com.ritim.ritimcraw.data.grade2.FilmSpec? = null,
+    /** WP 6.6: writes the library film; null = the editor has no film store (the Film tab stays empty). */
+    private val applyFilmEdit: ((com.ritim.ritimcraw.data.grade2.FilmSpec?) -> Unit)? = null,
 ) : GradeEditorState {
+
+    override val filmSupported: Boolean get() = applyFilmEdit != null
+
+    /** The library film is saved per edit (not on the grade's undo history — docs/FILM_PICKER.md). */
+    override fun editFilm(film: com.ritim.ritimcraw.data.grade2.FilmSpec?, merge: Boolean) {
+        applyFilmEdit?.invoke(film)
+    }
 
     override val scope: GradeScope = GradeScope.LibraryClip(sourceId)
 

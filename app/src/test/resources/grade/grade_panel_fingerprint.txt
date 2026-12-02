@@ -40,11 +40,12 @@ ColorPanel | ColorBalanceBody(grade = grade, showRawStageToggles = showRawStageT
 ColorPanel | Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp))
 ColorPanel | ColorWheelSection(grade = grade, onChange = onChange, onDragActiveChange = onDragActiveChange, onToggleChange = onToggleChange, onReset = onReset)
 ColorPanel | NodesBody(nodes = nodes, output = output, selected = selectedNode, onSelect = onSelectNode, onNodesChange = onNodesChange, onOutputChange = onOutputChange, onDragActiveChange = onDragActiveChange, lutEntries = lutEntries, lutImportError = lutImportError, onImportLut = onImportLut, lutThumbs = lutThumbState)
+ColorPanel | FilmPanel(state = state, shelf = filmShelf, cards = filmCards, hint = filmHint)
 ColorPanel | ColorLookBody(grade = grade, onChange = onChange, onDragActiveChange = onDragActiveChange, onTonemapChange = onTonemapChange, onReset = onReset, lutEntries = lutEntries, lutImportError = lutImportError, onImportLut = onImportLut, onRemoveLut = onRemoveLut, onEditLut = onEditLut, onLutSelect = onLutSelect, cubeExportGrid = cubeExportGrid, cubeExportState = cubeExportState, clipName = cubeClipName, onCubeGridSelect = onCubeGridSelect, onCubeExport = onCubeExport)
 ColorSubTabRow | SecondaryTabRow(selectedTabIndex = visible.indexOf(subTab))
 ColorSubTabRow | Tab(selected = candidate == subTab, onClick = { onSubTabChange(candidate) }, text = { Text(stringResource(labelRes)) })
 ColorSubTabRow | Text(stringResource(labelRes))
-#body ColorSubTabRow d21ae436190fffb796a520d63762b9b94f2beef81b6fb45b032d341fe32c1707
+#body ColorSubTabRow 7c7926afed7d6670a7a403012fd96d4ae5b189099fee376b8c0382b53142cce9
 ColorWheelSection | Text(stringResource(R.string.editor_color_wheel), style = MaterialTheme.typography.labelLarge)
 ColorWheelSection | CompactSegmentedRow(Modifier.fillMaxWidth())
 ColorWheelSection | WheelBandOption(R.string.editor_wheel_band_shadows, WheelBand.SHADOWS)

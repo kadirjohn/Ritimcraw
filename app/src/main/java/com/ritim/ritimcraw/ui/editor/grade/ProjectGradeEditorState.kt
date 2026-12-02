@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.ui.editor.grade
 
 import com.ritim.ritimcraw.data.GradeK
+import com.ritim.ritimcraw.data.grade2.FilmSpec
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
 import com.ritim.ritimcraw.ui.editor.NodeOutputOps
 import com.ritim.ritimcraw.data.grade2.OutputTransformV2
@@ -77,6 +78,16 @@ class ProjectGradeEditorState(
         write(projectGrade.look().copy(output = output), if (valueEdit) KEY_OUTPUT else null)
     }
 
+    override val filmSupported: Boolean get() = !readOnly
+
+    override val film: FilmSpec? get() = projectGrade.film
+
+    /** WP 6.6: the project film (`projectGrade.film`), on the timeline history. */
+    override fun editFilm(film: FilmSpec?, merge: Boolean) {
+        if (film == projectGrade.film) return
+        write(projectGrade.look().copy(film = film), if (merge) KEY_FILM else null)
+    }
+
     /** Back to the inherited output (one discrete step). */
     fun inheritOutput() = write(projectGrade.look().copy(output = null), null)
 
@@ -98,5 +109,6 @@ class ProjectGradeEditorState(
     private companion object {
         const val KEY_NODES = "project-grade:nodes"
         const val KEY_OUTPUT = "project-grade:output"
+        const val KEY_FILM = "project-grade:film"
     }
 }

@@ -3,6 +3,7 @@ package com.ritim.ritimcraw.ui.editor.grade
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.grade2.ClipGradeSnapshot
 import com.ritim.ritimcraw.data.grade2.ClipGradeV2
+import com.ritim.ritimcraw.data.grade2.FilmSpec
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
 import com.ritim.ritimcraw.data.grade2.OutputTransformV2
 import com.ritim.ritimcraw.data.grade2.toClipGradeV2
@@ -110,13 +111,28 @@ class TimelineClipGradeEditorState(
         write(v2.copy(output = output), if (NodeOutputOps.isValueEdit(v2.output, output)) KEY_OUTPUT else null)
     }
 
+    override val filmSupported: Boolean get() = !readOnly
+
+    override val film: FilmSpec? get() = current()?.film
+
+    /** WP 6.6: the clip film on the snapshot (`film` member), on the same history as the grade. */
+    override fun editFilm(film: FilmSpec?, merge: Boolean) {
+        val base = current() ?: return
+        if (film == base.film) return
+        writeSnapshot(base.copy(film = film), if (merge) KEY_FILM else null)
+    }
+
     private fun write(next: ClipGradeV2, mergeKey: String?) {
         val base = current() ?: return
-        val clip = history.project.clip(clipId) ?: return
         if (next == base.grade) return
+        writeSnapshot(base.copy(grade = next), mergeKey)
+    }
+
+    private fun writeSnapshot(next: ClipGradeSnapshot, mergeKey: String?) {
+        val clip = history.project.clip(clipId) ?: return
         if (mergeKey == null) history.closeMerge()
         val before = history.project
-        val value = ClipGradeSnapshotWire.encode(base.copy(grade = next), previous = clip.grade)
+        val value = ClipGradeSnapshotWire.encode(next, previous = clip.grade)
         val after = history.applyMerging(SetClipGrade(clipId, value), mergeKey?.let { "$it:$clipId" })
         if (mergeKey == null) history.closeMerge()
         if (after !== before) onProject(after)
@@ -126,6 +142,7 @@ class TimelineClipGradeEditorState(
         private const val KEY_FLAT = "clip-grade:flat"
         private const val KEY_NODES = "clip-grade:nodes"
         private const val KEY_OUTPUT = "clip-grade:output"
+        private const val KEY_FILM = "clip-grade:film"
 
         /**
          * [old] with the flat slider values of [g] (GradeStore.putPreservingChain's rule): everything

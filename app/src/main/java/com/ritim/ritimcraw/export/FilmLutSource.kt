@@ -57,7 +57,11 @@ internal class FilmRunTables(
     private val handles = HashMap<Pair<String, String>, Long>()
     private val told = HashSet<Pair<String, String>>()
 
-    /** [ownerId]: the clip id (or "project") the filmSeed derives from when the spec stores none (WP 6.4). */
+    /**
+     * [ownerId]: the clip id (or "project") the filmSeed derives from when the spec stores none (WP 6.4).
+     * Synchronized (WP 6.6): the timeline preview and its film cards share one instance across threads.
+     */
+    @Synchronized
     fun args(spec: FilmSpec?, ownerId: String = "project"): FilmStageArgs? {
         if (spec == null || !spec.active) return null
         val key = spec.packId to spec.pairCode
@@ -77,6 +81,7 @@ internal class FilmRunTables(
         )
     }
 
+    @Synchronized
     override fun close() {
         for (h in handles.values) if (h != 0L) stage.releaseFilmLut(h)
         handles.clear()

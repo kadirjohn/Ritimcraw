@@ -269,7 +269,10 @@ object EditorCategories {
     /** Nodes (F1-8a): the v2 node chain editor; both clip kinds (the node chain runs on the CPU oracle and the GPU door). */
     const val COLOR_NODES = 3
 
-    val COLOR_SUBTABS = listOf(COLOR_BALANCE, COLOR_WHEELS, COLOR_LOOK, COLOR_NODES)
+    /** Film (WP 6.6, docs/FILM_PICKER.md): the film card picker + strength / exposure / advanced. */
+    const val COLOR_FILM = 4
+
+    val COLOR_SUBTABS = listOf(COLOR_BALANCE, COLOR_WHEELS, COLOR_LOOK, COLOR_NODES, COLOR_FILM)
 
     /**
      * The Color sub-tabs that exist for THIS clip: Wheels is MCRAW-only
@@ -281,7 +284,7 @@ object EditorCategories {
      * inside it.
      */
     fun visibleColorSubTabs(showColorTools: Boolean): List<Int> =
-        if (showColorTools) COLOR_SUBTABS else listOf(COLOR_BALANCE, COLOR_LOOK, COLOR_NODES)
+        if (showColorTools) COLOR_SUBTABS else listOf(COLOR_BALANCE, COLOR_LOOK, COLOR_NODES, COLOR_FILM)
 
     /**
      * The sub-tab a restored/persisted Color selection resolves to:
@@ -1593,6 +1596,20 @@ fun ClipEditorScreen(
 
         // ---- Preview + transport bookkeeping (all keyed to the clip) ----
         var frame by remember(sourceId) { mutableStateOf<PreviewFrame?>(null) }
+        // WP 6.6 (docs/FILM_PICKER.md): the source's LIBRARY film (LibraryFilmStore, beside the grade
+        // record) and the Film tab's packs. New timeline clips copy it; this editor's preview and the
+        // library export render without it (the tab says so).
+        val filmAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val libraryFilms = remember { com.ritim.ritimcraw.data.LibraryFilmStore.inFilesDir(filmAppContext.filesDir) }
+        var libraryFilm by remember(sourceId) { mutableStateOf(libraryFilms.get(sourceId)) }
+        LaunchedEffect(sourceId, libraryFilm) {
+            kotlinx.coroutines.delay(300)
+            val f = libraryFilm
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (libraryFilms.get(sourceId) != f) runCatching { libraryFilms.put(sourceId, f) }
+            }
+        }
+        val filmShelf = com.ritim.ritimcraw.ui.editor.grade.rememberFilmPackShelf()
         // RAW-09: the UNCROPPED effective-upright dims (container dims
         // turned by the manual rotation). The publish fold sets `frame`
         // to the CROPPED buffer, so its dims shrink once a crop is
@@ -6024,6 +6041,8 @@ fun ClipEditorScreen(
                 onSelectNode = { selectedNode = it },
                 applyNodesEdit = { applyNodesEdit(it) },
                 applyOutputEdit = { applyOutputEdit(it) },
+                film = libraryFilm,
+                applyFilmEdit = { libraryFilm = it },
             )
             when (tab) {
                 EditorCategories.LIGHT -> LightPanel(state = gradeEditorState)
@@ -6069,6 +6088,19 @@ fun ClipEditorScreen(
                     // render effect below fills the cache while the Node
                     // LUT tab is the reader) ----
                     lutThumbState = lutThumbs,
+                    // WP 6.6: the Film body (cards from the shown preview frame).
+                    filmShelf = filmShelf,
+                    filmCards = frame?.let { f ->
+                        remember(f) {
+                            com.ritim.ritimcraw.ui.editor.grade.FilmCardSource(
+                                baseKey = "lib:$sourceId:${System.identityHashCode(f)}",
+                                base = f,
+                                stageWire = null,
+                                projectScope = false,
+                            )
+                        }
+                    },
+                    filmHint = stringResource(R.string.film_hint_library),
                 )
                 EditorCategories.DETAIL -> DetailPanel(state = gradeEditorState)
                 EditorCategories.FRAME -> FramePanel(

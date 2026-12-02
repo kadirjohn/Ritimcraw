@@ -89,9 +89,9 @@ internal object LightModeModel {
     fun tabs(caps: GradeEditorCapabilities): List<Int> =
         if (caps.flatGrade) caps.visibleTabs else caps.visibleTabs.filter { it == EditorCategories.COLOR }
 
-    /** The Color sub-tabs: the library's list, or Nodes alone when flat sliders do not apply. */
+    /** The Color sub-tabs: the library's list, or Nodes + Film (WP 6.6) when flat sliders do not apply. */
     fun colorSubTabs(caps: GradeEditorCapabilities): List<Int> =
-        if (caps.flatGrade) caps.visibleColorSubTabs else listOf(EditorCategories.COLOR_NODES)
+        if (caps.flatGrade) caps.visibleColorSubTabs else listOf(EditorCategories.COLOR_NODES, EditorCategories.COLOR_FILM)
 
     fun sanitize(value: Int, allowed: List<Int>): Int = if (value in allowed) value else allowed.first()
 
@@ -155,6 +155,10 @@ internal fun LightModePanel(
     modifier: Modifier = Modifier,
     /** WP 5.6: opens the colour copy / paste sheet (null = hidden). */
     onColorMenu: (() -> Unit)? = null,
+    /** WP 6.6: the Film sub-tab's packs, card frame source and D5 hint. */
+    filmShelf: com.ritim.ritimcraw.ui.editor.grade.FilmPackShelf? = null,
+    filmCards: com.ritim.ritimcraw.ui.editor.grade.FilmCardSource? = null,
+    filmHint: String? = null,
 ) {
     val caps = state.capabilities
     val tabs = LightModeModel.tabs(caps)
@@ -269,7 +273,7 @@ internal fun LightModePanel(
             }
         }
         if (shownTab == EditorCategories.COLOR && subTabs.size > 1) {
-            ColorSubTabRow(subTab = shownSubTab, showColorTools = caps.colorTools, onSubTabChange = onColorSubTab)
+            ColorSubTabRow(subTab = shownSubTab, showColorTools = caps.colorTools, onSubTabChange = onColorSubTab, visible = subTabs)
         }
         CompositionLocalProvider(LocalSliderResetActions provides sliderResetActions) {
             // Keyed per scope + tab: each body keeps its own scroll position.
@@ -295,6 +299,9 @@ internal fun LightModePanel(
                                 onRemoveLut = { onLibraryOnly() },
                                 onEditLut = { onLibraryOnly() },
                                 onCubeExport = onLibraryOnly,
+                                filmShelf = filmShelf,
+                                filmCards = filmCards,
+                                filmHint = filmHint,
                             )
                         }
                     }
