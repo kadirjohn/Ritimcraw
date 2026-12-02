@@ -125,6 +125,9 @@ object TimelineOps {
         newPosition: Double,
     ): TimelineProject? {
         val clip = project.clip(clipId) ?: return null
+        // WP 3.2: a still has no source-duration limit — its edges trim AND
+        // extend (clamped to 0 / the neighbours, >= 1 frame), see StillClips.trim.
+        if (StillClips.isStill(clip)) return StillClips.trim(project, clipId, edge, newPosition)
         val range = clip.sourceRange
         // Both edges share ONE validity rule (the TL-04 contract, made
         // symmetric): the new edge position must be STRICTLY inside the
@@ -269,7 +272,9 @@ object TimelineOps {
         val clip = project.clip(clipId) ?: return null
         val t = clip.timelineRange
         if (frame <= t.start || frame >= t.end) return null
-        val splitPair = splitClip(clip, frame, rightId)
+        val raw = splitClip(clip, frame, rightId)
+        // WP 3.2: a still's halves both keep the meaningless source offset at 0.
+        val splitPair = SplitResult(StillClips.normalized(raw.left), StillClips.normalized(raw.right))
         var clips = ArrayList<TimelineClip>(project.clips.size + 1)
         // Replace the original with left, insert right after it.
         for (c in project.clips) {
@@ -433,7 +438,8 @@ object TimelineOps {
             var end = grid(t.end)
             if (t.duration > 0.0 && end <= start) end = start + 1.0
             if (t.duration <= 0.0) end = start
-            val srcStart = grid(clip.sourceRange.start)
+            // WP 3.2: a still's source offset stays 0 (it has no source timeline).
+            val srcStart = if (StillClips.isStill(clip)) 0.0 else grid(clip.sourceRange.start)
             clip.copy(
                 timelineRange = FrameRange(start, end),
                 sourceRange = FrameRange(srcStart, srcStart + (end - start)),

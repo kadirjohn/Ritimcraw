@@ -93,6 +93,11 @@ import com.ritim.ritimcraw.engine.PreviewSessions
 import com.ritim.ritimcraw.engine.PreviewTiers
 import com.ritim.ritimcraw.engine.PtsTimeline
 import com.ritim.ritimcraw.engine.SourcePathDecision
+import com.ritim.ritimcraw.engine.DecodedStill
+import com.ritim.ritimcraw.engine.StillImageDecoder
+import com.ritim.ritimcraw.data.timeline.StillCacheKey
+import com.ritim.ritimcraw.data.timeline.StillClips
+import com.ritim.ritimcraw.data.timeline.StillDecode
 import com.ritim.ritimcraw.ui.theme.RitimTheme
 import kotlin.math.exp
 import kotlin.math.ln
@@ -1076,6 +1081,30 @@ fun TimelineScreen(
         val frameAt = plan?.atPlayhead(playheadFrame)
         val clipAt = frameAt?.frame as? TimelinePreviewPlan.Frame.Clip
 
+        // ---- (WP 3.2) STILL clips: a fixed texture, no video session ----
+        // A still's frame is its source's decoded image (EXIF applied once in
+        // the decode). It is decoded ONCE per source at the preview canvas
+        // size (StillImageDecoder's LRU) and drawn by ProjectCanvasPreview
+        // with the same TransformMath placement as the export; scrubbing or
+        // playing across it never re-decodes, and no video decoder opens
+        // (clipAt is null over a still, so the session effect closes/keeps none
+        // and the audio transport stays paused — a still is silent).
+        val stillAt = frameAt?.frame as? TimelinePreviewPlan.Frame.Still
+        val stillDecoder = remember { StillImageDecoder() }
+        DisposableEffect(stillDecoder) { onDispose { stillDecoder.clear() } }
+        var shownStill by remember { mutableStateOf<Pair<String, DecodedStill>?>(null) }
+        val stillCanvas = CanvasSize.of(project.output) ?: FallbackCanvas
+        LaunchedEffect(stillAt?.sourceId, stillCanvas) {
+            val id = stillAt?.sourceId ?: return@LaunchedEffect
+            if (shownStill?.first == id) return@LaunchedEffect
+            val source = sources.firstOrNull { it.id == id } ?: return@LaunchedEffect
+            val (tw, th) = StillDecode.previewTarget(stillCanvas.width, stillCanvas.height, PreviewTiers.PAUSED_MAX_DIM)
+            val decoded = withContext(Dispatchers.IO) {
+                stillDecoder.decodeCached(StillCacheKey(id, source.fingerprint, tw, th)) { sourceFdFor(id) }
+            }
+            if (decoded != null) shownStill = id to decoded
+        }
+
         // ONE session at a time (the brief's rule): the session for the
         // CURRENT clip's source, plus the source id it was opened for —
         // a frame renders only when its sourceId matches, so a session
@@ -1108,6 +1137,8 @@ fun TimelineScreen(
             val at = plan?.atOutputFrame(outputFrame) ?: return
             when (val f = at.frame) {
                 is TimelinePreviewPlan.Frame.Black -> previewFrame = null
+                // (WP 3.2) The still draws its cached bitmap; no render.
+                is TimelinePreviewPlan.Frame.Still -> previewFrame = null
                 is TimelinePreviewPlan.Frame.Clip -> {
                     val s = session
                     if (s == null || sessionSourceId != f.sourceId) {
@@ -1514,13 +1545,19 @@ fun TimelineScreen(
                 ) {
                     val f = previewFrame
                     val canvas = CanvasSize.of(displayProject.output) ?: FallbackCanvas
+                    val still = shownStill?.takeIf { stillAt != null && it.first == stillAt.sourceId }?.second
                     ProjectCanvasPreview(
                         frame = f,
                         canvas = canvas,
-                        transform = clipAt?.let { plan?.transformOf(it.clipId) } ?: ClipTransform.DEFAULT,
+                        transform = (clipAt?.clipId ?: stillAt?.clipId)
+                            ?.let { plan?.transformOf(it) } ?: ClipTransform.DEFAULT,
                         metadataOrientationDeg = session?.orientationDeg ?: 0,
                         contentDescription = stringResource(R.string.timeline_preview),
                         modifier = Modifier.fillMaxSize(),
+                        still = still?.bitmap,
+                        stillFrame = still?.let {
+                            StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
+                        },
                     ) {
                         // (F4-1) The caption overlay: the movie's cue track
                         // at the playhead's frame, drawn OVER the canvas in

@@ -90,6 +90,17 @@ class TimelinePreviewPlan(
         ) : Frame
 
         /**
+         * (WP 3.2) A still clip: the decoded image of IMAGE source
+         * [sourceId] shows here — no video session, no source frame, no
+         * audio. The screen draws its cached bitmap; scrubbing across the
+         * span never re-decodes.
+         */
+        data class Still(
+            val clipId: String,
+            val sourceId: String,
+        ) : Frame
+
+        /**
          * Black: a gap between clips, a gated-out clip's span (missing
          * source / UNKNOWN fps / UNKNOWN frame count — the file KDoc's
          * without-skips rule), or the tail past the last video frame.
@@ -151,6 +162,7 @@ class TimelinePreviewPlan(
                 sourceId = entry.sourceId,
                 sourceFrame = entry.sourceFrames[f - entry.outputStart],
             )
+            is TimelineExportPlan.Entry.Still -> Frame.Still(entry.clipId, entry.sourceId)
             is TimelineExportPlan.Entry.Black -> Frame.Black
         }
         return FrameAt(f, frame)

@@ -38,7 +38,7 @@ Global dosyanın kök sürümü **yükseltilmedi** (envanter R1.2 seçenek b): e
 | --- | --- | --- |
 | `track.name` | `String?` | görünen ad; null = arayüzün ürettiği etiket |
 | `track.muted/hidden/solo/locked` | `Boolean` (false) | yalnız true iken yazılır |
-| `clip.kind` | `ClipKind {VIDEO, AUDIO, IMAGE, TEXT}` (VIDEO) | **yer tutucu**, yorumlanmaz; tel adı `ClipKind.wire` (Kotlin adına bağlı değil). Bilinmeyen değer → klip karantinaya (§3) |
+| `clip.kind` | `ClipKind {VIDEO, AUDIO, IMAGE, TEXT}` (VIDEO) | **yer tutucu** — `IMAGE` WP 3.2'den beri yorumlanır (still klip, `docs/STILL_CLIPS.md`), diğerleri yorumlanmaz; tel adı `ClipKind.wire` (Kotlin adına bağlı değil). Bilinmeyen değer → klip karantinaya (§3) |
 | `clip.linkId` | `String?` | bağlı A/V çifti kimliği; **yer tutucu** |
 | `clip.grade` | `JsonValue?` | 5.x'in dolduracağı opak değer; **yer tutucu** |
 | `clip.transform` | `JsonValue?` | WP 3.3: `ClipTransformWire` ile okunur/yazılır (eksik → FILL = eski export görünümü; bilinmeyen anahtar korunur) — `docs/CLIP_TRANSFORM.md`. Alan opak saklanmaya devam eder |

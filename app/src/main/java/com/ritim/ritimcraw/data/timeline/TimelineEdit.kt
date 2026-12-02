@@ -98,6 +98,36 @@ sealed interface TimelineEdit {
         override fun inverse(project: TimelineProject): TimelineEdit = NoOp
     }
 
+    /**
+     * WP 3.2: adds ONE still clip (kind IMAGE, no linked audio — a still is
+     * silent). Built by [StillClips.addStillEdit] (playhead placement, 3 s
+     * default, never overlapping); the clip is normalized (source range
+     * [0, duration)) on apply. A non-IMAGE clip is refused (no-op). The
+     * inverse removes it: one undo step.
+     */
+    data class AddStill(val clip: TimelineClip) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            if (!StillClips.isStill(clip) || project.clip(clip.id) != null) project
+            else TimelineOps.add(project, StillClips.normalized(clip))
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RemoveClip(clip.id)
+    }
+
+    /**
+     * Puts a captured clip back by id (the still-trim undo: a still trim
+     * moves the timeline edge while the source range re-normalizes, so the
+     * edge-position restore of [RestoreTrim] cannot express it — the exact
+     * pre-edit clip can). Internal to [TrimClip.inverse].
+     */
+    data class RestoreClip(val snapshot: TimelineClip) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            if (project.clip(snapshot.id) == null) return project
+            return project.copy(clips = project.clips.map { if (it.id == snapshot.id) snapshot else it })
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit = NoOp
+    }
+
     /** Removes a clip by id; missing id is a no-op. */
     data class RemoveClip(val clipId: String) : TimelineEdit {
         override fun apply(project: TimelineProject) = TimelineOps.delete(project, clipId)
@@ -153,6 +183,8 @@ sealed interface TimelineEdit {
 
         override fun inverse(project: TimelineProject): TimelineEdit {
             val c = project.clip(clipId) ?: return NoOp
+            // WP 3.2: a still trim (which may EXTEND) is undone by the exact pre-edit clip.
+            if (StillClips.isStill(c)) return RestoreClip(c)
             val oldPosition = when (edge) {
                 TimelineOps.TrimEdge.START -> c.sourceRange.start
                 TimelineOps.TrimEdge.END -> c.sourceRange.end

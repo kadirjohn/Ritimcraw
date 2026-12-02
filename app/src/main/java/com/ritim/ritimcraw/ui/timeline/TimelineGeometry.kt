@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineOps
@@ -135,6 +136,9 @@ object TimelineGeometry {
         edge: TrimEdge,
         deltaFrames: Double,
     ): Double? {
+        // WP 3.2: a still has no source-duration limit — its edges EXTEND as
+        // well as trim (the model clamps to 0 / the neighbours).
+        if (StillClips.isStill(clip)) return StillClips.trimDragPosition(clip, edge, deltaFrames)
         val range = clip.sourceRange
         // coerceIn throws when its window is empty (min > max) — the
         // sub-2-frame clip is checked BEFORE the call.
