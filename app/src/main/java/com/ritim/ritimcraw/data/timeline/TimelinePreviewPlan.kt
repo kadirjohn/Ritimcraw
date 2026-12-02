@@ -54,7 +54,20 @@ class TimelinePreviewPlan(
      * this plan's lookups rely on it and never re-walk).
      */
     val entries: List<TimelineExportPlan.Entry>,
+    /**
+     * (WP 3.3) The PROJECT CANVAS the preview draws — the export plan's own
+     * even-snapped output size, so the preview shows the frame the export
+     * encodes (letterbox, pillarbox, crop overflow and all). 0 = unknown
+     * (a hand-built plan); [build] always sets it.
+     */
+    val canvasWidth: Int = 0,
+    val canvasHeight: Int = 0,
+    /** (WP 3.3) Each clip's decoded transform by clip id (missing -> FILL, the legacy look). */
+    val transforms: Map<String, ClipTransform> = emptyMap(),
 ) {
+
+    /** (WP 3.3) [clipId]'s transform: the decoded one, or the default (FILL). */
+    fun transformOf(clipId: String): ClipTransform = transforms[clipId] ?: ClipTransform.DEFAULT
 
     /**
      * What the preview shows at one output position: a clip's decoded
@@ -193,6 +206,11 @@ class TimelinePreviewPlan(
                 fps = export.fps,
                 totalFrames = export.totalFrames,
                 entries = export.entries,
+                canvasWidth = export.width,
+                canvasHeight = export.height,
+                // The exporter decodes the same field the same way
+                // (ClipTransformWire.decode): one transform, two executors.
+                transforms = project.clips.associate { it.id to ClipTransformWire.decode(it.transform) },
             )
         }
     }

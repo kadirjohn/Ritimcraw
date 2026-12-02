@@ -5,7 +5,16 @@ import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.RotationState
 import com.ritim.ritimcraw.data.text.SubtitleGrid
 import com.ritim.ritimcraw.engine.NativeSource
+import com.ritim.ritimcraw.data.timeline.CanvasCompositor
+import com.ritim.ritimcraw.data.timeline.CanvasPlacement
+import com.ritim.ritimcraw.data.timeline.ClipTransform
+import com.ritim.ritimcraw.data.timeline.ClipTransformWire
+import com.ritim.ritimcraw.data.timeline.RenderGraph
+import com.ritim.ritimcraw.data.timeline.SourceFrame
+import com.ritim.ritimcraw.data.timeline.SourceOrientation
+import com.ritim.ritimcraw.data.timeline.StageFrame
 import com.ritim.ritimcraw.data.timeline.TimelineExportPlan
+import com.ritim.ritimcraw.data.timeline.TransformMath
 import com.ritim.ritimcraw.data.timeline.TimelineStore
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -57,8 +66,14 @@ import kotlin.coroutines.suspendCoroutine
  *    .colorSpace/.transfer/.hdr are NOT honored beyond that (the same
  *    stance as the per-clip MP4 export; HDR/P3/2020 outputs are later
  *    milestones).
- *  - FRAME SIZE: the reconcile choice lives in [RgbScale] (aspect-fill
- *    center-crop, bilinear, pure Kotlin) — see its KDoc for why.
+ *  - FRAME SIZE / FRAMING (WP 3.3, docs/CLIP_TRANSFORM.md): each clip is
+ *    placed on the project canvas by its [ClipTransform] through
+ *    [TransformMath.place] — the same placement the timeline preview draws.
+ *    The DEFAULT transform (FILL — every pre-3.3 clip) keeps the old
+ *    byte-exact rotate + aspect-fill seam ([RgbRotateScale]: native twin,
+ *    [RgbScale] fallback), so old projects export bit-identically; any
+ *    other transform is sampled by [CanvasCompositor] (pure Kotlin, black
+ *    outside the clip, one reused canvas buffer per export).
  *  - BACKEND: CPU only. The packed writeVideoFrame path — no encoder
  *    Surface, no planes, no GPU members. The per-clip export's GPU
  *    affordance does not apply to the timeline's multi-source walk v1.
@@ -178,6 +193,14 @@ class TimelineMp4Exporter(
      * empty list); WP 4.3 supplies mute/solo/gain through this seam.
      */
     private val audioTracks: () -> List<com.ritim.ritimcraw.data.timeline.TrackAudioState> = { emptyList() },
+    /**
+     * (WP 3.5) The render graph's stage slots (docs/CLIP_TRANSFORM.md): the
+     * POST_CLIP stages run once per decoded frame, the POST_COMPOSITE stages
+     * once per composed canvas frame, before the caption burn-in. The
+     * default is the EMPTY graph — no stage runs, the frames are
+     * byte-identical to before (the timeline preview walks the same graph).
+     */
+    private val renderGraph: RenderGraph = RenderGraph.IDENTITY,
 ) {
 
     /**
@@ -461,6 +484,11 @@ class TimelineMp4Exporter(
             // geometry map holds each opened source's session info.
             val handles = HashMap<String, Long>()
             val geometry = HashMap<String, Mp4SessionInfo>()
+            // (WP 3.3) Each clip's transform, decoded once (missing -> FILL,
+            // the legacy geometry); the canvas buffer the compositor path
+            // reuses for every frame of the export (allocated on first use).
+            val transforms = project.clips.associate { it.id to ClipTransformWire.decode(it.transform) }
+            var canvasBuf: ByteArray? = null
             try {
                 var done = 0
                 onProgress?.invoke(0, plan.totalFrames)
@@ -556,6 +584,24 @@ class TimelineMp4Exporter(
                             }
                             var lastFrame: Int = -1
                             var lastRgb: ByteArray? = null
+                            // (WP 3.3) The clip's placement, once per entry:
+                            // null or legacyFill = the old rotate + fill seam.
+                            val placement = placementFor(
+                                transforms[entry.clipId] ?: ClipTransform.DEFAULT,
+                                geometry[entry.sourceId], plan.width, plan.height,
+                            )
+                            if (placement != null && !placement.legacyFill) {
+                                stageLog?.invoke(
+                                    "timeline transform: clip=${entry.clipId} " +
+                                        "${transforms[entry.clipId]?.mode?.wire} " +
+                                        "orient=${placement.effective.degrees}" +
+                                        (if (placement.effective.mirror) "m" else "") +
+                                        " — canvas compositor"
+                                )
+                            }
+                            // (WP 3.5) Skip the stage plumbing entirely for the
+                            // empty graph (no per-frame wrapper either).
+                            val stagesActive = !renderGraph.isIdentityFor(entry.clipId)
                             for (f in entry.sourceFrames) {
                                 if (stabFailed) {
                                     // The entry's frames render black: the
@@ -593,18 +639,47 @@ class TimelineMp4Exporter(
                                         onProgress?.invoke(done, plan.totalFrames)
                                         continue
                                     }
+                                    if (stagesActive) {
+                                        // POST_CLIP: once per DECODED frame (the
+                                        // cached buffer below already carries it).
+                                        val gi = geometry[entry.sourceId]
+                                        renderGraph.runPostClip(
+                                            entry.clipId,
+                                            StageFrame.Rgb888(rendered, gi?.width ?: 0, gi?.height ?: 0),
+                                        )
+                                    }
                                     lastFrame = f
                                     lastRgb = rendered
                                     rendered
                                 }
                                 val info = geometry[entry.sourceId]
-                                val scaled = rotateScaleFrame(
-                                    rgb,
-                                    info?.width ?: 0,
-                                    info?.height ?: 0,
-                                    info?.orientationDeg ?: 0,
-                                    plan.width, plan.height,
-                                )
+                                val composed: ByteArray = if (placement == null || placement.legacyFill) {
+                                    rotateScaleFrame(
+                                        rgb,
+                                        info?.width ?: 0,
+                                        info?.height ?: 0,
+                                        info?.orientationDeg ?: 0,
+                                        plan.width, plan.height,
+                                    ).rgb
+                                } else {
+                                    val buf = canvasBuf
+                                        ?: ByteArray(plan.width * plan.height * 3).also { canvasBuf = it }
+                                    CanvasCompositor.composeRgb888(
+                                        rgb, placement.bufferWidth, placement.bufferHeight,
+                                        placement, buf, plan.width, plan.height,
+                                    )
+                                    buf
+                                }
+                                val scaled = if (stagesActive && renderGraph.compositeStages.any { !it.isIdentity }) {
+                                    // POST_COMPOSITE mutates in place: never the
+                                    // cached decode (the fill seam's same-size
+                                    // fast path can hand the input back).
+                                    val target = if (composed === rgb) composed.copyOf() else composed
+                                    renderGraph.runPostComposite(StageFrame.Rgb888(target, plan.width, plan.height))
+                                    target
+                                } else {
+                                    composed
+                                }
                                 // (F4-1) Caption burn-in: the cues that
                                 // cover THIS output frame paint onto the
                                 // composed frame, BEFORE the I420
@@ -618,12 +693,12 @@ class TimelineMp4Exporter(
                                 val burnIn = captionBurnIn
                                 if (burnIn != null && projectCues.isNotEmpty()) {
                                     burnIn(
-                                        scaled.rgb, plan.width, plan.height,
+                                        scaled, plan.width, plan.height,
                                         done, plan.fps, projectCues,
                                     )
                                 }
                                 val converted = convertFrame(
-                                    effectiveConverter, scaled.rgb, plan.width, plan.height,
+                                    effectiveConverter, scaled, plan.width, plan.height,
                                 )
                                 writer.writeVideoFrame(pts(done, plan.fps), converted.i420)
                                 done++
@@ -756,6 +831,33 @@ class TimelineMp4Exporter(
         handles[sourceId] = info.handle
         geometry[sourceId] = info
         return info.handle
+    }
+
+    /**
+     * (WP 3.3) [transform]'s placement for an opened source ([info]) on the
+     * plan's canvas, or null when the geometry is unknown (the legacy seam
+     * then fails or renders exactly as before). The export's session renders
+     * the CODED orientation, so nothing is applied yet: the metadata
+     * orientation (or the transform's override) is applied once, here.
+     */
+    private fun placementFor(
+        transform: ClipTransform,
+        info: Mp4SessionInfo?,
+        canvasW: Int,
+        canvasH: Int,
+    ): CanvasPlacement? {
+        if (info == null || info.width <= 0 || info.height <= 0) return null
+        return TransformMath.place(
+            transform,
+            SourceFrame(
+                width = info.width,
+                height = info.height,
+                applied = SourceOrientation.IDENTITY,
+                metadata = SourceOrientation.fromDegrees(info.orientationDeg),
+            ),
+            canvasW.toDouble(),
+            canvasH.toDouble(),
+        )
     }
 
     /** Output-grid pts: frame [i] at i seconds / fps, in microseconds. */
