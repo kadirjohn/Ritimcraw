@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.export
 
 import com.ritim.ritimcraw.data.audio.AudioProject
 import com.ritim.ritimcraw.data.timeline.AudioMixPlan
+import com.ritim.ritimcraw.data.timeline.AudioPlan
 import com.ritim.ritimcraw.data.timeline.AudioSkip
 import com.ritim.ritimcraw.data.timeline.StreamingAudioMixer
 import com.ritim.ritimcraw.data.timeline.TimelineProject
@@ -21,6 +22,20 @@ interface ExportAudioSources : AutoCloseable {
 
     /** Opens a decoder for [sourceId]; throws when it cannot. */
     fun open(sourceId: String): ClosablePcmBlockSource
+
+    /**
+     * WP 4.8: the REAL-TIME open (the preview's feeder thread): like [open], but a
+     * source whose PCM must be loaded whole first (MCRAW) returns at once and reads
+     * SILENCE until its background load lands, then joins (docs/PREVIEW_AUDIO.md §8).
+     * Default = [open] (a streaming decoder opens fast enough).
+     */
+    fun openRealtime(sourceId: String): ClosablePcmBlockSource = open(sourceId)
+
+    /**
+     * WP 4.8: a non-blocking hint that [sourceId] will be read soon (the preview's
+     * look-ahead), so a whole-PCM load can start early. Default: nothing to do.
+     */
+    fun prefetch(sourceId: String) {}
 }
 
 /** One export's live audio resources: the mixer, its window and the decoder pool. */
@@ -78,7 +93,7 @@ sealed interface AudioExportPrep {
 /**
  * Builds the audio side of a timeline export (WP 4.2, docs/AUDIO_EXPORT.md §2): the mix
  * plan from the project's AUDIO-track clips (a video clip's own sound enters as its
- * linked/bound AUDIO clip), the window, and a bounded [PcmSourcePool] behind a
+ * linked/bound AUDIO clip — or, WP 4.8, directly when the clip has no audio half), the window, and a bounded [PcmSourcePool] behind a
  * [StreamingAudioMixer] with the −1 dBFS master limiter.
  *
  * HONESTY: a clip whose source has no readable audio track is skipped by the plan
@@ -109,13 +124,20 @@ object AudioExportPlanner {
         maxOpenDecoders: Int = 3,
     ): AudioExportPrep {
         val audioTrackIds = project.tracks.filter { it.kind == TrackKind.AUDIO }.map { it.id }.toSet()
-        val wanted = project.clips.any { it.trackId in audioTrackIds }
-        if (!wanted) {
+        val hasAudioClips = project.clips.any { it.trackId in audioTrackIds }
+        // WP 4.8: a video clip without an audio half carries its source's own sound.
+        val hasOwnAudioVideo = project.clips.any { AudioPlan.playsOwnAudio(project, it) }
+        if (!hasAudioClips && !hasOwnAudioVideo) {
             sources.close()
             return AudioExportPrep.VideoOnly(false, "the project has no audio clips", emptyList())
         }
         val plan = TimelineAudioMix.plan(project, audio, { sid -> sources.probe(sid) }, mixRateHz)
         val warnings = ArrayList<String>(TimelineAudioMix.skipWarnings(plan))
+        if (plan.placed.isEmpty() && !hasAudioClips) {
+            // Only video clips, none of whose sources has (attached) sound: a silent film, not a loss.
+            sources.close()
+            return AudioExportPrep.VideoOnly(false, "no clip carries sound", warnings)
+        }
         if (plan.placed.isEmpty()) {
             sources.close()
             val onlyDeliberate = plan.skips.all { it.reason == AudioSkip.Reason.LINK_NOT_ATTACHED }

@@ -24,6 +24,8 @@ class PreviewMix(
     private val mixer: StreamingAudioMixer,
     /** Plan skips worth telling (no audio track / no source), logged once per build. */
     val warnings: List<String>,
+    /** WP 4.8: the look-ahead hint (see [PREFETCH_AHEAD_SECONDS]); non-blocking. */
+    private val prefetch: (String) -> Unit = {},
 ) : PreviewMixSource {
 
     override val mixRateHz: Int get() = plan.mixRateHz
@@ -33,10 +35,39 @@ class PreviewMix(
     /** Clip ids whose source could not be read so far (silent; reported once by the engine). */
     val missingClips: Set<String> get() = mixer.diagnostics.missingSources
 
-    override fun reset() = mixer.reset()
+    /** The mix sample at/after which the next look-ahead pass runs (Long.MIN_VALUE = at the next render). */
+    private var nextPrefetchAt = Long.MIN_VALUE
+    private var lastRendered = Long.MIN_VALUE
 
-    override fun render(startSample: Long, frames: Int, out: FloatArray) =
+    override fun reset() {
+        mixer.reset()
+        nextPrefetchAt = Long.MIN_VALUE
+        lastRendered = Long.MIN_VALUE
+    }
+
+    override fun render(startSample: Long, frames: Int, out: FloatArray) {
+        if (startSample >= nextPrefetchAt || startSample < lastRendered) prefetchFrom(startSample)
+        lastRendered = startSample
         mixer.renderBlock(startSample, frames, out, 0)
+    }
+
+    /**
+     * WP 4.8 LOOK-AHEAD: hints every source whose clip sounds within
+     * `[from, from + PREFETCH_AHEAD_SECONDS)`, so a whole-PCM source (MCRAW) starts
+     * loading BEFORE the playhead reaches it. Runs at a start/seek and then once per
+     * [PREFETCH_STEP_SECONDS] of rendered audio; indexed loop, no allocation (a hint
+     * for a resident or loading source is a map lookup).
+     */
+    private fun prefetchFrom(from: Long) {
+        val rate = plan.mixRateHz.toLong()
+        val until = from + PREFETCH_AHEAD_SECONDS * rate
+        val placed = plan.placed
+        for (i in placed.indices) {
+            val pl = placed[i].placement
+            if (pl.mixEndSample > from && pl.mixStartSample < until) prefetch(placed[i].sourceId)
+        }
+        nextPrefetchAt = from + PREFETCH_STEP_SECONDS * rate
+    }
 
     companion object {
         /**
@@ -44,11 +75,18 @@ class PreviewMix(
          * stay warm across rebuilds; a failed source stays silent). [probe] answers the
          * real audio facts per source (the export's probe — cached by the provider).
          */
+        /** How far ahead of the render cursor sources are hinted (WP 4.8). */
+        const val PREFETCH_AHEAD_SECONDS = 10L
+
+        /** How often (in rendered audio) the look-ahead pass repeats. */
+        const val PREFETCH_STEP_SECONDS = 1L
+
         fun build(
             input: PreviewMixInput,
             probe: (String) -> AudioTrackInfo?,
             pool: PcmSourcePool,
             maxBlockFrames: Int = PreviewFeederCore.BLOCK_FRAMES,
+            prefetch: (String) -> Unit = {},
         ): PreviewMix {
             val plan = TimelineAudioMix.plan(input.project, input.audio, probe)
             val mixer = TimelineAudioMix.mixer(
@@ -58,7 +96,7 @@ class PreviewMix(
                 audio = input.audio,
                 maxBlockFrames = maxBlockFrames,
             )
-            return PreviewMix(plan, mixer, TimelineAudioMix.skipWarnings(plan))
+            return PreviewMix(plan, mixer, TimelineAudioMix.skipWarnings(plan), prefetch)
         }
     }
 }

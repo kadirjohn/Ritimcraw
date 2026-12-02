@@ -55,7 +55,8 @@ class AudioExportPlannerTest {
         TimelineProject(
             output = TimelineOutput(width = 4, height = 4, fps = 30),
             tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0), TimelineTrack("a", TrackKind.AUDIO, 1)),
-            clips = listOf(TimelineClip("va", "v", "s1", FrameRange(0.0, 60.0), FrameRange(0.0, 60.0))) +
+            // "v0" = a silent video source (no probe): the video clip itself adds no sound (WP 4.8 own-audio rule).
+            clips = listOf(TimelineClip("va", "v", "v0", FrameRange(0.0, 60.0), FrameRange(0.0, 60.0))) +
                 audio.map { (id, src) -> TimelineClip(id, "a", src, FrameRange(0.0, 60.0), FrameRange(0.0, 60.0)) },
         )
 

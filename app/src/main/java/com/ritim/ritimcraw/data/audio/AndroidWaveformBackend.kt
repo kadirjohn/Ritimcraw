@@ -15,12 +15,14 @@ import com.ritim.ritimcraw.export.MediaCodecExportAudioSources
  *  - the export's decoder path of WP 4.2 ([MediaCodecExportAudioSources]:
  *    MediaExtractor + MediaCodec behind the host-tested `DecodedPcmSource`).
  *
- * A source whose container has no audio track (a silent video, a `.mcraw`
- * — the platform extractor cannot read its audio today) probes null -> no
- * waveform. [audioCapable] short-circuits kinds known to have none without
- * opening anything. Runs on the repository's worker threads only (the probe
- * refuses main); calls into the shared provider are serialized because its
- * probe memo is not thread-safe.
+ * A source whose container has no audio track (a silent video) probes null ->
+ * no waveform. A `.mcraw` reads its embedded audio through the provider's native
+ * route (WP 4.8: the whole-clip PCM, loaded once into the shared cache — the
+ * blocking [MediaCodecExportAudioSources.open] waits for it on this worker).
+ * [audioCapable] short-circuits kinds known to have none without opening
+ * anything. Runs on the repository's worker threads only (the probe refuses
+ * main); calls into the shared provider are serialized because its probe memo is
+ * not thread-safe.
  */
 internal class AndroidWaveformBackend(
     context: Context,

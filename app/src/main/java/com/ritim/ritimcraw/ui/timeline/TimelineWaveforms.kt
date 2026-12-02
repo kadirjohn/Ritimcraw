@@ -67,8 +67,9 @@ internal class TimelineWaveforms(private val repo: WaveformRepository?) {
 /**
  * One provider per timeline screen session: ONE decoder thread (the preview's
  * own decoding keeps priority), disk cache under `cacheDir/waveforms`, closed
- * (every generation cancelled) when the screen leaves composition. `.mcraw`
- * sources are known to carry no readable audio and are skipped up front.
+ * (every generation cancelled) when the screen leaves composition. Still images
+ * carry no sound and are skipped up front; `.mcraw` sources read their embedded
+ * audio through the native path (WP 4.8, the provider's container routing).
  */
 @Composable
 internal fun rememberTimelineWaveforms(sources: List<MediaSource>): TimelineWaveforms {
@@ -81,7 +82,8 @@ internal fun rememberTimelineWaveforms(sources: List<MediaSource>): TimelineWave
             backend = AndroidWaveformBackend(
                 app,
                 uriFor = { id -> latest.firstOrNull { it.id == id }?.uri },
-                audioCapable = { id -> latest.firstOrNull { it.id == id }?.kind != SourceKind.MCRAW },
+                // WP 4.8: .mcraw has a waveform now (native embedded audio); stills never have sound.
+                audioCapable = { id -> latest.firstOrNull { it.id == id }?.kind != SourceKind.IMAGE },
             ),
             disk = WaveformDiskCache(TimelineWaveforms.cacheDir(app)),
             threads = 1,

@@ -657,7 +657,8 @@ class TimelineMp4ExporterTest {
 
     @Test
     fun a_project_without_audio_clips_exports_video_only_and_claims_no_skip() {
-        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        // No audio clips and no video source with sound (WP 4.8: a video clip's own sound would count).
+        val audio = FakeAudio(emptyMap())
         val writer = FakeWriter()
         val lines = ArrayList<String>()
         val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
@@ -665,6 +666,18 @@ class TimelineMp4ExporterTest {
         assertEquals(State.DONE, result.state)
         assertEquals(0, writer.startArgs!![4])
         assertFalse(lines.any { it.contains("timeline audio: skipped") })
+    }
+
+    @Test
+    fun an_unlinked_video_clip_exports_its_own_sound_wp_4_8() {
+        // twoClipProject has no AUDIO track at all; clip b's source s2 has sound and no audio half.
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(twoClipProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(48_000, writer.startArgs!![4])
+        assertTrue(audio.live.isEmpty())
     }
 
     @Test

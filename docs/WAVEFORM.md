@@ -141,8 +141,12 @@ sürüm değişikliği).
 6. **Kalıcı yanıtlar (oturum boyu):**
    - **Ses izi yok** (sessiz video) → `NoAudio`: waveform yok, **hata değil**, tekrar
      denenmez.
-   - **`.mcraw`** → bugün içinden ses çıkarılamıyor (platform extractor ses izi
-     görmez); sağlayıcı `SourceKind.MCRAW`'ı hiç açmadan `NoAudio` sayar.
+   - **`.mcraw`** → **WP 4.8'den beri waveform alır:** ortak sağlayıcı
+     (`MediaCodecExportAudioSources`) MCRAW başlığını tanıyıp gömülü sesi native yoldan
+     okur (tüm-klip PCM, süreç-geneli 256 MB önbellek — önizleme/export ile paylaşılır;
+     `docs/AUDIO_EXPORT.md` §6.1). Waveform işçisi bloklayan `open` ile yüklemeyi bekler;
+     piramit gerçek uzunluk üzerinden kurulur. Ön kısa devre artık yalnız still
+     (`SourceKind.IMAGE`) kaynakları atlar. Gömülü sesi olmayan `.mcraw` → `NoAudio`.
    - Kimliklenemeyen (erişilemeyen) ya da decode edilemeyen kaynak → `Failed`
      (uyarı loglanır, çökme yok, bu oturumda yeniden deneme yok).
 
@@ -193,6 +197,8 @@ sürüm değişikliği).
 6. 44.1 kHz / mono / 5.1 kaynaklar, mp3/m4a/wav/flac/ogg/opus; HE-AAC (decoder
    çıkış hızı kapsayıcıdan farklıysa export yolu gibi `Failed` olur — bilinen boşluk,
    `docs/AUDIO_EXPORT.md`).
-7. Sessiz video ve `.mcraw` → düz blok, hata/log gürültüsü yok.
+7. Sessiz video → düz blok, hata/log gürültüsü yok. **`.mcraw` (WP 4.8):** ses yarısında
+   waveform görünüyor mu, Kütüphane editöründe duyulan sesle şekli uyumlu mu; ilk üretimde
+   native yükleme süresi; gömülü sesi olmayan `.mcraw` düz blok.
 8. Kazanç sürgüsü değişince ölçeğin güncellenmesi; mute'ta soluk görünüm.
 9. Açık/koyu tema ve seçili blokta kontrast.

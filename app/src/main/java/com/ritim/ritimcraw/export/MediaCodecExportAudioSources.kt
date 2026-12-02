@@ -6,22 +6,103 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.util.Log
+import com.ritim.ritimcraw.data.MediaSignatures
 import com.ritim.ritimcraw.data.timeline.PcmTime
+import com.ritim.ritimcraw.engine.NativeSource
 import java.io.IOException
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 
 /**
- * The device half of the export's source audio (WP 4.2, docs/AUDIO_EXPORT.md §6): a THIN
- * adapter — every decision (windowing, seek/pre-roll/skip-ahead, pool/LRU, failure
- * handling) lives in the host-tested [DecodedPcmSource] / [PcmSourcePool]. This file only
- * speaks MediaExtractor + MediaCodec and CANNOT run on the JVM (framework stubs throw),
- * so it is compiled, not unit-tested: device verification is listed in the doc.
+ * The device half of the timeline's source audio (WP 4.2, docs/AUDIO_EXPORT.md §6) —
+ * the ONE provider the export, the real-time preview (WP 4.4) and the waveform
+ * (WP 4.5) all construct. WP 4.8: it ROUTES by container type
+ * ([RoutedExportAudioSources]): a `.mcraw` (header "MOTION " v3, sniffed once per
+ * source) goes to the native whole-clip PCM path ([McrawExportAudioSources] over the
+ * process-wide [NativeMcrawAudio.sharedCache]); everything else to the
+ * MediaExtractor + MediaCodec decoder ([MediaCodecDecoderAudioSources]).
  *
- * [uriFor] maps a sourceId to its content/file URI (null = unknown source). Sources the
- * platform cannot demux as audio (e.g. a .mcraw container) simply have no
- * audio track here: [probe] returns null and the plan skips them honestly.
+ * A THIN adapter — every decision (routing, windowing, seek/pre-roll/skip-ahead,
+ * pool/LRU, cache cap, load states, failure handling) lives in host-tested code. This
+ * file only speaks MediaExtractor / MediaCodec / ContentResolver / the native bridge
+ * and CANNOT run on the JVM, so it is compiled, not unit-tested: device verification
+ * is listed in the docs.
+ *
+ * [uriFor] maps a sourceId to its content/file URI (null = unknown source).
  */
 class MediaCodecExportAudioSources(
+    context: Context,
+    uriFor: (String) -> String?,
+) : ExportAudioSources by RoutedExportAudioSources(
+    isMcraw = { sid -> uriFor(sid)?.let { NativeMcrawAudio.isMcraw(context, it) } == true },
+    mcraw = McrawExportAudioSources(NativeMcrawAudio.sharedCache(context), uriFor),
+    other = MediaCodecDecoderAudioSources(context, uriFor),
+)
+
+/**
+ * The native MCRAW audio seam on device (WP 4.8): the header sniff, the process-wide
+ * PCM cache and its single loader thread. The reader calls the SAME one-shot fd
+ * entries the Library's CinemaDNG export uses (nativeAudioInfoForFd /
+ * nativeReadAudioForFd: each opens its own throwaway native Source, the fd is dup'd
+ * natively and closed here right after) — no C++ change.
+ */
+object NativeMcrawAudio {
+
+    @Volatile
+    private var cache: McrawPcmCache? = null
+
+    /** The one cache of the process (256 MB cap; loads on the "ritim-mcraw-audio" thread). */
+    fun sharedCache(context: Context): McrawPcmCache =
+        cache ?: synchronized(this) {
+            cache ?: McrawPcmCache(
+                reader = NativeMcrawAudioReader(context.applicationContext),
+                loader = Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "ritim-mcraw-audio").apply { isDaemon = true }
+                },
+            ).also { cache = it }
+        }
+
+    /** True when [uri]'s first 8 bytes are the MCRAW header. Any I/O failure = false. */
+    fun isMcraw(context: Context, uri: String): Boolean = try {
+        context.contentResolver.openInputStream(Uri.parse(uri))?.use { s ->
+            val head = ByteArray(8)
+            var n = 0
+            while (n < head.size) {
+                val r = s.read(head, n, head.size - n)
+                if (r < 0) break
+                n += r
+            }
+            MediaSignatures.detect(head.copyOf(n)) == MediaSignatures.Signature.MCRAW
+        } ?: false
+    } catch (e: Exception) {
+        Log.w("ritim-export", "audio source sniff failed for $uri: ${e.message}")
+        false
+    }
+}
+
+/** [McrawAudioReader] over the native one-shot fd entries (thin; device-verified). */
+internal class NativeMcrawAudioReader(private val context: Context) : McrawAudioReader {
+
+    override fun info(uri: String): McrawAudioFormat? = withFd(uri) { fd ->
+        val a = NativeSource.jniAudioInfoFor(fd)
+        if (a == null || a.size < 2 || a[0] <= 0 || a[1] <= 0) null else McrawAudioFormat(a[0], a[1])
+    }
+
+    override fun readAll(uri: String): ShortArray? = withFd(uri) { fd -> NativeSource.jniReadAudioFor(fd) }
+
+    private inline fun <T> withFd(uri: String, block: (Int) -> T?): T? {
+        if (!NativeSource.nativeAvailable) return null
+        val pfd = context.contentResolver.openFileDescriptor(Uri.parse(uri), "r") ?: return null
+        return pfd.use { block(it.fd) }
+    }
+}
+
+/**
+ * The MediaExtractor + MediaCodec half (WP 4.2): sources the platform can demux.
+ * Sources it cannot read as audio simply have no audio track here: [probe] returns
+ * null and the plan skips them honestly.
+ */
+internal class MediaCodecDecoderAudioSources(
     private val context: Context,
     private val uriFor: (String) -> String?,
 ) : ExportAudioSources {

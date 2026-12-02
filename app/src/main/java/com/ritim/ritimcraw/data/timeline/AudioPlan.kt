@@ -322,6 +322,32 @@ object AudioPlan {
         boundVideoOf(project, audioClipId) == null
 
     /**
+     * The clip-extras key under which the legacy migration keeps a cleared
+     * dangling `linkedAudioId` (the same literal as LegacyTimelineMigration's
+     * DROPPED_LINK_KEY). Its presence means the clip HAD an audio half.
+     */
+    const val DROPPED_LINK_EXTRA = "droppedLinkedAudioId"
+
+    /**
+     * THE OWN-AUDIO RULE (WP 4.8, the pre-refresh "ses ekli" behavior): true
+     * when [clip] — a VIDEO-kind clip with a source on a VIDEO track — has NO
+     * audio half and never had one, so its source's own sound plays with it:
+     *  - `linkedAudioId == null` (a set link means the pair's AUDIO clip is the
+     *    sound — never both, no double audio; a DANGLING link means the half was
+     *    deleted on purpose — a deleted sound never resurrects);
+     *  - no [DROPPED_LINK_EXTRA] (the migration's record of such a deleted half);
+     *  - not a still ([ClipKind.IMAGE]) or text clip.
+     * The link-state gate (ATTACHED only) and the honest rate lookup still apply
+     * in [mixPlan], exactly as for an audio clip.
+     */
+    fun playsOwnAudio(project: TimelineProject, clip: TimelineClip): Boolean =
+        clip.kind == ClipKind.VIDEO &&
+            clip.sourceId != null &&
+            clip.linkedAudioId == null &&
+            !clip.extras.containsKey(DROPPED_LINK_EXTRA) &&
+            project.tracks.firstOrNull { it.id == clip.trackId }?.kind == TrackKind.VIDEO
+
+    /**
      * The mix plan for [project]'s AUDIO tracks (the plan doc §5.3's
      * recipe): every AUDIO-track clip in timeline order — bound and
      * independent place IDENTICALLY (boundness is the join fact
@@ -354,6 +380,14 @@ object AudioPlan {
      *   plan has no edited-recording source to place (never the original
      *   as a stand-in). Default = every source ATTACHED (the pre-gate
      *   behavior, byte-identical plans for unmanaged projects).
+     * @param videoOwnAudio WP 4.8: also place the OWN sound of every video
+     *   clip that [playsOwnAudio] (no audio half). Such a clip places exactly
+     *   like an audio clip (its range, source offset, the same link gate and
+     *   rate lookup), with `boundVideoId` = its own id and its VIDEO track as
+     *   `trackId`. A video source without a readable audio track simply has no
+     *   sound: no entry and NO skip (nothing was asked for — not a warning).
+     *   Default false = the pre-4.8 plan (audio-track clips only); the shared
+     *   recipe (TimelineAudioMix) passes true for preview AND export.
      */
     fun mixPlan(
         project: TimelineProject,
@@ -361,6 +395,7 @@ object AudioPlan {
         sourceRateHz: (String) -> Int?,
         mixRateHz: Int = DEFAULT_MIX_RATE_HZ,
         linkState: (String) -> AudioLinkState = { AudioLinkState.ATTACHED },
+        videoOwnAudio: Boolean = false,
     ): AudioMixPlan {
         require(mixRateHz > 0) { "mix rate $mixRateHz must be > 0" }
         val fps = project.output.fps
@@ -374,9 +409,29 @@ object AudioPlan {
 
         val placed = ArrayList<PlacedClipAudio>()
         val skips = ArrayList<AudioSkip>()
+        // Stable sort: the audio-track clips keep their pre-4.8 relative order.
         for (clip in project.clips
-            .filter { it.trackId in audioTrackIds }
+            .filter { it.trackId in audioTrackIds || (videoOwnAudio && playsOwnAudio(project, it)) }
             .sortedBy { it.timelineRange.start }) {
+            if (clip.trackId !in audioTrackIds) {
+                // A video clip's own sound (WP 4.8): gate + rate, silent on any "no".
+                val vsid = clip.sourceId ?: continue
+                if (linkState(vsid) != AudioLinkState.ATTACHED) continue
+                val vrate = sourceRateHz(vsid)?.takeIf { it > 0 } ?: continue
+                val vpl = placementOf(clip, vrate, mixRateHz, fps)
+                if (vpl.mixSampleCount <= 0L || vpl.sourceSampleCount <= 0L) continue
+                placed.add(
+                    PlacedClipAudio(
+                        clipId = clip.id,
+                        sourceId = vsid,
+                        boundVideoId = clip.id,
+                        placement = vpl,
+                        state = states(clip.id),
+                        trackId = clip.trackId,
+                    ),
+                )
+                continue
+            }
             val sid = clip.sourceId
             if (sid == null) {
                 skips.add(AudioSkip(clip.id, null, AudioSkip.Reason.SOURCE_MISSING))
@@ -421,12 +476,14 @@ object AudioPlan {
         audio: AudioProject,
         sourceRateHz: (String) -> Int?,
         mixRateHz: Int = DEFAULT_MIX_RATE_HZ,
+        videoOwnAudio: Boolean = false,
     ): AudioMixPlan = mixPlan(
         project = project,
         states = { id -> ClipAudioState.of(audio.clip(id)) },
         sourceRateHz = sourceRateHz,
         mixRateHz = mixRateHz,
         linkState = { sid -> audio.link(sid).state },
+        videoOwnAudio = videoOwnAudio,
     )
 }
 
