@@ -278,3 +278,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **WP 5.2 ✅ (03-12):** W5.2 d7339aff → merge **7c53d6fc** (TimelineEdit çakışması: iki taraf korundu). Entegrasyon Android EXIT 0 + masaüstü 53 SUCCESS. **W5.3** (önizlemede renk) açıldı; çalışanlar W3.0, W3.4, W5.3.
 **WP 3.4 ✅ (03-12):** W3.4 9425ef54 → merge **df98d0a0**; 5928/0 (worker). Karar: yeni klip varsayılanı FILL kalır. **W6.3** (6.3+6.5) açıldı; çalışanlar W3.0, W5.3, W6.3.
 **WP 3.0+2.5 ✅ (03-12):** W3.0 3231ea6d → merge **a4c3fb75** (Exporter/ProjectCanvasPreview/TimelineScreen çakışmaları çözüldü + 5.2 proje-aşaması yolunda plan.fps→plan.rate). Entegrasyon EXIT 0. **W4.3** (4.3+4.6) açıldı; çalışanlar W5.3, W6.3, W4.3.
+**WP 5.3 ✅ (03-12):** W5.3 e372ad79 → merge **db83d7d7**; entegrasyon EXIT 0. **W5.5** (Edit|Light) açıldı; çalışanlar W6.3, W4.3, W5.5. Açık iş: HLG/PQ teslim (export hâlâ SDR).
