@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.combinedClickable
@@ -181,7 +182,11 @@ private fun TrackHeaderRow(
                     onClick = { onOpenMenu(row) },
                     onLongClick = { onOpenMenu(row) },
                 )
-                .semantics { stateDescription = states }
+                // WP 7.2: a heading, so TalkBack's heading navigation walks the tracks.
+                .semantics {
+                    stateDescription = states
+                    heading()
+                }
                 .padding(start = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),

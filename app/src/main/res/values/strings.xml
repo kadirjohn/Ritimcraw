@@ -825,6 +825,20 @@
     <string name="timeline_tool_trim_end">Trim out</string>
     <string name="timeline_trim_start_to_playhead">Trim start to playhead</string>
     <string name="timeline_trim_end_to_playhead">Trim end to playhead</string>
+    <!-- WP 7.2: clip block TalkBack name and gesture-free edit actions -->
+    <string name="timeline_a11y_clip">%1$s clip, %2$s, starts %3$s frame %4$s, length %5$s frame %6$s</string>
+    <string name="timeline_a11y_clip_video">Video</string>
+    <string name="timeline_a11y_clip_audio">Audio</string>
+    <string name="timeline_a11y_clip_image">Image</string>
+    <string name="timeline_a11y_clip_select">Select or deselect</string>
+    <string name="timeline_a11y_split">Split at playhead</string>
+    <string name="timeline_a11y_delete">Delete clip</string>
+    <string name="timeline_a11y_trim_start_forward">Trim start +1 frame</string>
+    <string name="timeline_a11y_trim_start_back">Trim start −1 frame</string>
+    <string name="timeline_a11y_trim_end_back">Trim end −1 frame</string>
+    <string name="timeline_a11y_trim_end_forward">Trim end +1 frame</string>
+    <string name="timeline_a11y_move_back">Move −1 frame</string>
+    <string name="timeline_a11y_move_forward">Move +1 frame</string>
     <string name="timeline_scroll">Scroll timeline</string>
     <string name="timeline_back">Back to projects</string>
     <string name="timeline_empty">This timeline is empty. Add a clip with the plus button.</string>

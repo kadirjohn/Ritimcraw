@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -134,7 +135,8 @@ internal fun TimelineTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(TopBarHeight)
+            // WP 7.2: a floor, not a cap — a large font grows the bar, never clips it.
+            .heightIn(min = TopBarHeight)
             .padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -152,7 +154,7 @@ internal fun TimelineTopBar(
         Button(
             onClick = { actions.value.onExport() },
             modifier = Modifier
-                .height(ExportPillHeight)
+                .heightIn(min = ExportPillHeight)
                 .semantics { contentDescription = exportName },
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.onSurface,

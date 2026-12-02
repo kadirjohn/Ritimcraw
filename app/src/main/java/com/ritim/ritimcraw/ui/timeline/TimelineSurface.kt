@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
@@ -65,7 +66,10 @@ import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.scrollBy
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -86,6 +90,7 @@ import com.ritim.ritimcraw.data.timeline.TimelineOps
 import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
 import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.ui.theme.Tnum
 import kotlin.math.max
@@ -294,7 +299,20 @@ internal class SurfaceActions(
      * TalkBack user trims without dragging). True when an edit was applied.
      */
     val onTrimToPlayhead: (clipId: String, edge: TrimEdge) -> Boolean,
+    /**
+     * WP 7.2: a clip block's accessibility action (select, split, delete,
+     * one-frame trim/move) — gesture-free editing for TalkBack. True when the
+     * action did something.
+     */
+    val onClipAction: (clipId: String, action: ClipA11yAction) -> Boolean = { _, _ -> false },
 )
+
+/** WP 7.2: the clip block's TalkBack actions (docs/TRACKS.md §Erişilebilirlik). */
+internal enum class ClipA11yAction {
+    SELECT, SPLIT, DELETE,
+    TRIM_START_BACK, TRIM_START_FORWARD, TRIM_END_BACK, TRIM_END_FORWARD,
+    MOVE_BACK, MOVE_FORWARD,
+}
 
 /**
  * The ruler + lanes + playhead line around the centre-fixed playhead.
@@ -944,6 +962,7 @@ private fun TimelineTrackLane(
                     // linked video's audio half — both live on the audio
                     // track) draws its source's waveform.
                     showWaveform = trackKind == TrackKind.AUDIO,
+                    trackKind = trackKind,
                     selected = clip.id == selectedClipId,
                     // Known source → its display name; a source since
                     // removed from the Library → its raw id (honest);
@@ -1008,8 +1027,13 @@ private fun ClipBlock(
     waveforms: TimelineWaveforms = TimelineWaveforms.None,
     audioState: ClipAudioState = ClipAudioState.UNITY,
     offline: ClipOffline? = null,
+    trackKind: TrackKind = TrackKind.VIDEO,
 ) {
     val density = LocalDensity.current
+    // WP 7.2: the block's TalkBack node — kind, name, start, length, state — and
+    // gesture-free edit actions (the toolbar's edits, one frame at a time).
+    val a11y = clipBlockA11y(clip, label, trackKind, fps.nominal, offline)
+    val a11yActions = clipBlockActions { action -> actions.value.onClipAction(clip.id, action) }
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val rectNow: () -> TimelineViewport.ClipScreenRect? = remember(clip, pxPerFrame, vp, playhead) {
         { TimelineViewport.clipRectOnScreen(clip, playhead(), vp / 2f, pxPerFrame, vp) }
@@ -1047,6 +1071,15 @@ private fun ClipBlock(
         content = {
             Box(
                 modifier = Modifier
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = a11y.description
+                        a11y.state?.let { stateDescription = it }
+                        this.selected = selected
+                        onClick(label = a11y.selectLabel) {
+                            actions.value.onClipAction(clip.id, ClipA11yAction.SELECT)
+                        }
+                        customActions = a11yActions
+                    }
                     .graphicsLayer {
                         val r = rectNow()
                         val index = if (r == null) 0 else {
@@ -1256,6 +1289,59 @@ private fun ClipBlock(
     }
 }
 
+/** WP 7.2: the clip block's spoken name/state and its select label. */
+private class ClipBlockA11y(val description: String, val state: String?, val selectLabel: String)
+
+@Composable
+private fun clipBlockA11y(
+    clip: TimelineClip,
+    label: String,
+    trackKind: TrackKind,
+    fps: Int,
+    offline: ClipOffline?,
+): ClipBlockA11y {
+    val kind = stringResource(
+        when {
+            StillClips.isStill(clip) -> R.string.timeline_a11y_clip_image
+            trackKind == TrackKind.AUDIO -> R.string.timeline_a11y_clip_audio
+            else -> R.string.timeline_a11y_clip_video
+        },
+    )
+    val start = TimelineGeometry.timecodeParts(clip.timelineRange.start, fps)
+    val length = TimelineGeometry.timecodeParts(clip.timelineRange.duration, fps)
+    val description = stringResource(
+        R.string.timeline_a11y_clip,
+        kind, label, start.main, start.frames, length.main, length.frames,
+    )
+    val state = when (offline) {
+        ClipOffline.OFFLINE -> stringResource(R.string.timeline_clip_offline)
+        null -> null
+        else -> stringResource(R.string.timeline_clip_unreachable)
+    }
+    return ClipBlockA11y(description, state, stringResource(R.string.timeline_a11y_clip_select))
+}
+
+/** WP 7.2: the custom actions (split, delete, ±1 frame trim/move); every one acts on THIS clip. */
+@Composable
+private fun clipBlockActions(
+    run: (ClipA11yAction) -> Boolean,
+): List<CustomAccessibilityAction> {
+    val labels = listOf(
+        ClipA11yAction.SPLIT to stringResource(R.string.timeline_a11y_split),
+        ClipA11yAction.DELETE to stringResource(R.string.timeline_a11y_delete),
+        ClipA11yAction.TRIM_START_FORWARD to stringResource(R.string.timeline_a11y_trim_start_forward),
+        ClipA11yAction.TRIM_START_BACK to stringResource(R.string.timeline_a11y_trim_start_back),
+        ClipA11yAction.TRIM_END_BACK to stringResource(R.string.timeline_a11y_trim_end_back),
+        ClipA11yAction.TRIM_END_FORWARD to stringResource(R.string.timeline_a11y_trim_end_forward),
+        ClipA11yAction.MOVE_BACK to stringResource(R.string.timeline_a11y_move_back),
+        ClipA11yAction.MOVE_FORWARD to stringResource(R.string.timeline_a11y_move_forward),
+    )
+    val runNow by rememberUpdatedState(run)
+    return remember(labels) {
+        labels.map { (action, text) -> CustomAccessibilityAction(text) { runNow(action) } }
+    }
+}
+
 /**
  * A trim handle's named zone (the a11y name of the detector's edge hit
  * area): present only while that END of the clip is really on screen (a
@@ -1284,7 +1370,8 @@ private fun TrimHandleZone(
                 }
             }
             .size(width = TrimHitZone, height = clipHeight)
-            .semantics {
+            // WP 7.2: its own focus stop (not merged into the clip block's node).
+            .semantics(mergeDescendants = true) {
                 contentDescription = description
                 // F6: a screen-reader user trims without dragging — scroll the
                 // playhead to the cut point, then run this action.

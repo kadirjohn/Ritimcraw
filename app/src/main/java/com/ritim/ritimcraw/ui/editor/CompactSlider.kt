@@ -35,6 +35,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -204,7 +207,14 @@ fun GradeSlider(
             steps = SliderSteps.composeSteps(valueRange, step),
             interactionSource = gradeInteraction,
             colors = colors,
-            modifier = Modifier.fillMaxWidth(),
+            // WP 7.2: TalkBack reads "<label>, <value + unit>" instead of a bare
+            // percentage (semantics only; the slider's behaviour is unchanged).
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = label
+                    stateDescription = valueLabel
+                },
             thumb = {
                 SliderDefaults.Thumb(
                     interactionSource = gradeInteraction,

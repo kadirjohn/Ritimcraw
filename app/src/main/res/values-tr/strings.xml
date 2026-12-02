@@ -818,6 +818,20 @@
     <string name="timeline_tool_trim_end">Sonu kırp</string>
     <string name="timeline_trim_start_to_playhead">Başlangıcı oynatma başına kırp</string>
     <string name="timeline_trim_end_to_playhead">Sonu oynatma başına kırp</string>
+    <!-- WP 7.2: klip bloğu TalkBack adı ve jestsiz düzenleme eylemleri -->
+    <string name="timeline_a11y_clip">%1$s klibi, %2$s, başlangıç %3$s kare %4$s, süre %5$s kare %6$s</string>
+    <string name="timeline_a11y_clip_video">Video</string>
+    <string name="timeline_a11y_clip_audio">Ses</string>
+    <string name="timeline_a11y_clip_image">Görüntü</string>
+    <string name="timeline_a11y_clip_select">Seç veya seçimi kaldır</string>
+    <string name="timeline_a11y_split">Oynatma başında böl</string>
+    <string name="timeline_a11y_delete">Klibi sil</string>
+    <string name="timeline_a11y_trim_start_forward">Başı kırp +1 kare</string>
+    <string name="timeline_a11y_trim_start_back">Başı kırp −1 kare</string>
+    <string name="timeline_a11y_trim_end_back">Sonu kırp −1 kare</string>
+    <string name="timeline_a11y_trim_end_forward">Sonu kırp +1 kare</string>
+    <string name="timeline_a11y_move_back">Taşı −1 kare</string>
+    <string name="timeline_a11y_move_forward">Taşı +1 kare</string>
     <string name="timeline_scroll">Zaman çizelgesini kaydır</string>
     <string name="timeline_back">Projelere dön</string>
     <string name="timeline_empty">Bu zaman çizelgesi boş. Artı düğmesiyle bir klip ekleyin.</string>

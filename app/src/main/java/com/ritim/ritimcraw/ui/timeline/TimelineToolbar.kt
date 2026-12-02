@@ -1,5 +1,7 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import com.ritim.ritimcraw.ui.components.ritimSheetTrigger
+import com.ritim.ritimcraw.ui.components.RitimSheetTrigger
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,6 +41,7 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -80,6 +83,8 @@ internal fun TimelineToolbar(
     canMoveTrack: Boolean = false,
     // WP 5.6: the colour copy / paste tool.
     canColor: Boolean = false,
+    // WP 7.2: the Settings tool is the settings sheet's opener (focus returns to it).
+    settingsTrigger: RitimSheetTrigger? = null,
 ) {
     val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack, canColor) {
         derivedStateOf {
@@ -99,10 +104,16 @@ internal fun TimelineToolbar(
             )
         }
     }
+    // WP 7.2: the bar grows by the label line's large-font extra (fontScale > 1)
+    // so the icon + label column never clips; at 1.0 it is exactly ToolbarHeight.
+    val labelLine = MaterialTheme.typography.labelMedium.lineHeight
+    val barHeight = with(LocalDensity.current) {
+        ToolbarHeight + (labelLine.toDp() - labelLine.value.dp).coerceAtLeast(0.dp)
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(ToolbarHeight),
+            .height(barHeight),
     ) {
         // A short list spreads over the width (the reference's five equal
         // columns); a long one keeps the minimum width and scrolls.
@@ -119,6 +130,7 @@ internal fun TimelineToolbar(
                         enabled = item.enabled,
                         width = itemWidth,
                         onClick = { actions.value.onTool(item.action) },
+                        trigger = if (item.action == Action.SETTINGS) settingsTrigger else null,
                         // WP 2.3: Add's long press = the last used media type's panel.
                         onLongClick = if (item.action == Action.ADD) {
                             { actions.value.onAddQuick() }
@@ -147,6 +159,7 @@ private fun ToolbarButton(
     width: Dp,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    trigger: RitimSheetTrigger? = null,
 ) {
     val label = stringResource(toolLabelRes(action))
     val longClickLabel = if (onLongClick != null) stringResource(R.string.timeline_add_quick) else null
@@ -157,7 +170,7 @@ private fun ToolbarButton(
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     }
     Column(
-        modifier = Modifier
+        modifier = (if (trigger != null) Modifier.ritimSheetTrigger(trigger) else Modifier)
             .width(width)
             .fillMaxHeight()
             .semantics { contentDescription = fullName }

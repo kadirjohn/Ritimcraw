@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.ui.components
 
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -44,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
@@ -399,6 +402,20 @@ private fun RitimSheetHeader(
     onBack: () -> Unit,
     onClose: () -> Unit,
 ) {
+    // WP 7.2: with TalkBack on, the sheet (and each sub-page) opens with focus
+    // on its title heading, not wherever the reader last was behind the scrim.
+    val headingFocus = remember { FocusRequester() }
+    val context = LocalContext.current
+    LaunchedEffect(title) {
+        val am = context.getSystemService(AccessibilityManager::class.java)
+        if (am?.isTouchExplorationEnabled == true) {
+            try {
+                headingFocus.requestFocus()
+            } catch (e: IllegalStateException) {
+                // Not attached yet (sheet still animating in): best effort.
+            }
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -418,11 +435,14 @@ private fun RitimSheetHeader(
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
-            maxLines = 2,
+            // WP 7.2: room for a large font scale before the ellipsis.
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = if (showBack) 4.dp else 0.dp)
+                .focusRequester(headingFocus)
+                .focusable()
                 .semantics { heading() },
         )
         IconButton(onClick = onClose) {

@@ -1119,6 +1119,12 @@ fun TimelineScreen(
             lastZoomLimit = limit
         }
 
+        // WP 7.2: the clip blocks' TalkBack actions; bound below, once the edit
+        // functions (split, remove) exist. Read at event time, never stale.
+        var runClipA11y: (String, ClipA11yAction) -> Boolean = { _, _ -> false }
+        // WP 7.2: the settings sheet hands focus back to the toolbar's Settings tool.
+        val settingsTrigger = com.ritim.ritimcraw.ui.components.rememberRitimSheetTrigger()
+
         // Everything the ONE gesture detector (TimelineSurface) calls, as a
         // single object behind a State: the surface keeps one stable State,
         // so a recomposition of this screen (every frame during playback —
@@ -1178,6 +1184,7 @@ fun TimelineScreen(
                 // F6: the trim handles' "trim to playhead" accessibility action
                 // (the toolbar's tool, same edit).
                 onTrimToPlayhead = { clipId, edge -> trimToPlayhead(clipId, edge) },
+                onClipAction = { clipId, action -> runClipA11y(clipId, action) },
             ),
         )
         val onViewportChanged = remember { { width: Int -> viewportWidthPx = width } }
@@ -1644,8 +1651,8 @@ fun TimelineScreen(
 
         // Split at the playhead (TL-05) — the toolbar's Split tool. The body is
         // the pre-M4b operation row's, verbatim, moved into a function.
-        fun splitSelected() {
-            val picked = selected ?: return
+        fun splitClip(picked: TimelineClip?) {
+            if (picked == null) return
             if (!TimelineGeometry.canSplit(picked, playheadFrame)) return
             // (WP 4.3) The AUDIO half of a pair splits the PAIR: the video drives, at
             // the mapped frame (same offset inside each half).
@@ -1720,6 +1727,52 @@ fun TimelineScreen(
                 applyAudio(attach = true) { current ->
                     AudioTrackOps.afterSplit(current, sel.id, rightId)
                 }
+            }
+        }
+
+        fun splitSelected() = splitClip(selected)
+
+        // (WP 4.3) a linked half deletes the pair; "Ayır" first to keep one.
+        fun removeClip(clipId: String) {
+            val before = project
+            applyEdit(TimelineEdit.removeLinked(project, clipId))
+            if (project !== before && selectedClipId == clipId) selectedClipId = null
+        }
+
+        // WP 7.2: the clip block's TalkBack actions — the toolbar's edits on THAT
+        // clip (it becomes the selection), trim/move by exactly one frame.
+        runClipA11y = { clipId, action ->
+            val clip = project.clip(clipId)
+            if (clip == null) {
+                false
+            } else {
+                val before = project
+                fun trimBy(edge: TrimEdge, frames: Double) {
+                    TimelineGeometry.trimEdit(clip, edge, TimelineGeometry.trimDragPosition(clip, edge, frames))
+                        ?.let(::applyEdit)
+                }
+                fun moveBy(frames: Double) {
+                    val to = (clip.timelineRange.start + frames).coerceAtLeast(0.0)
+                    TimelineGeometry.moveEdit(clip, to)?.let(::applyEdit)
+                }
+                // SELECT toggles like a tap; an edit makes the clip the selection.
+                selectedClipId = when (action) {
+                    ClipA11yAction.SELECT -> if (selectedClipId == clipId) null else clipId
+                    ClipA11yAction.DELETE -> selectedClipId
+                    else -> clipId
+                }
+                when (action) {
+                    ClipA11yAction.SELECT -> Unit
+                    ClipA11yAction.SPLIT -> splitClip(clip)
+                    ClipA11yAction.DELETE -> removeClip(clipId)
+                    ClipA11yAction.TRIM_START_BACK -> trimBy(TrimEdge.START, -1.0)
+                    ClipA11yAction.TRIM_START_FORWARD -> trimBy(TrimEdge.START, 1.0)
+                    ClipA11yAction.TRIM_END_BACK -> trimBy(TrimEdge.END, -1.0)
+                    ClipA11yAction.TRIM_END_FORWARD -> trimBy(TrimEdge.END, 1.0)
+                    ClipA11yAction.MOVE_BACK -> moveBy(-1.0)
+                    ClipA11yAction.MOVE_FORWARD -> moveBy(1.0)
+                }
+                action == ClipA11yAction.SELECT || project !== before
             }
         }
 
@@ -1893,13 +1946,7 @@ fun TimelineScreen(
                         val partnerNew = TimelineOps.linkedPartner(project, it.id)?.let { TimelineIds.newId() }
                         applyEdit(TimelineEdit.DuplicateClip(it.id, TimelineIds.newId(), partnerNew))
                     }
-                TimelineToolbarModel.Action.REMOVE ->
-                    sel?.let {
-                        // (WP 4.3) a linked half deletes the pair; "Ayır" first to keep one.
-                        val before = project
-                        applyEdit(TimelineEdit.removeLinked(project, it.id))
-                        if (project !== before) selectedClipId = null
-                    }
+                TimelineToolbarModel.Action.REMOVE -> sel?.let { removeClip(it.id) }
                 // (WP 4.6) a video's "Audio" selects its sound half: the audio clip bar.
                 TimelineToolbarModel.Action.AUDIO -> selectedAudioClipId?.let { selectedClipId = it }
                 TimelineToolbarModel.Action.LEVEL -> audioParam = AudioClipOptions.Param.LEVEL
@@ -2492,6 +2539,7 @@ fun TimelineScreen(
                             canMoveTrack = moveTargets.isNotEmpty(),
                             canColor = selected != null &&
                                 com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(displayProject, selected),
+                            settingsTrigger = settingsTrigger,
                         )
                     }
                 }
@@ -2558,6 +2606,7 @@ fun TimelineScreen(
                     TimelineSettingsModel.editFor(project, change)?.let(::applyEdit)
                 },
                 onDismiss = { showSettingsSheet = false },
+                trigger = settingsTrigger,
             )
         }
         // WP 2.3: the media panel (type picker -> Tall panel -> folder
