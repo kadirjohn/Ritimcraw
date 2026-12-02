@@ -110,12 +110,10 @@ kaynağın **kendi** hızıyla yerleştirir; bağımsız klip `boundVideoId = nu
 `MediaPanelAudioExportTest` (panelin planladığı ses klibi → `AudioExportPrep.Active`, 44.1 kHz kaynak,
 playhead'den başlayan miks aralığı). Cihaz yarısı (gerçek mp3/m4a/wav/flac çözümü) cihazda doğrulanacak.
 
-**Önizleme — çalmaz (bilinen boşluk, WP 4.4).** Timeline önizlemesinin ses taşıması yalnız **o anki video
-klibinin kendi sesini** editörün `EditorAudioPlayback`'iyle çalar; ses şeridini karıştıran gerçek zamanlı
-bir mikser yok. Bu yüzden bağımsız ses klipleri (bu WP'den önce de var olan "ayrılmış" ses klipleri gibi)
-önizlemede **sessiz**, export'ta **sesli**dir. "En küçük bağlama" burada yetmez — eksik olan kaynak açma
-değil, mikserin kendisi; o WP 4.4'ün işi (`DecodedPcmSource`/`PcmSourcePool` önizlemede aynen kullanılacak,
-AUDIO_EXPORT.md §4.4 notu). Önizleme yüzeyi bu dalgada W3.3'te olduğu için dokunulmadı.
+**Önizleme — WP 4.4 ile çalar.** Timeline önizlemesi artık ses şeritlerinin **tümünü** export'la aynı
+tarifle (`TimelineAudioMix`) gerçek zamanlı karıştırıp tek `AudioTrack`'e yazar; bağımsız ses klipleri
+önizlemede de **sesli**dir (ayrıntı: `docs/PREVIEW_AUDIO.md`). Eski "o anki video klibinin sesini
+`EditorAudioPlayback` ile çal" yolu timeline'da kapatıldı (kütüphanedeki tek-klip editörü değişmedi).
 
 Diğer notlar (WP 4.6 için):
 - Ses ayarları sheet'i (AUD-03) örnekleme hızını video metadata kaydından okur; AUDIO kaynakta bu kayıt

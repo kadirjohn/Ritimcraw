@@ -31,7 +31,7 @@ adı için yeni tel adı **eklenmedi**), VIDEO şeridinde, kaynağı `SourceKind
 | Split | İki still; ikisi de normalize; bağlantı yok |
 | Duplicate / move | Değişiklik yok; tür korunur |
 | Retime | Modelde klip **hızı yok**. Proje fps değişimi (`TimelineOps.retime`) still'in saniye cinsinden süresini korur, kaynak ofseti 0 kalır. Gelecekte bir hız kontrolü gelirse `StillClips.hasSpeed(clip) == false` → kontrol gizli / no-op |
-| Ses | Still **sessizdir**: bağlı ses klibi yaratılmaz (`AddStill` tek klip), önizlemede ses taşıyıcısı durur (still üzerinde `clipAt == null`), export'un ses ayağı yalnız AUDIO şeridini karıştırır |
+| Ses | Still **sessizdir**: bağlı ses klibi yaratılmaz (`AddStill` tek klip), önizlemede still'in kendisi ses üretmez; altındaki ses şeridi klipleri WP 4.4 miksiyle (export'taki gibi) çalar, export'un ses ayağı yalnız AUDIO şeridini karıştırır |
 | Varsayılan süre | `DEFAULT_SECONDS = 3.0` → `round(3 × output.rate.value)` kare, en az 1 (30 fps → 90, 25 → 75, 23.976 → 72, 29.97 → 90) |
 | Tel | `"kind":"IMAGE"` (zaten şemadaydı); eski sürümler bilinmeyen türü değil, bilinen `IMAGE`'ı okur ama yorumlamaz — WP 1.2 sonrası sürümler klibi korur |
 
@@ -94,8 +94,8 @@ EXIF çift uygulanma riski varsa küçük resim de aynı hatayı gösterir — t
 
 - `TimelinePreviewPlan.Frame.Still(clipId, sourceId)`; plan export planının girdilerini aynen kullanır
   (`Entry.Still`) — önizleme = export.
-- Still üzerinde `clipAt == null` → **video oturumu açılmaz** (açık olan kapanır), pompa siyah/boş hedef alır,
-  ses taşıyıcısı durur. `TimelineScreen` still'in kaynağını `Dispatchers.IO`'da `decodeCached` ile bir kez decode
+- Still üzerinde `clipAt == null` → **video oturumu açılmaz** (açık olan kapanır), pompa siyah/boş hedef alır;
+  still ses üretmez (WP 4.4'ten beri ses, şerit miksinden gelir; still'in ses yarısı yok). `TimelineScreen` still'in kaynağını `Dispatchers.IO`'da `decodeCached` ile bir kez decode
   eder; `ProjectCanvasPreview` bitmap'i **aynı** `TransformMath.place` çizimiyle (WP 3.3'ün `PlacedBitmap`'i)
   kanvasa koyar; altyazı overlay'i aynen üstte.
 - Latest-wins pompası ve STEP katmanları video klipler için **değişmedi**; still için render isteği yoktur
