@@ -44,11 +44,98 @@ object TimelineOps {
         trackId: String? = null,
     ): TimelineProject {
         val clip = project.clip(clipId) ?: return project
+        // WP 4.3: a linked A/V pair moves TOGETHER — the partner shifts by the same
+        // delta on its OWN track (moving the audio half to another audio track keeps
+        // the video where it is). The delta never pushes either half before frame 0.
+        val partner = linkedPartner(project, clipId)
+        var delta = timelineStart - clip.timelineRange.start
+        if (partner != null) {
+            delta = maxOf(delta, -minOf(clip.timelineRange.start, partner.timelineRange.start))
+        }
+        val start = clip.timelineRange.start + delta
         val moved = clip.copy(
             trackId = trackId ?: clip.trackId,
-            timelineRange = FrameRange(timelineStart, timelineStart + clip.sourceRange.duration),
+            timelineRange = FrameRange(start, start + clip.sourceRange.duration),
         )
-        return project.copy(clips = project.clips.map { if (it.id == clipId) moved else it })
+        return project.copy(
+            clips = project.clips.map {
+                when (it.id) {
+                    clipId -> moved
+                    partner?.id -> it.copy(
+                        timelineRange = FrameRange(it.timelineRange.start + delta, it.timelineRange.end + delta),
+                    )
+                    else -> it
+                }
+            },
+        )
+    }
+
+    // ---------------------------------------------------------------
+    // WP 4.3: linked A/V pairs
+    // ---------------------------------------------------------------
+
+    /**
+     * The other half of [clipId]'s linked A/V pair, or null. The join is the
+     * video's `linkedAudioId` (TL-05, the authority); `linkId` mirrors it on both
+     * halves ([pairLinkId]) for the schema. A dangling link has no partner.
+     */
+    fun linkedPartner(project: TimelineProject, clipId: String): TimelineClip? {
+        val clip = project.clip(clipId) ?: return null
+        clip.linkedAudioId?.let { return project.clip(it) }
+        return boundVideo(project, clipId)
+    }
+
+    /** The VIDEO clip whose `linkedAudioId` points at [audioClipId], or null. */
+    fun boundVideo(project: TimelineProject, audioClipId: String): TimelineClip? =
+        project.clips.firstOrNull { it.linkedAudioId == audioClipId }
+
+    /** The shared `linkId` of the pair whose video half is [videoId] (deterministic: redo-safe). */
+    fun pairLinkId(videoId: String): String = "l-$videoId"
+
+    /**
+     * "Sesi ayır" (WP 4.3): breaks [clipId]'s pair (either half may be given). The
+     * audio clip becomes INDEPENDENT (it keeps playing, now movable on its own); the
+     * video loses the link and gets [AudioPlan.DETACHED_AUDIO_EXTRA], so its own
+     * source sound does NOT come back — never double audio. Null = not a live pair.
+     */
+    fun detachAudio(project: TimelineProject, clipId: String): TimelineProject? {
+        val clip = project.clip(clipId) ?: return null
+        val video = if (clip.linkedAudioId != null) clip else boundVideo(project, clipId) ?: return null
+        val audioId = video.linkedAudioId ?: return null
+        if (project.clip(audioId) == null) return null
+        return project.copy(
+            clips = project.clips.map {
+                when (it.id) {
+                    video.id -> it.copy(
+                        linkedAudioId = null,
+                        linkId = null,
+                        extras = it.extras + (AudioPlan.DETACHED_AUDIO_EXTRA to
+                            com.ritim.ritimcraw.data.project2.JsonValue.Str(audioId)),
+                    )
+                    audioId -> it.copy(linkId = null)
+                    else -> it
+                }
+            },
+        )
+    }
+
+    /**
+     * WP 4.6 "Kaynağı değiştir": [clipId] (an audio clip) plays [sourceId] from its
+     * start in the SAME timeline slot, shortened to [sourceFrames] when the new file
+     * is shorter. A linked half is detached first (the video must not fall back to
+     * its own sound, nor play the new file). Null = no such clip / nothing changes.
+     */
+    fun replaceSource(project: TimelineProject, clipId: String, sourceId: String, sourceFrames: Double): TimelineProject? {
+        val base = detachAudio(project, clipId) ?: project
+        val clip = base.clip(clipId) ?: return null
+        val duration = minOf(clip.timelineRange.duration, sourceFrames).coerceAtLeast(1.0)
+        val replaced = clip.copy(
+            sourceId = sourceId,
+            sourceRange = FrameRange(0.0, duration),
+            timelineRange = FrameRange(clip.timelineRange.start, clip.timelineRange.start + duration),
+        )
+        if (replaced == clip && base === project) return null
+        return base.copy(clips = base.clips.map { if (it.id == clipId) replaced else it })
     }
 
     /**
@@ -60,8 +147,24 @@ object TimelineOps {
      * carries a link; the model does not guess a second audio clip into
      * existence), so the copy's linkedAudioId is null.
      */
-    fun duplicate(project: TimelineProject, clipId: String, newId: String): TimelineProject {
+    fun duplicate(project: TimelineProject, clipId: String, newId: String, partnerNewId: String? = null): TimelineProject {
         val clip = project.clip(clipId) ?: return project
+        // WP 4.3: with [partnerNewId], a linked half duplicates the WHOLE pair — both
+        // copies get fresh ids and a NEW pair link (never the original's).
+        val partner = partnerNewId?.let { linkedPartner(project, clipId) }
+        if (partner != null && partnerNewId != null) {
+            val clipIsVideo = clip.linkedAudioId != null
+            val video = if (clipIsVideo) clip else partner
+            val audio = if (clipIsVideo) partner else clip
+            val vId = if (clipIsVideo) newId else partnerNewId
+            val aId = if (clipIsVideo) partnerNewId else newId
+            val lid = pairLinkId(vId)
+            return project.copy(
+                clips = project.clips +
+                    video.copy(id = vId, linkedAudioId = aId, linkId = lid) +
+                    audio.copy(id = aId, linkedAudioId = null, linkId = lid),
+            )
+        }
         // linkId (schema v2) names one A/V pair; the twin is not part of it.
         val copy = clip.copy(id = newId, linkedAudioId = null, linkId = null)
         return project.copy(clips = project.clips + copy)
@@ -128,6 +231,13 @@ object TimelineOps {
         // WP 3.2: a still has no source-duration limit — its edges trim AND
         // extend (clamped to 0 / the neighbours, >= 1 frame), see StillClips.trim.
         if (StillClips.isStill(clip)) return StillClips.trim(project, clipId, edge, newPosition)
+        // WP 4.3: trimming the AUDIO half of a pair trims the pair — the video drives
+        // (same edge, same delta), and the video's own rule drags the audio along.
+        boundVideo(project, clipId)?.takeIf { !StillClips.isStill(it) }?.let { v ->
+            val d = deltaFor(edge, clip.sourceRange, newPosition)
+            val vEdge = if (edge == TrimEdge.START) v.sourceRange.start else v.sourceRange.end
+            return trim(project, v.id, edge, vEdge + d)
+        }
         val range = clip.sourceRange
         // Both edges share ONE validity rule (the TL-04 contract, made
         // symmetric): the new edge position must be STRICTLY inside the
@@ -175,6 +285,15 @@ object TimelineOps {
     ): TimelineProject? {
         val clip = project.clip(clipId) ?: return null
         val s = clip.sourceRange
+        // WP 4.3: the audio half's trim was the pair's — restore the pair through the video.
+        boundVideo(project, clipId)?.takeIf { !StillClips.isStill(it) }?.let { v ->
+            val d = when (edge) {
+                TrimEdge.START -> oldPosition - s.start
+                TrimEdge.END -> oldPosition - s.end
+            }
+            val vEdge = if (edge == TrimEdge.START) v.sourceRange.start else v.sourceRange.end
+            return trimRestore(project, v.id, edge, vEdge + d)
+        }
         // The restore delta: how far the edge moves back. The linked
         // audio follows by the SAME delta (the forward trim's rule,
         // mirrored) — one number, both clips, no separate inversion.
@@ -296,10 +415,13 @@ object TimelineOps {
                     clips[idx] = audioPair.left
                     clips.add(idx + 1, audioPair.right)
                     // Re-link: each video piece to its audio piece.
+                    // WP 4.3: the right pieces are a NEW pair (new linkId); the left keeps its own.
+                    val rightLink = pairLinkId(splitPair.right.id)
                     clips = clips.map { c ->
                         when (c.id) {
                             splitPair.left.id -> c.copy(linkedAudioId = audioPair.left.id)
-                            splitPair.right.id -> c.copy(linkedAudioId = audioPair.right.id)
+                            splitPair.right.id -> c.copy(linkedAudioId = audioPair.right.id, linkId = rightLink)
+                            audioPair.right.id -> c.copy(linkId = rightLink)
                             else -> c
                         }
                     }.let { ArrayList(it) }

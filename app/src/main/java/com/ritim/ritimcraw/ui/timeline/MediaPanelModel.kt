@@ -355,6 +355,11 @@ object MediaPanelPlanner {
         gradeSnapshotFor: ((sourceId: String) -> com.ritim.ritimcraw.data.project2.JsonValue?)? = null,
         /** WP 3.0: the source's measured fps (null = unknown: derived from durationUs, else the frame count). */
         sourceFps: (MediaSource) -> Double? = { null },
+        /**
+         * WP 4.6 "Ses ekle" from an audio track's menu: AUDIO goes to THIS track only
+         * (earliest free start at/after the playhead there). Null = any audio track.
+         */
+        targetTrackId: String? = null,
     ): MediaAddPlan? {
         if (!type.addable) return null
         val sources = picked.filter { type.matches(it.kind) && it.access == Access.OK }
@@ -397,7 +402,9 @@ object MediaPanelPlanner {
                 }
             }
             MediaPanelType.AUDIO -> {
-                val audioTracks = project.tracks.filter { it.kind == TrackKind.AUDIO }.sortedBy { it.index }
+                val audioTracks = project.tracks
+                    .filter { it.kind == TrackKind.AUDIO && (targetTrackId == null || it.id == targetTrackId) }
+                    .sortedBy { it.index }
                 if (audioTracks.isEmpty()) return null
                 var from = playhead.coerceAtLeast(0.0)
                 for (s in sources) {

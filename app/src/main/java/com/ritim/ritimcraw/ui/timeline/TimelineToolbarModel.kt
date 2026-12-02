@@ -31,6 +31,13 @@ object TimelineToolbarModel {
         SETTINGS,
         /** WP 3.4: Frame mode (pan / zoom / rotate the selected picture clip). */
         FRAME,
+        /** WP 4.6: the AUDIO clip toolbar (docs/AUDIO_CLIP_OPTIONS.md). */
+        LEVEL, PAN, FADE_IN, FADE_OUT,
+        /** WP 4.3 "Sesi ayır": only on a live linked pair. */
+        DETACH,
+        REPLACE_SOURCE,
+        /** Move the audio clip to another audio track (free there over its span). */
+        MOVE_TRACK,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -50,6 +57,14 @@ object TimelineToolbarModel {
         val hasClips: Boolean,
         /** WP 3.4: the selection is a picture clip (video / still) Frame mode can edit. */
         val canFrame: Boolean = false,
+        /** WP 4.6: the selection sits on an AUDIO track — the audio clip toolbar. */
+        val audioClip: Boolean = false,
+        /** WP 4.3: the selection is one half of a live linked A/V pair. */
+        val linked: Boolean = false,
+        /** WP 4.6: level/pan/fade can be written (a row exists or the source rate is known). */
+        val audioEditable: Boolean = true,
+        /** WP 4.6: another audio track is free over the audio clip's span. */
+        val canMoveTrack: Boolean = false,
     )
 
     /** The toolbar's items for [state], in display order. */
@@ -63,6 +78,21 @@ object TimelineToolbarModel {
             }
         }
         val ph = state.playheadFrame
+        if (state.audioClip) {
+            // WP 4.6: an audio clip gets its OWN bar — sound tools first.
+            return buildList {
+                add(Item(Action.LEVEL, enabled = state.audioEditable))
+                add(Item(Action.PAN, enabled = state.audioEditable))
+                add(Item(Action.FADE_IN, enabled = state.audioEditable))
+                add(Item(Action.FADE_OUT, enabled = state.audioEditable))
+                if (state.linked) add(Item(Action.DETACH, enabled = true))
+                add(Item(Action.REPLACE_SOURCE, enabled = true))
+                if (state.canMoveTrack) add(Item(Action.MOVE_TRACK, enabled = true))
+                add(Item(Action.SPLIT, enabled = TimelineGeometry.canSplit(clip, ph)))
+                add(Item(Action.REMOVE, enabled = true))
+                add(Item(Action.ADD, enabled = true))
+            }
+        }
         return buildList {
             add(Item(Action.SPLIT, enabled = TimelineGeometry.canSplit(clip, ph)))
             add(
@@ -81,6 +111,7 @@ object TimelineToolbarModel {
             add(Item(Action.REMOVE, enabled = true))
             if (state.canFrame) add(Item(Action.FRAME, enabled = true))
             if (state.hasAudioHalf) add(Item(Action.AUDIO, enabled = true))
+            if (state.linked) add(Item(Action.DETACH, enabled = true))
             add(Item(Action.CAPTIONS, enabled = true))
             // Audit: ADD stays one tap away with a clip selected (a new clip
             // is auto-selected; the "+" is only drawn while the clip end is

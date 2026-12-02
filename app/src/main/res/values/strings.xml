@@ -881,19 +881,22 @@
     <string name="timeline_audio_fade_in">Fade in</string>
     <string name="timeline_audio_fade_out">Fade out</string>
     <string name="timeline_audio_unknown_rate">The sample rate of this clip is not known yet. Audio settings open once the source is scanned.</string>
-    <string name="timeline_audio_link_title">Linked audio</string>
     <string name="timeline_audio_state_attached">Attached</string>
-    <string name="timeline_audio_state_attached_hint">This clip\'s audio plays and exports with the video.</string>
     <string name="timeline_audio_state_detached">Detached</string>
-    <string name="timeline_audio_state_detached_hint">The audio is set aside. Restore it to use it again.</string>
     <string name="timeline_audio_state_removed">Removed</string>
-    <string name="timeline_audio_state_removed_hint">The audio is removed for this source. This cannot be undone here.</string>
     <string name="timeline_audio_state_linked_edited">Linked to an edited recording</string>
-    <string name="timeline_audio_state_linked_edited_hint">An edited audio recording plays in place of the original.</string>
     <string name="timeline_audio_detach">Detach</string>
-    <string name="timeline_audio_restore">Restore</string>
-    <string name="timeline_audio_relink">Link edited audio</string>
-    <string name="timeline_audio_relink_hint">Linking an edited audio recording arrives with the audio editing milestone (later).</string>
+    <string name="timeline_audio_level">Level</string>
+    <string name="timeline_audio_pan">Pan</string>
+    <string name="timeline_tool_detach">Detach</string>
+    <string name="timeline_audio_detach_desc">Detach audio</string>
+    <string name="timeline_tool_replace">Replace</string>
+    <string name="timeline_audio_replace_desc">Replace audio source</string>
+    <string name="timeline_tool_move_track">Track</string>
+    <string name="timeline_audio_move_desc">Move to another audio track</string>
+    <string name="timeline_audio_move_title">Move to track</string>
+    <string name="timeline_track_add_audio_clip">Add audio</string>
+    <string name="timeline_audio_param_hint">Double-tap to reset. One undo step per drag.</string>
     <!-- Timeline export (TL-EX): the top-bar action that queues the
          timeline's video track as an MP4 through the export queue. -->
     <string name="timeline_export">Export timeline</string>

@@ -127,16 +127,20 @@ object TimelineTracks {
     fun lockedTrackFor(project: TimelineProject, edit: TimelineEdit): TimelineTrack? {
         fun locked(trackId: String?): TimelineTrack? = trackId?.let { project.track(it) }?.takeIf { it.locked }
         fun clipTrack(id: String?): TimelineTrack? = id?.let { project.clip(it) }?.trackId?.let { locked(it) }
+        // WP 4.3: either half of a linked pair reaches the other (both directions).
         fun withLink(id: String): TimelineTrack? =
-            clipTrack(id) ?: clipTrack(project.clip(id)?.linkedAudioId)
+            clipTrack(id) ?: clipTrack(TimelineOps.linkedPartner(project, id)?.id)
         return when (edit) {
             is TimelineEdit.AddClip -> locked(edit.clip.trackId)
             is TimelineEdit.AddClipPair -> locked(edit.video.trackId) ?: locked(edit.audio.trackId)
             is TimelineEdit.AddStill -> locked(edit.clip.trackId)
             is TimelineEdit.RemoveClip -> clipTrack(edit.clipId)
             is TimelineEdit.RemoveClipPair -> clipTrack(edit.videoId) ?: clipTrack(edit.audioId)
-            is TimelineEdit.MoveClip -> clipTrack(edit.clipId) ?: locked(edit.newTrackId)
-            is TimelineEdit.DuplicateClip -> clipTrack(edit.clipId)
+            is TimelineEdit.MoveClip -> withLink(edit.clipId) ?: locked(edit.newTrackId)
+            is TimelineEdit.DuplicateClip ->
+                if (edit.partnerNewId != null) withLink(edit.clipId) else clipTrack(edit.clipId)
+            is TimelineEdit.DetachAudio -> withLink(edit.clipId)
+            is TimelineEdit.ReplaceAudioSource -> withLink(edit.clipId)
             is TimelineEdit.TrimClip -> withLink(edit.clipId)
             is TimelineEdit.SplitClip -> withLink(edit.clipId)
             is TimelineEdit.DeleteTrack -> locked(edit.trackId)

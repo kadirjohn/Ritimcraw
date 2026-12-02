@@ -350,11 +350,15 @@ fun TimelineScreen(
         // death mid-play restores PAUSED, never a loop that thinks it
         // is running against a dead wall clock.
         var isPlaying by rememberSaveable { mutableStateOf(false) }
-        // The audio settings sheet (AUD-02/AUD-03): true while open.
-        // NOT saveable — a process death mid-sheet reopens honestly
-        // with no sheet (every action already saved; nothing is lost;
-        // the saveable selection makes one tap reopen it).
-        var showAudioSheet by remember { mutableStateOf(false) }
+        // (WP 4.6) The audio clip bar's open sheet: one parameter slider, or the
+        // track picker. NOT saveable (every commit is already saved).
+        var audioParam by remember { mutableStateOf<AudioClipOptions.Param?>(null) }
+        var showMoveTrack by remember { mutableStateOf(false) }
+        // (WP 4.6) What the media panel's pick is FOR: null = a normal add,
+        // "replace:<clipId>" = Kaynağı değiştir, "track:<id>" / "vtrack:<n>" = Ses ekle.
+        var mediaTarget by remember { mutableStateOf<String?>(null) }
+        // (WP 4.6) ONE undo order over timeline edits AND audio-row writes.
+        val journal = remember(store) { EditJournal() }
         // (F4-1) The caption edit sheet: same session rule as the audio
         // sheet — NOT saveable; the saveable selection reopens it.
         var showCaptionSheet by remember { mutableStateOf(false) }
@@ -402,26 +406,42 @@ fun TimelineScreen(
                 return
             }
             val beforeFps = history.project.output.rate
+            val before = history.project
             project = history.apply(edit)
+            if (project !== before) journal.recordTimeline()
             followFpsChange(beforeFps)
-            canUndo = history.canUndo
-            canRedo = history.canRedo
+            canUndo = journal.canUndo
+            canRedo = journal.canRedo
         }
 
         fun undo() {
             val beforeFps = history.project.output.rate
-            project = history.undo()
+            when (val e = journal.undo()) {
+                EditJournal.Entry.Timeline -> project = history.undo()
+                is EditJournal.Entry.Audio -> {
+                    audio.save(e.before)
+                    audioProject = e.before
+                }
+                null -> Unit
+            }
             followFpsChange(beforeFps)
-            canUndo = history.canUndo
-            canRedo = history.canRedo
+            canUndo = journal.canUndo
+            canRedo = journal.canRedo
         }
 
         fun redo() {
             val beforeFps = history.project.output.rate
-            project = history.redo()
+            when (val e = journal.redo()) {
+                EditJournal.Entry.Timeline -> project = history.redo()
+                is EditJournal.Entry.Audio -> {
+                    audio.save(e.after)
+                    audioProject = e.after
+                }
+                null -> Unit
+            }
             followFpsChange(beforeFps)
-            canUndo = history.canUndo
-            canRedo = history.canRedo
+            canUndo = journal.canUndo
+            canRedo = journal.canRedo
         }
 
         val saveAndClose = {
@@ -435,26 +455,83 @@ fun TimelineScreen(
         // pick. The honest audio-pair gate (AUD-06) is unchanged: ONLY a
         // KNOWN-present audio field with a real sample rate mints the linked
         // pair — never a guess; everything else adds the video clip alone.
+        fun hasAudioPair(source: MediaSource): Boolean {
+            val audioField = metadata.get(source.id)?.audio
+            val audioSummary = audioField?.value
+            return audioField?.status == FieldStatus.KNOWN &&
+                audioSummary != null &&
+                audioSummary.present &&
+                audioSummary.sampleRateHz > 0
+        }
+
+        /**
+         * The source's KNOWN sample rate (AUD-06 gate), 0 = unknown. A video source reads
+         * its metadata record; (WP 4.6) an AUDIO source — whose metadata record is the
+         * all-UNKNOWN `notVideo` one — reads its Library record's probed audio facts.
+         */
+        fun knownRateOf(sourceId: String?): Int {
+            if (sourceId == null) return 0
+            val field = metadata.get(sourceId)?.audio
+            val a = field?.value
+            if (field?.status == FieldStatus.KNOWN && a != null && a.present && a.sampleRateHz > 0) return a.sampleRateHz
+            return sources.firstOrNull { it.id == sourceId }?.audio?.sampleRateHz?.takeIf { it > 0 } ?: 0
+        }
+
         fun addMedia(type: MediaPanelType, picked: List<MediaSource>): Boolean {
+            val target = mediaTarget
+            // (WP 4.6) Kaynağı değiştir: one audio source into the clip's slot.
+            if (target != null && target.startsWith("replace:")) {
+                val clipId = target.removePrefix("replace:")
+                val s = picked.firstOrNull { MediaPanelType.AUDIO.matches(it.kind) } ?: return false
+                val frames = if (s.durationUs > 0L) {
+                    MediaPanelPlanner.audioDurationFrames(s.durationUs, project.output.rate)
+                } else {
+                    Double.MAX_VALUE // unknown length: keep the slot
+                }
+                val before = project
+                applyEdit(TimelineEdit.ReplaceAudioSource(clipId, s.id, frames))
+                if (project === before) return false
+                // The clip's settings row follows its new source (level/pan/fades kept).
+                audioProject.clip(clipId)?.let { row ->
+                    val rate = knownRateOf(s.id).takeIf { it > 0 } ?: row.sampleRateHz
+                    val next = audioProject.copy(
+                        clips = audioProject.clips.map {
+                            if (it.id == clipId) it.copy(sourceId = s.id, sampleRateHz = rate) else it
+                        },
+                    )
+                    audio.save(next)
+                    audioProject = next
+                }
+                mediaTarget = null
+                return true
+            }
+            // (WP 4.6) Ses ekle on one audio track (a virtual row is made real in the same step).
+            var adds: List<TimelineEdit> = emptyList()
+            var trackId: String? = null
+            if (target != null && target.startsWith("track:")) {
+                trackId = target.removePrefix("track:")
+            } else if (target != null && target.startsWith("vtrack:")) {
+                val (a, id) = TimelineTracks.materialize(project, target.removePrefix("vtrack:").toInt()) {
+                    TimelineIds.newId("a")
+                }
+                adds = a
+                trackId = id ?: return false
+            }
+            val base = adds.fold(project) { p, e -> e.apply(p) }
             val plan = MediaPanelPlanner.plan(
-                project = project,
+                project = base,
                 type = type,
                 picked = picked,
                 playhead = playheadFrame,
-                hasAudioPair = { source ->
-                    val audioField = metadata.get(source.id)?.audio
-                    val audioSummary = audioField?.value
-                    audioField?.status == FieldStatus.KNOWN &&
-                        audioSummary != null &&
-                        audioSummary.present &&
-                        audioSummary.sampleRateHz > 0
-                },
+                hasAudioPair = ::hasAudioPair,
                 newId = { TimelineIds.newId() },
                 sourceFps = { source -> metadata.get(source.id)?.fpsMeasured?.value },
+                targetTrackId = trackId,
             ) ?: return false
-            applyEdit(plan.edit)
+            applyEdit(if (adds.isEmpty()) plan.edit else TimelineEdit.Batch(adds + plan.edit))
             selectedClipId = plan.selectClipId
             MediaPanelMemory.session.added(type)
+            mediaTarget = null
             return true
         }
 
@@ -465,10 +542,17 @@ fun TimelineScreen(
         // recorded as timeline undo steps (the v1 rule the sheet's
         // KDoc documents): they are explicit state-machine transitions
         // and settings writes into the AudioStore, not timeline edits.
-        fun applyAudio(action: (AudioProject) -> AudioProject) {
-            val next = action(audio.load())
+        fun applyAudio(record: Boolean = false, action: (AudioProject) -> AudioProject) {
+            val current = audio.load()
+            val next = action(current)
             audio.save(next)
             audioProject = next
+            // (WP 4.6) a user's level/pan/fade commit is ONE undo step.
+            if (record) {
+                journal.recordAudio(current, next)
+                canUndo = journal.canUndo
+                canRedo = journal.canRedo
+            }
         }
 
         val density = LocalDensity.current
@@ -732,12 +816,22 @@ fun TimelineScreen(
         // no button, honestly.
         val selectedAudioClipId: String? = when {
             selected == null -> null
-            selected.trackId == audioTrackIdOf(displayProject) -> selected.id
+            displayProject.track(selected.trackId)?.kind == TrackKind.AUDIO -> selected.id
             else -> selected.linkedAudioId?.let { linkedId ->
                 if (displayProject.clip(linkedId) != null) linkedId else null
             }
         }
         val selectedSourceId = selected?.sourceId
+        // (WP 4.3/4.6) The audio clip bar's facts.
+        val selectedIsAudio = selected != null && displayProject.track(selected.trackId)?.kind == TrackKind.AUDIO
+        val selectedLinked = selected != null && TimelineOps.linkedPartner(displayProject, selected.id) != null
+        val selectedAudioEditable = selectedIsAudio && selected != null &&
+            (audioProject.clip(selected.id) != null || knownRateOf(selected.sourceId) > 0)
+        val moveTargets = if (selectedIsAudio && selected != null) {
+            AudioClipOptions.moveTargets(displayProject, selected.id)
+        } else {
+            emptyList()
+        }
         // (TL-P1) The selected VIDEO clip's source facts as one dim line: only
         // the KNOWN metadata fields (an unknown one is dropped, never guessed).
         val clipInfoSourceId = selected
@@ -1512,8 +1606,18 @@ fun TimelineScreen(
         // Split at the playhead (TL-05) — the toolbar's Split tool. The body is
         // the pre-M4b operation row's, verbatim, moved into a function.
         fun splitSelected() {
-            val sel = selected ?: return
-            if (!TimelineGeometry.canSplit(sel, playheadFrame)) return
+            val picked = selected ?: return
+            if (!TimelineGeometry.canSplit(picked, playheadFrame)) return
+            // (WP 4.3) The AUDIO half of a pair splits the PAIR: the video drives, at
+            // the mapped frame (same offset inside each half).
+            val bound = TimelineOps.boundVideo(project, picked.id)
+            val sel = bound ?: picked
+            val splitFrame = if (bound != null) {
+                playheadFrame - picked.timelineRange.start + bound.timelineRange.start
+            } else {
+                playheadFrame
+            }
+            if (!TimelineGeometry.canSplit(sel, splitFrame)) return
             // Mint BOTH ids up front (the mission
             // rule: the transaction layer needs them
             // before apply; the linked audio's right
@@ -1524,7 +1628,7 @@ fun TimelineScreen(
             applyEdit(
                 TimelineEdit.SplitClip(
                     clipId = sel.id,
-                    frame = playheadFrame,
+                    frame = splitFrame,
                     rightId = rightId,
                     audioRightId = audioRightId,
                 ),
@@ -1563,7 +1667,7 @@ fun TimelineScreen(
                     }
                 }
             } else if (splitAudioLeft == null && audioRightId == null &&
-                sel.trackId == audioTrackIdOf(project)
+                project.track(sel.trackId)?.kind == TrackKind.AUDIO
             ) {
                 // A directly-split AUDIO clip (a
                 // video-only clip split mints no
@@ -1691,13 +1795,30 @@ fun TimelineScreen(
                 TimelineToolbarModel.Action.TRIM_END ->
                     sel?.let { trimToPlayhead(it.id, TrimEdge.END) }
                 TimelineToolbarModel.Action.DUPLICATE ->
-                    sel?.let { applyEdit(TimelineEdit.DuplicateClip(it.id, TimelineIds.newId())) }
+                    sel?.let {
+                        // (WP 4.3) a linked half duplicates the pair (new pair link).
+                        val partnerNew = TimelineOps.linkedPartner(project, it.id)?.let { TimelineIds.newId() }
+                        applyEdit(TimelineEdit.DuplicateClip(it.id, TimelineIds.newId(), partnerNew))
+                    }
                 TimelineToolbarModel.Action.REMOVE ->
                     sel?.let {
-                        applyEdit(TimelineEdit.RemoveClip(it.id))
-                        selectedClipId = null
+                        // (WP 4.3) a linked half deletes the pair; "Ayır" first to keep one.
+                        val before = project
+                        applyEdit(TimelineEdit.removeLinked(project, it.id))
+                        if (project !== before) selectedClipId = null
                     }
-                TimelineToolbarModel.Action.AUDIO -> showAudioSheet = true
+                // (WP 4.6) a video's "Audio" selects its sound half: the audio clip bar.
+                TimelineToolbarModel.Action.AUDIO -> selectedAudioClipId?.let { selectedClipId = it }
+                TimelineToolbarModel.Action.LEVEL -> audioParam = AudioClipOptions.Param.LEVEL
+                TimelineToolbarModel.Action.PAN -> audioParam = AudioClipOptions.Param.PAN
+                TimelineToolbarModel.Action.FADE_IN -> audioParam = AudioClipOptions.Param.FADE_IN
+                TimelineToolbarModel.Action.FADE_OUT -> audioParam = AudioClipOptions.Param.FADE_OUT
+                TimelineToolbarModel.Action.DETACH -> sel?.let { applyEdit(TimelineEdit.DetachAudio(it.id)) }
+                TimelineToolbarModel.Action.REPLACE_SOURCE -> sel?.let {
+                    mediaTarget = "replace:${it.id}"
+                    mediaStage = MediaPanelStage.panel(MediaPanelType.AUDIO)
+                }
+                TimelineToolbarModel.Action.MOVE_TRACK -> showMoveTrack = true
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
                 TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
                 TimelineToolbarModel.Action.FRAME -> sel?.let {
@@ -1995,6 +2116,10 @@ fun TimelineScreen(
                         hasClips = displayProject.clips.isNotEmpty(),
                         playhead = playheadProvider,
                         actions = chromeActions,
+                        audioClip = selectedIsAudio,
+                        linked = selectedLinked,
+                        audioEditable = selectedAudioEditable,
+                        canMoveTrack = moveTargets.isNotEmpty(),
                     )
                 }
             }
@@ -2024,6 +2149,18 @@ fun TimelineScreen(
                 onMove = { up -> menuTrack?.let { applyEdit(TimelineEdit.ReorderTrack(it.id, pos + if (up) -1 else 1)) } },
                 onDelete = { menuTrack?.let { applyEdit(TimelineEdit.DeleteTrack(it.id)) } },
                 onDismiss = { trackMenuKey = null },
+                // (WP 4.6) Ses ekle: the Audio panel, placed on THIS track at the playhead.
+                onAddAudio = if (menuRow.kind == TrackKind.AUDIO) {
+                    {
+                        mediaTarget = when (menuRow) {
+                            is TimelineTracks.Row.Real -> "track:${menuRow.track.id}"
+                            is TimelineTracks.Row.Virtual -> "vtrack:${menuRow.ordinal}"
+                        }
+                        mediaStage = MediaPanelStage.panel(MediaPanelType.AUDIO)
+                    }
+                } else {
+                    null
+                },
             )
         }
         // (WP 3.4) Frame mode's numeric entry: one undo step on Apply.
@@ -2063,64 +2200,51 @@ fun TimelineScreen(
             requestThumbnail = requestThumbnail,
             folderHost = folderHost,
             onAdd = ::addMedia,
+            single = mediaTarget?.startsWith("replace:") == true,
         )
-        // The audio settings sheet (AUD-02/AUD-03): opens only for a
-        // selection with an audio half. The metadata record's KNOWN
-        // sample rate is the sheet's rate gate (AUD-06) — the honest
-        // source of the rate fact, the same gate the pair-add reads.
-        if (showAudioSheet && selectedAudioClipId != null && selectedSourceId != null) {
-            val audioField = metadata.get(selectedSourceId)?.audio
-            val audioSummary = audioField?.value
-            val knownRate = if (
-                audioField?.status == FieldStatus.KNOWN &&
-                audioSummary != null &&
-                audioSummary.present &&
-                audioSummary.sampleRateHz > 0
-            ) {
-                audioSummary.sampleRateHz
-            } else {
-                0 // UNKNOWN — the sheet disables its controls honestly.
-            }
-            AudioSettingsSheet(
-                clipId = selectedAudioClipId,
-                sourceId = selectedSourceId,
-                sampleRateHz = knownRate,
-                audioProject = audioProject,
-                onSettings = { gainDb, fadeInMs, fadeOutMs ->
-                    // The row's rate: an existing row keeps its own
-                    // (pass 0 = "keep", the setSettings contract); a
-                    // NEW row needs the KNOWN rate — the sheet's
-                    // enabled gate already guarantees it is > 0 here.
-                    val existingRate = audioProject.clip(selectedAudioClipId)?.sampleRateHz ?: 0
-                    applyAudio { current ->
-                        AudioTrackOps.setSettings(
-                            project = current,
-                            clipId = selectedAudioClipId,
-                            sourceId = selectedSourceId,
-                            sampleRateHz = if (existingRate > 0) 0 else knownRate,
-                            gainDb = gainDb,
-                            fadeInMs = fadeInMs,
-                            fadeOutMs = fadeOutMs,
-                        )
+        LaunchedEffect(mediaStage) { if (mediaStage == null) mediaTarget = null }
+        // (WP 4.6) The audio clip bar's sheets. A parameter commit writes the clip's
+        // AudioClip row (the ONE store of level/pan/fades — mix, export and waveform
+        // read it) and records ONE undo step. The rate gate (AUD-06) reads
+        // knownRateOf (video metadata, or an AUDIO source's own probed rate).
+        val paramNow = audioParam
+        if (paramNow != null && selectedIsAudio && selected != null && selected.sourceId != null) {
+            val clipId = selected.id
+            val sourceId = selected.sourceId
+            AudioParamSheet(
+                param = paramNow,
+                initial = AudioClipOptions.valueOf(audioProject.clip(clipId), paramNow),
+                enabled = selectedAudioEditable,
+                onCommit = { v ->
+                    val rate = knownRateOf(sourceId)
+                    if (audioProject.clip(clipId) != null || rate > 0) {
+                        applyAudio(record = true) { current ->
+                            AudioClipOptions.write(current, clipId, sourceId, rate, paramNow, v)
+                        }
                     }
                 },
-                onDetach = {
-                    applyAudio { current ->
-                        AudioTrackOps.detach(current, selectedSourceId)
-                    }
-                },
-                onRestore = {
-                    applyAudio { current ->
-                        AudioTrackOps.restore(current, selectedSourceId)
-                    }
-                },
-                onRemove = {
-                    applyAudio { current ->
-                        AudioTrackOps.remove(current, selectedSourceId)
-                    }
-                },
-                onDismiss = { showAudioSheet = false },
+                onDismiss = { audioParam = null },
             )
+        } else if (paramNow != null) {
+            audioParam = null
+        }
+        if (showMoveTrack && selectedIsAudio && selected != null) {
+            val clip = selected
+            val rows = TimelineTracks.rows(project)
+            AudioTrackPickSheet(
+                targets = moveTargets,
+                label = { t ->
+                    t.name ?: rows.firstOrNull { (it as? TimelineTracks.Row.Real)?.track?.id == t.id }
+                        ?.let { TimelineTracks.shortLabel(it) } ?: t.id
+                },
+                onPick = { t ->
+                    applyEdit(TimelineEdit.MoveClip(clip.id, clip.timelineRange.start, t.id))
+                    showMoveTrack = false
+                },
+                onDismiss = { showMoveTrack = false },
+            )
+        } else if (showMoveTrack) {
+            showMoveTrack = false
         }
         // (F4-1) The caption edit sheet: opens for any selection (the
         // button's rule above); Save commits ONE SetClipCues transaction
@@ -2248,10 +2372,6 @@ private const val SeekAnimationMs = 180
  * the default font scale.
  */
 private val ClipInfoRowMinHeight = 28.dp
-
-/** The audio track's id, or null when the project has no audio track. */
-private fun audioTrackIdOf(project: TimelineProject): String? =
-    project.tracks.firstOrNull { it.kind == TrackKind.AUDIO }?.id
 
 // ---------------------------------------------------------------------------
 // Track header + lane + clip blocks (TL-03)

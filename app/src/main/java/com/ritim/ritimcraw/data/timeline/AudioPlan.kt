@@ -359,6 +359,16 @@ object AudioPlan {
     const val DROPPED_LINK_EXTRA = "droppedLinkedAudioId"
 
     /**
+     * WP 4.3 "Sesi ayır": the clip-extras key a VIDEO clip carries after its audio
+     * half was detached (value = the detached audio clip's id). The audio clip lives
+     * on as an independent clip; this marker keeps the video's OWN sound silent —
+     * never double audio, in preview AND export (the shared [playsOwnAudio] rule).
+     * Kept in extras (D17: written back verbatim, so it survives save/load), and
+     * copied by split/duplicate (a piece of a detached clip is detached too).
+     */
+    const val DETACHED_AUDIO_EXTRA = "detachedAudioId"
+
+    /**
      * THE OWN-AUDIO RULE (WP 4.8, the pre-refresh "ses ekli" behavior): true
      * when [clip] — a VIDEO-kind clip with a source on a VIDEO track — has NO
      * audio half and never had one, so its source's own sound plays with it:
@@ -366,6 +376,8 @@ object AudioPlan {
      *    sound — never both, no double audio; a DANGLING link means the half was
      *    deleted on purpose — a deleted sound never resurrects);
      *  - no [DROPPED_LINK_EXTRA] (the migration's record of such a deleted half);
+     *  - no [DETACHED_AUDIO_EXTRA] (WP 4.3: its sound was detached into an
+     *    independent audio clip — that clip is the sound now);
      *  - not a still ([ClipKind.IMAGE]) or text clip.
      * The link-state gate (ATTACHED only) and the honest rate lookup still apply
      * in [mixPlan], exactly as for an audio clip.
@@ -375,6 +387,7 @@ object AudioPlan {
             clip.sourceId != null &&
             clip.linkedAudioId == null &&
             !clip.extras.containsKey(DROPPED_LINK_EXTRA) &&
+            !clip.extras.containsKey(DETACHED_AUDIO_EXTRA) &&
             project.tracks.firstOrNull { it.id == clip.trackId }?.kind == TrackKind.VIDEO
 
     /**
