@@ -1916,7 +1916,10 @@ private fun TimelineAddDialog(
     onDismiss: () -> Unit,
     onAdd: (MediaSource) -> Unit,
 ) {
-    val addable = sources.filter { it.access == Access.OK }
+    // WP 2.2: audio / image placement is WP 2.3/3.2/4.6's — video only here.
+    val addable = sources.filter {
+        it.access == Access.OK && com.ritim.ritimcraw.data.SourceKindRules.canAddToTimeline(it.kind)
+    }
     val thumbCache = rememberAddClipThumbCache()
     // TL-S2: while the picker is open, ask for every missing thumbnail ONE
     // AT A TIME in list order (each lands on its own: the revision re-reads

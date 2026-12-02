@@ -89,6 +89,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
 
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="image/x-adobe-dng" />
                 <data android:mimeType="application/octet-stream" />
@@ -99,6 +100,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
 
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="image/x-adobe-dng" />
                 <data android:mimeType="application/octet-stream" />
@@ -119,6 +121,7 @@
 
                 <data android:scheme="content" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="image/x-adobe-dng" />
                 <data android:mimeType="application/octet-stream" />

@@ -137,6 +137,7 @@ fun FileListRow(
     frameHeight: Int = 0,
     manualRotationDeg: Int = 0,
     containerOrientationDeg: Int = -1,
+    placeholder: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth()) {
         Row(
@@ -162,6 +163,7 @@ fun FileListRow(
                 placeholderAspect = ThumbnailRow.effectiveAspect(
                     frameWidth, frameHeight, containerOrientationDeg, manualRotationDeg,
                 ),
+                placeholder = placeholder,
                 // The thumbnail carries the screen's 16dp gutter (owner
                 // request 2026-11-14: the icons sat flush against the left
                 // edge — "sadece thumbnail'ler için" margin, ONLY the
@@ -489,6 +491,7 @@ private fun ClipThumbnail(
     accessLost: Boolean,
     placeholderAspect: Float,
     modifier: Modifier = Modifier,
+    placeholder: (@Composable () -> Unit)? = null,
 ) {
     val bitmap by path?.let { p ->
         produceState<Bitmap?>(initialValue = null, p) {
@@ -529,7 +532,9 @@ private fun ClipThumbnail(
         } else {
             // TL-I1: the quiet video-glyph plate while the first frame
             // is still being developed (a fresh import), not a bare gap.
-            ClipPlaceholderGlyph()
+            // WP 2.2: the caller may pass its kind's own plate (audio /
+            // image / unsupported glyph).
+            if (placeholder != null) placeholder() else ClipPlaceholderGlyph()
         }
     }
 }

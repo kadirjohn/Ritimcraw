@@ -13,7 +13,8 @@ import android.net.Uri
  *
  *  1. THE CLAIMED MIME SET. The manifest's three intent-filters (SEND,
  *     SEND_MULTIPLE, VIEW) advertise exactly [CLAIMED_MIMES]: video(any subtype)
- *     (every video container), image(any subtype) (covers image/x-adobe-dng,
+ *     (every video container), audio(any subtype) (WP 2.2 audio sources),
+ *     image(any subtype) (covers image/x-adobe-dng,
  *     image/tiff — a file manager may spell a DNG either way) and
  *     `application/octet-stream` (the honest fallback managers send for
  *     extensionless RAW blobs like .mcraw). NO path/extension filter is
@@ -38,9 +39,10 @@ import android.net.Uri
  *     (byte-order mark + magic 42 + a plausible IFD0 offset, plus a
  *     DNGVersion tag walk when the IFD fits in the sniffed head), or an
  *     ISO-BMFF `ftyp` box (every mp4/mov/3gp container starts with
- *     one). Anything else — a JPEG, a PDF, a text file that arrived
- *     through the octet-stream back door — is honestly rejected BEFORE
- *     it ever reaches the library. The sniff reads 4 KiB (one stream
+ *     one), and since WP 2.2 the audio and still-image signatures of
+ *     [MediaSignatures] (docs/SOURCE_KINDS.md). Anything else — a PDF, a
+ *     plain TIFF, a text file that arrived through the octet-stream back
+ *     door — is honestly rejected BEFORE it ever reaches the library. The sniff reads 4 KiB (one stream
  *     open) against the fingerprint's 1 MiB; [kindFor] maps the sniff
  *     onto the repository's kind, DNG included: a DNG imports through
  *     the same MCRAW path today (the VideoTree contract for .dng
@@ -62,6 +64,7 @@ object ShareIntents {
      */
     val CLAIMED_MIMES: Set<String> = setOf(
         "video/*",
+        "audio/*",
         "image/*",
         "image/x-adobe-dng",
         "application/octet-stream",
@@ -84,19 +87,8 @@ object ShareIntents {
      */
     const val SNIFF_HEAD_BYTES = 4096
 
-    /**
-     * The DNGVersion TIFF tag (0xC612): the one entry that separates a
-     * real DNG from a plain TIFF image. Both share the byte-order mark
-     * and magic 42; only a DNG carries this tag.
-     */
-    internal const val DNG_VERSION_TAG = 50706
-
-    /** The motioncam container header: "MOTION " (7 bytes) + version 3. */
-    internal const val MCRAW_IDENT = "MOTION "
-    internal const val MCRAW_VERSION = 3
-
-    /** What the sniffed head says the file is. */
-    enum class Sniff { MCRAW, DNG, ENCODED, UNKNOWN }
+    /** What the sniffed head says the file is (AUDIO / IMAGE: WP 2.2). */
+    enum class Sniff { MCRAW, DNG, ENCODED, AUDIO, IMAGE, UNKNOWN }
 
     /**
      * One parsed share request: the [action] (SEND / SEND_MULTIPLE /
@@ -116,7 +108,7 @@ object ShareIntents {
      * Pure: would the app's filters claim this MIME? Wildcard entries
      * match their subtype family (video(any subtype) claims video/mp4, video/quicktime...).
      * Null/blank and unclaimed types answer false — a text/plain or
-     * audio (wildcard) share never enters the import flow even if some app
+     * application/pdf share never enters the import flow even if some app
      * force-targets the package.
      */
     fun isClaimedMime(mime: String?): Boolean {
@@ -222,130 +214,62 @@ object ShareIntents {
     // ---- rule 3: the byte gate -----------------------------------------
 
     /**
-     * Pure: what the file's own head bytes say it is. The ORDER is
-     * MCRAW, TIFF, ftyp — the three signatures are disjoint at these
-     * positions (a TIFF's bytes 4-7 are its IFD offset, which would
-     * have to spell "ftyp" as a ~1.7 GiB offset to collide; the size
-     * sanity checks make that impossible for real files).
+     * Pure: what the file's own head bytes say it is — the shared
+     * [MediaSignatures] table (WP 2.2), folded to the share gate's verdicts:
      *
-     *  - MCRAW: "MOTION " + version 3 (the motioncam Container.hpp
-     *    constants; the decoder itself accepts version 3 only, so a
-     *    version-4 file is UNKNOWN — honest, we cannot open it).
-     *  - TIFF/DNG: byte-order mark II/MM + magic 42 + an IFD0 offset
-     *    that is >= 8 and inside the file. When IFD0's entries fit in
-     *    the sniffed head, the walk looks for the DNGVersion tag: a DNG
-     *    answers [Sniff.DNG], a plain TIFF image (no DNGVersion)
-     *    answers UNKNOWN — a photo shared through the image (wildcard) door is
-     *    rejected, not imported to fail at open. A head too short to
-     *    walk the IFD accepts on the signature alone (the [R-T8] bar —
-     *    tolerance, never a crash).
-     *  - ENCODED: an ISO-BMFF `ftyp` box at byte 4 (every mp4, mov and
-     *    3gp container starts with one; a container without an ftyp
-     *    head is not something the MediaCodec path reliably opens
-     *    either, so it is honestly UNKNOWN).
+     *  - MCRAW: "MOTION " + version 3 (a version-4 file is UNKNOWN —
+     *    honest, the decoder cannot open it).
+     *  - DNG: TIFF + the DNGVersion tag (or a head too short to walk IFD0:
+     *    signature-only accept). A plain TIFF photo is UNKNOWN.
+     *  - ENCODED: an ISO-BMFF `ftyp` box with a video / generic brand.
+     *  - AUDIO (WP 2.2): ID3, MPEG audio / ADTS frame sync, RIFF/RF64 WAVE,
+     *    fLaC, OggS, or an `ftyp` with an audio brand (M4A ...). The audio
+     *    probe still decides acceptance (AudioImportAdvice).
+     *  - IMAGE (WP 2.2): JPEG, PNG, GIF, WebP, or an `ftyp` with a
+     *    HEIF/HEIC/AVIF brand.
      *
-     * [fileSize] <= 0 means unknown (the provider would not spell
-     * SIZE) — the sanity checks that need it are skipped, never faked.
+     * [fileSize] <= 0 means unknown — the sanity checks that need it are
+     * skipped, never faked.
      */
-    fun sniff(head: ByteArray, fileSize: Long): Sniff {
-        if (head.size >= 8) {
-            // MCRAW: ident + version.
-            if (matchesAt(head, 0, MCRAW_IDENT) &&
-                head[7] == MCRAW_VERSION.toByte() &&
-                (fileSize <= 0L || fileSize >= 8L)
-            ) {
-                return Sniff.MCRAW
-            }
-            // ISO-BMFF: size (4 bytes) then the box type at 4.
-            if (matchesAt(head, 4, "ftyp") &&
-                (fileSize <= 0L || fileSize >= 16L)
-            ) {
-                return Sniff.ENCODED
-            }
-            // TIFF/DNG: byte-order mark + magic 42 + plausible IFD0.
-            val little = matchesAt(head, 0, "II") &&
-                head[2] == 0x2A.toByte() && head[3] == 0x00.toByte()
-            val big = matchesAt(head, 0, "MM") &&
-                head[2] == 0x00.toByte() && head[3] == 0x2A.toByte()
-            if (little || big) {
-                val offset = if (little) u32le(head, 4) else u32be(head, 4)
-                if (offset >= 8L && (fileSize <= 0L || offset < fileSize)) {
-                    return when (hasDngVersion(head, offset.toInt(), little)) {
-                        null -> Sniff.DNG // head too short to walk: signature-only accept
-                        true -> Sniff.DNG
-                        false -> Sniff.UNKNOWN // a plain TIFF: no DNGVersion tag
-                    }
-                }
-                return Sniff.UNKNOWN
-            }
+    fun sniff(head: ByteArray, fileSize: Long): Sniff =
+        when (MediaSignatures.detect(head, fileSize)) {
+            MediaSignatures.Signature.MCRAW -> Sniff.MCRAW
+            MediaSignatures.Signature.DNG -> Sniff.DNG
+            MediaSignatures.Signature.MP4_VIDEO -> Sniff.ENCODED
+            MediaSignatures.Signature.MP4_AUDIO,
+            MediaSignatures.Signature.ID3,
+            MediaSignatures.Signature.MPEG_AUDIO,
+            MediaSignatures.Signature.ADTS,
+            MediaSignatures.Signature.WAV,
+            MediaSignatures.Signature.FLAC,
+            MediaSignatures.Signature.OGG -> Sniff.AUDIO
+            MediaSignatures.Signature.HEIF,
+            MediaSignatures.Signature.AVIF,
+            MediaSignatures.Signature.JPEG,
+            MediaSignatures.Signature.PNG,
+            MediaSignatures.Signature.WEBP,
+            MediaSignatures.Signature.GIF -> Sniff.IMAGE
+            MediaSignatures.Signature.TIFF,
+            MediaSignatures.Signature.UNKNOWN -> Sniff.UNKNOWN
         }
-        return Sniff.UNKNOWN
-    }
 
     /**
      * Pure: the repository kind an accepted sniff imports as, or null
-     * when the file is not a clip the app can open (the honest reject —
-     * it never reaches the library). DNG imports through the MCRAW path
-     * (the VideoTree contract for .dng names: the named-but-future
-     * importer means the file lands through the same MCRAW path today
-     * and an unsupported one fails honestly at open).
+     * when the file is not something the app can catalog (the honest
+     * reject — it never reaches the library). DNG imports through the
+     * MCRAW path (the VideoTree contract for .dng names). [displayName]
+     * breaks the one tie bytes cannot: a generic-brand `ftyp` named
+     * ".m4a" is audio ([MediaSignatures.kindOf]).
      */
-    fun kindFor(sniffed: Sniff): SourceKind? = when (sniffed) {
+    fun kindFor(sniffed: Sniff, displayName: String? = null): SourceKind? = when (sniffed) {
         Sniff.MCRAW -> SourceKind.MCRAW
         Sniff.DNG -> SourceKind.MCRAW
-        Sniff.ENCODED -> SourceKind.ENCODED
+        Sniff.ENCODED ->
+            MediaSignatures.kindOf(MediaSignatures.Signature.MP4_VIDEO, displayName)
+        Sniff.AUDIO -> SourceKind.AUDIO
+        Sniff.IMAGE -> SourceKind.IMAGE
         Sniff.UNKNOWN -> null
     }
-
-    // ---- sniff helpers (pure, no Android) -------------------------------
-
-    /** True when [bytes] appears verbatim at [offset] of [head]. */
-    private fun matchesAt(head: ByteArray, offset: Int, bytes: String): Boolean {
-        if (offset < 0 || offset + bytes.length > head.size) return false
-        for (i in bytes.indices) {
-            if (head[offset + i] != bytes[i].code.toByte()) return false
-        }
-        return true
-    }
-
-    /**
-     * The DNGVersion walk: null when the IFD0 entries do not fit in the
-     * sniffed head (signature-only accept), true when an entry carries
-     * the DNGVersion tag, false when the walk completes without it (a
-     * plain TIFF). The entry count is bounded by the bytes actually in
-     * hand, so a corrupt huge count never reads past the buffer.
-     */
-    private fun hasDngVersion(head: ByteArray, ifdOffset: Int, little: Boolean): Boolean? {
-        if (ifdOffset < 0 || ifdOffset + 2 > head.size) return null
-        val count = if (little) u16le(head, ifdOffset) else u16be(head, ifdOffset)
-        val first = ifdOffset + 2
-        val end = first + count * 12
-        if (end > head.size) return null
-        for (i in 0 until count) {
-            val at = first + i * 12
-            val tag = if (little) u16le(head, at) else u16be(head, at)
-            if (tag == DNG_VERSION_TAG) return true
-        }
-        return false
-    }
-
-    private fun u16le(b: ByteArray, at: Int): Int =
-        ((b[at].toInt() and 0xFF)) or ((b[at + 1].toInt() and 0xFF) shl 8)
-
-    private fun u16be(b: ByteArray, at: Int): Int =
-        ((b[at].toInt() and 0xFF) shl 8) or (b[at + 1].toInt() and 0xFF)
-
-    private fun u32le(b: ByteArray, at: Int): Long =
-        (b[at].toLong() and 0xFF) or
-            ((b[at + 1].toLong() and 0xFF) shl 8) or
-            ((b[at + 2].toLong() and 0xFF) shl 16) or
-            ((b[at + 3].toLong() and 0xFF) shl 24)
-
-    private fun u32be(b: ByteArray, at: Int): Long =
-        ((b[at].toLong() and 0xFF) shl 24) or
-            ((b[at + 1].toLong() and 0xFF) shl 16) or
-            ((b[at + 2].toLong() and 0xFF) shl 8) or
-            (b[at + 3].toLong() and 0xFF)
 }
 
 /**

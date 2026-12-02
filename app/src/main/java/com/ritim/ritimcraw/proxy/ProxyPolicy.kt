@@ -1,7 +1,26 @@
 package com.ritim.ritimcraw.proxy
 
 /** What kind of source a proxy is made from. */
-enum class ProxySourceKind { ENCODED, MCRAW }
+enum class ProxySourceKind {
+    ENCODED,
+    MCRAW,
+    ;
+
+    companion object {
+        /**
+         * WP 2.2: the proxy engine for a library [kind], or null when the
+         * kind has no proxy (audio / image / unknown never reach a video
+         * encoder). The ONE mapping the runtime's clip-info / job lookups use.
+         */
+        fun of(kind: com.ritim.ritimcraw.data.SourceKind): ProxySourceKind? = when (kind) {
+            com.ritim.ritimcraw.data.SourceKind.ENCODED -> ENCODED
+            com.ritim.ritimcraw.data.SourceKind.MCRAW -> MCRAW
+            com.ritim.ritimcraw.data.SourceKind.AUDIO,
+            com.ritim.ritimcraw.data.SourceKind.IMAGE,
+            com.ritim.ritimcraw.data.SourceKind.UNKNOWN -> null
+        }
+    }
+}
 
 /** The minimum a policy decision needs to know about a clip. Pure data. */
 data class ProxyClipInfo(

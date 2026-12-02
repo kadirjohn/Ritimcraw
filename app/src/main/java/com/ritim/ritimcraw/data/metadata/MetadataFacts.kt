@@ -141,6 +141,31 @@ object MetadataBuilder {
         )
     }
 
+    /**
+     * WP 2.2: the record of a source the VIDEO metadata probe does not read
+     * (audio / image / unknown kind): every field UNKNOWN, the kind kept.
+     * Their facts are persisted on the source record (docs/SOURCE_KINDS.md).
+     */
+    fun notVideo(sourceId: String, kind: SourceKind): MetadataRecord = MetadataRecord(
+        sourceId = sourceId,
+        kind = kind,
+        durationUs = Field.unknown(),
+        frameCount = Field.unknown(),
+        fpsNominal = Field.unknown(),
+        fpsMeasured = Field.unknown(),
+        camera = Field.unknown(),
+        lens = Field.unknown(),
+        resolution = Field.unknown(),
+        bitDepth = Field.unknown(),
+        primaries = Field.unknown(),
+        transfer = Field.unknown(),
+        matrix = Field.unknown(),
+        range = Field.unknown(),
+        audio = Field.unknown(),
+        fileSize = Field.unknown(),
+        fileIdentity = Field.unknown(),
+    )
+
     /** The honest record for one encoded (MP4) source. */
     fun encoded(sourceId: String, facts: EncodedFacts): MetadataRecord {
         val trackRead = facts.mime != null

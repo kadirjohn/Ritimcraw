@@ -33,7 +33,9 @@ object ThumbnailRules {
      * per composition.
      */
     fun needsThumbnail(source: MediaSource, hasFile: Boolean): Boolean =
-        source.access == Access.OK &&
+        // WP 2.2: audio (glyph) and unknown kinds never get a bitmap icon.
+        SourceKindRules.hasBitmapThumbnail(source.kind) &&
+            source.access == Access.OK &&
             (!hasFile || (source.width > 0 && source.containerOrientationDeg < 0))
 
     /**
