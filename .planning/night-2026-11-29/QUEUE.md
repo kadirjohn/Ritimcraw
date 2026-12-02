@@ -276,3 +276,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **WP 3.1 ✅ (03-12):** W3.1 f9ee6c95 → merge **575e07e4**; 5918/0 (worker). Kabul: 1 video şeridi sınırı (plan tek katman), eski projede sanal ses satırları. **W3.0** (3.0+2.5) açıldı; çalışanlar W5.2, W2.6, W3.0.
 **WP 2.6 ✅ (03-12):** W2.6 01d90131 → merge **b2c7ec8c**; 5922/0 (worker). Entegrasyon 575e07e4 EXIT 0. **W3.4** (Frame modu) açıldı; çalışanlar W5.2, W3.0, W3.4.
 **WP 5.2 ✅ (03-12):** W5.2 d7339aff → merge **7c53d6fc** (TimelineEdit çakışması: iki taraf korundu). Entegrasyon Android EXIT 0 + masaüstü 53 SUCCESS. **W5.3** (önizlemede renk) açıldı; çalışanlar W3.0, W3.4, W5.3.
+**WP 3.4 ✅ (03-12):** W3.4 9425ef54 → merge **df98d0a0**; 5928/0 (worker). Karar: yeni klip varsayılanı FILL kalır. **W6.3** (6.3+6.5) açıldı; çalışanlar W3.0, W5.3, W6.3.
