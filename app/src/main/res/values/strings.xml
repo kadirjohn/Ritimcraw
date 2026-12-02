@@ -659,9 +659,53 @@
 
     <!-- Projects -->
     <string name="projects_title">Projects</string>
-    <string name="projects_open_timeline">Open timeline</string>
     <string name="projects_empty_title">No projects yet</string>
-    <string name="projects_empty_body">Projects group graded clips and their exports. Create one from the library once timelines land.</string>
+    <string name="projects_empty_body">Create a project to edit your clips on a timeline.</string>
+    <string name="projects_new">New project</string>
+    <string name="projects_default_name">Untitled project</string>
+    <string name="projects_copy_name">%1$s copy</string>
+    <string name="projects_row_empty">Empty</string>
+    <string name="projects_row_fps">%1$s fps</string>
+    <string name="projects_modified_just_now">Just now</string>
+    <string name="projects_pill_read_only">Read-only</string>
+    <string name="projects_pill_cannot_open">Can\'t open</string>
+    <string name="projects_broken_name">Unreadable project</string>
+    <string name="projects_legacy_name">Timeline (not moved yet)</string>
+    <string name="projects_legacy_body">Your previous timeline. It moves into a project at the next start.</string>
+    <string name="projects_loading">Loading projects…</string>
+    <string name="projects_error">Projects could not be listed</string>
+    <string name="projects_retry">Retry</string>
+    <string name="projects_more">More options for %1$s</string>
+    <string name="projects_action_rename">Rename</string>
+    <string name="projects_action_duplicate">Duplicate</string>
+    <string name="projects_action_delete">Delete</string>
+    <string name="projects_rename_title">Rename project</string>
+    <string name="projects_rename_label">Project name</string>
+    <string name="projects_rename_save">Save</string>
+    <string name="projects_rename_cancel">Cancel</string>
+    <string name="projects_name_blank">Enter a name</string>
+    <string name="projects_name_too_long">Use at most 100 characters</string>
+    <string name="projects_name_invalid">The name contains characters that can\'t be saved</string>
+    <string name="projects_rename_failed">The project could not be renamed</string>
+    <string name="projects_deleted">\"%1$s\" deleted</string>
+    <string name="projects_undo">Undo</string>
+    <string name="projects_create_failed">The project could not be created</string>
+    <string name="projects_duplicate_failed">The project could not be duplicated</string>
+    <string name="projects_delete_failed">The project could not be deleted</string>
+    <string name="projects_restore_failed">The project could not be restored</string>
+    <string name="projects_read_only_note">Created with a newer version of Ritimcraw. It opens read-only and can\'t be changed here.</string>
+    <string name="projects_timeline_damaged">Timeline damaged; opens read-only</string>
+    <string name="projects_broken_note">This project\'s file can\'t be read. It is kept unchanged so it can be rescued from this location:</string>
+    <string name="projects_copy_path">Copy path</string>
+    <string name="projects_path_copied">Path copied</string>
+    <plurals name="projects_row_media_missing">
+        <item quantity="one">%1$d media missing</item>
+        <item quantity="other">%1$d media missing</item>
+    </plurals>
+    <plurals name="projects_row_media_unavailable">
+        <item quantity="one">%1$d media unavailable right now</item>
+        <item quantity="other">%1$d media unavailable right now</item>
+    </plurals>
 
     <!-- Timeline (Stage C UI, TL-03..TL-17) -->
     <string name="timeline_title">Timeline</string>

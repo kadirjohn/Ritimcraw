@@ -1117,6 +1117,9 @@ fun AppNav(
     // open), and the full-screen branch below composes TimelineScreen
     // exactly like the editor branch above.
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
+    // WP 1.5: the project the timeline opens on (the Projects screen always
+    // sets it); null = the id-less path (share flow / legacy timeline row).
+    var timelineProjectId by rememberSaveable { mutableStateOf<String?>(null) }
     // The Device report route (owner spec 2026-11-14,
     // device_report_screen): the SAME full-screen pattern — a
     // rememberSaveable Boolean flag (rotation keeps the report open),
@@ -1414,7 +1417,9 @@ fun AppNav(
         if (timelineOpen) {
             if (timelineLease == null) {
                 timelineLease = try {
-                    timelineBinding.open()
+                    timelineBinding.open(
+                        timelineProjectId?.let { com.ritim.ritimcraw.data.project2.ProjectId.parse(it) },
+                    )
                 } catch (e: com.ritim.ritimcraw.data.project2.ProjectError) {
                     Log.w("RitimcrawProjects", "timeline project could not be opened", e)
                     timelineOpen = false
@@ -1423,6 +1428,7 @@ fun AppNav(
                 }
             }
         } else {
+            timelineProjectId = null
             timelineLease?.let { lease ->
                 timelineLease = null
                 timelineBinding.releaseLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.SCREEN_EXIT)
@@ -4631,7 +4637,13 @@ fun AppNav(
                                 },
                             )
                             Destination.PROJECTS -> ProjectsScreen(
-                                onOpenTimeline = { timelineOpen = true },
+                                binding = timelineBinding,
+                                thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
+                                snackbar = exportSnackbar,
+                                onOpenProject = { id ->
+                                    timelineProjectId = id
+                                    timelineOpen = true
+                                },
                             )
                             Destination.EXPORTS -> ExportsScreen(
                                 isActivePage = isActivePage,

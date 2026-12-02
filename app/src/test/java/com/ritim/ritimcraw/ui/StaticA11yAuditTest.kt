@@ -746,6 +746,10 @@ class StaticA11yAuditTest {
         // row's own label Text (the export panel's identical glyphs) —
         // reviewed, decorative.
         // (merged S1 + P1: 61 + 1 + 2) = 64
-        const val DECORATIVE_NULL_COUNT = 64
+        // (WP 1.5 Projects screen, 2026-12-02) 64 -> 66 (+2): the "New
+        // project" button's Add glyph (beside its own label Text) and the
+        // row-menu ActionRow icon (beside the action's label Text, the
+        // merged clickable row's name) — reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 66
     }
 }

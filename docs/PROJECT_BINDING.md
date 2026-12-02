@@ -53,7 +53,7 @@ LEGACY = WP 1.3 öncesi davranış (global `TimelineStore`/`AudioStore`), yalnı
 
 ### 2.2 "Hangi proje?" (`TimelineBindingPolicy.chooseDefault`)
 
-Proje kimliği olmadan açma (geçiş dönemi, 1.5'e kadar):
+Proje kimliği olmadan açma (geçiş dönemi, 1.5'e kadar; **WP 1.5'ten beri** Projects ekranı daima kimlikle açar, bu yol yalnız paylaşım akışı ve eski çağıranlar içindir ve başına "son açılan proje (canlıysa)" eklendi — bkz. [PROJECTS_SCREEN.md](PROJECTS_SCREEN.md) §6):
 
 1. `migrated-legacy-timeline` (göçle oluşan "İsimsiz proje") canlıysa → o;
 2. yoksa `unnamed-default` (daha önce burada oluşturulan boş "İsimsiz proje") canlıysa → o;
@@ -90,6 +90,8 @@ Not: `TimelineScreen` (değişmedi) timeline'ı yalnız geri tuşunda kaydeder; 
 ### 3.3 Proje-dışı ses okuyucuları
 
 Tek kaynak editör ve klip başına MP4 export'u (`audioLinkFor`, editörün bağ durumu) proje bağlamı olmadan kaynak başına ses bağını okur. `stores.audio` artık `binding.readerAudioStore`: **son bağlanan projenin** ses durumu; proje bilinene kadar (açılıştaki göçten hemen sonra hazırlanır) global `audio` bölümü — göç onu kopyaladığı için içerik aynıdır. Bu okuyucu üzerinden yazan üretim kodu yok (yazsa global dosyaya gider, eski davranış).
+
+WP 1.5 kararı: okuyucular **aktif proje → son açılan proje → (kayıt hiç yoksa) göç projesi/`unnamed-default` → ATTACHED** sırasını izler; ayrıntı [PROJECTS_SCREEN.md](PROJECTS_SCREEN.md) §6.
 
 ## 4. Sahip adına verilen kararların uygulanışı
 
@@ -134,7 +136,7 @@ Bir sonraki kimliksiz açılış yine "İsimsiz proje"yi (diskteki sürüm) aça
 
 ## 8. 1.5 / 1.6 / 2.x için notlar
 
-* **1.5 (Projects ekranı):** `binding.open(projectId)` hazır; kimliksiz açma yolunu (`chooseDefault`) gerçek seçimle değiştir. Çakışma kopyaları (`"<ad> (çakışma kopyası)"`) listede görünmeli. Proje-dışı ses okuyucuları "son bağlanan proje"yi okuyor — editör/klip export'unun hangi projenin ses kararını kullanacağı 1.5'te netleşmeli (öneri: aktif proje; proje yoksa ATTACHED). Kopyala/yeniden adlandır sırasında açık kiralama varsa önce `flush`.
+* **1.5 (Projects ekranı) — YAPILDI**, bkz. [PROJECTS_SCREEN.md](PROJECTS_SCREEN.md): kimlikle açma, son açılan kaydı, okuyucu ses kararı (aktif → son açılan → ATTACHED), `quiesce` ile flush, 30 günlük purge. Özgün not: `binding.open(projectId)` hazır; kimliksiz açma yolunu (`chooseDefault`) gerçek seçimle değiştir. Çakışma kopyaları (`"<ad> (çakışma kopyası)"`) listede görünmeli. Proje-dışı ses okuyucuları "son bağlanan proje"yi okuyor — editör/klip export'unun hangi projenin ses kararını kullanacağı 1.5'te netleşmeli (öneri: aktif proje; proje yoksa ATTACHED). Kopyala/yeniden adlandır sırasında açık kiralama varsa önce `flush`.
 * **1.6 (medya durumu UI):** `TimelineLease.mediaStatus` ve `ProjectLease.readReport` (karantina/uyarılar) hazır; gösterilmiyor. Yeniden bağlama `MediaManifest.accepting` + `schedule` ile.
 * **2.x (editör):** ekran içi otomatik kayıt (her düzenlemede `store.save` → zaten 500 ms birleştirilir) eklenirse süreç ölümünde kayıp kalkar; bugün yalnız geri tuşunda kaydediliyor (değiştirilmedi). Ayrıntılı çakışma UI'ı ("yeniden yükle / benim sürümüm") istenirse `ProjectLease.resolveConflict` yerine geçer.
 * Paralel işler: `TimelineMp4Exporter/TimelineExport` ve `data/audio/AudioProbe*` değiştirilmedi; `AudioStore`'a yalnız `Backend` arayüzü eklendi (dosya davranışı aynı).

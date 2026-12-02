@@ -652,9 +652,53 @@
 
     <!-- Projects -->
     <string name="projects_title">Projeler</string>
-    <string name="projects_open_timeline">Zaman çizelgesini aç</string>
     <string name="projects_empty_title">Henüz proje yok</string>
-    <string name="projects_empty_body">Projeler, renk düzenlenmiş klipleri ve dışa aktarımlarını gruplar. Zaman çizelgeleri geldiğinde kitaplıktan bir tane oluşturun.</string>
+    <string name="projects_empty_body">Kliplerinizi zaman çizelgesinde düzenlemek için bir proje oluşturun.</string>
+    <string name="projects_new">Yeni proje</string>
+    <string name="projects_default_name">İsimsiz proje</string>
+    <string name="projects_copy_name">%1$s kopyası</string>
+    <string name="projects_row_empty">Boş</string>
+    <string name="projects_row_fps">%1$s fps</string>
+    <string name="projects_modified_just_now">Az önce</string>
+    <string name="projects_pill_read_only">Salt okunur</string>
+    <string name="projects_pill_cannot_open">Açılamıyor</string>
+    <string name="projects_broken_name">Okunamayan proje</string>
+    <string name="projects_legacy_name">Zaman çizelgesi (henüz taşınmadı)</string>
+    <string name="projects_legacy_body">Önceki zaman çizelgeniz. Sonraki açılışta bir projeye taşınır.</string>
+    <string name="projects_loading">Projeler yükleniyor…</string>
+    <string name="projects_error">Projeler listelenemedi</string>
+    <string name="projects_retry">Yeniden dene</string>
+    <string name="projects_more">%1$s için diğer seçenekler</string>
+    <string name="projects_action_rename">Yeniden adlandır</string>
+    <string name="projects_action_duplicate">Çoğalt</string>
+    <string name="projects_action_delete">Sil</string>
+    <string name="projects_rename_title">Projeyi yeniden adlandır</string>
+    <string name="projects_rename_label">Proje adı</string>
+    <string name="projects_rename_save">Kaydet</string>
+    <string name="projects_rename_cancel">İptal</string>
+    <string name="projects_name_blank">Bir ad girin</string>
+    <string name="projects_name_too_long">En fazla 100 karakter kullanın</string>
+    <string name="projects_name_invalid">Ad, kaydedilemeyen karakterler içeriyor</string>
+    <string name="projects_rename_failed">Proje yeniden adlandırılamadı</string>
+    <string name="projects_deleted">\"%1$s\" silindi</string>
+    <string name="projects_undo">Geri al</string>
+    <string name="projects_create_failed">Proje oluşturulamadı</string>
+    <string name="projects_duplicate_failed">Proje çoğaltılamadı</string>
+    <string name="projects_delete_failed">Proje silinemedi</string>
+    <string name="projects_restore_failed">Proje geri getirilemedi</string>
+    <string name="projects_read_only_note">Ritimcraw\'ın daha yeni bir sürümüyle oluşturulmuş. Salt okunur açılır ve burada değiştirilemez.</string>
+    <string name="projects_timeline_damaged">Zaman çizelgesi hasarlı; salt okunur açılır</string>
+    <string name="projects_broken_note">Bu projenin dosyası okunamıyor. Kurtarılabilmesi için bu konumda olduğu gibi saklanıyor:</string>
+    <string name="projects_copy_path">Yolu kopyala</string>
+    <string name="projects_path_copied">Yol kopyalandı</string>
+    <plurals name="projects_row_media_missing">
+        <item quantity="one">%1$d medya eksik</item>
+        <item quantity="other">%1$d medya eksik</item>
+    </plurals>
+    <plurals name="projects_row_media_unavailable">
+        <item quantity="one">%1$d medyaya şu an ulaşılamıyor</item>
+        <item quantity="other">%1$d medyaya şu an ulaşılamıyor</item>
+    </plurals>
 
     <!-- Timeline (Stage C UI, TL-03..TL-17) -->
     <string name="timeline_title">Zaman çizelgesi</string>
