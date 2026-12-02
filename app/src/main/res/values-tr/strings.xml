@@ -1418,4 +1418,21 @@
     <string name="color_scope_audio">Ses (seviye, pan, geçişler)</string>
     <string name="color_clipboard_empty">Henüz bir şey kopyalanmadı</string>
     <string name="color_copied">Renk kopyalandı</string>
+    <!-- WP 1.6: timeline'da çevrimdışı medya -->
+    <string name="timeline_media_missing_banner">%1$d medya eksik</string>
+    <string name="timeline_media_find">Bul</string>
+    <string name="timeline_read_issues">Bazı öğeler okunamadı — korundu</string>
+    <string name="timeline_read_issues_details">Ayrıntı</string>
+    <string name="timeline_read_issues_title">Okunamayan öğeler</string>
+    <string name="timeline_read_issues_body">Bu satırlar projede değişmeden kalır ve olduğu gibi geri yazılır.</string>
+    <string name="timeline_media_offline_card">Medya çevrimdışı</string>
+    <string name="timeline_media_unreachable">Medyaya şu an ulaşılamıyor</string>
+    <string name="timeline_clip_offline">Çevrimdışı</string>
+    <string name="timeline_clip_unreachable">Şu an ulaşılamıyor</string>
+    <string name="timeline_export_missing_title">Eksik medya</string>
+    <string name="timeline_export_missing_body">Şu kaynaklar eksik:</string>
+    <string name="timeline_export_missing_anyway">Yine de dışa aktar (siyah)</string>
+    <string name="timeline_export_missing_cancel">İptal</string>
+    <string name="timeline_list_item">• %1$s</string>
+    <string name="timeline_list_more">… +%1$d</string>
 </resources>

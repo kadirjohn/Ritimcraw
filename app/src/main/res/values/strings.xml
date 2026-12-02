@@ -1431,4 +1431,21 @@
     <string name="color_scope_audio">Sound (level, pan, fades)</string>
     <string name="color_clipboard_empty">Nothing copied yet</string>
     <string name="color_copied">Colour copied</string>
+    <!-- WP 1.6: offline media on the timeline -->
+    <string name="timeline_media_missing_banner">%1$d media missing</string>
+    <string name="timeline_media_find">Find</string>
+    <string name="timeline_read_issues">Some items could not be read — kept</string>
+    <string name="timeline_read_issues_details">Details</string>
+    <string name="timeline_read_issues_title">Unreadable items</string>
+    <string name="timeline_read_issues_body">These rows stay in the project unchanged and are written back as they are.</string>
+    <string name="timeline_media_offline_card">Media offline</string>
+    <string name="timeline_media_unreachable">Media is unreachable right now</string>
+    <string name="timeline_clip_offline">Offline</string>
+    <string name="timeline_clip_unreachable">Unreachable right now</string>
+    <string name="timeline_export_missing_title">Missing media</string>
+    <string name="timeline_export_missing_body">These sources are missing:</string>
+    <string name="timeline_export_missing_anyway">Export anyway (black)</string>
+    <string name="timeline_export_missing_cancel">Cancel</string>
+    <string name="timeline_list_item">• %1$s</string>
+    <string name="timeline_list_more">… +%1$d</string>
 </resources>

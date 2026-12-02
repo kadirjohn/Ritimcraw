@@ -318,6 +318,8 @@ fun TimelineScreen(
     // WP 2.3: the media panel's offline badges (the open project's MediaCheck
     // verdicts by source id) and the Folder tab's seams (null = no Folder tab).
     mediaOffline: Map<String, MediaOffline> = emptyMap(),
+    // WP 1.6: sources the check could not reach right now (TEMPORARILY_UNAVAILABLE) — soft look only.
+    mediaUnreachable: Set<String> = emptySet(),
     folderHost: MediaPanelFolderHost? = null,
     // WP 5.3 (docs/PREVIEW_COLOR.md): the library seam the clip snapshots fall back to and the LUT
     // files — the SAME seams the timeline export reads, so the preview renders the export's colour.
@@ -1952,6 +1954,13 @@ fun TimelineScreen(
             canUndo = journal.canUndo
             canRedo = journal.canRedo
         }
+        // ---- WP 1.6 in-screen autosave (docs/OFFLINE_MEDIA.md) ----
+        // Every committed step (edit, undo/redo, paste, frame commit, a Light step once the
+        // finger is up) is handed to the store: the session coalesces 500 ms, latest wins.
+        // Drag frames never reach `project` (dragPreview), a Light drag waits for the lift.
+        // Audio rows already save on every write (AudioStore -> the same session).
+        val autosave = remember(store) { TimelineAutosave(history.project) { store.save(it) } }
+        LaunchedEffect(project) { autosave.commit(project, dragging = lightDragging[0]) }
         val lightSourcePath = remember(lightClip?.sourceId, isLight) {
             if (!isLight) return@remember com.ritim.ritimcraw.engine.SourcePath.ENCODED
             lightClip?.sourceId?.let { id -> sources.firstOrNull { it.id == id } }
@@ -2003,6 +2012,8 @@ fun TimelineScreen(
                     override fun setDragActive(active: Boolean) {
                         lightDragging[0] = active
                         base.setDragActive(active)
+                        // WP 1.6: the finger lifted — the drag's last state is the committed one.
+                        if (!active) autosave.commit(history.project)
                     }
                 }
             }
@@ -2122,6 +2133,21 @@ fun TimelineScreen(
             )
         }
 
+        // ---- WP 1.6: offline media (docs/OFFLINE_MEDIA.md) ----
+        val clipLooks = remember(mediaOffline, mediaUnreachable) { OfflineMedia.looks(mediaOffline, mediaUnreachable) }
+        val missingNow = remember(project, mediaOffline) { OfflineMedia.missingSources(project, mediaOffline) }
+        val readIssues = remember(store) { history.project.quarantined.map { it.reason } }
+        var missingBannerHidden by rememberSaveable { mutableStateOf(false) }
+        var readBannerHidden by rememberSaveable { mutableStateOf(false) }
+        var showReadIssues by remember { mutableStateOf(false) }
+        var exportMissing by remember { mutableStateOf<List<String>?>(null) }
+        var relinkIds by remember { mutableStateOf<List<String>?>(null) }
+        val relinkHost = folderHost?.relink
+        fun requestExport() {
+            val missing = OfflineMedia.missingSources(project, mediaOffline)
+            if (missing.isEmpty()) onExportTimeline(project) else exportMissing = missing
+        }
+
         // ONE bundle behind a State for the chrome (see TimelineChrome): rebuilt
         // every recomposition so the closures see fresh values; the chrome reads
         // .value only inside event handlers, so a playback-frame recomposition
@@ -2131,7 +2157,8 @@ fun TimelineScreen(
                 onBack = saveAndClose,
                 // The COMMITTED project (never a drag preview): the export
                 // snapshots user intent at queue time. Always enabled, as before.
-                onExport = { onExportTimeline(project) },
+                // WP 1.6: missing sources are listed first (export anyway / find / cancel).
+                onExport = ::requestExport,
                 onTogglePlay = ::togglePlay,
                 onFrameStep = ::stepFrame,
                 onBoundaryTick = ::tick,
@@ -2159,6 +2186,15 @@ fun TimelineScreen(
                             onMode = ::setTimelineMode,
                         )
                     },
+                )
+                // WP 1.6: "N medya eksik — Bul" + the read report's quarantine note.
+                TimelineMediaBanners(
+                    missingCount = if (missingBannerHidden) 0 else missingNow.size,
+                    onFind = relinkHost?.let { { relinkIds = missingNow } },
+                    onDismissMissing = { missingBannerHidden = true },
+                    readIssues = if (readBannerHidden) emptyList() else readIssues,
+                    onReadDetails = { showReadIssues = true },
+                    onDismissRead = { readBannerHidden = true },
                 )
                 // ---- the preview region (see KDoc, PREVIEW): ON TOP ----
                 // The owner's timeline layout: preview at the top, the
@@ -2230,6 +2266,11 @@ fun TimelineScreen(
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
+                        }
+                        // WP 1.6: an offline clip's span shows the "Medya çevrimdışı" card (black, as
+                        // the export renders it); an unreachable one only a soft chip.
+                        (clipAt?.sourceId ?: stillAt?.sourceId)?.let { clipLooks[it] }?.let { look ->
+                            OfflinePreviewCard(look)
                         }
                         // (WP 3.4) The Frame mode gesture layer over the whole preview region.
                         if (framedSource != null && frameClip != null) {
@@ -2386,6 +2427,7 @@ fun TimelineScreen(
                                     waveforms = waveforms,
                                     audioProject = audioProject,
                                     audioScroll = audioScroll,
+                                    offline = clipLooks,
                                 )
                                 // The round "+" at the last video clip's end: a
                                 // SIBLING overlay of the surface (never under its
@@ -2529,6 +2571,46 @@ fun TimelineScreen(
             single = mediaTarget?.startsWith("replace:") == true,
         )
         LaunchedEffect(mediaStage) { if (mediaStage == null) mediaTarget = null }
+        // ---- WP 1.6 sheets: export's missing list, the read report, the banner's relink ----
+        exportMissing?.let { ids ->
+            ExportMissingSheet(
+                names = ids.map { sourceNames[it] ?: it },
+                onExportAnyway = {
+                    exportMissing = null
+                    onExportTimeline(project)
+                },
+                onFind = relinkHost?.let { { exportMissing = null; relinkIds = ids } },
+                onDismiss = { exportMissing = null },
+            )
+        }
+        if (showReadIssues) ReadIssuesSheet(reasons = readIssues, onDismiss = { showReadIssues = false })
+        val relinkNow = relinkIds
+        if (relinkNow != null && relinkHost != null) {
+            val targets = remember(relinkNow) {
+                relinkNow.mapNotNull { id ->
+                    val s = sources.firstOrNull { it.id == id } ?: return@mapNotNull null
+                    com.ritim.ritimcraw.data.project2.RelinkTarget(
+                        sourceId = s.id,
+                        name = s.displayOrId,
+                        baseline = relinkHost.baselineOf(s.id)
+                            ?: com.ritim.ritimcraw.data.project2.MediaFingerprint(
+                                displayName = s.originalName.ifBlank { s.displayName },
+                                uri = s.uri,
+                            ),
+                    )
+                }
+            }
+            if (targets.isEmpty()) {
+                LaunchedEffect(Unit) { relinkIds = null }
+            } else {
+                com.ritim.ritimcraw.ui.relink.RelinkSheet(
+                    targets = targets,
+                    io = relinkHost.io,
+                    onApplied = relinkHost.onApplied,
+                    onDismiss = { relinkIds = null },
+                )
+            }
+        }
         // (WP 4.6) The audio clip bar's sheets. A parameter commit writes the clip's
         // AudioClip row (the ONE store of level/pan/fades — mix, export and waveform
         // read it) and records ONE undo step. The rate gate (AUD-06) reads

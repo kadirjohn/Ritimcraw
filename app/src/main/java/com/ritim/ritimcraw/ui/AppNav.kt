@@ -3415,6 +3415,10 @@ fun AppNav(
                     mediaOffline = leaseMedia.mapNotNull { (id, status) ->
                         MediaOffline.of(status.state)?.let { id to it }
                     }.toMap(),
+                    // WP 1.6: "şu an ulaşılamıyor" — a soft look, never called missing.
+                    mediaUnreachable = leaseMedia.filterValues {
+                        it.state == com.ritim.ritimcraw.data.project2.MediaState.TEMPORARILY_UNAVAILABLE
+                    }.keys,
                     folderHost = MediaPanelFolderHost(
                         rememberedFolder = importFolder,
                         onFolderPicked = ::onImportFolderPicked,

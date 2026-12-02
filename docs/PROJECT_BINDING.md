@@ -79,7 +79,7 @@ Soft-delete edilmiş ve bozuk satırlar asla seçilmez; kullanıcının sildiği
 | export başlarken | dışa aktarılan durum `store.save` ile kaydedilir + `flushLater(EXPORT_START)` |
 | kapanış (`release`, son sahip) | flush; **başarısızsa ve bekleyen düzenleme varsa kiralama KAPATILMAZ**, kayıtta kalır: sonraki `open` aynı kiralamayı (ve düzenlemeleri) geri verir, sonraki flush yeniden dener |
 
-Not: `TimelineScreen` (değişmedi) timeline'ı yalnız geri tuşunda kaydeder; açık ekranda süreç ölürse kaydedilmemiş timeline düzenlemeleri bugün de kaybolur (WP 1.3 öncesiyle aynı). Ses düzenlemeleri her eylemde kaydedilir ve arka planda flush edilir. Ekran içi otomatik kayıt → 2.x notu (§7).
+**WP 1.6 ile kapandı:** `TimelineScreen` artık commit edilen her timeline adımında (düzenleme, geri al/yinele, Light adımı parmak kalkınca) `store.save` çağırır → aynı 500 ms birleştirme; sürükleme ara kareleri kaydedilmez, salt okunur projede kayıt yok. Açık ekranda süreç ölürse en çok son ~500 ms'lik düzenleme kaybolur. Ses düzenlemeleri zaten her eylemde kaydediliyordu. Ayrıntı: [OFFLINE_MEDIA.md](OFFLINE_MEDIA.md) §1.
 
 ### 3.2 Medya manifesti bağı (WP 1.4)
 
@@ -137,6 +137,6 @@ Bir sonraki kimliksiz açılış yine "İsimsiz proje"yi (diskteki sürüm) aça
 ## 8. 1.5 / 1.6 / 2.x için notlar
 
 * **1.5 (Projects ekranı) — YAPILDI**, bkz. [PROJECTS_SCREEN.md](PROJECTS_SCREEN.md): kimlikle açma, son açılan kaydı, okuyucu ses kararı (aktif → son açılan → ATTACHED), `quiesce` ile flush, 30 günlük purge. Özgün not: `binding.open(projectId)` hazır; kimliksiz açma yolunu (`chooseDefault`) gerçek seçimle değiştir. Çakışma kopyaları (`"<ad> (çakışma kopyası)"`) listede görünmeli. Proje-dışı ses okuyucuları "son bağlanan proje"yi okuyor — editör/klip export'unun hangi projenin ses kararını kullanacağı 1.5'te netleşmeli (öneri: aktif proje; proje yoksa ATTACHED). Kopyala/yeniden adlandır sırasında açık kiralama varsa önce `flush`.
-* **1.6 (medya durumu UI):** `TimelineLease.mediaStatus` ve `ProjectLease.readReport` (karantina/uyarılar) hazır; gösterilmiyor. Yeniden bağlama `MediaManifest.accepting` + `schedule` ile.
-* **2.x (editör):** ekran içi otomatik kayıt (her düzenlemede `store.save` → zaten 500 ms birleştirilir) eklenirse süreç ölümünde kayıp kalkar; bugün yalnız geri tuşunda kaydediliyor (değiştirilmedi). Ayrıntılı çakışma UI'ı ("yeniden yükle / benim sürümüm") istenirse `ProjectLease.resolveConflict` yerine geçer.
+* **1.6 (medya durumu UI) — YAPILDI**, bkz. [OFFLINE_MEDIA.md](OFFLINE_MEDIA.md): çevrimdışı klip, banner, export öncesi liste, ekran içi otomatik kayıt.
+* **2.x (editör):** ekran içi otomatik kayıt WP 1.6'da eklendi. Ayrıntılı çakışma UI'ı ("yeniden yükle / benim sürümüm") istenirse `ProjectLease.resolveConflict` yerine geçer.
 * Paralel işler: `TimelineMp4Exporter/TimelineExport` ve `data/audio/AudioProbe*` değiştirilmedi; `AudioStore`'a yalnız `Backend` arayüzü eklendi (dosya davranışı aynı).
