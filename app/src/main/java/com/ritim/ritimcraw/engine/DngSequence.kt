@@ -1,5 +1,7 @@
 package com.ritim.ritimcraw.engine
 
+import com.ritim.ritimcraw.data.JsonWire
+
 /**
  * The pure DNG-sequence model — night research 2026-11-16, package B4's
  * FIRST deliverable ("Doğal sayısal sıra, duplicate/gap, fps/PTS ve WAV
@@ -703,20 +705,8 @@ object DngSequence {
         return base.substring(0, end)
     }
 
-    /** The store's string-quoting shape (SourceRepository.jsonString): only " and \ are escaped. */
-    private fun jsonString(s: String): String {
-        val sb = StringBuilder(s.length + 2)
-        sb.append('"')
-        for (c in s) {
-            when (c) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                else -> sb.append(c)
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
+    /** The store's string quoting: the one shared writer, [JsonWire.quote]. */
+    private fun jsonString(s: String): String = JsonWire.quote(s)
 
     /** The store's number shape (ProjectJson.renderRaw): an integral double renders without ".0". */
     private fun jsonNumber(d: Double): String =

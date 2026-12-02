@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.engine
 
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import com.ritim.ritimcraw.data.JsonWire
 
 /**
  * One codec as the device report shows it (sprint plan Task 6). Built from
@@ -254,6 +255,6 @@ object CodecProbe {
         return sb.toString()
     }
 
-    private fun escape(s: String): String =
-        s.replace("\\", "\\\\").replace("\"", "\\\"")
+    /** Escapes [s] for embedding between literal quotes (the shared [JsonWire] rules, sans the outer quotes). */
+    private fun escape(s: String): String = JsonWire.quote(s).let { it.substring(1, it.length - 1) }
 }
