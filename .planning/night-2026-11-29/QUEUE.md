@@ -257,3 +257,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **WP 1.5 ✅ (03-12):** W1.5 f7078a56 (t3/projects-screen-quick-create) → merge **de632933**; 5487/0 (worker). Kararlar kabul: last-opened.json, proje-dışı ses okuyucu sırası, quiesce, 30 gün purge, silmede onay yok (Geri al var). DECORATIVE_NULL_COUNT 64→66 (gerekçeli). **W4.5** (waveform) açıldı; çalışanlar W2.2, W3.3, W4.5.
 **Entegrasyon kapısı de632933: 5506 / 0.**
 **WP 2.2 ✅ (03-12):** W2.2 06df5dec (rebased on de632933) → merge **5db88063**; 5579/0 (worker). Kararlar kabul: seçici MIME */* kaldı, kütüphane filtresi Tümü/Video/MCRAW/Sıkıştırılmış/Ses/Resim, tanınmayan ses/resim baytları reddedilir. **W2.3** (medya paneli) açıldı — Resim eklemesi 3.2'ye kadar devre dışı bayrak. Çalışanlar W3.3, W4.5, W2.3.
+**Entegrasyon kapısı 5db88063: 5579 / 0.**
