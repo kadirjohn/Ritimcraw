@@ -79,7 +79,7 @@ Snapshot = kaynağın **o anki library grade'inin** tam v2 kopyası.
 
 | Yol | Kopya anı |
 | --- | --- |
-| Medya paneli (`MediaPanelPlanner.plan(gradeSnapshotFor = …)`) | seam bağlıysa **ekleme anında**. `TimelineScreen` seam'i 5.5'te bağlar (bu WP `TimelineScreen.kt`'e dokunmadı); o zamana dek aşağıdaki kayıt-anı dondurması geçerli |
+| Medya paneli (`MediaPanelPlanner.plan(gradeSnapshotFor = …)`) | **ekleme anında** (`TimelineScreen` seam'i WP 5.5'te bağladı) |
 | Paylaşımdan "timeline'a ekle" (`AppNav.addToTimeline`) | ekleme anında (`ClipGradeSnapshots.snapshotValue`); ses yarısına grade konmaz |
 | Timeline ekranının store'u (`ClipGradeSnapshots.store`) | **kayıtta**: oturumda eklenmiş ve henüz grade'i olmayan video klipler `save` anında dondurulur (`attachMissing`) |
 | Timeline export kuyruğa alma (`onExportTimeline`) | kuyruğa alma anında `attachMissing` → kaydedilir ve `TimelineRef`'e o proje yazılır: kuyruktaki iş, kaydedilenin aynısını render eder |

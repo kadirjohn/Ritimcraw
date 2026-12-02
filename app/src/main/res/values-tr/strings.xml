@@ -1361,4 +1361,20 @@
         <item quantity="other">%d bağlanamadı</item>
     </plurals>
     <string name="projects_action_find_media">Eksik medyayı bul</string>
+    <!-- WP 5.5: timeline Edit | Light modes (docs/LIGHT_MODE.md) -->
+    <string name="timeline_mode_switch">Timeline modu</string>
+    <string name="timeline_mode_edit">Edit</string>
+    <string name="timeline_mode_light">Light</string>
+    <string name="light_scope_clip">Klip</string>
+    <string name="light_scope_project">Proje</string>
+    <string name="light_target_project">Tüm proje</string>
+    <string name="light_node_indicator">Düğüm %1$d / %2$d</string>
+    <string name="light_node_output">Çıkış</string>
+    <string name="light_bypass_clips">Klip renkleri</string>
+    <string name="light_bypass_project">Proje rengi</string>
+    <string name="light_library_differs">Library\'den farklı</string>
+    <string name="light_library_refresh">Library rengini yeniden al</string>
+    <string name="light_read_only">Bu klip rengi burada düzenlenemez</string>
+    <string name="light_library_only">LUT\'ları Library klip editöründe yönet</string>
+    <string name="light_frame_hint">Klibi kadrajlamak için önizlemeyi sürükle, sıkıştır ya da döndür</string>
 </resources>

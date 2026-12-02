@@ -102,7 +102,7 @@ kaynak düzeyinde sabitlenmiştir.
 | Kapsam | Uygulama | Not |
 |---|---|---|
 | `LibraryClip(sourceId)` | **`LibraryClipGradeEditorState`** (gerçek) | Kütüphane editörü |
-| `TimelineClip(projectId, clipId)` | yalnız tip + test sahtesi | WP 5.1 doldurur |
+| `TimelineClip(projectId, clipId)` | **`TimelineClipGradeEditorState`** (WP 5.5, `docs/LIGHT_MODE.md`) | timeline geçmişi; klip snapshot'ı |
 | `Project(projectId)` | **`ProjectGradeEditorState`** (WP 5.2, `docs/PROJECT_GRADE.md` §6) | timeline geçmişi; `flatGrade=false` |
 
 ### Yetenek bayrakları — `GradeEditorCapabilities`
