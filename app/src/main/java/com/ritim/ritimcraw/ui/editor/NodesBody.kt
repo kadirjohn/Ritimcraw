@@ -48,10 +48,12 @@ internal fun NodesBody(
     // keyed by the cube's id + null for None); null keeps the page's radio
     // rows — the honest fallback when the pictures cannot render.
     lutThumbs: Map<String?, LutThumbPixels>? = null,
+    // WP 5.4: the Color panel forwards its modifier to the body it shows.
+    modifier: Modifier = Modifier,
 ) {
     val sel = if (selected >= 0) selected.coerceIn(0, (nodes.size - 1).coerceAtLeast(0)) else -1
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         NodeStrip(
