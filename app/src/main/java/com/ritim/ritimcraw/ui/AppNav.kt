@@ -181,6 +181,8 @@ import com.ritim.ritimcraw.ui.theme.SystemBarIconsEffect
 import com.ritim.ritimcraw.ui.theme.SystemBars
 import com.ritim.ritimcraw.ui.theme.ThemePalettes
 import com.ritim.ritimcraw.ui.theme.ThemeSelection
+import com.ritim.ritimcraw.ui.timeline.MediaOffline
+import com.ritim.ritimcraw.ui.timeline.MediaPanelFolderHost
 import com.ritim.ritimcraw.ui.timeline.TimelineGeometry
 import com.ritim.ritimcraw.ui.timeline.TimelineScreen
 import java.io.File
@@ -2062,6 +2064,66 @@ fun AppNav(
         return BulkImportOutcome(importedCount, failedCount, firstError)
     }
 
+    // ---- WP 2.3 · the folder flow's seams, ONE pipeline for the Library's
+    // folder browser and the timeline media panel's Folder tab ----
+    // Single file: the duplicate ask (an OK-record fingerprint match parks the
+    // import behind the dialog; the parked continuation re-runs the exact
+    // folder pipeline with the chosen policy, rename LAST), else the import.
+    fun importOneFromFolder(uri: String, kind: SourceKind, editedName: String?): Result<MediaSource> {
+        val duplicate = stores.sources.findDuplicate(uri)
+        return if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
+            pendingDuplicate = duplicate to
+                { policy ->
+                    importFolderClip(uri, kind, editedName, policy)
+                }
+            Result.success(duplicate)
+        } else {
+            importFolderClip(uri, kind, editedName, null)
+        }
+    }
+
+    // A landed folder pick: release the OLD grant under FolderFlow's guard
+    // (the import and gyro folders are often the SAME tree), persist the new
+    // tree, and keep the last-used bookkeeping.
+    fun onImportFolderPicked(oldUri: String?, newUri: String) {
+        FolderFlow.grantToRelease(oldUri, newUri, gyroFolder)
+            ?.let { uri ->
+                runCatching {
+                    context.contentResolver
+                        .releasePersistableUriPermission(
+                            Uri.parse(uri),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                }
+            }
+        stores.importFolder.put(newUri)
+        importFolder = newUri
+        lastUsedSource = newUri
+    }
+
+    // The folder browser's pre-import preview: the bounded generation pass
+    // and the retention sweep riding it (the only moment the namespace grows).
+    suspend fun generateFolderPreview(uri: String, displayName: String) {
+        folderThumbnails.preview(
+            uri = uri,
+            displayName = displayName,
+            fdProvider = {
+                try {
+                    context.contentResolver
+                        .openFileDescriptor(Uri.parse(uri), "r")
+                        ?.detachFd() ?: -1
+                } catch (e: Exception) {
+                    -1
+                }
+            },
+            gate = folderPreviewGate,
+        )
+        withContext(Dispatchers.IO) {
+            thumbnailStore.trimFolder(folderPreviewRetention)
+        }
+    }
+
     // ---- F-01 · the share import runner (the SAF picker's exact
     // per-file pipeline, driven by the intent instead of the picker) ----
     // Runs once per pendingShareKick (MainActivity bumps it on every
@@ -2374,7 +2436,7 @@ fun AppNav(
 
     // The share dialog (the brief's UX): a single video asks the
     // editor-or-timeline question. AlertDialog over M3 (the rename
-    // dialog's shape), 48dp rows (the TimelineAddDialog row rule),
+    // dialog's shape), 48dp rows (the old timeline add picker's row rule),
     // dismiss = library. An MCRAW burst (≤ 30 frames, the D-F photo
     // rule) still asks honestly — the timeline answer adds the clip,
     // the editor answer opens whatever the record holds.
@@ -3212,6 +3274,7 @@ fun AppNav(
             } else if (timelineOpen) {
                 val lease = timelineLease!!
                 val leaseNotice by lease.notice.collectAsState()
+                val leaseMedia by lease.mediaStatus.collectAsState()
                 Box(modifier = Modifier.fillMaxSize()) {
                 // The timeline (spec TL-01): a full-screen sibling of the
                 // editor branch above — entered instantly like the editor
@@ -3261,6 +3324,20 @@ fun AppNav(
                     // asks for each missing thumbnail, one at a time.
                     thumbnailRevision = thumbnailRevision,
                     requestThumbnail = { src -> generateThumbnail(src) },
+                    // WP 2.3: the media panel's offline badges (this project's
+                    // MediaCheck verdicts) and its Folder tab (the Library's
+                    // own folder pipeline: everything lands in the Library first).
+                    mediaOffline = leaseMedia.mapNotNull { (id, status) ->
+                        MediaOffline.of(status.state)?.let { id to it }
+                    }.toMap(),
+                    folderHost = MediaPanelFolderHost(
+                        rememberedFolder = importFolder,
+                        onFolderPicked = ::onImportFolderPicked,
+                        importOne = ::importOneFromFolder,
+                        importMany = { docs -> runBulkFolderImport(docs, null) },
+                        folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
+                        generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
+                    ),
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
                     // COMMITTED project (its own state var — never a
@@ -4461,26 +4538,7 @@ fun AppNav(
                                     thumbnailStore.folderFileFor(uri)?.absolutePath
                                 },
                                 onGenerateFolderPreview = { uri, displayName ->
-                                    folderThumbnails.preview(
-                                        uri = uri,
-                                        displayName = displayName,
-                                        fdProvider = {
-                                            try {
-                                                context.contentResolver
-                                                    .openFileDescriptor(Uri.parse(uri), "r")
-                                                    ?.detachFd() ?: -1
-                                            } catch (e: Exception) {
-                                                -1
-                                            }
-                                        },
-                                        gate = folderPreviewGate,
-                                    )
-                                    // The retention sweep rides the generation
-                                    // (the only moment the namespace grows) —
-                                    // a dir listing, off the main dispatcher.
-                                    withContext(Dispatchers.IO) {
-                                        thumbnailStore.trimFolder(folderPreviewRetention)
-                                    }
+                                    generateFolderPreview(uri, displayName)
                                 },
                                 // Folder import (owner request 2026-11-15), single
                                 // file: the SAME per-file pipeline the SAF picker
@@ -4503,26 +4561,12 @@ fun AppNav(
                                 // id-keyed icon, so the document-keyed pre-import
                                 // preview is redundant — deleted (a no-op when
                                 // none existed).
+                                // DUP (owner request 2026-11-29): the single-file
+                                // folder flow asks too (a degraded match is the
+                                // silent re-link) — importOneFromFolder above,
+                                // shared with the timeline media panel (WP 2.3).
                                 onImportFromFolder = { uri, kind, editedName ->
-                                    // DUP (owner request 2026-11-29): the single-file
-                                    // folder flow asks too (an OK-record fingerprint
-                                    // match parks the import behind the duplicate
-                                    // dialog; a degraded match is the silent
-                                    // re-link). The parked continuation re-runs this
-                                    // callback's own body with the chosen policy, so
-                                    // the dialog answer runs the exact folder
-                                    // pipeline — including the rename, which lands
-                                    // LAST and wins either way.
-                                    val duplicate = stores.sources.findDuplicate(uri)
-                                    if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
-                                        pendingDuplicate = duplicate to
-                                            { policy ->
-                                                importFolderClip(uri, kind, editedName, policy)
-                                            }
-                                        Result.success(duplicate)
-                                    } else {
-                                        importFolderClip(uri, kind, editedName, null)
-                                    }
+                                    importOneFromFolder(uri, kind, editedName)
                                 },
                                 // Folder import, bulk: each document rides the
                                 // SAME per-file pipeline in sequence — its own
@@ -4564,24 +4608,10 @@ fun AppNav(
                                 // it). The release itself is best-effort: a dead
                                 // grant (already revoked) throws, and runCatching
                                 // swallows exactly that.
+                                // (WP 2.3: onImportFolderPicked above, shared with
+                                // the timeline media panel's Folder tab.)
                                 onFolderPicked = { oldUri, newUri ->
-                                    FolderFlow.grantToRelease(oldUri, newUri, gyroFolder)
-                                        ?.let { uri ->
-                                            runCatching {
-                                                context.contentResolver
-                                                    .releasePersistableUriPermission(
-                                                        Uri.parse(uri),
-                                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                                                    )
-                                            }
-                                        }
-                                    stores.importFolder.put(newUri)
-                                    importFolder = newUri
-                                    // The pick is also a source USE: the
-                                    // last-used bookkeeping follows the
-                                    // folder the browser just keyed onto.
-                                    lastUsedSource = newUri
+                                    onImportFolderPicked(oldUri, newUri)
                                 },
                                 // The Sources screen's open (A3): the saved
                                 // source's tree routes the browser straight

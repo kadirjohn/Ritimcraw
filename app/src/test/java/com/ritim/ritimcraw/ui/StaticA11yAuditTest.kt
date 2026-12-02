@@ -499,7 +499,7 @@ class StaticA11yAuditTest {
         "library_folder_browser_empty",
         "exports_empty_title", "exports_empty_body",
         "projects_empty_title", "projects_empty_body",
-        "timeline_empty", "timeline_add_empty",
+        "timeline_empty", "media_panel_empty", "media_panel_no_match",
         "nodes_empty", "node_lut_empty", "editor_presets_empty",
         "settings_codec_measure_empty",
         "editor_preview_device_pending", "editor_preview_preparing",
@@ -750,6 +750,10 @@ class StaticA11yAuditTest {
         // project" button's Add glyph (beside its own label Text) and the
         // row-menu ActionRow icon (beside the action's label Text, the
         // merged clickable row's name) — reviewed, decorative.
-        const val DECORATIVE_NULL_COUNT = 66
+        // (WP 2.3 media panel, 2026-12-02) 66 -> 67 (+1): the type picker's
+        // kind glyph (Video / Audio / Image), beside the row's own label Text
+        // in the row's clickable; the old add dialog's thumbnail Image moved
+        // into AddClipThumb unchanged (net 0) — reviewed, decorative.
+        const val DECORATIVE_NULL_COUNT = 67
     }
 }

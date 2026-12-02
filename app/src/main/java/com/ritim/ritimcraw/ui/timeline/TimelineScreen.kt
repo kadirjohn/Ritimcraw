@@ -19,20 +19,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
-import com.ritim.ritimcraw.data.Access
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.audio.AudioLinkState
@@ -98,14 +93,10 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The timeline editing screen (Stage C UI, spec TL-03/04/05/07/16/17) —
@@ -222,14 +213,18 @@ import kotlinx.coroutines.withContext
  * TimelineToolbar.kt and call back through ONE State<ChromeActions>, so a
  * playback-frame recomposition of this screen does not recompose them.
  *
- * ADD PATH (v1's honest insert): nothing else in the app seeds the
- * timeline section yet, so this screen owns the minimal insert — the
- * toolbar's / the "+" button's add action opens a picker of the app's imported sources
- * and appends the picked one to the video track at
- * [TimelineGeometry.appendStart], with a [TimelineIds.newId]-minted
- * id, through a recorded edit. The clip's duration is the source's
- * probed frameCount, or the documented placeholder when the stats
- * pass has not probed it yet.
+ * ADD PATH (WP 2.3, docs/MEDIA_PANEL.md): the toolbar's Add and the
+ * round "+" open the MEDIA PANEL ([MediaPanelHost]) — a type picker (Video /
+ * Audio / Image; a LONG PRESS jumps straight to the last used type) and a
+ * Tall sheet listing the Library's sources of that type (search, multi-
+ * select, "In project" / offline badges, a Folder tab that imports into the
+ * Library first). The placement is the pure [MediaPanelPlanner]: video is
+ * APPENDED to the video track at [TimelineGeometry.appendStart] (the v1
+ * rule), audio lands at the playhead on the first audio track with room;
+ * the picked sources go in as ONE recorded edit (one undo step), with
+ * [TimelineIds.newId]-minted ids. A video clip's duration is the source's
+ * probed frameCount, or the documented placeholder when the stats pass has
+ * not probed it yet.
  *
  * LINKED-AUDIO PAIR (AUD-02's add path): when the source's metadata
  * record says audio is KNOWN-present with a real sample rate, the
@@ -306,6 +301,10 @@ fun TimelineScreen(
     // for every thumbnail that is still missing while it is open.
     thumbnailRevision: Int = 0,
     requestThumbnail: suspend (MediaSource) -> Unit = {},
+    // WP 2.3: the media panel's offline badges (the open project's MediaCheck
+    // verdicts by source id) and the Folder tab's seams (null = no Folder tab).
+    mediaOffline: Map<String, MediaOffline> = emptyMap(),
+    folderHost: MediaPanelFolderHost? = null,
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -321,7 +320,9 @@ fun TimelineScreen(
         // it through a stable provider (no recomposition per playback frame).
         val playheadState = rememberSaveable { mutableStateOf(0.0) }
         var playheadFrame by playheadState
-        var showAddDialog by rememberSaveable { mutableStateOf(false) }
+        // WP 2.3: the media panel's open sheet (null / the type picker / a
+        // type's panel — MediaPanelStage), saveable like the old dialog flag.
+        var mediaStage by rememberSaveable { mutableStateOf<String?>(null) }
         // TL-M4b: lane density (the transport row's left toggle): compact vs
         // the normal TL-M2 lanes. Saveable (a view preference like the zoom);
         // the lane height animates between the two.
@@ -388,47 +389,31 @@ fun TimelineScreen(
         }
         BackHandler { saveAndClose() }
 
-        fun addClip(source: MediaSource) {
-            val trackId = project.tracks
-                .firstOrNull { it.kind == TrackKind.VIDEO }?.id ?: return
-            val start = TimelineGeometry.appendStart(project, trackId)
-            val duration = TimelineGeometry.addDuration(source.frameCount)
-            val clip = TimelineClip(
-                id = TimelineIds.newId(),
-                trackId = trackId,
-                sourceId = source.id,
-                sourceRange = FrameRange(0.0, duration),
-                timelineRange = FrameRange(start, start + duration),
-            )
-            // The honest audio gate (AUD-06): ONLY a KNOWN-present
-            // audio field with a real sample rate mints the pair —
-            // never a guess. Everything else adds the video clip
-            // alone, exactly as before.
-            val audioTrackId = project.tracks
-                .firstOrNull { it.kind == TrackKind.AUDIO }?.id
-            val audioField = metadata.get(source.id)?.audio
-            val audioSummary = audioField?.value
-            val hasAudio = audioTrackId != null &&
-                audioField?.status == FieldStatus.KNOWN &&
-                audioSummary != null &&
-                audioSummary.present &&
-                audioSummary.sampleRateHz > 0
-            if (hasAudio) {
-                // The pair (AUD-02's add path): same source, same
-                // ranges, fresh id — the video's link is set BY the
-                // transaction, one undo step.
-                val audioClip = TimelineClip(
-                    id = TimelineIds.newId(),
-                    trackId = audioTrackId,
-                    sourceId = source.id,
-                    sourceRange = clip.sourceRange,
-                    timelineRange = clip.timelineRange,
-                )
-                applyEdit(TimelineEdit.AddClipPair(video = clip, audio = audioClip))
-            } else {
-                applyEdit(TimelineEdit.AddClip(clip))
-            }
-            selectedClipId = clip.id
+        // WP 2.3: the media panel's add — the pure planner decides track and
+        // frame (docs/MEDIA_PANEL.md §4); ONE recorded edit for the whole
+        // pick. The honest audio-pair gate (AUD-06) is unchanged: ONLY a
+        // KNOWN-present audio field with a real sample rate mints the linked
+        // pair — never a guess; everything else adds the video clip alone.
+        fun addMedia(type: MediaPanelType, picked: List<MediaSource>): Boolean {
+            val plan = MediaPanelPlanner.plan(
+                project = project,
+                type = type,
+                picked = picked,
+                playhead = playheadFrame,
+                hasAudioPair = { source ->
+                    val audioField = metadata.get(source.id)?.audio
+                    val audioSummary = audioField?.value
+                    audioField?.status == FieldStatus.KNOWN &&
+                        audioSummary != null &&
+                        audioSummary.present &&
+                        audioSummary.sampleRateHz > 0
+                },
+                newId = { TimelineIds.newId() },
+            ) ?: return false
+            applyEdit(plan.edit)
+            selectedClipId = plan.selectClipId
+            MediaPanelMemory.session.added(type)
+            return true
         }
 
         // ---- audio actions (AUD-02/AUD-03, the sheet's appliers) ----
@@ -1444,7 +1429,7 @@ fun TimelineScreen(
         fun runTool(action: TimelineToolbarModel.Action) {
             val sel = project.clip(selectedClipId ?: "")
             when (action) {
-                TimelineToolbarModel.Action.ADD -> showAddDialog = true
+                TimelineToolbarModel.Action.ADD -> mediaStage = MediaPanelStage.PICKER
                 TimelineToolbarModel.Action.FIT -> toggleFit()
                 TimelineToolbarModel.Action.SPLIT -> splitSelected()
                 TimelineToolbarModel.Action.TRIM_START ->
@@ -1480,7 +1465,10 @@ fun TimelineScreen(
                 onUndo = ::undo,
                 onRedo = ::redo,
                 onToggleTracks = { compactTracks = !compactTracks },
-                onAdd = { showAddDialog = true },
+                onAdd = { mediaStage = MediaPanelStage.PICKER },
+                onAddQuick = {
+                    mediaStage = MediaPanelStage.panel(MediaPanelMemory.session.quickType())
+                },
                 onTool = ::runTool,
             ),
         )
@@ -1683,19 +1671,20 @@ fun TimelineScreen(
                 onDismiss = { showSettingsSheet = false },
             )
         }
-        if (showAddDialog) {
-            TimelineAddDialog(
-                sources = sources,
-                thumbnailAt = sourceThumbnailAt,
-                thumbnailRevision = thumbnailRevision,
-                requestThumbnail = requestThumbnail,
-                onDismiss = { showAddDialog = false },
-                onAdd = { source ->
-                    showAddDialog = false
-                    addClip(source)
-                },
-            )
-        }
+        // WP 2.3: the media panel (type picker -> Tall panel -> folder
+        // takeover). "In project" = the COMMITTED project's sources.
+        MediaPanelHost(
+            stage = mediaStage,
+            onStage = { mediaStage = it },
+            sources = sources,
+            usedSourceIds = remember(project) { MediaPanelModel.usedSourceIds(project) },
+            projectOffline = mediaOffline,
+            thumbnailAt = sourceThumbnailAt,
+            thumbnailRevision = thumbnailRevision,
+            requestThumbnail = requestThumbnail,
+            folderHost = folderHost,
+            onAdd = ::addMedia,
+        )
         // The audio settings sheet (AUD-02/AUD-03): opens only for a
         // selection with an audio half. The metadata record's KNOWN
         // sample rate is the sheet's rate gate (AUD-06) — the honest
@@ -1918,85 +1907,6 @@ private fun TrackHeader(kind: TrackKind, laneHeight: Dp) {
             maxLines = 1,
         )
     }
-}
-
-// ---------------------------------------------------------------------------
-// Add dialog (v1's honest insert, see TimelineScreen KDoc)
-// ---------------------------------------------------------------------------
-
-/**
- * The add picker: the app's readable imported sources, one row each;
- * picking one appends it to the video track. Empty list = the honest
- * empty text pointing at the Library.
- */
-@Composable
-private fun TimelineAddDialog(
-    sources: List<MediaSource>,
-    thumbnailAt: (String) -> String?,
-    thumbnailRevision: Int,
-    requestThumbnail: suspend (MediaSource) -> Unit,
-    onDismiss: () -> Unit,
-    onAdd: (MediaSource) -> Unit,
-) {
-    // WP 2.2: audio / image placement is WP 2.3/3.2/4.6's — video only here.
-    val addable = sources.filter {
-        it.access == Access.OK && com.ritim.ritimcraw.data.SourceKindRules.canAddToTimeline(it.kind)
-    }
-    val thumbCache = rememberAddClipThumbCache()
-    // TL-S2: while the picker is open, ask for every missing thumbnail ONE
-    // AT A TIME in list order (each lands on its own: the revision re-reads
-    // the row). Keyed on the IDS — a stats backfill rewrites the records
-    // mid-generation and must not restart (cancel) the run. Closing the
-    // picker cancels the effect: the pass already running finishes (its
-    // PNG is useful anyway), no new one starts. A failed source is skipped.
-    val latestThumbnailAt by rememberUpdatedState(thumbnailAt)
-    val latestRequest by rememberUpdatedState(requestThumbnail)
-    LaunchedEffect(addable.map { it.id }) {
-        val todo = withContext(Dispatchers.IO) {
-            AddClipThumbnailQueue.missing(addable) { latestThumbnailAt(it) }
-        }
-        for (source in todo) {
-            ensureActive()
-            // Someone else (the Library pass) may have produced it meanwhile.
-            if (withContext(Dispatchers.IO) { latestThumbnailAt(source.id) } != null) continue
-            try {
-                withContext(NonCancellable) { latestRequest(source) }
-            } catch (e: Exception) {
-                // One bad source never stalls the rest; its row keeps the placeholder.
-            }
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.timeline_add_title)) },
-        text = {
-            if (addable.isEmpty()) {
-                Text(
-                    stringResource(R.string.timeline_add_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                // LazyColumn: only the visible rows decode a thumbnail (TL-S1).
-                LazyColumn {
-                    items(addable, key = { it.id }) { source ->
-                        AddClipRowItem(
-                            source = source,
-                            thumbnailAt = thumbnailAt,
-                            thumbnailRevision = thumbnailRevision,
-                            cache = thumbCache,
-                            onClick = { onAdd(source) },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.timeline_add_cancel))
-            }
-        },
-    )
 }
 
 /**

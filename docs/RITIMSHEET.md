@@ -154,8 +154,9 @@ sheet'i (önizleme şeridi + Kitaplığa ekle / İptal).
   referans görünümü olan ve başka WP'lerin elindeki kütüphane editörü yüzeyi;
   riskli, bu WP'de dokunulmadı. `RitimSheetSourceGuardTest` bu kalanları sabitler;
   yeni `ModalBottomSheet(` kullanımı test kırar.
-- `TimelineAddDialog` (WP 2.3 medya paneliyle değişecek) ve kısa onaylar
-  (silme, "aynı klip zaten var", özel çözünürlük girişi) `AlertDialog` kalır.
+- Kısa onaylar (silme, "aynı klip zaten var", özel çözünürlük girişi) `AlertDialog` kalır.
+  `TimelineAddDialog` WP 2.3'te kaldırıldı: yerine medya paneli (tür seçici Compact + panel Tall
+  `RitimSheet`, `docs/MEDIA_PANEL.md`).
 
 ## Cihazda doğrulanacaklar
 

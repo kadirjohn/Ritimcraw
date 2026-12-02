@@ -259,6 +259,12 @@ fun FolderImportBrowser(
     onClose: () -> Unit,
     isActivePage: Boolean = true,
     modifier: Modifier = Modifier,
+    // WP 2.3 (the media panel's Folder tab): which document names the grid
+    // lists, and the import kind a name starts with. The defaults are the
+    // Library's video-only behavior, unchanged; the panel passes its type's
+    // rule (audio / image names — the import gate still decides on bytes).
+    acceptName: (String) -> Boolean = VideoTree::isSupportedVideoName,
+    kindOf: (String) -> SourceKind = VideoTree::kindFor,
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -279,14 +285,14 @@ fun FolderImportBrowser(
     ) {
         value = withContext(Dispatchers.IO) {
             try {
-                val primary = VideoTree.listVideos(context, treeUri)
+                val primary = VideoTree.listVideos(context, treeUri, acceptName)
                 val union = if (extraTreeUris.isEmpty()) primary else {
                     val seen = primary.map { it.uri }.toHashSet()
                     val out = primary.toMutableList()
                     for (tree in extraTreeUris) {
                         if (tree == treeUri) continue // a duplicate hand-off
                         val docs = try {
-                            VideoTree.listVideos(context, tree)
+                            VideoTree.listVideos(context, tree, acceptName)
                         } catch (e: Exception) {
                             continue // a dropped source never fails the scan
                         }
@@ -670,7 +676,7 @@ fun FolderImportBrowser(
                             // The KIND routes on the FILE's extension —
                             // never the user's edit (a renamed "Sunset"
                             // stays an MCRAW clip).
-                            VideoTree.kindFor(target.displayName),
+                            kindOf(target.displayName),
                             edited,
                         )
                         result.onFailure { e ->
