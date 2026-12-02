@@ -19,7 +19,7 @@ import com.ritim.ritimcraw.ui.editor.EditorPreviewLogic
  *  - [TimelineClip]: one clip on a timeline — its own snapshot grade
  *    (WP 5.1 fills it in).
  *  - [Project]: the optional project-wide grade applied on top of every
- *    clip (WP 5.2 fills it in). No crop / rotate / stabilization: those
+ *    clip ([ProjectGradeEditorState], WP 5.2). No crop / rotate / stabilization: those
  *    are per-clip framing, not a look.
  */
 sealed interface GradeScope {
@@ -47,6 +47,11 @@ data class GradeEditorCapabilities(
     val stabilization: Boolean,
     /** Whether the Frame tab exists at all (false for the project grade). */
     val frameTab: Boolean,
+    /**
+     * WP 5.2: whether the flat develop sliders ([GradeEditorState.grade] routes) apply. False for the project
+     * grade: it is a node graph + output only (develop stages run per clip, before the composite).
+     */
+    val flatGrade: Boolean = true,
 ) {
     /** The main tabs to offer, in navigation order ([EditorCategories.ALL] minus a scope's missing Frame tab). */
     val visibleTabs: List<Int>
@@ -82,6 +87,7 @@ data class GradeEditorCapabilities(
             temporalNr = false,
             stabilization = false,
             frameTab = false,
+            flatGrade = false,
         )
     }
 }

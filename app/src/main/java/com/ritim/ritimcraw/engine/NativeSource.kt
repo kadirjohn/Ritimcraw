@@ -633,6 +633,41 @@ class NativeSource private constructor(
             chainWire: FloatArray?,
         ): ByteArray?
 
+        /**
+         * WP 5.2 (docs/PROJECT_GRADE.md): [nativeExportFrameParcel]'s working-frame twin — same develop, warp
+         * and clip chain, NO output transform; w*h*3 uint16 DWG/DI working codes (rawedit/ProjectStage.h).
+         */
+        @JvmStatic private external fun nativeExportFrameWorkingParcel(
+            handle: Long,
+            frameIndex: Int,
+            gradeParcel: FloatArray,
+            lutPath: String?,
+            lutStrength: Float,
+            gyroPath: String?,
+            stabMode: Int,
+            stabStrength: Float,
+            stabZoomLimit: Float,
+            stabFocalMm: Float,
+            stabTrimMs: Float,
+            lutRole: Int,
+            lutInGamut: Int,
+            lutInTransfer: Int,
+            lutOutGamut: Int,
+            lutOutTransfer: Int,
+            chainWire: FloatArray?,
+        ): ShortArray?
+
+        /** WP 5.2: project node chain + the ONE output transform on a composed working frame -> RGB888. */
+        @JvmStatic private external fun nativeProjectStage(
+            workingFrame: ShortArray,
+            width: Int,
+            height: Int,
+            projectChainWire: FloatArray?,
+        ): ByteArray?
+
+        /** WP 5.2: display-referred RGB888 (Rec.709 OETF codes) -> 16-bit working codes. */
+        @JvmStatic private external fun nativeDisplayToWorking(rgb: ByteArray): ShortArray?
+
         /** ptsUs of frame [index] (frameInfo is throw-free; -1 on a bad handle). */
         @JvmStatic private external fun nativeFramePtsUs(handle: Long, index: Int): Long
 
@@ -2056,6 +2091,40 @@ class NativeSource private constructor(
             lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer,
             chainWire,
         )
+
+        /** JNI bridge (WP 5.2): see nativeExportFrameWorkingParcel; the caller's requireNative() first. */
+        internal fun jniExportFrameWorkingParcel(
+            handle: Long,
+            frameIndex: Int,
+            gradeParcel: FloatArray,
+            lutPath: String?,
+            lutStrength: Float,
+            gyroPath: String?,
+            stabMode: Int,
+            stabStrength: Float,
+            stabZoomLimit: Float,
+            stabFocalMm: Float,
+            stabTrimMs: Float,
+            lutRole: Int,
+            lutInGamut: Int,
+            lutInTransfer: Int,
+            lutOutGamut: Int,
+            lutOutTransfer: Int,
+            chainWire: FloatArray?,
+        ): ShortArray? = nativeExportFrameWorkingParcel(
+            handle, frameIndex, gradeParcel,
+            lutPath, lutStrength,
+            gyroPath, stabMode, stabStrength, stabZoomLimit, stabFocalMm, stabTrimMs,
+            lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer,
+            chainWire,
+        )
+
+        /** JNI bridge (WP 5.2): see nativeProjectStage. */
+        internal fun jniProjectStage(working: ShortArray, width: Int, height: Int, chainWire: FloatArray?): ByteArray? =
+            nativeProjectStage(working, width, height, chainWire)
+
+        /** JNI bridge (WP 5.2): see nativeDisplayToWorking. */
+        internal fun jniDisplayToWorking(rgb: ByteArray): ShortArray? = nativeDisplayToWorking(rgb)
 
         /** JNI bridge: ptsUs of frame [index] (-1 on a bad handle). */
         internal fun jniFramePtsUs(handle: Long, index: Int): Long = nativeFramePtsUs(handle, index)

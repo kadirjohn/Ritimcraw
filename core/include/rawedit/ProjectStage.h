@@ -1,0 +1,96 @@
+// rawedit project stage — WP 5.2 (docs/PROJECT_GRADE.md, plan D2/D4).
+//
+// The timeline's processing order (plan D4):
+//
+//   decode + input -> CLIP grade -> clip film/spatial -> transform + composite
+//     -> PROJECT grade -> the ONE output transform
+//
+// Before WP 5.2 every clip render ended with its own output transform (the
+// Rec.709 OETF, or OpenDRT for an "opendrt" grade) inside the export frame
+// door, so nothing could run between the composite and the output. When a
+// timeline carries a project grade the clips are rendered WITHOUT their
+// output transform into the WORKING frame defined here, composed in that
+// space, and this stage applies the project's node chain and then the
+// single output transform. A timeline without a project grade never comes
+// here: its frames stay byte-identical to the pre-5.2 export.
+//
+// WORKING FRAME (D2: the working space is DaVinci Wide Gamut, encoded as
+// DaVinci Intermediate): three uint16 code values per pixel, row-major,
+// RGB interleaved. code = round((di - kWorkingDiMin) / (kWorkingDiMax -
+// kWorkingDiMin) * 65535), clamped. The span [-0.25, 1.75] DI covers DWG
+// linear from about -0.024 up to about 1.2e5, so every value a develop
+// produces inside the DWG gamut survives; one code step is 3.05e-5 DI,
+// i.e. 0.029 % of the linear value above the DI log break (far below the
+// 8-bit display step of ~0.4 %). 16 bits instead of float halve the
+// buffer (a 4K working frame is 50 MB, not 100 MB) and keep the composite
+// a plain integer resampler.
+//
+// The node math is the SAME as the clip path (rawedit::applyNodes, the
+// NodesOutput the output asks for); the OpenDRT output is the SAME baked
+// table the export's clip path samples (applyOpenDrtBaked), and the Rec.709
+// output is the SAME linearToRec709 + clamp + round the JNI tail runs. So a
+// project stage with an empty chain reproduces the clip's own output to
+// within the 16-bit working quantization (golden: at most one 8-bit code).
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include <rawedit/ColorModel.h>
+#include <rawedit/Develop.h>
+#include <rawedit/OpenDrt.h>
+
+namespace rawedit {
+
+// The DI span of the 16-bit working code (see the header comment).
+constexpr float kWorkingDiMin = -0.25f;
+constexpr float kWorkingDiMax = 1.75f;
+
+// One DI value <-> one working code. NaN encodes as the code of linear 0
+// (never a stray extreme); +-inf clamp to the span ends.
+uint16_t encodeWorkingDi16(float di);
+float decodeWorkingDi16(uint16_t code);
+
+// The working code of linear 0 (DWG black): the canvas background of the
+// working composite and the gap frames of the project stage.
+uint16_t workingBlackCode();
+
+// Linear Rec.709 image (develop's space, after the clip's nodes) -> packed
+// working codes (img.w * img.h * 3 values into [out]).
+void packWorkingDi16(const ImageF& linear709, uint16_t* out);
+
+// Packed working codes -> linear Rec.709 image (the input applyNodes takes).
+ImageF unpackWorkingDi16(const uint16_t* codes, uint32_t w, uint32_t h);
+
+// A display-referred 8-bit RGB frame (Rec.709 OETF code values: a decoded
+// still, a fallback clip render) -> packed working codes: the inverse
+// Rec.709 OETF, then 709 -> DWG -> DI. [pixels] RGB triplets.
+void displayRgb888ToWorkingDi16(const uint8_t* rgb, size_t pixels, uint16_t* out);
+
+// The single output transform of the project stage.
+struct ProjectOutput {
+    enum class Mode {
+        Rec709Oetf, // the legacy tail: linearToRec709 (unclamped; the quantize clamps)
+        OpenDrt,    // nodes -> DWG linear -> the baked OpenDRT table
+    };
+    Mode mode = Mode::Rec709Oetf;
+    OpenDrtSpec drt; // read only for Mode::OpenDrt
+};
+
+// The project stage on one working frame: [img] is linear Rec.709 (as
+// unpackWorkingDi16 returns it); the project's node chain runs (in DI,
+// applyNodes), then the ONE output transform; [img] ends as display code
+// values (unclamped floats; quantizeDisplayRgb888 clamps). An empty chain
+// with Rec709Oetf touches the pixels only through the OETF. Returns false
+// (image untouched) when the chain exceeds the N1 limits.
+bool applyProjectStage(ImageF& img, const GradeNode* nodes, size_t n, const ProjectOutput& out);
+
+// Display code values -> RGB888, the export tail's own clamp + round
+// (v < 0 -> 0, v > 1 -> 1, byte = v * 255 + 0.5 truncated).
+void quantizeDisplayRgb888(const ImageF& display, uint8_t* out);
+
+// The same quantization for one value (tests and the bridge share it).
+uint8_t displayCodeToByte(float v);
+
+} // namespace rawedit

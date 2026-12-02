@@ -104,4 +104,81 @@ object CanvasCompositor {
             }
         }
     }
+
+    /**
+     * WP 5.2: [composeRgb888]'s twin for the project stage's 16-bit working frames (DWG/DI codes,
+     * rawedit/ProjectStage.h): the same map, clip test, clamp and bilinear tap order; channels are
+     * unsigned 16-bit; outside the clip -> [background] (the working code of black).
+     */
+    fun composeWorking16(
+        src: ShortArray,
+        srcW: Int,
+        srcH: Int,
+        placement: CanvasPlacement,
+        out: ShortArray,
+        outW: Int,
+        outH: Int,
+        background: Short,
+    ) {
+        require(srcW > 0 && srcH > 0 && src.size >= srcW * srcH * 3) {
+            "source $srcW x $srcH does not fit ${src.size} values"
+        }
+        require(outW > 0 && outH > 0 && out.size >= outW * outH * 3) {
+            "output $outW x $outH does not fit ${out.size} values"
+        }
+        require(placement.bufferWidth == srcW && placement.bufferHeight == srcH) {
+            "placement for ${placement.bufferWidth}x${placement.bufferHeight}, frame is ${srcW}x$srcH"
+        }
+        val kx = placement.canvasWidth / outW
+        val ky = placement.canvasHeight / outH
+        val m = placement.canvasToSource
+        val clip = placement.sourceClip
+        val xSpan = TransformMath.pixelSpan(clip.left, clip.right, srcW)
+        val ySpan = TransformMath.pixelSpan(clip.top, clip.bottom, srcH)
+        val minX = xSpan.first.toDouble()
+        val maxX = xSpan.last.toDouble()
+        val minY = ySpan.first.toDouble()
+        val maxY = ySpan.last.toDouble()
+        val lastX = xSpan.last
+        val lastY = ySpan.last
+        val stride = srcW * 3
+        var oi = 0
+        for (y in 0 until outH) {
+            val cy = (y + 0.5) * ky
+            for (x in 0 until outW) {
+                val cx = (x + 0.5) * kx
+                val sx = m.a * cx + m.b * cy + m.c
+                val sy = m.d * cx + m.e * cy + m.f
+                if (xSpan.isEmpty() || ySpan.isEmpty() ||
+                    sx < clip.left || sx >= clip.right || sy < clip.top || sy >= clip.bottom
+                ) {
+                    out[oi++] = background
+                    out[oi++] = background
+                    out[oi++] = background
+                    continue
+                }
+                val fx = (sx - 0.5).coerceIn(minX, maxX)
+                val fy = (sy - 0.5).coerceIn(minY, maxY)
+                val x0 = floor(fx).toInt()
+                val y0 = floor(fy).toInt()
+                val x1 = if (x0 + 1 <= lastX) x0 + 1 else x0
+                val y1 = if (y0 + 1 <= lastY) y0 + 1 else y0
+                val ax = fx - x0
+                val ay = fy - y0
+                val p00 = y0 * stride + x0 * 3
+                val p01 = y0 * stride + x1 * 3
+                val p10 = y1 * stride + x0 * 3
+                val p11 = y1 * stride + x1 * 3
+                for (ch in 0 until 3) {
+                    val v00 = src[p00 + ch].toInt() and 0xFFFF
+                    val v01 = src[p01 + ch].toInt() and 0xFFFF
+                    val v10 = src[p10 + ch].toInt() and 0xFFFF
+                    val v11 = src[p11 + ch].toInt() and 0xFFFF
+                    val top = v00 + (v01 - v00) * ax
+                    val bot = v10 + (v11 - v10) * ax
+                    out[oi++] = (top + (bot - top) * ay + 0.5).toInt().coerceIn(0, 65535).toShort()
+                }
+            }
+        }
+    }
 }

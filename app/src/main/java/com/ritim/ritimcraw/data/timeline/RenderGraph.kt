@@ -82,4 +82,10 @@ sealed interface StageFrame {
     class Rgb888(val rgb: ByteArray, override val width: Int, override val height: Int) : StageFrame
 
     class Argb(val argb: IntArray, override val width: Int, override val height: Int) : StageFrame
+
+    /**
+     * WP 5.2: a working-space frame (16-bit DWG/DI codes, rawedit/ProjectStage.h) — what the export's
+     * stages see when the timeline runs the project stage (the output transform comes after them).
+     */
+    class Working16(val codes: ShortArray, override val width: Int, override val height: Int) : StageFrame
 }

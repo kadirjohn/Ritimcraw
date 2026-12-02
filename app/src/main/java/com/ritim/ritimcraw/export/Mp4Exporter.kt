@@ -176,6 +176,22 @@ interface Mp4Session {
     ): ByteArray?
 
     /**
+     * WP 5.2 (docs/PROJECT_GRADE.md): [renderFrame]'s WORKING-FRAME twin — the same develop, warp and clip
+     * chain ([chainWire] must carry the legacy output mode), but NO output transform: w*h*3 uint16 DWG/DI
+     * working codes (rawedit/ProjectStage.h), row-major, not rotated. The timeline's project stage applies the
+     * single output transform after the composite. Default null = this session has no working door (the
+     * exporter then falls back to the display render + [ProjectStageSession.displayToWorking], and says so).
+     */
+    fun renderFrameWorking(
+        handle: Long,
+        frameIndex: Int,
+        grade: GradeK,
+        lutPath: String? = null,
+        gyroPath: String? = null,
+        chainWire: FloatArray? = null,
+    ): ShortArray? = null
+
+    /**
      * E0b-5 (encoded sources): can this session put the developed frame straight onto the encoder's input Surface
      * (GPU -> encoder, no full-frame RGB on the CPU side)? [oneToOne] = the job needs no crop/straighten/scale (the
      * blit is a 1:1 copy; rotation is taught). The session decides with its own pure planner and logs the verdict;
@@ -347,6 +363,37 @@ internal object NativeMp4Session : Mp4Session {
             grade.lutInterp?.output?.transfer?.value ?: -1,
             // F1-6: the snapshot's v2 chain wire (null = the legacy fast
             // path, bit-identical — K2).
+            chainWire,
+        )
+    }
+
+    override fun renderFrameWorking(
+        handle: Long,
+        frameIndex: Int,
+        grade: GradeK,
+        lutPath: String?,
+        gyroPath: String?,
+        chainWire: FloatArray?,
+    ): ShortArray? {
+        requireNative()
+        // The SAME argument fold as [renderFrame] (stabilization gate, LUT strength, binding ordinals).
+        val stabPath = StabilizationGate.renderPathIfActive(grade.stabilization, gyroPath)
+        val stab = if (stabPath != null) grade.stabilizationStrength / 100f else 0f
+        return NativeSource.jniExportFrameWorkingParcel(
+            handle, frameIndex,
+            GradeParcel.encode(grade),
+            lutPath, grade.lutStrength / 100f,
+            stabPath,
+            grade.stabilizationMode,
+            stab,
+            grade.stabilizationZoomLimit,
+            grade.stabilizationFocalMm,
+            grade.stabilizationTrimMs,
+            grade.lutInterp?.role?.value ?: -1,
+            grade.lutInterp?.input?.gamut?.value ?: -1,
+            grade.lutInterp?.input?.transfer?.value ?: -1,
+            grade.lutInterp?.output?.gamut?.value ?: -1,
+            grade.lutInterp?.output?.transfer?.value ?: -1,
             chainWire,
         )
     }

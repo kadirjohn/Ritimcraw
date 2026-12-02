@@ -571,6 +571,40 @@ sealed interface TimelineEdit {
         }
     }
 
+    /**
+     * WP 5.2: replaces the project grade's LOOK (nodes + output) with [look]'s, keeping the current bypass
+     * switches (they are not undo state: [SetProjectGradeBypass] runs unrecorded, and the two commute).
+     * Unknown members of the stored value are kept. A read-only (unreadable / newer) value is never
+     * replaced: no-op. The inverse restores the previous look.
+     */
+    data class SetProjectGrade(val look: ProjectGrade) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val r = ProjectGrades.read(project)
+            if (r is ProjectGradeRead.Unreadable) return project
+            val cur = (r as? ProjectGradeRead.Typed)?.grade ?: ProjectGrade.NONE
+            val next = look.copy(bypass = cur.bypass)
+            if (next == cur) return project
+            return project.copy(projectGrade = ProjectGradeWire.encode(next, project.projectGrade))
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit =
+            SetProjectGrade(ProjectGrades.gradeOf(project).look())
+    }
+
+    /** WP 5.2: sets the compare switches only (preview state; applied through [TimelineHistory.applyUnrecorded]). */
+    data class SetProjectGradeBypass(val bypass: ProjectGradeBypass) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val r = ProjectGrades.read(project)
+            if (r is ProjectGradeRead.Unreadable) return project
+            val cur = (r as? ProjectGradeRead.Typed)?.grade ?: ProjectGrade.NONE
+            if (cur.bypass == bypass) return project
+            return project.copy(projectGrade = ProjectGradeWire.encode(cur.copy(bypass = bypass), project.projectGrade))
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit =
+            SetProjectGradeBypass(ProjectGrades.gradeOf(project).bypass)
+    }
+
     /** The null transaction: an inverse with nothing to undo. */
     data object NoOp : TimelineEdit {
         override fun apply(project: TimelineProject) = project
@@ -608,7 +642,7 @@ class TimelineHistory(initial: TimelineProject) {
         const val MAX_STEPS = 100
     }
 
-    private data class Step(val edit: TimelineEdit, val inverse: TimelineEdit)
+    private data class Step(val edit: TimelineEdit, val inverse: TimelineEdit, val mergeKey: String? = null)
 
     private val steps = ArrayDeque<Step>()
     private val redoStack = ArrayDeque<Step>()
@@ -641,6 +675,46 @@ class TimelineHistory(initial: TimelineProject) {
     }
 
     /**
+     * WP 5.2: [apply] that MERGES into the newest step while it carries the same [mergeKey] (a slider drag's
+     * frames = one undo step): the newest step's edit becomes [edit], its inverse (the pre-gesture state)
+     * stays. A different key, a null key, an empty stack or a pending redo record a new step. The edit must
+     * be a whole-value setter (e.g. [TimelineEdit.SetProjectGrade]) so the replaced step stays exact.
+     */
+    fun applyMerging(edit: TimelineEdit, mergeKey: String?): TimelineProject {
+        val last = steps.lastOrNull()
+        if (mergeKey == null || last == null || last.mergeKey != mergeKey || redoStack.isNotEmpty()) {
+            val before = current
+            val applied = edit.apply(before)
+            if (applied === before) return current
+            redoStack.clear()
+            steps.addLast(Step(edit, edit.inverse(before), mergeKey))
+            while (steps.size > MAX_STEPS) steps.removeFirst()
+            current = applied
+            return current
+        }
+        val applied = edit.apply(current)
+        if (applied === current) return current
+        steps[steps.size - 1] = last.copy(edit = edit)
+        current = applied
+        return current
+    }
+
+    /** WP 5.2: closes an open merge (the next [applyMerging] records a new step even with the same key). */
+    fun closeMerge() {
+        val last = steps.lastOrNull() ?: return
+        if (last.mergeKey != null) steps[steps.size - 1] = last.copy(mergeKey = null)
+    }
+
+    /**
+     * WP 5.2: applies [edit] WITHOUT recording it — only for view state stored in the project that commutes
+     * with every recorded edit (the project grade's bypass switches). Undo/redo never touch it.
+     */
+    fun applyUnrecorded(edit: TimelineEdit): TimelineProject {
+        current = edit.apply(current)
+        return current
+    }
+
+    /**
      * Undoes the newest recorded transaction: applies its stored
      * inverse and moves the step to the redo stack. Returns the
      * project (unchanged when nothing is recorded).
@@ -661,7 +735,7 @@ class TimelineHistory(initial: TimelineProject) {
     fun redo(): TimelineProject {
         val step = redoStack.removeLastOrNull() ?: return current
         current = step.edit.apply(current)
-        steps.addLast(step)
+        steps.addLast(step.copy(mergeKey = null))
         while (steps.size > MAX_STEPS) steps.removeFirst()
         return current
     }

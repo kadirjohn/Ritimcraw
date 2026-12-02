@@ -33,6 +33,8 @@
 #include <rawedit/Develop.h>
 #include <rawedit/Lut.h>
 #include <rawedit/OpenDrt.h>
+#include <rawedit/ProjectStage.h>
+#include <rawedit/Transfer.h>
 
 #include "golden.hpp"
 
@@ -421,4 +423,84 @@ TEST_CASE("golden (f): OpenDRT output transforms from the node chain's DWG outpu
         applyOpenDrtBaked(img, *lut);
         golden::checkGolden("drt_baked_sdr_srgb22", img, kDisplayTol);
     }
+}
+
+TEST_CASE("golden (g): WP 5.2 project stage - clip grade, then project grade, ONE output transform") {
+    // The split export path (docs/PROJECT_GRADE.md): the clip chain runs
+    // WITHOUT its output (NodesOutput::Rec709Linear), the frame is packed
+    // to the 16-bit working DI frame, and the project stage applies the
+    // project chain plus the single output transform.
+    GradeNode clip = wheelNode();
+    GradeNode project;
+    project.temp = 0.15f;
+    project.sat = 0.85f;
+    project.contrast = 1.10f;
+
+    ImageF clipped = source();
+    REQUIRE(applyNodes(clipped, &clip, 1)); // clip grade, output skipped
+    std::vector<uint16_t> working(clipped.rgb.size());
+    packWorkingDi16(clipped, working.data());
+    const size_t n = clipped.rgb.size();
+
+    auto bytes = [&](const ImageF& display) {
+        std::vector<uint8_t> b(n);
+        quantizeDisplayRgb888(display, b.data());
+        return b;
+    };
+    auto maxDiff = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+        int m = 0;
+        for (size_t i = 0; i < n; ++i) m = std::max(m, std::abs(int(a[i]) - int(b[i])));
+        return m;
+    };
+
+    for (const bool drt : {false, true}) {
+        ProjectOutput out;
+        out.mode = drt ? ProjectOutput::Mode::OpenDrt : ProjectOutput::Mode::Rec709Oetf;
+        // The pre-5.2 single-call clip render (the export tail's math): clip nodes + its own output.
+        ImageF direct = source();
+        REQUIRE(applyNodes(direct, &clip, 1, drt ? NodesOutput::DwgLinear : NodesOutput::Rec709Linear));
+        if (drt) applyOpenDrtBaked(direct, *bakedOpenDrtLut(out.drt));
+        else for (float& v : direct.rgb) v = linearToRec709(v);
+        const auto directBytes = bytes(direct);
+
+        // (1) Empty project grade through the split path == the clip's own render
+        //     (16-bit working quantization only): the output transform ran ONCE.
+        ImageF empty = unpackWorkingDi16(working.data(), clipped.w, clipped.h);
+        REQUIRE(applyProjectStage(empty, nullptr, 0, out));
+        INFO("drt=" << drt);
+        CHECK(maxDiff(bytes(empty), directBytes) <= 1);
+
+        // (2) Negative control: a second output transform on top is far off.
+        ImageF twice = empty;
+        if (drt) {
+            for (size_t i = 0; i < twice.rgb.size(); i += 3) linear709ToDwg(&direct.rgb[i], &twice.rgb[i]);
+            applyOpenDrtBaked(twice, *bakedOpenDrtLut(out.drt));
+        } else {
+            for (float& v : twice.rgb) v = linearToRec709(v);
+        }
+        CHECK(maxDiff(bytes(twice), directBytes) > 8);
+
+        // (3) Order: clip chain then project chain == ONE chain [clip, project] in a single pass.
+        ImageF split = unpackWorkingDi16(working.data(), clipped.w, clipped.h);
+        REQUIRE(applyProjectStage(split, &project, 1, out));
+        ImageF joined = source();
+        const GradeNode both[2] = {clip, project};
+        REQUIRE(applyNodes(joined, both, 2, drt ? NodesOutput::DwgLinear : NodesOutput::Rec709Linear));
+        if (drt) applyOpenDrtBaked(joined, *bakedOpenDrtLut(out.drt));
+        else for (float& v : joined.rgb) v = linearToRec709(v);
+        CHECK(maxDiff(bytes(split), bytes(joined)) <= 1);
+
+        golden::checkGolden(drt ? "project_stage_drt_sdr" : "project_stage_rec709", split, kDisplayTol);
+    }
+
+    // Stills: a display code round trip through the working frame is exact for every grey byte.
+    std::vector<uint8_t> grey(256 * 3);
+    for (int i = 0; i < 256; ++i) grey[i * 3] = grey[i * 3 + 1] = grey[i * 3 + 2] = static_cast<uint8_t>(i);
+    std::vector<uint16_t> gw(grey.size());
+    displayRgb888ToWorkingDi16(grey.data(), 256, gw.data());
+    ImageF g = unpackWorkingDi16(gw.data(), 256, 1);
+    REQUIRE(applyProjectStage(g, nullptr, 0, ProjectOutput{}));
+    std::vector<uint8_t> back(grey.size());
+    quantizeDisplayRgb888(g, back.data());
+    CHECK(back == grey);
 }
