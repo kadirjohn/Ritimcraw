@@ -283,3 +283,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **WP 5.5 ✅ (03-12):** W5.5 d25b8d6c → merge **bd0881d4** (TimelineScreen çakışması + 2 entegrasyon hatası düzeltildi: toolbar argümanları, Light→EditJournal). Entegrasyon EXIT 0. **W5.6** (5.6+5.7) açıldı; çalışanlar W6.3, W7.1, W5.6.
 **WP 6.3+6.5 ✅ (03-12):** W6.3 a6bf63b4 → merge **d52afa10** (Exporter çakışması: film değişiklikleri export/ClipRenderInputs.kt'ye taşındı, önizleme workingIn adı). Android EXIT 0, masaüstü 54 SUCCESS. **W6.4** açıldı; çalışanlar W7.1, W5.6, W6.4.
 **WP 7.1 ✅ (2–3 Aralık):** W7.1 58922f9d → merge **62874c45** (strings çakışması birleştirildi); entegrasyon EXIT 0. Limit 01:30: W5.6 + W6.4 devam ettirildi. **W7.4** açıldı. Not: önceki kayıtlardaki '03-12' etiketleri aslında 2 Aralık'tı.
+**WP 5.6+5.7 ✅ (3 Aralık):** W5.6 19d682aa → merge **bdb37976**; entegrasyon EXIT 0. **W1.6** (otomatik kayıt + çevrimdışı) açıldı; çalışanlar W6.4, W7.4, W1.6.
