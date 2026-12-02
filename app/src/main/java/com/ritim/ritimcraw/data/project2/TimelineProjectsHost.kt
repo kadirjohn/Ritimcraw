@@ -44,6 +44,7 @@ internal object TimelineProjectsHost {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             log = { msg, t -> if (t != null) Log.w(TAG, msg, t) else Log.i(TAG, msg) },
             conflictCopyName = { base -> app.getString(R.string.project_conflict_copy_name, base) },
+            lastOpened = LastOpenedStore(File(File(files, "projects"), LastOpenedStore.FILE_NAME)),
         )
     }
 }

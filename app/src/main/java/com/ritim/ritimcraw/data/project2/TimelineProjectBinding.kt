@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * WP 1.3 — the timeline bound to a project identity. See docs/PROJECT_BINDING.md.
@@ -111,9 +112,15 @@ internal object TimelineBindingPolicy {
      * create. Soft-deleted and corrupt rows are never chosen (a deleted
      * migrated project is not resurrected, and a fresh default is made).
      * [listings] is [ProjectRepository.list] (newest first).
+     *
+     * WP 1.5: the Projects screen always opens by id; this id-less path stays
+     * for the share flow ("add to timeline") and old callers. [lastOpened]
+     * (the "son açılan proje" record) goes first while it is live, so a share
+     * lands in the project the user last worked in.
      */
-    fun chooseDefault(listings: List<ProjectListing>): DefaultChoice {
+    fun chooseDefault(listings: List<ProjectListing>, lastOpened: ProjectId? = null): DefaultChoice {
         val live = listings.filterIsInstance<ProjectListing.Available>().filter { !it.meta.isDeleted }
+        if (lastOpened != null) live.firstOrNull { it.id == lastOpened }?.let { return DefaultChoice.Open(it.id) }
         live.firstOrNull { it.id.value == LegacyTimelineMigration.PROJECT_ID }?.let { return DefaultChoice.Open(it.id) }
         live.firstOrNull { it.id.value == DEFAULT_PROJECT_ID }?.let { return DefaultChoice.Open(it.id) }
         live.maxByOrNull { it.modifiedAt }?.let { return DefaultChoice.Open(it.id) }
@@ -213,10 +220,15 @@ internal class TimelineProjectBinding(
     internal val delayer: Delayer = Delayer.Real,
     internal val log: (String, Throwable?) -> Unit = { _, _ -> },
     internal val conflictCopyName: (String) -> String = { "$it (conflict copy)" },
+    /** WP 1.5 "son açılan proje" record; null file = in memory only (tests). */
+    internal val lastOpened: LastOpenedStore = LastOpenedStore(null),
     private val migrate: suspend () -> LegacyTimelineMigration.Outcome = {
         LegacyTimelineMigration.runIfNeeded(globalFile, repo, clock)
     },
 ) {
+    /** The media check, shared with the Projects screen's quick (`deep = false`) list check. */
+    internal val listMediaCheck: MediaCheck? get() = mediaCheck
+
     /** Library facts; AppNav installs the real catalog when its stores exist. */
     @Volatile
     var catalog: SourceCatalog = SourceCatalog.Empty
@@ -261,8 +273,27 @@ internal class TimelineProjectBinding(
             } catch (e: Exception) {
                 log("reader audio priming failed; the global audio section is read until a project opens", e)
             }
+            try {
+                purgeExpired()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("purge of old deleted projects failed; retried at the next start", e)
+            }
             outcome
         }.also { migration = it }
+    }
+
+    /**
+     * WP 1.5 purge policy: soft-deleted projects older than
+     * [ProjectsRules.PURGE_AFTER_MS] (30 days) are removed for good, once per
+     * app start, after the migration. A read-only process (a newer build's
+     * data) deletes nothing.
+     */
+    private suspend fun purgeExpired() {
+        if (ProjectFile.readOnly) return
+        val purged = repo.purgeDeleted(ProjectsRules.purgeCutoff(clock()))
+        if (purged.isNotEmpty()) log("purged ${purged.size} project(s) deleted over 30 days ago: $purged", null)
     }
 
     suspend fun awaitMigration(): LegacyTimelineMigration.Outcome = startOrGet().await()
@@ -270,9 +301,34 @@ internal class TimelineProjectBinding(
     /** The project the readers' audio comes from, without creating anything. */
     private suspend fun primeReaderAudio(outcome: LegacyTimelineMigration.Outcome) {
         if (TimelineBindingPolicy.route(outcome) != TimelineBindingPolicy.Route.PROJECT) return
-        val choice = TimelineBindingPolicy.chooseDefault(repo.list()) as? TimelineBindingPolicy.DefaultChoice.Open ?: return
-        val doc = repo.open(choice.id).document
-        if (readerAudio == null) readerAudio = TimelineBindingPolicy.audioOf(doc.sections[LegacyTimelineMigration.AUDIO_SECTION])
+        val audio = readerAudioFromRecord()
+        if (readerAudio == null) readerAudio = audio
+    }
+
+    /**
+     * The readers' audio per [ProjectsRules.readerAudioProject]: the last
+     * opened project's, else (no project to follow) the ATTACHED default.
+     */
+    private suspend fun readerAudioFromRecord(): AudioProject {
+        val id = ProjectsRules.readerAudioProject(lastOpened.get(), repo.list()) ?: return AudioProject()
+        return try {
+            TimelineBindingPolicy.audioOf(repo.open(id).document.sections[LegacyTimelineMigration.AUDIO_SECTION])
+        } catch (e: ProjectError) {
+            AudioProject()
+        }
+    }
+
+    /**
+     * Re-derives the readers' audio after the Projects screen changed what
+     * they follow (delete / restore of the last opened project). An open
+     * timeline is the active project and wins: nothing changes then. The
+     * legacy route keeps the global section, as before.
+     */
+    suspend fun refreshReaderAudio() {
+        val outcome = awaitMigration()
+        if (TimelineBindingPolicy.route(outcome) != TimelineBindingPolicy.Route.PROJECT) return
+        if (openLeaseCount() > 0) return
+        readerAudio = readerAudioFromRecord()
     }
 
     /**
@@ -302,7 +358,7 @@ internal class TimelineProjectBinding(
         if (projectId == null && TimelineBindingPolicy.route(outcome) == TimelineBindingPolicy.Route.LEGACY) {
             return LegacyLease(legacyTimeline, legacyAudio)
         }
-        return leasesLock.withLock {
+        val lease = leasesLock.withLock {
             val id = projectId ?: resolveDefaultLocked()
             leases.firstOrNull { it.projectId == id.value }?.let {
                 it.refs++
@@ -315,10 +371,36 @@ internal class TimelineProjectBinding(
             lease.startMediaCheck(mediaCheck)
             lease
         }
+        // WP 1.5: the "son açılan proje" record (share target + readers' audio).
+        withContext(io) { lastOpened.put(ProjectId.of(lease.projectId)) }
+        return lease
     }
 
+    /** True when the migration did not complete: id-less opens use the old global timeline (the Projects screen shows it as its own row). */
+    suspend fun isLegacyRoute(): Boolean =
+        TimelineBindingPolicy.route(awaitMigration()) == TimelineBindingPolicy.Route.LEGACY
+
+    /**
+     * Before the Projects screen writes [id] (rename / duplicate / delete):
+     * waits for every screen-exit release still running, then flushes the
+     * project's lease if one is still registered — so a pending timeline
+     * write never meets a newer revision (which would make a conflict copy).
+     */
+    suspend fun quiesce(id: ProjectId) {
+        awaitReleases()
+        val open = leasesLock.withLock { leases.firstOrNull { it.projectId == id.value } }
+        open?.flush(FlushPoint.CLOSE)
+    }
+
+    /** Waits for every screen-exit release still running (the Projects list then reads the flushed state). */
+    suspend fun awaitReleases() {
+        for (job in pendingReleases.keys.toList()) job.join()
+    }
+
+    private val pendingReleases = java.util.concurrent.ConcurrentHashMap<Job, Unit>()
+
     private suspend fun resolveDefaultLocked(): ProjectId =
-        when (val c = TimelineBindingPolicy.chooseDefault(repo.list())) {
+        when (val c = TimelineBindingPolicy.chooseDefault(repo.list(), (lastOpened.get() as? LastOpened.Project)?.id)) {
             is TimelineBindingPolicy.DefaultChoice.Open -> c.id
             TimelineBindingPolicy.DefaultChoice.Create -> {
                 val sections = mapOf(TIMELINE_SECTION to TimelineWire.encodeSection(TimelineStore.defaultProject()))
@@ -341,9 +423,15 @@ internal class TimelineProjectBinding(
     fun flushAllLater(): Job = scope.launch { flushAll(FlushPoint.APP_BACKGROUND) }
 
     /** [TimelineLease.release] for callers without a coroutine (a screen being disposed). */
-    fun releaseLater(lease: TimelineLease, point: FlushPoint = FlushPoint.SCREEN_EXIT): Job = scope.launch {
-        lease.flush(point)
-        lease.release()
+    fun releaseLater(lease: TimelineLease, point: FlushPoint = FlushPoint.SCREEN_EXIT): Job {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            lease.flush(point)
+            lease.release()
+        }
+        pendingReleases[job] = Unit
+        job.invokeOnCompletion { pendingReleases.remove(job) }
+        job.start()
+        return job
     }
 
     /** Fire-and-forget flush (export start, background). */
