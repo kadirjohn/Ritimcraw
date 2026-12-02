@@ -354,7 +354,8 @@ class MediaCheckTest {
         runBlocking {
             // off the runBlocking thread: this thread blocks on the latch below
             val job = launch(Dispatchers.Default) {
-                MediaCheck(watcher, io, 3).check(reqs).toList()
+                // timeouts far above the hang: only cancellation may end these calls
+                MediaCheck(watcher, io, 3, quickTimeoutMs = 120_000, deepTimeoutMs = 120_000).check(reqs).toList()
             }
             assertTrue("3 probes in flight", started.await(5, TimeUnit.SECONDS))
             val t0 = System.nanoTime()
