@@ -116,6 +116,20 @@ data class TimelineExportPlan(
             override val frameCount: Int get() = sourceFrames.size
         }
 
+        /**
+         * (WP 3.2) A STILL clip's span: every output frame shows the same
+         * decoded image ([sourceId] is an IMAGE source). The renderer decodes
+         * ONCE for the whole run (no per-frame decode, no video decoder).
+         */
+        data class Still(
+            /** The timeline clip's stable id (joins back to the project). */
+            val clipId: String,
+            /** The IMAGE MediaSource id. */
+            val sourceId: String,
+            override val outputStart: Int,
+            override val frameCount: Int,
+        ) : Entry
+
         /** A black gap: every frame in the run renders black. */
         data class Black(
             override val outputStart: Int,
@@ -140,6 +154,9 @@ data class TimelineExportPlan(
 
             /** The real frame count is unknown — clamping would guess. */
             FRAME_COUNT_UNKNOWN,
+
+            /** (WP 3.2) A still (IMAGE) clip whose source is not an IMAGE source. */
+            NOT_AN_IMAGE,
         }
     }
 
@@ -195,6 +212,30 @@ data class TimelineExportPlan(
                 val clipOutStart = clip.timelineRange.start.roundToInt()
                 val clipOutEnd = clip.timelineRange.end.roundToInt()
                 if (clipOutEnd <= clipOutStart) continue // zero-duration: nothing
+
+                // (WP 3.2) A still: no fps, no frame count — one image for
+                // the whole span. Its own gates: the source must be in the
+                // Library and be an IMAGE source.
+                if (StillClips.isStill(clip)) {
+                    val sid = clip.sourceId
+                    val src = sid?.let { sources[it] }
+                    val reason = when {
+                        src == null -> ClipSkip.Reason.SOURCE_MISSING
+                        !StillClips.canPlaceAsStill(src.kind) -> ClipSkip.Reason.NOT_AN_IMAGE
+                        else -> null
+                    }
+                    if (reason != null) {
+                        skips.add(ClipSkip(clip.id, sid, reason))
+                        continue
+                    }
+                    val sOut = maxOf(cursor, clipOutStart)
+                    val eOut = minOf(clipOutEnd, totalFrames)
+                    if (eOut <= sOut) continue
+                    if (sOut > cursor) entries.add(Entry.Black(cursor, sOut - cursor))
+                    entries.add(Entry.Still(clip.id, sid!!, sOut, eOut - sOut))
+                    cursor = eOut
+                    continue
+                }
 
                 val gate = gateFor(clip, sources, fpsMeasured, frameCount)
                 if (gate.reason != null) {

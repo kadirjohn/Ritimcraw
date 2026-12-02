@@ -661,6 +661,24 @@ fun AppNav(
                     }
                 },
                 audioProject = { stores.audio.load() },
+                // (WP 3.2) Still clips: the IMAGE source decoded once per export
+                // run, upright (EXIF applied in the decode), covering the canvas.
+                stillFor = { sourceId, w, h ->
+                    val source = stores.sources.get(sourceId)
+                    if (source == null) {
+                        null
+                    } else {
+                        com.ritim.ritimcraw.engine.StillImageDecoder.decodeRgb888({
+                            try {
+                                context.contentResolver
+                                    .openFileDescriptor(Uri.parse(source.uri), "r")
+                                    ?.detachFd() ?: -1
+                            } catch (e: Exception) {
+                                -1
+                            }
+                        }, w, h)
+                    }
+                },
             ),
             io = object : ExportIo {
                 override fun sourceFd(job: ExportJob): Int {

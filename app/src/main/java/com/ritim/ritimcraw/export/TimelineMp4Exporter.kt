@@ -201,6 +201,14 @@ class TimelineMp4Exporter(
      * byte-identical to before (the timeline preview walks the same graph).
      */
     private val renderGraph: RenderGraph = RenderGraph.IDENTITY,
+    /**
+     * (WP 3.2) The STILL decode seam: an IMAGE source decoded UPRIGHT (EXIF
+     * applied once, docs/STILL_CLIPS.md) and sized to cover the export canvas
+     * ([canvasW] x [canvasH]), as RGB888 — or null when it cannot be read (the
+     * entry renders black with a stage line). Called at most ONCE per source
+     * per export run. Null seam = stills render black (JVM default).
+     */
+    private val stillFor: ((sourceId: String, canvasW: Int, canvasH: Int) -> com.ritim.ritimcraw.data.timeline.StillRaster?)? = null,
 ) {
 
     /**
@@ -489,6 +497,8 @@ class TimelineMp4Exporter(
             // reuses for every frame of the export (allocated on first use).
             val transforms = project.clips.associate { it.id to ClipTransformWire.decode(it.transform) }
             var canvasBuf: ByteArray? = null
+            // (WP 3.2) Decoded stills of this run, by source (null = unreadable).
+            val stills = HashMap<String, com.ritim.ritimcraw.data.timeline.StillRaster?>()
             try {
                 var done = 0
                 onProgress?.invoke(0, plan.totalFrames)
@@ -535,6 +545,12 @@ class TimelineMp4Exporter(
                                     onProgress?.invoke(done, plan.totalFrames)
                                 }
                             }
+                        }
+                        is TimelineExportPlan.Entry.Still -> {
+                            done = writeStill(
+                                entry, stills, transforms, plan, projectCues,
+                                effectiveConverter, writer, black, done, onProgress,
+                            )
                         }
                         is TimelineExportPlan.Entry.Clip -> {
                             val handle = openCached(handles, geometry, entry.sourceId)
@@ -801,6 +817,94 @@ class TimelineMp4Exporter(
      * [geometry] receives the session info of every successful open
      * (the per-source rotation/scaling facts, used by the frame loop).
      */
+    /**
+     * (WP 3.2) Writes one STILL entry: the image is decoded once per source
+     * per run ([stillFor]), POST_CLIP runs ONCE on a copy (the cached decode
+     * stays clean), the canvas is composed ONCE through [TransformMath.place]
+     * + [CanvasCompositor] (the still's buffer is upright — EXIF applied in
+     * the decode — so applied == metadata and only a transform override
+     * turns it), POST_COMPOSITE runs ONCE, and the I420 conversion runs ONCE
+     * for every caption-free frame of the run; only a frame a caption covers
+     * is copied, burned and converted on its own. Returns the new frame count.
+     */
+    private fun writeStill(
+        entry: TimelineExportPlan.Entry.Still,
+        stills: HashMap<String, com.ritim.ritimcraw.data.timeline.StillRaster?>,
+        transforms: Map<String, ClipTransform>,
+        plan: TimelineExportPlan,
+        projectCues: List<com.ritim.ritimcraw.data.text.StyledCue>,
+        converter: RgbToI420,
+        writer: Mp4MediaWriter,
+        black: ByteArray,
+        doneIn: Int,
+        onProgress: ((framesDone: Int, framesTotal: Int) -> Unit)?,
+    ): Int {
+        var done = doneIn
+        val raster = if (stills.containsKey(entry.sourceId)) {
+            stills[entry.sourceId]
+        } else {
+            val decoded = try {
+                stillFor?.invoke(entry.sourceId, plan.width, plan.height)
+            } catch (e: Throwable) {
+                null
+            }
+            stills[entry.sourceId] = decoded
+            if (decoded == null) {
+                stageLog?.invoke(
+                    "timeline still: source=${entry.sourceId} could not be decoded — its frames render black"
+                )
+            }
+            decoded
+        }
+        if (raster == null) {
+            for (i in 0 until entry.frameCount) {
+                writer.writeVideoFrame(pts(done, plan.fps), black)
+                done++
+                onProgress?.invoke(done, plan.totalFrames)
+            }
+            return done
+        }
+        val clipStagesActive = renderGraph.postClip(entry.clipId).any { !it.isIdentity }
+        val base = if (clipStagesActive) raster.rgb.copyOf() else raster.rgb
+        if (clipStagesActive) {
+            renderGraph.runPostClip(entry.clipId, StageFrame.Rgb888(base, raster.width, raster.height))
+        }
+        val placement = TransformMath.place(
+            transforms[entry.clipId] ?: ClipTransform.DEFAULT,
+            raster.sourceFrame,
+            plan.width.toDouble(),
+            plan.height.toDouble(),
+        )
+        val composed = ByteArray(plan.width * plan.height * 3)
+        CanvasCompositor.composeRgb888(
+            base, raster.width, raster.height, placement, composed, plan.width, plan.height,
+        )
+        if (renderGraph.compositeStages.any { !it.isIdentity }) {
+            renderGraph.runPostComposite(StageFrame.Rgb888(composed, plan.width, plan.height))
+        }
+        stageLog?.invoke(
+            "timeline still: clip=${entry.clipId} source=${entry.sourceId} " +
+                "${raster.width}x${raster.height} frames=${entry.frameCount} — decoded once, composed once"
+        )
+        var i420: ByteArray? = null
+        val burnIn = captionBurnIn
+        for (i in 0 until entry.frameCount) {
+            val captioned = burnIn != null && projectCues.isNotEmpty() &&
+                SubtitleGrid.cuesAt(projectCues, done, plan.fps).isNotEmpty()
+            val frame = if (captioned) {
+                val rgb = composed.copyOf()
+                burnIn!!(rgb, plan.width, plan.height, done, plan.fps, projectCues)
+                convertFrame(converter, rgb, plan.width, plan.height).i420
+            } else {
+                i420 ?: convertFrame(converter, composed, plan.width, plan.height).i420.also { i420 = it }
+            }
+            writer.writeVideoFrame(pts(done, plan.fps), frame)
+            done++
+            onProgress?.invoke(done, plan.totalFrames)
+        }
+        return done
+    }
+
     private fun openCached(
         handles: HashMap<String, Long>,
         geometry: HashMap<String, Mp4SessionInfo>,

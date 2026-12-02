@@ -59,6 +59,14 @@ fun ProjectCanvasPreview(
     metadataOrientationDeg: Int,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    /**
+     * (WP 3.2) A STILL clip's decoded bitmap: when non-null it is drawn
+     * INSTEAD of [frame]. It is already upright (the decoder applied the
+     * EXIF once), so [stillFrame] carries applied == metadata — only a
+     * transform override turns it further.
+     */
+    still: Bitmap? = null,
+    stillFrame: SourceFrame? = null,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -69,39 +77,51 @@ fun ProjectCanvasPreview(
                 .background(Color.Black)
                 .semantics { this.contentDescription = contentDescription },
         ) {
-            if (frame != null && frame.width > 0 && frame.height > 0) {
+            if (still != null && stillFrame != null && !still.isRecycled) {
+                PlacedBitmap(still, stillFrame, transform)
+            } else if (frame != null && frame.width > 0 && frame.height > 0) {
                 val bitmap = remember(frame) {
                     Bitmap.createBitmap(frame.argb, frame.width, frame.height, Bitmap.Config.ARGB_8888)
                 }
-                // Draw-time scratch: one Matrix/values/Paint per composable, not per frame.
-                val matrix = remember { Matrix() }
-                val values = remember { FloatArray(9) }
-                val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val orientation = SourceOrientation.fromDegrees(metadataOrientationDeg)
-                    val placement = TransformMath.place(
-                        transform,
-                        SourceFrame(frame.width, frame.height, applied = orientation, metadata = orientation),
-                        size.width.toDouble(),
-                        size.height.toDouble(),
-                    )
-                    placement.sourceToCanvas.toRowMajor3x3(values)
-                    matrix.setValues(values)
-                    val clip = placement.sourceClip
-                    drawIntoCanvas { c ->
-                        val nc = c.nativeCanvas
-                        val save = nc.save()
-                        nc.concat(matrix)
-                        nc.clipRect(
-                            clip.left.toFloat(), clip.top.toFloat(),
-                            clip.right.toFloat(), clip.bottom.toFloat(),
-                        )
-                        nc.drawBitmap(bitmap, 0f, 0f, paint)
-                        nc.restoreToCount(save)
-                    }
-                }
+                val orientation = SourceOrientation.fromDegrees(metadataOrientationDeg)
+                PlacedBitmap(
+                    bitmap,
+                    SourceFrame(frame.width, frame.height, applied = orientation, metadata = orientation),
+                    transform,
+                )
             }
             overlay()
+        }
+    }
+}
+
+/** One bitmap placed on the canvas box by [TransformMath.place] (WP 3.3's draw, shared by video frames and stills). */
+@Composable
+private fun PlacedBitmap(bitmap: Bitmap, source: SourceFrame, transform: ClipTransform) {
+    // Draw-time scratch: one Matrix/values/Paint per composable, not per frame.
+    val matrix = remember { Matrix() }
+    val values = remember { FloatArray(9) }
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val placement = TransformMath.place(
+            transform,
+            source,
+            size.width.toDouble(),
+            size.height.toDouble(),
+        )
+        placement.sourceToCanvas.toRowMajor3x3(values)
+        matrix.setValues(values)
+        val clip = placement.sourceClip
+        drawIntoCanvas { c ->
+            val nc = c.nativeCanvas
+            val save = nc.save()
+            nc.concat(matrix)
+            nc.clipRect(
+                clip.left.toFloat(), clip.top.toFloat(),
+                clip.right.toFloat(), clip.bottom.toFloat(),
+            )
+            nc.drawBitmap(bitmap, 0f, 0f, paint)
+            nc.restoreToCount(save)
         }
     }
 }
