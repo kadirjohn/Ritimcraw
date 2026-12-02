@@ -16,8 +16,11 @@ import java.security.MessageDigest
  * tools/film-ref scripts, definitions and docs. This test walks the working
  * tree (build outputs and VCS metadata skipped) and fails on:
  *
- *  1. film-data / float-dump file types anywhere (.npz .npy .f32 .f16 .exr .pfm .lut);
- *  2. local-directory paths copied in (`.ritimcraw-dev`, `film-ref/golden|src|venv`);
+ *  1. film-data / float-dump file types anywhere (.npz .npy .f32 .f16 .exr .pfm .lut)
+ *     and Ritimcraw film packs (.rfp, WP 6.2 — a pack built from the reference
+ *     carries film data; the loader reads them only from the user's pick);
+ *  2. local-directory paths copied in (`.ritimcraw-dev`,
+ *     `film-ref/golden|src|venv|tables|packs`);
  *  3. anything in tools/film-ref that is not a tool/definition file;
  *  4. JSON that looks like a stock profile (spectral sensitivity + density curves);
  *  5. any file whose SHA-256 equals a stock profile hash listed in
@@ -33,7 +36,7 @@ class FilmReferenceDataGuardTest {
         ".git", ".gradle", "build", ".cxx", ".kotlin", ".idea", "node_modules",
         ".externalNativeBuild", "captures", "STEPS", ".planning", ".impeccable", ".gsd", "__pycache__",
     )
-    private val forbiddenExt = setOf("npz", "npy", "f32", "f16", "exr", "pfm", "lut")
+    private val forbiddenExt = setOf("npz", "npy", "f32", "f16", "exr", "pfm", "lut", "rfp")
     private val toolExt = setOf("py", "sh", "json", "txt", "md")
     private val toolJson = setOf(
         "patches.json", "pairs.json", "contract.json", "manifest.schema.json", "manifest.example.json",
@@ -58,7 +61,7 @@ class FilmReferenceDataGuardTest {
         if (ext in forbiddenExt) return "film data / float dump type .$ext"
         if (".ritimcraw-dev" in parts) return "local film reference directory copied into the repo"
         val i = parts.indexOf("film-ref")
-        if (i >= 0 && i + 1 < parts.size && parts[i + 1] in setOf("golden", "src", "venv")) {
+        if (i >= 0 && i + 1 < parts.size && parts[i + 1] in setOf("golden", "src", "venv", "tables", "packs")) {
             return "local film-ref/${parts[i + 1]} directory inside the repo"
         }
         if (rel.startsWith("tools/film-ref/")) {
@@ -116,6 +119,11 @@ class FilmReferenceDataGuardTest {
             "tools/film-ref/table.bin",
             "tools/film-ref/manifest.json",
             "third_party/x/coeffs.lut",
+            "app/src/main/assets/film/ritimcraw.film.core-1.rfp",
+            "app/src/main/res/raw/core.rfp",
+            "app/src/test/resources/film/sample.RFP",
+            "tools/film-ref/tables/FR-A.lut3d.f16",
+            "tools/film-ref/packs/index.md",
         )
         for (p in bad) assertNotNull("should flag $p", pathViolation(p))
         val good = listOf(
@@ -123,6 +131,8 @@ class FilmReferenceDataGuardTest {
             "tools/film-ref/tests/test_compare.py", "tools/film-ref/requirements.lock.txt",
             "docs/FILM_REFERENCE.md", "core/tests/golden/data/drt_sdr.golden",
             "third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube",
+            "tools/film-ref/testvectors/filmpack_v1.txt", "tools/film-ref/build_tables.py",
+            "app/src/main/java/com/ritim/ritimcraw/film/FilmPackReader.kt",
         )
         for (p in good) assertEquals("should accept $p", null, pathViolation(p))
         assertNotNull(jsonViolation("a/b.json", """{"data":{"log_sensitivity":[1],"density_curves":[2]}}"""))
@@ -153,7 +163,7 @@ class FilmReferenceDataGuardTest {
     @Test
     fun gitignore_keeps_local_reference_out() {
         val ignore = File(repoRoot(), ".gitignore").readLines().map { it.trim() }
-        for (p in listOf(".ritimcraw-dev/", "tools/film-ref/golden/", "*.npz", "*.npy", "*.f32")) {
+        for (p in listOf(".ritimcraw-dev/", "tools/film-ref/golden/", "*.npz", "*.npy", "*.f32", "*.rfp", "*.f16")) {
             assertTrue(".gitignore must contain $p", p in ignore)
         }
     }
