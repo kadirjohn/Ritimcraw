@@ -258,3 +258,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **Entegrasyon kapısı de632933: 5506 / 0.**
 **WP 2.2 ✅ (03-12):** W2.2 06df5dec (rebased on de632933) → merge **5db88063**; 5579/0 (worker). Kararlar kabul: seçici MIME */* kaldı, kütüphane filtresi Tümü/Video/MCRAW/Sıkıştırılmış/Ses/Resim, tanınmayan ses/resim baytları reddedilir. **W2.3** (medya paneli) açıldı — Resim eklemesi 3.2'ye kadar devre dışı bayrak. Çalışanlar W3.3, W4.5, W2.3.
 **Entegrasyon kapısı 5db88063: 5579 / 0.**
+**WP 4.5 ✅ (03-12):** W4.5 35365407 → merge **46828010**; 5556/0 (worker). **W6.1** (masaüstü film referansı) açıldı — D13: referans kaynak/çıktılar ~/.ritimcraw-dev/film-ref/ (repo dışı), repoda yalnız araçlar + koruma testi. Çalışanlar W3.3, W2.3, W6.1.
