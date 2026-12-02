@@ -1380,4 +1380,23 @@
     <string name="light_read_only">Bu klip rengi burada düzenlenemez</string>
     <string name="light_library_only">LUT\'ları Library klip editöründe yönet</string>
     <string name="light_frame_hint">Klibi kadrajlamak için önizlemeyi sürükle, sıkıştır ya da döndür</string>
+    <string name="projects_action_export_archive">Arşiv olarak dışa aktar</string>
+    <string name="projects_archive_import">İçe aktar</string>
+    <string name="projects_archive_exported">“%1$s” arşiv olarak dışa aktarıldı</string>
+    <string name="projects_archive_export_failed">Arşiv dışa aktarılamadı</string>
+    <string name="projects_archive_import_failed">Arşiv içe aktarılamadı</string>
+    <string name="projects_archive_imported">“%1$s” içe aktarıldı</string>
+    <string name="projects_archive_missing_film">film paketi yüklü değil: %1$s</string>
+    <string name="projects_archive_refused_newer">Bu arşiv daha yeni bir Ritimcraw ile yapılmış. İçe aktarmak için uygulamayı güncelleyin.</string>
+    <string name="projects_archive_refused_unsafe">Bu arşiv güvensiz dosya yolları içeriyor; içe aktarılmadı.</string>
+    <string name="projects_archive_refused_large">Bu arşiv çok büyük ya da çok fazla dosya içeriyor.</string>
+    <string name="projects_archive_refused_invalid">Bu dosya geçerli bir Ritimcraw proje arşivi değil.</string>
+    <plurals name="projects_archive_missing_media">
+        <item quantity="one">%d medya dosyası eksik — Eksik medyayı bul</item>
+        <item quantity="other">%d medya dosyası eksik — Eksik medyayı bul</item>
+    </plurals>
+    <plurals name="projects_archive_missing_luts">
+        <item quantity="one">%d LUT eksik</item>
+        <item quantity="other">%d LUT eksik</item>
+    </plurals>
 </resources>

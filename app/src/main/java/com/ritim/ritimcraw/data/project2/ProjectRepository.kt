@@ -266,6 +266,44 @@ internal class ProjectRepository(
         return meta
     }
 
+    /**
+     * WP 7.1 archive import: a NEW project (fresh id, revision 1, fresh
+     * timestamps) holding [doc]'s sections, unknown meta fields and unknown
+     * root fields (D17). [files] (e.g. the archive poster) are written into
+     * the new folder first; [thumbnail] names one of them. The caller has
+     * checked `doc.meta.schemaVersion <= supported`.
+     */
+    suspend fun createImported(
+        name: String,
+        doc: ProjectDocument,
+        files: Map<String, ByteArray> = emptyMap(),
+        thumbnail: String? = null,
+    ): ProjectMeta {
+        val clean = ProjectNames.normalize(name)
+        require(doc.meta.schemaVersion <= supportedSchemaVersion) { "schema ${doc.meta.schemaVersion} is newer than supported" }
+        val meta = withContext(io) {
+            val now = clock()
+            val (id, dir) = allocateFolder()
+            val m = doc.meta.copy(
+                id = id, name = clean, createdAt = now, modifiedAt = now, revision = 1,
+                thumbnail = thumbnail, deletedAt = null, appVersion = appVersion,
+            )
+            try {
+                for ((fileName, bytes) in files) {
+                    require(SIDE_FILE.matches(fileName) && !fileName.startsWith("project.json")) { "bad file name $fileName" }
+                    File(dir, fileName).writeBytes(bytes)
+                }
+            } catch (e: IOException) {
+                dir.deleteRecursively()
+                throw ProjectError.Storage("import", e)
+            }
+            writeFirstFile(id, dir, ProjectDocument(m, LinkedHashMap(doc.sections), doc.rootExtras))
+            m
+        }
+        touchIndex(meta.id)
+        return meta
+    }
+
     // ------------------------------------------------------------- internals
 
     private fun ProjectListing.isDeleted(): Boolean = this is ProjectListing.Available && meta.isDeleted
@@ -529,5 +567,6 @@ internal class ProjectRepository(
 
     private companion object {
         const val MAX_ID_ATTEMPTS = 16
+        val SIDE_FILE = Regex("[a-z0-9_-]{1,32}\\.[a-z0-9]{1,8}")
     }
 }

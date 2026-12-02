@@ -1393,4 +1393,23 @@
     <string name="light_read_only">This clip colour can\'t be edited here</string>
     <string name="light_library_only">Manage LUTs in the Library clip editor</string>
     <string name="light_frame_hint">Drag, pinch or rotate the preview to frame the clip</string>
+    <string name="projects_action_export_archive">Export as archive</string>
+    <string name="projects_archive_import">Import</string>
+    <string name="projects_archive_exported">Exported “%1$s” as an archive</string>
+    <string name="projects_archive_export_failed">Could not export the archive</string>
+    <string name="projects_archive_import_failed">Could not import the archive</string>
+    <string name="projects_archive_imported">Imported “%1$s”</string>
+    <string name="projects_archive_missing_film">film pack not installed: %1$s</string>
+    <string name="projects_archive_refused_newer">This archive was made by a newer Ritimcraw. Update the app to import it.</string>
+    <string name="projects_archive_refused_unsafe">This archive contains unsafe paths and was not imported.</string>
+    <string name="projects_archive_refused_large">This archive is too large or has too many files.</string>
+    <string name="projects_archive_refused_invalid">This file is not a valid Ritimcraw project archive.</string>
+    <plurals name="projects_archive_missing_media">
+        <item quantity="one">%d media file missing — use Find missing media</item>
+        <item quantity="other">%d media files missing — use Find missing media</item>
+    </plurals>
+    <plurals name="projects_archive_missing_luts">
+        <item quantity="one">%d LUT missing</item>
+        <item quantity="other">%d LUTs missing</item>
+    </plurals>
 </resources>

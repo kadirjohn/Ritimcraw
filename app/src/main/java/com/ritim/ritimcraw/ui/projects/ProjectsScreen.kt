@@ -1,6 +1,8 @@
 package com.ritim.ritimcraw.ui.projects
 
 import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -56,6 +59,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
+import com.ritim.ritimcraw.data.project2.ArchiveFormat
+import com.ritim.ritimcraw.data.project2.ArchiveImportReport
+import com.ritim.ritimcraw.data.project2.ArchiveProblem
 import com.ritim.ritimcraw.data.project2.MediaLine
 import com.ritim.ritimcraw.data.project2.ProjectError
 import com.ritim.ritimcraw.data.project2.ProjectPill
@@ -96,8 +102,10 @@ internal fun ProjectsScreen(
     // WP 2.6: the relink sheet's device side + Library names; null = no "Eksik medyayı bul".
     relinkIo: com.ritim.ritimcraw.data.project2.RelinkIo? = null,
     sourceName: (String) -> String? = { null },
+    // WP 7.1: `.ritimproj` export/import; null = no archive actions.
+    archiveHost: ProjectArchiveHost? = null,
 ) {
-    val presenter = remember(binding) { ProjectsPresenter(binding, binding.scope) }
+    val presenter = remember(binding) { ProjectsPresenter(binding, binding.scope, archiveHost) }
     DisposableEffect(presenter) {
         presenter.refresh()
         onDispose { presenter.close() }
@@ -116,6 +124,20 @@ internal fun ProjectsScreen(
     // WP 2.4: the create sheet is open while this holds its proposed name.
     var createProposed by rememberSaveable { mutableStateOf<String?>(null) }
     val openCreate = { createProposed = presenter.proposedName(defaultName) }
+    // WP 7.1: the row whose archive the CreateDocument picker is saving.
+    var exportFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(ArchiveFormat.MIME),
+    ) { uri ->
+        val row = exportFor?.let { k -> state.rows.firstOrNull { it.key == k } as? ProjectRow.Project }
+        exportFor = null
+        if (uri != null && row != null) presenter.exportArchive(row, uri.toString())
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) presenter.importArchive(uri.toString())
+    }
+    // .ritimproj has no registered MIME type: providers report zip or octet-stream; the reader validates.
+    val openImport = { importLauncher.launch(arrayOf("*/*")) }
 
     LaunchedEffect(presenter) {
         presenter.events.collect { e ->
@@ -135,6 +157,15 @@ internal fun ProjectsScreen(
                 is ProjectsEvent.Failed -> uiScope.launch {
                     snackbar.showSnackbar(context.getString(failedText(e.action)))
                 }
+                is ProjectsEvent.ArchiveExported -> uiScope.launch {
+                    snackbar.showSnackbar(context.getString(R.string.projects_archive_exported, e.name))
+                }
+                is ProjectsEvent.ArchiveImported -> uiScope.launch {
+                    snackbar.showSnackbar(archiveImportedText(context, e.report), duration = SnackbarDuration.Long)
+                }
+                is ProjectsEvent.ArchiveRefused -> uiScope.launch {
+                    snackbar.showSnackbar(context.getString(archiveRefusedText(e.problem)), duration = SnackbarDuration.Long)
+                }
             }
         }
     }
@@ -144,8 +175,16 @@ internal fun ProjectsScreen(
     Column(modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.projects_title),
-            actions = if (state.rows.isNotEmpty()) {
+            actions = if (state.rows.isNotEmpty() || presenter.archiveEnabled) {
                 {
+                    if (presenter.archiveEnabled) {
+                        TextButton(
+                            onClick = openImport,
+                            enabled = !state.working,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(stringResource(R.string.projects_archive_import)) }
+                    }
+                    if (state.rows.isNotEmpty()) {
                     // The screen's primary action (DESIGN.md: one filled-ish
                     // primary): tonal here, filled in the empty state.
                     FilledTonalButton(
@@ -156,6 +195,7 @@ internal fun ProjectsScreen(
                         Icon(com.ritim.ritimcraw.ui.components.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.projects_new))
+                    }
                     }
                 }
             } else {
@@ -215,6 +255,7 @@ internal fun ProjectsScreen(
     if (menuRow != null) {
         ProjectMenuSheet(
             row = menuRow,
+            archiveEnabled = presenter.archiveEnabled,
             onDismiss = { menuFor = null },
             onAction = { action, project ->
                 menuFor = null
@@ -222,6 +263,10 @@ internal fun ProjectsScreen(
                     RowAction.FIND_MEDIA -> relinkFor = project.id.value
                     RowAction.RENAME -> renameFor = project.id.value
                     RowAction.DUPLICATE -> presenter.duplicate(project.id, copyTemplate)
+                    RowAction.EXPORT_ARCHIVE -> {
+                        exportFor = project.id.value
+                        exportLauncher.launch(presenter.archiveFileName(project.name))
+                    }
                     RowAction.DELETE -> presenter.delete(project.id)
                 }
             },
@@ -269,6 +314,26 @@ private fun failedText(action: ProjectsAction): Int = when (action) {
     ProjectsAction.DUPLICATE -> R.string.projects_duplicate_failed
     ProjectsAction.DELETE -> R.string.projects_delete_failed
     ProjectsAction.RESTORE -> R.string.projects_restore_failed
+    ProjectsAction.EXPORT_ARCHIVE -> R.string.projects_archive_export_failed
+    ProjectsAction.IMPORT_ARCHIVE -> R.string.projects_archive_import_failed
+}
+
+private fun archiveRefusedText(p: ArchiveProblem): Int = when (p) {
+    ArchiveProblem.FUTURE_FORMAT, ArchiveProblem.FUTURE_SCHEMA -> R.string.projects_archive_refused_newer
+    ArchiveProblem.UNSAFE_PATH, ArchiveProblem.DUPLICATE_ENTRY -> R.string.projects_archive_refused_unsafe
+    ArchiveProblem.TOO_MANY_ENTRIES, ArchiveProblem.TOO_LARGE -> R.string.projects_archive_refused_large
+    else -> R.string.projects_archive_refused_invalid
+}
+
+private fun archiveImportedText(context: android.content.Context, r: ArchiveImportReport): String {
+    val parts = ArrayList<String>()
+    parts += context.getString(R.string.projects_archive_imported, r.name)
+    if (r.missingSources > 0) parts += context.resources.getQuantityString(R.plurals.projects_archive_missing_media, r.missingSources, r.missingSources)
+    if (r.lutsMissing.isNotEmpty()) parts += context.resources.getQuantityString(R.plurals.projects_archive_missing_luts, r.lutsMissing.size, r.lutsMissing.size)
+    if (r.filmPacksMissing.isNotEmpty()) {
+        parts += context.getString(R.string.projects_archive_missing_film, r.filmPacksMissing.joinToString { it.packId })
+    }
+    return parts.joinToString(" · ")
 }
 
 @Composable
@@ -408,6 +473,7 @@ private fun relativeTime(at: Long): String {
 @Composable
 private fun ProjectMenuSheet(
     row: ProjectRow,
+    archiveEnabled: Boolean,
     onDismiss: () -> Unit,
     onAction: (RowAction, ProjectSummary) -> Unit,
     onPathCopied: () -> Unit,
@@ -419,7 +485,7 @@ private fun ProjectMenuSheet(
                 if (row.summary.readOnly) {
                     NoteText(stringResource(R.string.projects_read_only_note))
                 }
-                for (a in row.actions) {
+                for (a in row.actions.filter { it != RowAction.EXPORT_ARCHIVE || archiveEnabled }) {
                     when (a) {
                         RowAction.FIND_MEDIA -> ActionRow(Icons.Filled.Search, stringResource(R.string.projects_action_find_media)) {
                             onAction(a, row.summary)
@@ -428,6 +494,9 @@ private fun ProjectMenuSheet(
                             onAction(a, row.summary)
                         }
                         RowAction.DUPLICATE -> ActionRow(com.ritim.ritimcraw.ui.components.Copy, stringResource(R.string.projects_action_duplicate)) {
+                            onAction(a, row.summary)
+                        }
+                        RowAction.EXPORT_ARCHIVE -> ActionRow(Icons.Filled.Share, stringResource(R.string.projects_action_export_archive)) {
                             onAction(a, row.summary)
                         }
                         RowAction.DELETE -> ActionRow(com.ritim.ritimcraw.ui.components.Trash, stringResource(R.string.projects_action_delete)) {

@@ -17,7 +17,19 @@ import com.ritim.ritimcraw.data.project2.ProjectSummary
 import com.ritim.ritimcraw.data.project2.ProjectsRules
 import com.ritim.ritimcraw.data.project2.TimelineProjectBinding
 import com.ritim.ritimcraw.data.timeline.TimelineWire
+import com.ritim.ritimcraw.data.project2.ArchiveExportSummary
+import com.ritim.ritimcraw.data.project2.ArchiveFormat
+import com.ritim.ritimcraw.data.project2.ArchiveImportReport
+import com.ritim.ritimcraw.data.project2.ArchiveLibrary
+import com.ritim.ritimcraw.data.project2.ArchiveProblem
+import com.ritim.ritimcraw.data.project2.ArchiveRejected
+import com.ritim.ritimcraw.data.project2.ProjectArchive
+import java.io.InputStream
+import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -32,7 +44,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** What a row's menu offers. */
-internal enum class RowAction { FIND_MEDIA, RENAME, DUPLICATE, DELETE }
+internal enum class RowAction { FIND_MEDIA, RENAME, DUPLICATE, EXPORT_ARCHIVE, DELETE }
 
 /** One row of the Projects list. */
 internal sealed interface ProjectRow {
@@ -49,8 +61,8 @@ internal sealed interface ProjectRow {
             get() = when {
                 summary.readOnly -> emptyList()
                 // WP 2.6: "Eksik medyayı bul" leads while the quick check reports missing media.
-                (health?.missing ?: 0) > 0 -> listOf(RowAction.FIND_MEDIA, RowAction.RENAME, RowAction.DUPLICATE, RowAction.DELETE)
-                else -> listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.DELETE)
+                (health?.missing ?: 0) > 0 -> listOf(RowAction.FIND_MEDIA, RowAction.RENAME, RowAction.DUPLICATE, RowAction.EXPORT_ARCHIVE, RowAction.DELETE)
+                else -> listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.EXPORT_ARCHIVE, RowAction.DELETE)
             }
     }
 
@@ -88,7 +100,7 @@ internal data class ProjectsUiState(
     val isEmpty: Boolean get() = phase == ListPhase.READY && rows.isEmpty()
 }
 
-internal enum class ProjectsAction { CREATE, DUPLICATE, DELETE, RESTORE }
+internal enum class ProjectsAction { CREATE, DUPLICATE, DELETE, RESTORE, EXPORT_ARCHIVE, IMPORT_ARCHIVE }
 
 internal sealed interface ProjectsEvent {
     /** Open the timeline on [projectId]; null = the id-less path (only the legacy row uses it). */
@@ -98,6 +110,28 @@ internal sealed interface ProjectsEvent {
     data class Deleted(val id: ProjectId, val name: String) : ProjectsEvent
 
     data class Failed(val action: ProjectsAction) : ProjectsEvent
+
+    /** WP 7.1: [name] was written as a `.ritimproj` archive. */
+    data class ArchiveExported(val name: String, val summary: ArchiveExportSummary) : ProjectsEvent
+
+    /** WP 7.1: an archive became the new project [report].projectId. */
+    data class ArchiveImported(val report: ArchiveImportReport) : ProjectsEvent
+
+    /** WP 7.1: the picked file was refused (nothing was written). */
+    data class ArchiveRefused(val problem: ArchiveProblem) : ProjectsEvent
+}
+
+/**
+ * WP 7.1: the device side of `.ritimproj` export/import — SAF streams, the
+ * app libraries and the poster bytes. Blocking; the presenter calls it on IO.
+ */
+internal interface ProjectArchiveHost {
+    val library: ArchiveLibrary
+    val appVersion: String
+    fun openInput(uri: String): InputStream
+    fun openOutput(uri: String): OutputStream
+    /** The poster entry (`poster.png`/`poster.jpg`, bytes) for [posterSourceId], or null. */
+    fun poster(posterSourceId: SourceId?): Pair<String, ByteArray>?
 }
 
 internal sealed interface RenameResult {
@@ -126,7 +160,12 @@ internal sealed interface RenameResult {
 internal class ProjectsPresenter(
     private val binding: TimelineProjectBinding,
     private val scope: CoroutineScope,
+    /** WP 7.1; null = no archive actions (tests, hosts without SAF). */
+    private val archive: ProjectArchiveHost? = null,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    val archiveEnabled: Boolean get() = archive != null
+
     private val repo get() = binding.repo
     private val _state = MutableStateFlow(ProjectsUiState())
     val state: StateFlow<ProjectsUiState> = _state.asStateFlow()
@@ -314,6 +353,45 @@ internal class ProjectsPresenter(
             }
         }
         load()
+    }
+
+    /** WP 7.1: the file name the export picker proposes (`<ad>.ritimproj`, path characters replaced). */
+    fun archiveFileName(name: String): String =
+        name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().ifEmpty { "project" } + "." + ArchiveFormat.EXTENSION
+
+    /** WP 7.1 "Arşiv olarak dışa aktar": writes [row]'s project to the SAF document [uri]. */
+    fun exportArchive(row: ProjectRow.Project, uri: String): Job = mutate(ProjectsAction.EXPORT_ARCHIVE) {
+        val host = archive ?: return@mutate
+        val id = row.summary.id
+        binding.quiesce(id)
+        val doc = repo.open(id).document
+        val summary = withContext(io) {
+            host.openOutput(uri).use { out ->
+                ProjectArchive.export(doc, host.library, host.appVersion, binding.clock(), host.poster(row.summary.posterSourceId), out)
+            }
+        }
+        _events.trySend(ProjectsEvent.ArchiveExported(doc.meta.name, summary))
+    }
+
+    /** WP 7.1 "İçe aktar": validates the picked archive, then adds it as a NEW project (never overwrites). */
+    fun importArchive(uri: String): Job = mutate(ProjectsAction.IMPORT_ARCHIVE) {
+        val host = archive ?: return@mutate
+        try {
+            val report = withContext(io) {
+                host.openInput(uri).use { input ->
+                    ProjectArchive.import(
+                        input = input,
+                        library = host.library,
+                        nameFor = { base -> ProjectsRules.numbered(base, liveNames()) },
+                        create = { name, doc, files, thumb -> repo.createImported(name, doc, files, thumb) },
+                    )
+                }
+            }
+            _events.trySend(ProjectsEvent.ArchiveImported(report))
+        } catch (e: ArchiveRejected) {
+            binding.log("archive import refused", e)
+            _events.trySend(ProjectsEvent.ArchiveRefused(e.problem))
+        }
     }
 
     /** Stops the background media check (the screen left). */
