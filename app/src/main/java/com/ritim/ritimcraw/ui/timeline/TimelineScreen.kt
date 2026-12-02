@@ -432,6 +432,12 @@ fun TimelineScreen(
                     audio.save(e.before)
                     audioProject = e.before
                 }
+                // WP 5.7: one step over both stores (colour paste + sound, source replace, split rows).
+                is EditJournal.Entry.TimelineAndAudio -> {
+                    project = history.undo()
+                    audio.save(e.before)
+                    audioProject = e.before
+                }
                 null -> Unit
             }
             followFpsChange(beforeFps)
@@ -445,6 +451,11 @@ fun TimelineScreen(
             when (val e = journal.redo()) {
                 EditJournal.Entry.Timeline -> project = history.redo()
                 is EditJournal.Entry.Audio -> {
+                    audio.save(e.after)
+                    audioProject = e.after
+                }
+                is EditJournal.Entry.TimelineAndAudio -> {
+                    project = history.redo()
                     audio.save(e.after)
                     audioProject = e.after
                 }
@@ -503,6 +514,7 @@ fun TimelineScreen(
                 applyEdit(TimelineEdit.ReplaceAudioSource(clipId, s.id, frames))
                 if (project === before) return false
                 // The clip's settings row follows its new source (level/pan/fades kept).
+                // WP 5.7: the row write rides the replace's undo step.
                 audioProject.clip(clipId)?.let { row ->
                     val rate = knownRateOf(s.id).takeIf { it > 0 } ?: row.sampleRateHz
                     val next = audioProject.copy(
@@ -510,8 +522,11 @@ fun TimelineScreen(
                             if (it.id == clipId) it.copy(sourceId = s.id, sampleRateHz = rate) else it
                         },
                     )
+                    journal.amendLastWithAudio(audioProject, next)
                     audio.save(next)
                     audioProject = next
+                    canUndo = journal.canUndo
+                    canRedo = journal.canRedo
                 }
                 mediaTarget = null
                 return true
@@ -560,7 +575,7 @@ fun TimelineScreen(
         // recorded as timeline undo steps (the v1 rule the sheet's
         // KDoc documents): they are explicit state-machine transitions
         // and settings writes into the AudioStore, not timeline edits.
-        fun applyAudio(record: Boolean = false, action: (AudioProject) -> AudioProject) {
+        fun applyAudio(record: Boolean = false, attach: Boolean = false, action: (AudioProject) -> AudioProject) {
             val current = audio.load()
             val next = action(current)
             audio.save(next)
@@ -568,9 +583,13 @@ fun TimelineScreen(
             // (WP 4.6) a user's level/pan/fade commit is ONE undo step.
             if (record) {
                 journal.recordAudio(current, next)
-                canUndo = journal.canUndo
-                canRedo = journal.canRedo
+            } else if (attach) {
+                // (WP 5.7) the row write belongs to the timeline step just applied (a split's
+                // right-piece row): folded into it, so one undo reverts both.
+                journal.amendLastWithAudio(current, next)
             }
+            canUndo = journal.canUndo
+            canRedo = journal.canRedo
         }
 
         val density = LocalDensity.current
@@ -1643,6 +1662,7 @@ fun TimelineScreen(
             val rightId = TimelineIds.newId()
             val audioRightId =
                 sel.linkedAudioId?.let { TimelineIds.newId() }
+            val beforeSplit = project
             applyEdit(
                 TimelineEdit.SplitClip(
                     clipId = sel.id,
@@ -1651,16 +1671,18 @@ fun TimelineScreen(
                     audioRightId = audioRightId,
                 ),
             )
+            // (WP 5.7) a refused split (locked track) writes no row: the row write below
+            // folds into the split's undo step, never into an older one.
+            if (project === beforeSplit) return
             // SPLIT SETTINGS INHERITANCE (AUD-03):
             // the audio right piece inherits the
             // left piece's settings row — the same
             // "mevcut ayarlar korunur" rule at split
             // time. A missing left row means unity
             // — afterSplit is a no-op, honestly.
-            // NOT an undo step (the audio write
-            // rule); undoing the split removes the
-            // right piece, and its row rides the
-            // removed id harmlessly.
+            // (WP 5.7) Folded into the split's undo
+            // step: undo removes the right piece AND
+            // its row, redo puts both back.
             //
             // WHICH pieces exist is the SPLIT's
             // decision, checked against the
@@ -1680,7 +1702,7 @@ fun TimelineScreen(
                 // The linked pair split: only if the
                 // audio right piece REALLY exists.
                 if (project.clip(audioRightId) != null) {
-                    applyAudio { current ->
+                    applyAudio(attach = true) { current ->
                         AudioTrackOps.afterSplit(current, splitAudioLeft, audioRightId)
                     }
                 }
@@ -1693,7 +1715,7 @@ fun TimelineScreen(
                 // clip's): the selected clip IS
                 // the audio, its left piece keeps
                 // the id.
-                applyAudio { current ->
+                applyAudio(attach = true) { current ->
                     AudioTrackOps.afterSplit(current, sel.id, rightId)
                 }
             }
@@ -1802,6 +1824,57 @@ fun TimelineScreen(
             }
         }
 
+        // ---- (WP 5.6) colour copy / paste (docs/COLOR_COPY_PASTE.md) ----
+        // The slot is GradeClipboard (app-wide: a Library copy pastes here and back).
+        // Every paste is ONE journal step: a Batch on the history, plus the sound rows
+        // folded into it when the Sound scope is on.
+        var showColorSheet by remember { mutableStateOf(false) }
+        var pasteScopes by remember { mutableStateOf(com.ritim.ritimcraw.data.timeline.GradePasteScope.DEFAULT) }
+        var clipboardRevision by remember { mutableStateOf(0) }
+        val copiedMessage = stringResource(R.string.color_copied)
+        fun copyColor(clipId: String) {
+            val c = com.ritim.ritimcraw.data.timeline.ClipGradePaste.copyOf(history.project, clipId, gradeLibrary, audio.load())
+                ?: return
+            com.ritim.ritimcraw.ui.editor.GradeClipboard.copy(c)
+            clipboardRevision++
+            android.widget.Toast.makeText(lockToastContext, copiedMessage, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        fun pasteColor(targets: List<String>, nodes: List<Int>? = null) {
+            val copy = com.ritim.ritimcraw.ui.editor.GradeClipboard.content() ?: return
+            history.closeMerge()
+            val before = history.project
+            val edit = com.ritim.ritimcraw.data.timeline.ClipGradePaste.edit(
+                project = before,
+                targets = targets,
+                copy = copy,
+                scopes = pasteScopes,
+                library = gradeLibrary,
+                nowMs = System.currentTimeMillis(),
+                nodes = nodes,
+                locked = { c -> before.track(c.trackId)?.locked == true },
+            )
+            if (edit != null) {
+                project = history.apply(edit)
+                if (project !== before) {
+                    journal.recordTimeline()
+                    journalSeenSteps[0] = history.recordedSteps
+                }
+            }
+            if (nodes == null && com.ritim.ritimcraw.data.timeline.GradePasteScope.AUDIO in pasteScopes) {
+                val current = audio.load()
+                val next = com.ritim.ritimcraw.data.timeline.ClipGradePaste.pasteAudio(
+                    before, current, targets, copy, ::knownRateOf,
+                ) { c -> before.track(c.trackId)?.locked == true }
+                if (next !== current) {
+                    audio.save(next)
+                    audioProject = next
+                    if (project !== before) journal.amendLastWithAudio(current, next) else journal.recordAudio(current, next)
+                }
+            }
+            canUndo = journal.canUndo
+            canRedo = journal.canRedo
+        }
+
         fun runTool(action: TimelineToolbarModel.Action) {
             val sel = project.clip(selectedClipId ?: "")
             when (action) {
@@ -1837,6 +1910,7 @@ fun TimelineScreen(
                     mediaStage = MediaPanelStage.panel(MediaPanelType.AUDIO)
                 }
                 TimelineToolbarModel.Action.MOVE_TRACK -> showMoveTrack = true
+                TimelineToolbarModel.Action.COLOR -> showColorSheet = true
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
                 TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
                 TimelineToolbarModel.Action.FRAME -> sel?.let {
@@ -2040,6 +2114,11 @@ fun TimelineScreen(
                     )
                 },
                 modifier = panelModifier,
+                onColorMenu = if (lightScope == LightModeModel.Scope.CLIP && lightClip != null) {
+                    { showColorSheet = true }
+                } else {
+                    null
+                },
             )
         }
 
@@ -2364,6 +2443,8 @@ fun TimelineScreen(
                             linked = selectedLinked,
                             audioEditable = selectedAudioEditable,
                             canMoveTrack = moveTargets.isNotEmpty(),
+                            canColor = selected != null &&
+                                com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(displayProject, selected),
                         )
                     }
                 }
@@ -2472,6 +2553,42 @@ fun TimelineScreen(
             )
         } else if (paramNow != null) {
             audioParam = null
+        }
+        // (WP 5.6) The colour copy / paste sheet: the selected graded video clip.
+        val colorClip = project.clip(selectedClipId ?: "")
+            ?.takeIf { com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(project, it) }
+        if (showColorSheet && colorClip != null) {
+            val held = remember(clipboardRevision) { com.ritim.ritimcraw.ui.editor.GradeClipboard.content() }
+            val allTargets = remember(project) { com.ritim.ritimcraw.data.timeline.ClipGradePaste.allTargets(project) }
+            val nodeNames = held?.takeIf { !it.flatOnly }?.grade?.nodes.orEmpty().map { it.name }
+            val nodeLabels = nodeNames.mapIndexed { i, n -> n ?: lockToastContext.getString(R.string.color_node_label, i + 1) }
+            ColorCopySheet(
+                canCopy = true,
+                canPaste = held != null,
+                allCount = allTargets.size,
+                nodeLabels = nodeLabels,
+                scopes = pasteScopes,
+                onScopes = { pasteScopes = it },
+                onCopy = {
+                    copyColor(colorClip.id)
+                    showColorSheet = false
+                },
+                onPaste = {
+                    pasteColor(listOf(colorClip.id))
+                    showColorSheet = false
+                },
+                onPasteAll = {
+                    pasteColor(allTargets)
+                    showColorSheet = false
+                },
+                onPasteNodes = { picked ->
+                    pasteColor(listOf(colorClip.id), picked)
+                    showColorSheet = false
+                },
+                onDismiss = { showColorSheet = false },
+            )
+        } else if (showColorSheet) {
+            showColorSheet = false
         }
         if (showMoveTrack && selectedIsAudio && selected != null) {
             val clip = selected

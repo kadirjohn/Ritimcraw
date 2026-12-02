@@ -6181,7 +6181,17 @@ fun ClipEditorScreen(
                     // (app-wide, in-memory); canPaste gates the row.
                     grade = grade,
                     canPaste = GradeClipboard.hasContent(),
-                    onCopySettings = { GradeClipboard.copy(grade) },
+                    // WP 5.6: the copy carries the full v2 grade (node chain + output) so a
+                    // timeline paste gets the whole look (docs/COLOR_COPY_PASTE.md).
+                    onCopySettings = {
+                        val base = (currentGradeV2() ?: com.ritim.ritimcraw.data.grade2.ClipGradeV2())
+                            .copy(nodes = nodes, output = output)
+                        GradeClipboard.copy(
+                            com.ritim.ritimcraw.data.timeline.GradeCopy(
+                                com.ritim.ritimcraw.data.timeline.ClipGradePaste.mergeFlat(base, grade),
+                            ),
+                        )
+                    },
                     onApplyGrade = { g ->
                         // Paste/preset applies are DISCRETE history steps
                         // (null cause, feature N7): one apply, one undo.

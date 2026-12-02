@@ -113,13 +113,20 @@ object AudioClipOptions {
  * undo/redo replay through that store. An audio step keeps its before/after snapshot,
  * so a slider drag (committed once, on settle) is exactly one undo step.
  */
-class EditJournal(private val capacity: Int = 200) {
+class EditJournal(private val capacity: Int = com.ritim.ritimcraw.data.timeline.TimelineHistory.MAX_STEPS) {
 
     sealed interface Entry {
         /** A recorded `TimelineHistory` step: undo/redo go through the history. */
         data object Timeline : Entry
         /** An audio-row write: undo restores [before], redo [after]. */
         data class Audio(val before: AudioProject, val after: AudioProject) : Entry
+
+        /**
+         * WP 5.7: ONE step over both stores — a `TimelineHistory` step plus the audio-row
+         * write that belongs to it (a colour paste with the sound scope, a source replace,
+         * a split's row). Undo = history undo + [before]; redo = history redo + [after].
+         */
+        data class TimelineAndAudio(val before: AudioProject, val after: AudioProject) : Entry
     }
 
     private val undo = ArrayDeque<Entry>()
@@ -132,6 +139,19 @@ class EditJournal(private val capacity: Int = 200) {
 
     fun recordAudio(before: AudioProject, after: AudioProject) {
         if (before != after) push(Entry.Audio(before, after))
+    }
+
+    /**
+     * WP 5.7: folds an audio write into the NEWEST step when that is a timeline step
+     * (the write belongs to it: one undo reverts both). Otherwise a plain audio step.
+     */
+    fun amendLastWithAudio(before: AudioProject, after: AudioProject) {
+        if (before == after) return
+        when (val last = undo.lastOrNull()) {
+            Entry.Timeline -> undo[undo.size - 1] = Entry.TimelineAndAudio(before, after)
+            is Entry.TimelineAndAudio -> undo[undo.size - 1] = Entry.TimelineAndAudio(last.before, after)
+            else -> recordAudio(before, after)
+        }
     }
 
     /** Pops the newest step for undo (moved to the redo side), or null. */

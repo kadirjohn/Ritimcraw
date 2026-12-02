@@ -1412,4 +1412,21 @@
         <item quantity="one">%d LUT missing</item>
         <item quantity="other">%d LUTs missing</item>
     </plurals>
+    <!-- WP 5.6: colour copy / paste (docs/COLOR_COPY_PASTE.md) -->
+    <string name="timeline_tool_color">Colour</string>
+    <string name="color_copy_title">Colour copy / paste</string>
+    <string name="color_copy">Copy colour</string>
+    <string name="color_paste">Paste colour</string>
+    <string name="color_paste_all">Apply to all video clips (%1$d)</string>
+    <string name="color_paste_nodes">Paste specific nodes…</string>
+    <string name="color_paste_nodes_action">Paste %1$d node(s)</string>
+    <string name="color_node_label">Node %1$d</string>
+    <string name="color_scope_title">Paste includes</string>
+    <string name="color_scope_color">Colour (light, WB, curves, nodes, LUT, film)</string>
+    <string name="color_scope_detail">Detail (noise reduction, sharpening)</string>
+    <string name="color_scope_stab">Crop / straighten / stabilization</string>
+    <string name="color_scope_frame">Frame (position, zoom, rotation)</string>
+    <string name="color_scope_audio">Sound (level, pan, fades)</string>
+    <string name="color_clipboard_empty">Nothing copied yet</string>
+    <string name="color_copied">Colour copied</string>
 </resources>

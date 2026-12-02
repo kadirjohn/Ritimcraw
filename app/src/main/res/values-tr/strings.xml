@@ -1399,4 +1399,21 @@
         <item quantity="one">%d LUT eksik</item>
         <item quantity="other">%d LUT eksik</item>
     </plurals>
+    <!-- WP 5.6: renk kopyala / yapıştır (docs/COLOR_COPY_PASTE.md) -->
+    <string name="timeline_tool_color">Renk</string>
+    <string name="color_copy_title">Renk kopyala / yapıştır</string>
+    <string name="color_copy">Rengi kopyala</string>
+    <string name="color_paste">Rengi yapıştır</string>
+    <string name="color_paste_all">Tüm video kliplere uygula (%1$d)</string>
+    <string name="color_paste_nodes">Belirli düğümleri yapıştır…</string>
+    <string name="color_paste_nodes_action">%1$d düğümü yapıştır</string>
+    <string name="color_node_label">Düğüm %1$d</string>
+    <string name="color_scope_title">Yapıştırılacaklar</string>
+    <string name="color_scope_color">Renk (ışık, beyaz dengesi, eğriler, düğümler, LUT, film)</string>
+    <string name="color_scope_detail">Detay (gürültü azaltma, keskinlik)</string>
+    <string name="color_scope_stab">Kırpma / düzeltme / stabilizasyon</string>
+    <string name="color_scope_frame">Kadraj (konum, yakınlaştırma, döndürme)</string>
+    <string name="color_scope_audio">Ses (seviye, pan, geçişler)</string>
+    <string name="color_clipboard_empty">Henüz bir şey kopyalanmadı</string>
+    <string name="color_copied">Renk kopyalandı</string>
 </resources>
