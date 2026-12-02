@@ -70,11 +70,13 @@ import kotlin.coroutines.suspendCoroutine
  *    ignore rotation metadata see it right-side up). TimelineOutput
  *    .orientationDeg is NOT applied on top (v1: the output is upright
  *    per source; a whole-timeline turn is a later milestone).
- *  - COLOR: the writer's existing handling is the whole story — SDR
- *    Rec.709 limited range (MediaCodecMp4Writer). TimelineOutput
- *    .colorSpace/.transfer/.hdr are NOT honored beyond that (the same
- *    stance as the per-clip MP4 export; HDR/P3/2020 outputs are later
- *    milestones).
+ *  - COLOR: 709 SDR projects: SDR Rec.709 limited range, unchanged.
+ *    (WP 5.9, docs/HDR_DELIVERY.md) An HLG/PQ delivery profile
+ *    (TimelineOutput.hdr/.transfer) exports 10-bit HEVC Main10 with
+ *    BT.2020/HLG|PQ/limited tags: the project stage always runs, its ONE
+ *    output is the delivery's (OpenDRT at Hlg1000/Pq1000, the legacy
+ *    output's BT.2408 scene-light twin, a film print at 203 nits), and the
+ *    16-bit signal goes through [Yuv10] into the writer's P010 input.
  *  - FRAME SIZE / FRAMING (WP 3.3, docs/CLIP_TRANSFORM.md): each clip is
  *    placed on the project canvas by its [ClipTransform] through
  *    [TransformMath.place] — the same placement the timeline preview draws.
@@ -263,7 +265,17 @@ class TimelineMp4Exporter(
                 "re-queue the export from the timeline",
             )
         val partial = ExportStaging.partial(out)
-        val run = job.settings?.let { ExportPlanRun(it, encoderFacts, ExportContext(), planLog) }
+        // (WP 5.9, docs/HDR_DELIVERY.md) The project's delivery profile owns the range: HLG/PQ force HEVC
+        // Main10 10-bit on the user's MP4 settings (a settings-less job gets the defaults — an HDR file
+        // always has a resolved plan). 709 SDR keeps the job's settings untouched.
+        val delivery = try {
+            HdrDelivery.of(TimelineStore.parseTimeline(ref.projectJson).output)
+        } catch (e: IllegalArgumentException) {
+            HdrDelivery.NONE
+        }
+        val runSettings = if (delivery == HdrDelivery.NONE) job.settings
+        else HdrDelivery.settingsFor(job.settings ?: ExportSettings(), delivery)
+        val run = runSettings?.let { ExportPlanRun(it, encoderFacts, ExportContext(), planLog) }
         // S7 (brif 2026-11-27): every source whose grade selects the image
         // engine resolves its COMPLETE analysis BEFORE the engine runs (the
         // suspend context; the service's urgent ensure runs through the
@@ -297,7 +309,7 @@ class TimelineMp4Exporter(
                     val res = try {
                         while (true) {
                             try {
-                                exportOnce(ref, partial, onProgress, run, stabAnalyses)
+                                exportOnce(ref, partial, onProgress, run, stabAnalyses, delivery)
                                 break
                             } catch (e: VideoConfigRejected) {
                                 // E1b: the encoder refused the plan's format in
@@ -364,6 +376,7 @@ class TimelineMp4Exporter(
         onProgress: ((framesDone: Int, framesTotal: Int) -> Unit)?,
         planRun: ExportPlanRun? = null,
         stabAnalyses: Map<String, String?> = emptyMap(),
+        delivery: HdrDelivery = HdrDelivery.NONE,
     ) {
         // The snapshot back to a project (row-tolerant parse upstream; a
         // null here is a degraded row — fail honestly, never guess).
@@ -405,8 +418,22 @@ class TimelineMp4Exporter(
             )
         }
         // (WP 5.2) The project stage: null = not engaged (no project grade) -> the pre-5.2 path, untouched.
+        // (WP 5.9) An HDR delivery always runs the stage: its ONE output must be the delivery's.
+        val hdr = delivery != HdrDelivery.NONE
         val stagePlan: ProjectStagePlan? =
-            TimelineColorParams.stagePlan(project, plan.entries, gradeLibrary(), lutPathFor)
+            TimelineColorParams.stagePlan(project, plan.entries, gradeLibrary(), lutPathFor, force = hdr)
+        if (hdr) {
+            if (stagePlan == null) throw IllegalStateException(kotlinMessage("plan", "the HDR project stage could not be planned", "retry the export"))
+            val how = when {
+                stagePlan.film != null -> "project film: the print is placed at the BT.2408 203-nit reference white"
+                stagePlan.output.mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT ->
+                    "OpenDRT at its ${delivery.name} 1000-nit display"
+                else -> "legacy Rec.709 output -> its BT.2408 scene-light twin (SDR white = 203 nits)"
+            }
+            val line = "hdr delivery: ${delivery.name} — 10-bit HEVC Main10, BT.2020/${delivery.name}/limited; output: $how"
+            stageLog?.invoke("timeline $line")
+            planRun?.note(line)
+        }
         if (stagePlan != null) {
             stageLog?.invoke(
                 "timeline project grade: nodes=${stagePlan.nodes.size} output=${stagePlan.output.mode} " +
@@ -511,20 +538,37 @@ class TimelineMp4Exporter(
                 // timeline's shape, the same fold the per-clip export runs
                 // (null when the request is not HLG or the facts are empty
                 // — the E1 wall then stands, today's behavior).
-                val hlgGate = if (planRun.current.dynamicRange == ExportDynamicRange.HLG) {
-                    val facts = planRun.currentFacts()
-                    if (facts.isEmpty()) null else HevcProbeSource.fromFacts(
-                        facts, plan.width, plan.height, plan.rate.value, apiLevel(),
-                    )
+                val ctx = if (hdr) {
+                    // (WP 5.9) The delivery's gate (HLG or HDR10), the library export's same probe fold;
+                    // the 10-bit render path exists here (the project stage's 16-bit signal).
+                    HdrDelivery.context(delivery, planRun.currentFacts(), plan.width, plan.height, plan.rate.value, apiLevel())
                 } else {
-                    null
+                    val hlgGate = if (planRun.current.dynamicRange == ExportDynamicRange.HLG) {
+                        val facts = planRun.currentFacts()
+                        if (facts.isEmpty()) null else HevcProbeSource.fromFacts(
+                            facts, plan.width, plan.height, plan.rate.value, apiLevel(),
+                        )
+                    } else {
+                        null
+                    }
+                    ExportContext(tenBitPathAvailable = false, hlgGate = hlgGate)
                 }
-                val ep = planRun.planFor(
-                    plan.width, plan.height, plan.rate.value,
-                    ExportContext(tenBitPathAvailable = false, hlgGate = hlgGate),
-                )
+                val ep = planRun.planFor(plan.width, plan.height, plan.rate.value, ctx)
                 planRun.durationSec = plan.rate.frameToSeconds(plan.totalFrames.toDouble())
                 if (!ep.ok) throw IllegalStateException(ep.errorMessage())
+                if (hdr && !HdrDelivery.planDelivers(ep, delivery)) {
+                    // Never a silent SDR file for an HDR project: the SDR fallback is the user's choice,
+                    // confirmed BEFORE the export is queued (the timeline's export button).
+                    throw IllegalStateException(
+                        kotlinMessage(
+                            "plan",
+                            "this device cannot encode the project's ${delivery.name} delivery as 10-bit HEVC " +
+                                "at ${plan.width}x${plan.height} (resolved ${ep.effective.dynamicRange} ${ep.bitDepth}-bit ${ep.mime})",
+                            "export again and confirm the 709 SDR fallback, or set the project delivery to 709 SDR",
+                        )
+                    )
+                }
+                if (hdr) writer.requestTenBitBufferInput()
                 // (BUG-05) The plan resolved: the converter now carries the
                 // plan's OWN color standard (BT.2020 weights for the
                 // BT.2020-tagged HLG tags; BT.709 for SDR, byte-identical).
@@ -569,7 +613,7 @@ class TimelineMp4Exporter(
             val stills = HashMap<String, com.ritim.ritimcraw.data.timeline.StillRaster?>()
             // (WP 5.2) Gap frames under a project grade: the graded black canvas, once (null = plain black).
             val gapRgb: ByteArray? = stagePlan?.takeIf {
-                plan.entries.any { e -> e is TimelineExportPlan.Entry.Black }
+                !hdr && plan.entries.any { e -> e is TimelineExportPlan.Entry.Black }
             }?.let { sp ->
                 projectStage.projectToDisplay(
                     ShortArray(plan.width * plan.height * 3) { projectStage.blackCode },
@@ -577,6 +621,32 @@ class TimelineMp4Exporter(
                 ) ?: null.also { stageLog?.invoke("timeline project grade: the gap frame failed — plain black") }
             }
             val gapI420: ByteArray = gapRgb?.let { convertFrame(effectiveConverter, it, plan.width, plan.height).i420 } ?: black
+            // (WP 5.9) The HDR tail: 16-bit signal RGB -> captions -> 10-bit 4:2:0 -> the P010 input. SDR never
+            // touches any of it.
+            val black10: ShortArray? = if (hdr) Yuv10.black(plan.width, plan.height) else null
+            val captionOverlay = if (hdr) HdrCaptionOverlay(delivery) else null
+            fun writeBlack(i: Int) {
+                if (black10 != null) writer.writeVideoFrame10(pts(i, plan.rate), black10)
+                else writer.writeVideoFrame(pts(i, plan.rate), black)
+            }
+            fun writeHdr(rgb16: ShortArray, i: Int) {
+                val burn = captionBurnIn
+                if (burn != null && projectCues.isNotEmpty() && SubtitleGrid.cuesAt(projectCues, i, plan.rate).isNotEmpty()) {
+                    captionOverlay!!.apply(rgb16, plan.width, plan.height) { buf ->
+                        burn(buf, plan.width, plan.height, i, plan.rate, projectCues)
+                    }
+                }
+                writer.writeVideoFrame10(pts(i, plan.rate), Yuv10.fromRgb16(rgb16, plan.width, plan.height))
+            }
+            val gapRgb16: ShortArray? = if (hdr && plan.entries.any { e -> e is TimelineExportPlan.Entry.Black }) {
+                projectStage.projectToHdr(
+                    ShortArray(plan.width * plan.height * 3) { projectStage.blackCode },
+                    plan.width, plan.height, stagePlan?.chainWire, projectFilm, false, 0, delivery,
+                ) ?: null.also { stageLog?.invoke("timeline hdr: the gap frame failed — plain black") }
+            } else {
+                null
+            }
+            val gap10: ShortArray? = gapRgb16?.let { Yuv10.fromRgb16(it, plan.width, plan.height) } ?: black10
             var workCanvas: ShortArray? = null
             try {
                 var done = 0
@@ -584,6 +654,23 @@ class TimelineMp4Exporter(
                 for (entry in plan.entries) {
                     when (entry) {
                         is TimelineExportPlan.Entry.Black -> {
+                            if (hdr) {
+                                // (WP 5.9) The graded gap in the delivery's signal; a cue-covered frame burns
+                                // its captions on a copy.
+                                val burn = captionBurnIn
+                                for (i in 0 until entry.frameCount) {
+                                    if (burn != null && projectCues.isNotEmpty() &&
+                                        SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
+                                    ) {
+                                        writeHdr(gapRgb16?.copyOf() ?: ShortArray(plan.width * plan.height * 3), done)
+                                    } else {
+                                        writer.writeVideoFrame10(pts(done, plan.rate), gap10!!)
+                                    }
+                                    done++
+                                    onProgress?.invoke(done, plan.totalFrames)
+                                }
+                                continue
+                            }
                             // (F4-1) The caption track rides the BLACK
                             // runs too: a cue whose window covers a gap
                             // frame paints on the gap's own frame — the
@@ -633,6 +720,7 @@ class TimelineMp4Exporter(
                             done = writeStill(
                                 entry, stills, transforms, plan, projectCues,
                                 effectiveConverter, writer, black, done, onProgress, stagePlan, projectFilm,
+                                delivery,
                             )
                         }
                         is TimelineExportPlan.Entry.Clip -> {
@@ -643,7 +731,7 @@ class TimelineMp4Exporter(
                                 // entry's span is never skipped, the
                                 // movie keeps its length and timing).
                                 for (i in 0 until entry.frameCount) {
-                                    writer.writeVideoFrame(pts(done, plan.rate), black)
+                                    writeBlack(done)
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                 }
@@ -720,7 +808,7 @@ class TimelineMp4Exporter(
                                     // The entry's frames render black: the
                                     // honest-completion rule (the analysis
                                     // contract: never unstabilized by accident).
-                                    writer.writeVideoFrame(pts(done, plan.rate), black)
+                                    writeBlack(done)
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                     continue
@@ -760,8 +848,8 @@ class TimelineMp4Exporter(
                                     }
                                     val canvas = workCanvas
                                         ?: ShortArray(plan.width * plan.height * 3).also { workCanvas = it }
-                                    val out: ByteArray? = if (working == null || placement == null) {
-                                        null
+                                    val composed = if (working == null || placement == null) {
+                                        false
                                     } else {
                                         CanvasCompositor.composeWorking16(
                                             working, placement.bufferWidth, placement.bufferHeight,
@@ -770,6 +858,30 @@ class TimelineMp4Exporter(
                                         if (stagesActive && renderGraph.compositeStages.any { !it.isIdentity }) {
                                             renderGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height))
                                         }
+                                        true
+                                    }
+                                    if (hdr) {
+                                        // (WP 5.9) The ONE output at the delivery: 16-bit signal -> 10-bit.
+                                        val out16 = if (!composed) null else projectStage.projectToHdr(
+                                            canvas, plan.width, plan.height, stagePlan?.chainWire,
+                                            entryProjectFilm, clipFilm != null && !clipFilmFailed, done, delivery,
+                                        )
+                                        if (out16 == null) {
+                                            stageLog?.invoke(
+                                                "timeline render: clip=${entry.clipId} frame=$f hdr project stage " +
+                                                    "failed code=${session.code()} stage=${session.stage()} — black"
+                                            )
+                                            writeBlack(done)
+                                        } else {
+                                            writeHdr(out16, done)
+                                        }
+                                        done++
+                                        onProgress?.invoke(done, plan.totalFrames)
+                                        continue
+                                    }
+                                    val out: ByteArray? = if (!composed) {
+                                        null
+                                    } else {
                                         projectStage.projectToDisplay(
                                             canvas, plan.width, plan.height, stagePlan?.chainWire,
                                             entryProjectFilm, clipFilm != null && !clipFilmFailed, done,
@@ -780,7 +892,7 @@ class TimelineMp4Exporter(
                                             "timeline render: clip=${entry.clipId} frame=$f project stage " +
                                                 "failed code=${session.code()} stage=${session.stage()} — black"
                                         )
-                                        writer.writeVideoFrame(pts(done, plan.rate), black)
+                                        writeBlack(done)
                                         done++
                                         onProgress?.invoke(done, plan.totalFrames)
                                         continue
@@ -821,7 +933,7 @@ class TimelineMp4Exporter(
                                         )
                                         lastFrame = -1
                                         lastRgb = null
-                                        writer.writeVideoFrame(pts(done, plan.rate), black)
+                                        writeBlack(done)
                                         done++
                                         onProgress?.invoke(done, plan.totalFrames)
                                         continue
@@ -1053,8 +1165,11 @@ class TimelineMp4Exporter(
         onProgress: ((framesDone: Int, framesTotal: Int) -> Unit)?,
         stagePlan: ProjectStagePlan? = null,
         projectFilm: FilmStageArgs? = null,
+        delivery: HdrDelivery = HdrDelivery.NONE,
     ): Int {
         var done = doneIn
+        val hdr = delivery != HdrDelivery.NONE
+        val black10 = if (hdr) Yuv10.black(plan.width, plan.height) else null
         val raster = if (stills.containsKey(entry.sourceId)) {
             stills[entry.sourceId]
         } else {
@@ -1073,7 +1188,8 @@ class TimelineMp4Exporter(
         }
         if (raster == null) {
             for (i in 0 until entry.frameCount) {
-                writer.writeVideoFrame(pts(done, plan.rate), black)
+                if (black10 != null) writer.writeVideoFrame10(pts(done, plan.rate), black10)
+                else writer.writeVideoFrame(pts(done, plan.rate), black)
                 done++
                 onProgress?.invoke(done, plan.totalFrames)
             }
@@ -1096,6 +1212,36 @@ class TimelineMp4Exporter(
         )
         if (renderGraph.compositeStages.any { !it.isIdentity }) {
             renderGraph.runPostComposite(StageFrame.Rgb888(composed, plan.width, plan.height))
+        }
+        if (hdr) {
+            // (WP 5.9) Display-referred still -> working (inverse OETF) -> the stage at the delivery, once.
+            val signal = projectStage.displayToWorking(composed)?.let {
+                projectStage.projectToHdr(it, plan.width, plan.height, stagePlan?.chainWire, projectFilm, false, done, delivery)
+            }
+            if (signal == null) stageLog?.invoke("timeline still: clip=${entry.clipId} hdr project stage failed — black")
+            val overlay = HdrCaptionOverlay(delivery)
+            var yuv: ShortArray? = null
+            val burnIn = captionBurnIn
+            for (i in 0 until entry.frameCount) {
+                val frame = if (signal == null) {
+                    black10!!
+                } else if (burnIn != null && projectCues.isNotEmpty() &&
+                    SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
+                ) {
+                    val copy = signal.copyOf()
+                    val idx = done
+                    overlay.apply(copy, plan.width, plan.height) { buf ->
+                        burnIn(buf, plan.width, plan.height, idx, plan.rate, projectCues)
+                    }
+                    Yuv10.fromRgb16(copy, plan.width, plan.height)
+                } else {
+                    yuv ?: Yuv10.fromRgb16(signal, plan.width, plan.height).also { yuv = it }
+                }
+                writer.writeVideoFrame10(pts(done, plan.rate), frame)
+                done++
+                onProgress?.invoke(done, plan.totalFrames)
+            }
+            return done
         }
         if (stagePlan != null) {
             // (WP 5.2) A still is display-referred (Rec.709 codes): into the working space through the

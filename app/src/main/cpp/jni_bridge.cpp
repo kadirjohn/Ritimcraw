@@ -4238,17 +4238,16 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmStageWorking(
     }
 }
 
-// WP 5.2: the PROJECT STAGE on one composed working frame (w * h * 3
-// shorts): the project node chain (null wire = no nodes, the Rec.709 OETF
-// output; a wire's outputMode 1 = the OpenDRT output) and then the ONE
-// output transform, quantized to RGB888 exactly like the export tail
-// (rawedit::applyProjectStage + quantizeDisplayRgb888). Null on failure.
-JNIEXPORT jbyteArray JNICALL
-Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
-        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
-        jfloatArray projectChainWire,
-        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
-        jfloatArray filmSpatial, jint filmSeed, jint frameIndex) {
+namespace {
+// WP 5.2 / 5.9: the shared body of the project-stage doors: unpacks the
+// working frame, runs the project chain + film + the ONE output (SDR, or
+// the [hdr] delivery's signal), leaving [img] as display / signal values.
+// False = the error state is set (the caller returns null).
+bool runProjectStage(JNIEnv* env, jshortArray workingFrame, jint w, jint h,
+                     jfloatArray projectChainWire,
+                     jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+                     jfloatArray filmSpatial, jint filmSeed, jint frameIndex,
+                     rawedit::ProjectOutput::Hdr hdr, rawedit::ImageF* img, jsize* nOut) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageDevelop;
     const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
@@ -4256,17 +4255,19 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
         setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
                  "project stage: the working frame does not match its size "
                  "(recovery: re-render the frame)");
-        return nullptr;
+        return false;
     }
+    *nOut = n;
     std::unique_ptr<gles::NodeChainDecoded> chain;
-    if (!v2ChainFor(env, projectChainWire, &chain)) return nullptr;
+    if (!v2ChainFor(env, projectChainWire, &chain)) return false;
     try {
         std::vector<uint16_t> codes(static_cast<size_t>(n));
         env->GetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<jshort*>(codes.data()));
-        rawedit::ImageF img = rawedit::unpackWorkingDi16(codes.data(),
-                                                         static_cast<uint32_t>(w),
-                                                         static_cast<uint32_t>(h));
+        *img = rawedit::unpackWorkingDi16(codes.data(),
+                                          static_cast<uint32_t>(w),
+                                          static_cast<uint32_t>(h));
         rawedit::ProjectOutput out;
+        out.hdr = hdr;
         if (chain && chain->outputMode == 1) {
             out.mode = rawedit::ProjectOutput::Mode::OpenDrt;
             out.drt.look = chain->drtLook;
@@ -4286,18 +4287,83 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
         rawedit::FilmParams film{filmLutFor(filmLut), filmExposureEv, filmStrength,
                                  filmSpatialFrom(env, filmSpatial, filmSeed, frameIndex)};
         const size_t nodeCount = chain ? static_cast<size_t>(chain->nodeCount) : 0;
-        if (!rawedit::applyProjectStage(img, nodeCount == 0 ? nullptr : chain->nodes.data(),
+        if (!rawedit::applyProjectStage(*img, nodeCount == 0 ? nullptr : chain->nodes.data(),
                                         nodeCount, out, film.lut != nullptr ? &film : nullptr)) {
             setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
                      "project stage: the project node chain exceeds the N1 limits "
                      "(recovery: cap the chain at 8 nodes)");
-            return nullptr;
+            return false;
         }
+        return true;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "project stage: out of memory (recovery: free memory and retry)");
+        return false;
+    }
+}
+} // namespace
+
+// WP 5.2: the PROJECT STAGE on one composed working frame (w * h * 3
+// shorts): the project node chain (null wire = no nodes, the Rec.709 OETF
+// output; a wire's outputMode 1 = the OpenDRT output) and then the ONE
+// output transform, quantized to RGB888 exactly like the export tail
+// (rawedit::applyProjectStage + quantizeDisplayRgb888). Null on failure.
+JNIEXPORT jbyteArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jfloatArray projectChainWire,
+        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+        jfloatArray filmSpatial, jint filmSeed, jint frameIndex) {
+    rawedit::ImageF img;
+    jsize n = 0;
+    if (!runProjectStage(env, workingFrame, w, h, projectChainWire, filmLut, filmExposureEv, filmStrength,
+                         displayEncode, filmSpatial, filmSeed, frameIndex,
+                         rawedit::ProjectOutput::Hdr::None, &img, &n)) {
+        return nullptr;
+    }
+    try {
         std::vector<jbyte> bytes(static_cast<size_t>(n));
         rawedit::quantizeDisplayRgb888(img, reinterpret_cast<uint8_t*>(bytes.data()));
         jbyteArray arr = env->NewByteArray(n);
         if (arr == nullptr) return nullptr;
         env->SetByteArrayRegion(arr, 0, n, bytes.data());
+        return arr;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "project stage: out of memory (recovery: free memory and retry)");
+        return nullptr;
+    }
+}
+
+// WP 5.9 (docs/HDR_DELIVERY.md): the project stage with the HDR delivery's
+// output ([hdrMode] 1 = HLG, 2 = PQ): BT.2100 signal values (BT.2020
+// primaries) as 16-bit full-scale RGB codes (w * h * 3 shorts). Null on
+// failure.
+JNIEXPORT jshortArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStageHdr(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jfloatArray projectChainWire,
+        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+        jfloatArray filmSpatial, jint filmSeed, jint frameIndex, jint hdrMode) {
+    if (hdrMode != 1 && hdrMode != 2) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                 "project stage: unknown HDR delivery (recovery: re-select the delivery)");
+        return nullptr;
+    }
+    rawedit::ImageF img;
+    jsize n = 0;
+    if (!runProjectStage(env, workingFrame, w, h, projectChainWire, filmLut, filmExposureEv, filmStrength,
+                         displayEncode, filmSpatial, filmSeed, frameIndex,
+                         hdrMode == 1 ? rawedit::ProjectOutput::Hdr::Hlg : rawedit::ProjectOutput::Hdr::Pq,
+                         &img, &n)) {
+        return nullptr;
+    }
+    try {
+        std::vector<uint16_t> codes(static_cast<size_t>(n));
+        rawedit::quantizeSignal16(img, codes.data());
+        jshortArray arr = env->NewShortArray(n);
+        if (arr == nullptr) return nullptr;
+        env->SetShortArrayRegion(arr, 0, n, reinterpret_cast<const jshort*>(codes.data()));
         return arr;
     } catch (const std::bad_alloc&) {
         setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,

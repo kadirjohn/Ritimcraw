@@ -214,9 +214,16 @@ object ProjectGrades {
         project: TimelineProject,
         clipOutputs: () -> List<Pair<OutputTransformV2, Int>>,
         lutExists: (String) -> Boolean = { true },
+        /**
+         * WP 5.9 (docs/HDR_DELIVERY.md): an HDR delivery always runs the stage (its output must be the
+         * delivery's) — a missing / not-engaged grade then gives an empty-node plan whose output is the
+         * inherited one; an unreadable grade renders without its nodes.
+         */
+        force: Boolean = false,
     ): ProjectStagePlan? {
-        val g = (read(project) as? ProjectGradeRead.Typed)?.grade ?: return null
-        if (!g.engaged) return null
+        val g = (read(project) as? ProjectGradeRead.Typed)?.grade
+            ?: if (force) ProjectGrade.NONE else return null
+        if (!g.engaged && !force) return null
         val notes = ArrayList<String>()
         val nodes = g.activeNodes.map { n ->
             val id = n.lutId

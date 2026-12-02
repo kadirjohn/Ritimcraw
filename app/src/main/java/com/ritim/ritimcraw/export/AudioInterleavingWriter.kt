@@ -24,6 +24,11 @@ internal class AudioInterleavingWriter(
         inner.writeVideoFrame(ptsUs, i420)
     }
 
+    override fun writeVideoFrame10(ptsUs: Long, yuv10: ShortArray) {
+        feeder.feedUntil(ptsUs + leadUs)
+        inner.writeVideoFrame10(ptsUs, yuv10)
+    }
+
     override fun finish(): Boolean {
         feeder.feedRemaining()
         return inner.finish()

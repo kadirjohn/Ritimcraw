@@ -299,3 +299,34 @@ TEST_CASE("halation: energy of the blurred highlight mask, red-weighted, bounded
         for (int c = 0; c < 3; ++c) CHECK(a.rgb[i + c] == back[c]);
     }
 }
+
+// WP 5.9 (docs/HDR_DELIVERY.md): the HDR twins put SDR white on the BT.2408
+// reference white — HLG 75 % signal, PQ 203 nits — for the legacy (scene)
+// output and the film (display) output alike; black stays black.
+TEST_CASE("hdr delivery: SDR white lands on the BT.2408 reference white (HLG 0.75, PQ 203 nits)") {
+    const float pq203 = 0.5807f; // ST 2084 code of 203 nits
+    for (int display = 0; display < 2; ++display) {
+        float w[3] = {1.0f, 1.0f, 1.0f};
+        float h[3] = {1.0f, 1.0f, 1.0f};
+        float b[3] = {0.0f, 0.0f, 0.0f};
+        if (display) {
+            hdrFromDisplayLinear709(w, ProjectOutput::Hdr::Hlg);
+            hdrFromDisplayLinear709(h, ProjectOutput::Hdr::Pq);
+            hdrFromDisplayLinear709(b, ProjectOutput::Hdr::Hlg);
+        } else {
+            hdrFromSceneLinear709(w, ProjectOutput::Hdr::Hlg);
+            hdrFromSceneLinear709(h, ProjectOutput::Hdr::Pq);
+            hdrFromSceneLinear709(b, ProjectOutput::Hdr::Hlg);
+        }
+        for (int c = 0; c < 3; ++c) {
+            CHECK(w[c] == doctest::Approx(0.75f).epsilon(0.002));
+            CHECK(h[c] == doctest::Approx(pq203).epsilon(0.003));
+            CHECK(b[c] == 0.0f);
+        }
+    }
+    // The scene twin keeps highlight headroom (2x SDR white is brighter than reference white).
+    float hi[3] = {2.0f, 2.0f, 2.0f};
+    hdrFromSceneLinear709(hi, ProjectOutput::Hdr::Hlg);
+    CHECK(hi[0] > 0.85f);
+    CHECK(hi[0] < 1.0f);
+}

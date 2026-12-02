@@ -1146,6 +1146,27 @@ fun AppNav(
     // WP 1.5: the project the timeline opens on (the Projects screen always
     // sets it); null = the id-less path (share flow / legacy timeline row).
     var timelineProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    // WP 5.9 (docs/HDR_DELIVERY.md): an HLG/PQ project on a device that cannot encode 10-bit HEVC HDR asks
+    // BEFORE anything is queued: continue as 709 SDR (the queued snapshot says SDR) or cancel. Never a
+    // silent SDR file. (delivery name, the SDR enqueue)
+    var hdrFallbackAsk by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    hdrFallbackAsk?.let { (deliveryName, proceedSdr) ->
+        AlertDialog(
+            onDismissRequest = { hdrFallbackAsk = null },
+            title = { Text(stringResource(R.string.timeline_hdr_unsupported_title)) },
+            text = { Text(stringResource(R.string.timeline_hdr_unsupported_body, deliveryName)) },
+            confirmButton = {
+                TextButton(onClick = { hdrFallbackAsk = null; proceedSdr() }) {
+                    Text(stringResource(R.string.timeline_hdr_unsupported_sdr))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { hdrFallbackAsk = null }) {
+                    Text(stringResource(R.string.timeline_hdr_unsupported_cancel))
+                }
+            },
+        )
+    }
     // The Device report route (owner spec 2026-11-14,
     // device_report_screen): the SAME full-screen pattern — a
     // rememberSaveable Boolean flag (rotation keeps the report open),
@@ -3460,6 +3481,8 @@ fun AppNav(
                         // the project's saved state, written NOW.
                         snapshotStore.save(project)
                         timelineBinding.flushLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.EXPORT_START)
+                        val exportSettings = ExportSettingsPrefs.load(context)
+                        val enqueue: (com.ritim.ritimcraw.data.timeline.TimelineProject) -> Unit = { queued ->
                         stores.exports.add(
                             ExportJob(
                                 id = "job-" + System.nanoTime(),
@@ -3473,18 +3496,37 @@ fun AppNav(
                                 state = State.QUEUED,
                                 outputName = ExportQueue.displayOutputName(title, Target.MP4),
                                 // R1.8: the row records its project (null on the legacy path).
-                                timeline = TimelineRef.capture(title, project, lease.projectId),
+                                timeline = TimelineRef.capture(title, queued, lease.projectId),
                                 // (E1) the timeline has no export sheet yet: it
                                 // exports with the MP4 settings the user last
                                 // chose in the clip export sheet (the default
                                 // preset when none), snapshotted now like the
                                 // grade. The DONE row reports what was made.
-                                settings = ExportSettingsPrefs.load(context),
+                                settings = exportSettings,
                             )
                         )
                         exportJobs = stores.exports.all()
                         queueKick += 1
                         enqueueFeedback()
+                        }
+                        // WP 5.9: an HDR delivery this device cannot encode asks first (SDR or cancel).
+                        val delivery = com.ritim.ritimcraw.export.HdrDelivery.of(project.output)
+                        val canDeliver = com.ritim.ritimcraw.export.HdrDelivery.deviceCanDeliver(
+                            delivery, exportSettings,
+                            (project.output.width / 2) * 2, (project.output.height / 2) * 2, project.output.rate.value,
+                            com.ritim.ritimcraw.export.DeviceEncoderFacts.all(), android.os.Build.VERSION.SDK_INT,
+                        )
+                        if (canDeliver) {
+                            enqueue(project)
+                        } else {
+                            hdrFallbackAsk = delivery.name to {
+                                enqueue(
+                                    project.copy(
+                                        output = project.output.copy(hdr = false, transfer = "sdr-video", colorSpace = "rec709"),
+                                    )
+                                )
+                            }
+                        }
                     },
                 )
                 // R1.10: a refused / failed save is visible (read-only banner).
