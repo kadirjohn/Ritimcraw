@@ -23,23 +23,63 @@ data class FilmSpec(
     val strength: Float = 1f,
     /** EV applied to the scene-linear input before the film's shaper. */
     val exposure: Float = 0f,
-    /** Placeholders for WP 6.4 (spatial passes): serialized, NOT rendered yet. */
-    val grain: Float = 0f,
-    val halation: Float = 0f,
-    val diffusion: Float = 0f,
+    /** WP 6.4 spatial passes (docs/FILM_STAGE.md §9): all amounts 0 = the 6.3 output, byte for byte. */
+    val grain: FilmGrain = FilmGrain(),
+    val halation: FilmHalation = FilmHalation(),
+    val diffusion: FilmDiffusion = FilmDiffusion(),
+    /** The grain's filmSeed (u32); null = derived from the owner (clip id / the project) at render time. */
+    val seed: Long? = null,
 ) {
     /** True when the stage changes pixels (a pair is named and the strength is above the gate). */
     val active: Boolean get() = packId.isNotBlank() && pairCode.isNotBlank() && strength > STRENGTH_GATE
 
-    /** The 6.4 knobs this build stores but does not render (for the report). */
-    val pendingSpatial: Boolean get() = grain != 0f || halation != 0f || diffusion != 0f
+    /** True when any spatial pass runs. */
+    val spatialActive: Boolean get() = grain.amount > STRENGTH_GATE || halation.amount > STRENGTH_GATE || diffusion.amount > STRENGTH_GATE
 
     companion object {
         const val SCHEMA_VERSION = 1
         const val STRENGTH_GATE = 0.0001f
         const val EXPOSURE_LIMIT = 8f
+
+        /** The filmSeed when none is stored: FNV-1a 32 of the owner's id (a clip id, or "project"). */
+        fun seedFor(ownerId: String): Long {
+            var h = 0x811c9dc5L
+            for (b in ownerId.encodeToByteArray()) {
+                h = (h xor (b.toLong() and 0xFF)) * 0x01000193L and 0xFFFFFFFFL
+            }
+            return h
+        }
     }
 }
+
+/**
+ * Sizes are millimetres / micrometres of FILM on a Super 35 frame (24.89 mm) spanning the image width, so
+ * the look is the same at any render resolution (rawedit::kFilmFrameWidthMm).
+ */
+data class FilmGrain(
+    /** 0..1; 1 = ±0.5 stop peak in the print's log2 (density) domain. */
+    val amount: Float = 0f,
+    /** Grain cell size, µm of film. */
+    val sizeUm: Float = 18f,
+    /** 0 = luminance grain only … 1 = independent per channel. */
+    val chroma: Float = 0.3f,
+)
+
+data class FilmHalation(
+    /** 0..1: red-weighted re-exposure of the blurred highlight mask. */
+    val amount: Float = 0f,
+    /** Gaussian sigma, mm of film. */
+    val radiusMm: Float = 0.25f,
+    /** Scene-linear luminance (after the film exposure) where halation starts. */
+    val threshold: Float = 1f,
+)
+
+data class FilmDiffusion(
+    /** 0..1: energy-preserving mix with the blurred image (a lens diffusion filter). */
+    val amount: Float = 0f,
+    /** Gaussian sigma, mm of film. */
+    val radiusMm: Float = 0.6f,
+)
 
 /** What a `film` value reads as. */
 sealed interface FilmSpecRead {
@@ -54,12 +94,15 @@ sealed interface FilmSpecRead {
  * The `film` value (D16 writer, D17 tolerance):
  *
  *   { "v": 1, "pack": "<pack id>", "pair": "<code>", "strength": 1.0, "exposure": 0.0,
- *     "grain": 0.0, "halation": 0.0, "diffusion": 0.0 }
+ *     "grain": {"amount":0.0,"size":18.0,"chroma":0.3}, "halation": {"amount":0.0,"radius":0.25,"threshold":1.0},
+ *     "diffusion": {"amount":0.0,"radius":0.6}, "seed": 123 }
  *
- * Every member is always written (byte-stable); unknown members of the previous value are carried over.
+ * Every member is always written (byte-stable) except `seed`, written only when stored; unknown members of
+ * the previous value are carried over. WP 6.4: a 6.3 bare number for grain/halation/diffusion reads as the
+ * amount with the default sizes (6.3 never rendered them).
  */
 object FilmSpecWire {
-    private val KNOWN = setOf("v", "pack", "pair", "strength", "exposure", "grain", "halation", "diffusion")
+    private val KNOWN = setOf("v", "pack", "pair", "strength", "exposure", "grain", "halation", "diffusion", "seed")
 
     fun read(v: JsonValue?): FilmSpecRead {
         if (v == null || v == JsonValue.Null) return FilmSpecRead.Absent
@@ -70,17 +113,42 @@ object FilmSpecWire {
         }
         val pack = (o["pack"] as? Str)?.value ?: return FilmSpecRead.Unreadable(v, "the film names no pack")
         val pair = (o["pair"] as? Str)?.value ?: return FilmSpecRead.Unreadable(v, "the film names no stock pair")
-        fun numOr(k: String, def: Float): Float =
-            (o[k] as? Num)?.asDouble()?.toFloat()?.takeIf { it.isFinite() } ?: def
+        fun numOr(src: Obj, k: String, def: Float): Float =
+            (src[k] as? Num)?.asDouble()?.toFloat()?.takeIf { it.isFinite() } ?: def
+        fun numOr(k: String, def: Float): Float = numOr(o, k, def)
+        // A spatial member: an object, or a 6.3 bare number (= the amount, default sizes).
+        fun spatial(k: String): Obj? = when (val x = o[k]) {
+            is Obj -> x
+            is Num -> Obj(linkedMapOf("amount" to x))
+            else -> null
+        }
+        val g = spatial("grain")
+        val h = spatial("halation")
+        val d = spatial("diffusion")
+        val dg = FilmGrain()
+        val dh = FilmHalation()
+        val dd = FilmDiffusion()
         return FilmSpecRead.Typed(
             FilmSpec(
                 packId = pack,
                 pairCode = pair,
                 strength = numOr("strength", 1f).coerceIn(0f, 1f),
                 exposure = numOr("exposure", 0f).coerceIn(-FilmSpec.EXPOSURE_LIMIT, FilmSpec.EXPOSURE_LIMIT),
-                grain = numOr("grain", 0f),
-                halation = numOr("halation", 0f),
-                diffusion = numOr("diffusion", 0f),
+                grain = if (g == null) dg else FilmGrain(
+                    amount = numOr(g, "amount", 0f).coerceIn(0f, 1f),
+                    sizeUm = numOr(g, "size", dg.sizeUm).coerceIn(2f, 200f),
+                    chroma = numOr(g, "chroma", dg.chroma).coerceIn(0f, 1f),
+                ),
+                halation = if (h == null) dh else FilmHalation(
+                    amount = numOr(h, "amount", 0f).coerceIn(0f, 1f),
+                    radiusMm = numOr(h, "radius", dh.radiusMm).coerceIn(0.01f, 5f),
+                    threshold = numOr(h, "threshold", dh.threshold).coerceIn(0.01f, 64f),
+                ),
+                diffusion = if (d == null) dd else FilmDiffusion(
+                    amount = numOr(d, "amount", 0f).coerceIn(0f, 1f),
+                    radiusMm = numOr(d, "radius", dd.radiusMm).coerceIn(0.01f, 5f),
+                ),
+                seed = (o["seed"] as? Num)?.asLong()?.and(0xFFFFFFFFL),
             ),
         )
     }
@@ -92,9 +160,12 @@ object FilmSpecWire {
         m["pair"] = Str(f.pairCode)
         m["strength"] = Num(num(f.strength))
         m["exposure"] = Num(num(f.exposure))
-        m["grain"] = Num(num(f.grain))
-        m["halation"] = Num(num(f.halation))
-        m["diffusion"] = Num(num(f.diffusion))
+        m["grain"] = Obj(linkedMapOf("amount" to Num(num(f.grain.amount)), "size" to Num(num(f.grain.sizeUm)), "chroma" to Num(num(f.grain.chroma))))
+        m["halation"] = Obj(
+            linkedMapOf("amount" to Num(num(f.halation.amount)), "radius" to Num(num(f.halation.radiusMm)), "threshold" to Num(num(f.halation.threshold))),
+        )
+        m["diffusion"] = Obj(linkedMapOf("amount" to Num(num(f.diffusion.amount)), "radius" to Num(num(f.diffusion.radiusMm))))
+        f.seed?.let { m["seed"] = Num.of(it) }
         (previous as? Obj)?.fields?.forEach { (k, x) -> if (k !in KNOWN) m.putIfAbsent(k, x) }
         return Obj(m)
     }

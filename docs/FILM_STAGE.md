@@ -1,15 +1,15 @@
-# Film per-pixel aşaması + FilmSpec (WP 6.3, 6.5)
+# Film aşaması + FilmSpec (WP 6.3, 6.4, 6.5)
 
 Plan: `docs/TIMELINE_REFRESH_PLAN.md` §2 D2, **D4**, **D5**, **D13**; Faz 6 WP 6.3/6.5. Önceki adımlar: `docs/FILM_PACK_FORMAT.md` (6.2 tablo + paket), `docs/PROJECT_GRADE.md` (5.2 proje aşaması), `docs/CLIP_GRADE_SNAPSHOT.md` (5.1).
 
 ## 1. Model (`data/grade2/FilmSpec.kt`)
 
-`FilmSpec(packId, pairCode, strength = 1, exposure = 0, grain = 0, halation = 0, diffusion = 0)`
+`FilmSpec(packId, pairCode, strength = 1, exposure = 0, grain, halation, diffusion, seed = null)` — uzamsal alanlar WP 6.4'te tipli (§9).
 
 * `strength` 0…1: baskı ile (pozlama öncesi) girdinin **DI'de** (çalışma uzayı) karışımı; 0 = kapalı. `exposure`: EV, film shaper'ından önce lineer kazanç (2^EV).
-* `grain/halation/diffusion`: 6.4'ün yer tutucuları — serileştirilir, **render edilmez** (rapor notu).
+* `grain/halation/diffusion`: WP 6.4 uzamsal geçişleri (§9); tümü 0 = 6.3 çıktısı bayt-eşit.
 * `active` = paket + çift adı var ve `strength > 0.0001`.
-* Tel: `{"v":1,"pack":…,"pair":…,"strength":…,"exposure":…,"grain":…,"halation":…,"diffusion":…}` — tüm üyeler her zaman yazılır; bilinmeyen üyeler korunur (D17); bozuk/yeni şema değer **olduğu gibi** kalır, render edilmez, raporlanır.
+* Tel: `{"v":1,"pack":…,"pair":…,"strength":…,"exposure":…,"grain":{"amount","size","chroma"},"halation":{"amount","radius","threshold"},"diffusion":{"amount","radius"},"seed"?}` — `seed` dışında tüm üyeler her zaman yazılır (6.3'ün çıplak sayısı `amount` olarak okunur); bilinmeyen üyeler korunur (D17); bozuk/yeni şema değer **olduğu gibi** kalır, render edilmez, raporlanır.
 * **Klip filmi** = `ClipGradeSnapshot.film`, klibin `grade` değerinde `snapshot`'ın yanındaki `film` üyesi. Library grade'inin parçası değildir (revizyona girmez); "Library rengini yeniden al" klibin filmini **korur**.
 * **Proje filmi** = `ProjectGrade.film` (`projectGrade.film`). Tek başına aktif bir proje filmi proje aşamasını çalıştırır (`engaged`).
 * D13: modelde yalnız paket id'si + çift kodu durur; veri kullanıcının içe aktardığı paketten (`FilmPackStore`) gelir.
@@ -59,4 +59,48 @@ Film baskısı **ekran-referanslıdır**: film çalışan karede çıkış yaln�
 1. Paket içe aktarılmış, klip filmli timeline export'u: film görünür, soluk/çift tonemap yok; filmsiz klipler önceki gibi.
 2. Proje filmi + bir klipte klip filmi: o klipte yalnız klip filmi (D5), diğerlerinde proje filmi.
 3. Paket silinmiş proje: export tamamlanır, rapor notu "film skipped".
-4. 4K export süresi (film = kare başına ek unpack/pack + 3D arama).
+4. 4K export süresi (film = kare başına ek unpack/pack + 3D arama; 6.4 uzamsal geçişlerle ek ~1,7–2,7×).
+5. (6.4) Halation/diffusion/grain açık export: halation yalnız parlak kenarlarda kırmızı-turuncu; grain kareler arasında değişir, aynı kare iki export'ta aynı; 1080p ve 4K export'ta grain'in tane boyu kareye oranla aynı.
+
+## 9. Uzamsal geçişler (WP 6.4)
+
+**Parametreler** (`FilmGrain/FilmHalation/FilmDiffusion`, C++ `FilmSpatial`):
+
+| Geçiş | Alanlar (varsayılan) | Kenet |
+| --- | --- | --- |
+| grain | `amount` 0, `size` 18 µm, `chroma` 0.3 | 0…1, 2…200 µm, 0…1 |
+| halation | `amount` 0, `radius` 0.25 mm (σ), `threshold` 1.0 (sahne-lineer luma, pozlama sonrası) | 0…1, 0.01…5 mm, 0.01…64 |
+| diffusion | `amount` 0, `radius` 0.6 mm (σ) | 0…1, 0.01…5 mm |
+
+**Fiziksel ölçek:** tüm boyutlar film milimetresi; görüntü **genişliği** = Super 35 kare genişliği `kFilmFrameWidthMm` = 24,89 mm. σ_px = radius × W / 24,89; grain hücresi = 24 890 / size hücre/genişlik. Böylece önizleme, klip çalışma karesi ve 4K export aynı görünür.
+
+**Sıra (`applyFilmStage`):**
+```
+709 → DWG lineer → [diffusion → halation] (negatif pozlaması, sahne-lineer, LUT'tan ÖNCE)
+  → ×2^EV → film LUT → strength karışımı (DI) → 709 → [grain] (baskı, log2 = yoğunluk alanı)
+```
+* **Diffusion** (lens filtresi, filmden önce): `x += amount·(blur(x) − x)` — enerji korunur.
+* **Halation** (filmde, tabandan yansıyan ışık): maske `max(Y·2^EV − threshold, 0)/2^EV` → bulanık → `+ amount·(1, 0.3, 0.05)·maske`. Eşik film pozlamasından sonra değerlendirilir.
+* **Gauss piramidi:** kutu küçültme ½ (σ < 6 px) veya ¼, ayrılabilir normalize Gauss (kenara kenet), bilineer büyütme. Halation maskesi tam çözünürlükte hesaplanıp küçültülür.
+* **Grain — karar: baskıda, karışımdan sonra.** Araştırma (§I) "negatif veya baskı yoğunluğu" der; baskı seçildi çünkü (1) GPU'da FILM_STAGE çıkışına ayrı bir geçiş olarak eklenir, LUT tablolarına dokunmaz; (2) `strength` grain'i soldurmaz (grain kendi `amount`'una sahip). Gürültü log2 alanında çarpımsal (`rgb·2^(n·amp)`), orta tonlara ağırlıklı (`0.2 + 3.2·e(1−e)`, e = luma^(1/2.4)).
+* **Determinizm:** `n = valueNoise(hash(filmSeed, kare, kanal), (x+½)/W·hücre, (y+½)/W·hücre)` — lowbias32 uint hash (GLSL'de bit-eşit), smoothstep değer gürültüsü. Aynı seed + kare + kare-normalize koordinat → aynı değer (pause/seek/export). Hücre pikselden küçükse genlik `min(1, hücre_px)` ile ölçeklenir → küçük render, büyük render'ın küçültülmüşüyle istatistiksel eşdeğer (ölçüm: kontrast oranı 0,85).
+* **filmSeed:** `FilmSpec.seed` (u32, kaydedilmişse); yoksa sahibin kimliğinin FNV-1a 32'si (klip filmi: klip id, proje filmi: `"project"`). Kare = **proje çıkış kare indeksi** (export'ta `done`).
+
+**D5 / zincir:** klip filmi ve proje filmi aynı `applyFilmStage`'i kullanır; klip filmi varsa proje filmi atlanır (6.3). Klip filminde geçişler klip çalışma karesinde (yerleşim tamponu boyutu — WP 6.4 düzeltmesi: 6.3 kareyi 1 satır olarak geçiriyordu), proje filminde kompozit sonrası kanvasta.
+
+**Bilinen sınırlar:** boşluk kareleri ve still'ler bir kez işlenir → grain o girişte donuk (still: girişin ilk karesi, boşluk: kare 0). Tekrarlanan kaynak karesi (yavaş çekim) klip filminin grain'ini tekrarlar. Klip yerleşimi kırpıyorsa fiziksel ölçek kırpılmamış klip karesine göredir.
+
+**GPU:** `GlesShaderSources.FILM_GRAIN` (FILM_STAGE çıkışından sonra) ve `FILM_BLUR` (piramit seviyesinde bir eksen); validator türleri `FILM_GRAIN`/`FILM_BLUR`. Önizleme bağlantısı **6.6**.
+
+**Testler:** `test_film_stage` — grain determinizmi + çözünürlükten bağımsız ölçek (paylaşılan vektör), halation enerji/sınır + sıfır düğme = 6.3 bit-eşit. `FilmSpatialShaderTest` — FILM_GRAIN transkripsiyonu C++ vektörüyle aynı; kontratlar.
+
+**Performans** (masaüstü Apple M3, `film_stage_eval --bench 3840 2160`, sentetik 49³, 1 kare, en iyi 3, 3 Aralık 2026):
+
+| Yapılandırma | ms/kare | 6.3'e ek |
+| --- | --- | --- |
+| 6.3 (uzamsal yok) | 138 | — |
+| + grain (chroma 0.3) | 255 | +117 |
+| + halation + diffusion | 275 | +138 |
+| üçü birden | 369 | +231 |
+
+Grain'in maliyeti piksel başına 4 gürültü (luma + 3 chroma) + `pow` + 3 `exp2`; `chroma` 0 iken 1 gürültü. Telefonda 4K export'ta ölçülecek (§8).

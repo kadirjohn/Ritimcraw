@@ -245,9 +245,6 @@ object ProjectGrades {
             notes += "project film: the print is display-referred — the output is a display encode only " +
                 "(the OpenDRT output is not applied, no second tonemap)"
         }
-        if (film?.pendingSpatial == true) {
-            notes += "project film: grain/halation/diffusion are stored but not rendered yet"
-        }
         val live = GradeV2Usage.activeNodes(ClipGradeV2(nodes = nodes))
         val wire: FloatArray? = if (live.isEmpty() && output.mode != OutputTransformV2.MODE_OPENDRT) {
             null

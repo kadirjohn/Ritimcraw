@@ -66,7 +66,7 @@ internal object TimelineColorParams {
         // (WP 6.3) A clip film owns the clip's look tail: the print is display-referred, so the legacy
         // tonemap and the stage-24 output LUT are not rendered (no second tonemap) and the frame takes the
         // working path (output stripped; the display encode comes after the composite).
-        val film = films?.args(render.film)
+        val film = films?.args(render.film, clipId)
         if (render.film?.active == true) {
             log?.invoke("timeline film: clip=$clipId pair=${render.film.pairCode} " + (if (film != null) "applied" else "skipped"))
         }

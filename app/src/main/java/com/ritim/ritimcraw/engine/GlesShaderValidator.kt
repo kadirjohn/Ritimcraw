@@ -129,6 +129,12 @@ object GlesShaderValidator {
 
         /** FILM_STAGE - GLSL ES 3.00 fragment, the WP 6.3 film per-pixel stage (rawedit::filmPixelDwg's twin). */
         FILM_STAGE("#version 300 es"),
+
+        /** FILM_GRAIN - GLSL ES 3.00 fragment, the WP 6.4 deterministic grain (rawedit::filmGrainPixel's twin). */
+        FILM_GRAIN("#version 300 es"),
+
+        /** FILM_BLUR - GLSL ES 3.00 fragment, the WP 6.4 separable Gaussian of halation/diffusion. */
+        FILM_BLUR("#version 300 es"),
     }
 
     /**
@@ -200,6 +206,8 @@ object GlesShaderValidator {
             Kind.RECOVERY_COMPOSITE -> recoveryCompositeProblems(stripped, out)
             Kind.CANVAS_TRANSFORM -> canvasTransformProblems(stripped, out)
             Kind.FILM_STAGE -> filmStageProblems(stripped, out)
+            Kind.FILM_GRAIN -> requireAll(stripped, out, FILM_GRAIN_CONTRACT)
+            Kind.FILM_BLUR -> requireAll(stripped, out, FILM_BLUR_CONTRACT)
         }
         return out
     }
@@ -2569,6 +2577,43 @@ object GlesShaderValidator {
         }
         if (s.contains("texture(uFilmLut")) out += "the film table must be tapped with texelFetch (tetrahedral), never texture()"
     }
+
+    private fun requireAll(s: String, out: MutableList<String>, required: List<Pair<String, String>>) {
+        for ((text, why) in required) {
+            if (!s.contains(text)) out += "missing `$text` ($why)"
+        }
+    }
+
+    /**
+     * FILM_GRAIN's contract (WP 6.4) — rawedit::filmGrainPixel bit-exact in its uint hash: lowbias32, the
+     * lattice mix, the 24-bit value, smoothstep value noise, frame-normalized coordinates (resolution free),
+     * the cell attenuation, the log2-domain multiply. Numbers: FilmSpatialShaderTest (shared C++ vector).
+     */
+    private val FILM_GRAIN_CONTRACT = listOf(
+        "uniform highp sampler2D uSrc;" to "the print, linear Rec.709",
+        "uniform uint uSeed;" to "filmSeed",
+        "uniform uint uFrame;" to "the project output frame",
+        "uniform float uCells;" to "grain cells across the frame width",
+        "x *= 0x7feb352du;" to "lowbias32 multiplier 1",
+        "x *= 0x846ca68bu;" to "lowbias32 multiplier 2",
+        "uint(ix) * 0x8da6b343u + uint(iy) * 0xd8163841u" to "the lattice mix",
+        "float(h >> 8u) * (2.0 / 16777216.0) - 1.0" to "the 24-bit lattice value",
+        "grainHash(uSeed ^ grainHash(uFrame * 4u + channel))" to "seed + frame + channel",
+        "vec2 g = (vec2(px) + 0.5) / w * uCells;" to "frame-normalized coordinates",
+        "float atten = min(1.0, w / uCells);" to "sub-pixel grain attenuation",
+        "rgb * exp2(n * amp)" to "the log2 (density) domain",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    /** FILM_BLUR's contract (WP 6.4) — FilmStage gaussian(): one axis, normalized taps, clamp to edge. */
+    private val FILM_BLUR_CONTRACT = listOf(
+        "uniform highp sampler2D uSrc;" to "the pyramid level",
+        "uniform ivec2 uAxis;" to "(1,0) then (0,1)",
+        "uniform float uSigma;" to "sigma in level pixels",
+        "float k = exp(-0.5 * float(i * i) / (uSigma * uSigma));" to "the Gaussian tap",
+        "ivec2 q = clamp(p + uAxis * i, ivec2(0), uSize - 1);" to "clamp to edge",
+        "oCol = acc / sum;" to "normalized taps",
+    )
 
     private fun warpProblems(s: String, out: MutableList<String>) {
         if (!s.contains("uniform highp sampler2D uSrc;")) {

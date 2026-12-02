@@ -7,16 +7,59 @@
 //
 // TABLE.f16: raw float16le table (log2 values, rgb_r_fastest); IN/OUT: raw
 // float32le DWG linear rows. Strength 1, exposure 0 (the table tier's setup).
+//
+//   film_stage_eval --bench W H   (WP 6.4: one frame's film stage time with
+//   and without the spatial passes, synthetic 49^3 table; not run by the gate)
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
 
+#include <rawedit/Develop.h>
 #include <rawedit/FilmStage.h>
 
+static int bench(int w, int h) {
+    const int n = 49;
+    std::vector<uint16_t> half(static_cast<size_t>(n) * n * n * 3, 0x3c00); // log2 value 1.0 (synthetic)
+    rawedit::FilmLut lut;
+    if (!rawedit::filmLutFromHalf(half.data(), half.size(), n, true, &lut)) return 2;
+    rawedit::ImageF base;
+    base.w = static_cast<uint32_t>(w);
+    base.h = static_cast<uint32_t>(h);
+    base.rgb.resize(static_cast<size_t>(w) * h * 3);
+    for (size_t i = 0; i < base.rgb.size(); ++i) base.rgb[i] = 0.02f + 2.0f * static_cast<float>((i * 2654435761u) % 1000) / 1000.0f;
+    auto run = [&](const char* name, const rawedit::FilmSpatial& s) {
+        double best = 1e9;
+        for (int rep = 0; rep < 3; ++rep) {
+            rawedit::ImageF img = base;
+            const auto t0 = std::chrono::steady_clock::now();
+            rawedit::applyFilmStage(img, rawedit::FilmParams(&lut, 0.0f, 1.0f, s));
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (ms < best) best = ms;
+        }
+        std::printf("%-22s %8.1f ms\n", name, best);
+    };
+    rawedit::FilmSpatial none, grain, optics, all;
+    grain.grain.amount = 0.5f;
+    optics.halation.amount = 0.5f;
+    optics.diffusion.amount = 0.3f;
+    all = optics;
+    all.grain = grain.grain;
+    std::printf("film stage %dx%d (best of 3)\n", w, h);
+    run("6.3 (no spatial)", none);
+    run("+ grain", grain);
+    run("+ halation+diffusion", optics);
+    run("+ all three", all);
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 4 && std::string(argv[1]) == "--bench") return bench(std::atoi(argv[2]), std::atoi(argv[3]));
     if (argc != 5) {
         std::fprintf(stderr, "usage: film_stage_eval TABLE.f16 SIZE IN.f32 OUT.f32\n");
         return 2;

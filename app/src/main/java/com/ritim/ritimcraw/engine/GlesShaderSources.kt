@@ -3833,4 +3833,108 @@ void main() {
     oCol = vec4(uFromDwg * filmStage(uToDwg * lin), 1.0);
 }
 """
+
+    /**
+     * WP 6.4 (docs/FILM_STAGE.md §9): deterministic film grain — the GPU twin of rawedit::filmGrainPixel
+     * (core/src/FilmStage.cpp). Runs after FILM_STAGE on its output (linear Rec.709 print); the uint hash is
+     * bit-exact with the C++ (GLSL ES 3.00 uint arithmetic wraps mod 2^32). Grain coordinates are
+     * frame-normalized (x / width), so the pattern is the same at any preview size. Preview wiring: WP 6.6.
+     */
+    const val FILM_GRAIN: String = """#version 300 es
+
+// Film grain (WP 6.4) - rawedit::filmGrainPixel's GPU twin.
+
+precision highp float;
+precision highp int;
+
+uniform highp sampler2D uSrc; // linear Rec.709 print (the FILM_STAGE output)
+uniform uint uSeed;           // filmSeed
+uniform uint uFrame;          // project output frame
+uniform float uAmount;        // 0..1
+uniform float uCells;         // grain cells across the frame width (24890 / size um)
+uniform float uChroma;        // 0..1
+uniform int uWidth;           // render width
+
+out vec4 oCol;
+
+uint grainHash(uint x) {
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+float grainLattice(uint base, int ix, int iy) {
+    uint h = grainHash(base ^ grainHash(uint(ix) * 0x8da6b343u + uint(iy) * 0xd8163841u));
+    return float(h >> 8u) * (2.0 / 16777216.0) - 1.0;
+}
+
+float grainNoise(uint channel, vec2 g) {
+    uint base = grainHash(uSeed ^ grainHash(uFrame * 4u + channel));
+    vec2 p0 = floor(g);
+    ivec2 i = ivec2(p0);
+    vec2 t = g - p0;
+    t = t * t * (3.0 - 2.0 * t);
+    float v00 = grainLattice(base, i.x, i.y);
+    float v10 = grainLattice(base, i.x + 1, i.y);
+    float v01 = grainLattice(base, i.x, i.y + 1);
+    float v11 = grainLattice(base, i.x + 1, i.y + 1);
+    float a = v00 + (v10 - v00) * t.x;
+    float b = v01 + (v11 - v01) * t.x;
+    return a + (b - a) * t.y;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec3 rgb = texelFetch(uSrc, px, 0).rgb;
+    float w = float(uWidth);
+    vec2 g = (vec2(px) + 0.5) / w * uCells;
+    float atten = min(1.0, w / uCells);
+    float lum = clamp((rgb.r + rgb.g + rgb.b) / 3.0, 0.0, 1.0);
+    float e = pow(lum, 1.0 / 2.4);
+    float weight = 0.2 + 3.2 * e * (1.0 - e);
+    float amp = 0.5 * uAmount * atten * weight;
+    float nl = grainNoise(0u, g);
+    vec3 n = vec3(nl);
+    if (uChroma > 0.0) {
+        n = nl + (vec3(grainNoise(1u, g), grainNoise(2u, g), grainNoise(3u, g)) - nl) * uChroma;
+    }
+    oCol = vec4(rgb * exp2(n * amp), 1.0);
+}
+"""
+
+    /**
+     * WP 6.4: one axis of the separable Gaussian of halation/diffusion (rawedit FilmStage gaussian()'s twin),
+     * run at the half/quarter-resolution pyramid level: normalized taps, clamp to edge. Preview wiring: 6.6.
+     */
+    const val FILM_BLUR: String = """#version 300 es
+
+// Film optics blur (WP 6.4) - one axis of the separable Gaussian.
+
+precision highp float;
+precision highp int;
+
+uniform highp sampler2D uSrc; // the pyramid level
+uniform ivec2 uSize;          // level size
+uniform ivec2 uAxis;          // (1,0) then (0,1)
+uniform float uSigma;         // sigma, level pixels
+uniform int uRadius;          // ceil(3 sigma), host-computed
+
+out vec4 oCol;
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 acc = vec4(0.0);
+    float sum = 0.0;
+    for (int i = -uRadius; i <= uRadius; ++i) {
+        float k = exp(-0.5 * float(i * i) / (uSigma * uSigma));
+        ivec2 q = clamp(p + uAxis * i, ivec2(0), uSize - 1);
+        acc += k * texelFetch(uSrc, q, 0);
+        sum += k;
+    }
+    oCol = acc / sum;
+}
+"""
 }
