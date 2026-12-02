@@ -601,6 +601,11 @@ fun AppNav(
                 },
                 gradeFor = { sourceId -> stores.grades.get(sourceId) },
                 lutPathFor = { id -> stores.luts.pathFor(id) },
+                // WP 5.1 (D14): every clip renders its OWN grade snapshot
+                // (the full v2 chain, the library export's parameters); a
+                // clip without one renders this — the source's FULL library
+                // grade, live (docs/CLIP_GRADE_SNAPSHOT.md §Export).
+                libraryGradeFor = { sourceId -> stores.grades.libraryGrade(sourceId) },
                 // S7 (brif 2026-11-27): the image engine's analysis
                 // pre-stage for the TIMELINE arm — the same urgent ensure
                 // the per-clip MP4 arm uses: a placed source whose grade
@@ -1433,6 +1438,15 @@ fun AppNav(
     val projectOpenFailedText = stringResource(R.string.project_open_failed)
     var timelineLease by remember {
         mutableStateOf<com.ritim.ritimcraw.data.project2.TimelineLease?>(null)
+    }
+    // WP 5.1 (D14, docs/CLIP_GRADE_SNAPSHOT.md): the library a timeline clip's
+    // grade snapshot is copied from — the source's FULL v2 library grade, and
+    // the LUT files that exist (a missing one is reported and bypassed).
+    val gradeLibrary = remember(stores) {
+        com.ritim.ritimcraw.data.timeline.GradeLibrary.of(
+            gradeFor = { id -> stores.grades.libraryGrade(id) },
+            lutExists = { id -> stores.luts.pathFor(id) != null },
+        )
     }
     LaunchedEffect(timelineOpen) {
         if (timelineOpen) {
@@ -2417,6 +2431,10 @@ fun AppNav(
             sourceId = source.id,
             sourceRange = FrameRange(0.0, duration),
             timelineRange = FrameRange(start, start + duration),
+            // WP 5.1: the clip copies its source's library grade NOW.
+            grade = com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.snapshotValue(
+                source.id, gradeLibrary, System.currentTimeMillis(),
+            ),
         )
         val audioTrackId = project.tracks
             .firstOrNull { it.kind == TrackKind.AUDIO }?.id
@@ -2431,6 +2449,7 @@ fun AppNav(
             val audioClip = clip.copy(
                 id = TimelineIds.newId(),
                 trackId = audioTrackId,
+                grade = null, // the audio half carries no grade
             )
             // The AddClipPair apply rule: the video half carries the link.
             project.copy(clips = project.clips + clip.copy(linkedAudioId = audioClip.id) + audioClip)
@@ -3300,8 +3319,15 @@ fun AppNav(
                 // route, nothing to crossfade between), TimelineScreen
                 // owns its own back handling (save + close), and the
                 // sources list feeds the add-clip picker.
+                // WP 5.1: the snapshot rules at the store boundary — the
+                // D14 migration on load, the freeze of newly added clips
+                // on save (remembered per lease: the screen's history is
+                // keyed on the store instance).
+                val snapshotStore = remember(lease) {
+                    com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.store(lease.timeline, { gradeLibrary })
+                }
                 TimelineScreen(
-                    store = lease.timeline,
+                    store = snapshotStore,
                     sources = sources,
                     metadata = stores.metadata,
                     audio = lease.audio,
@@ -3372,19 +3398,26 @@ fun AppNav(
                     // the projects model lands later), so the honest
                     // name is the localized screen title, used for the
                     // output file name and the row label.
-                    onExportTimeline = { project ->
+                    onExportTimeline = { unfrozen ->
                         val title = timelineTitleText
+                        // WP 5.1: clips added in this session take their
+                        // grade snapshot now, so the queued job renders
+                        // exactly what is saved (never a later library edit).
+                        val project = com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.attachMissing(
+                            unfrozen, gradeLibrary, System.currentTimeMillis(),
+                        )
                         // WP 1.3 flush policy: the exported state is also
                         // the project's saved state, written NOW.
-                        lease.timeline.save(project)
+                        snapshotStore.save(project)
                         timelineBinding.flushLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.EXPORT_START)
                         stores.exports.add(
                             ExportJob(
                                 id = "job-" + System.nanoTime(),
                                 sourceId = "timeline",
                                 // The per-clip grade field is unused by
-                                // the timeline walk (grades resolve per
-                                // SOURCE at run time); neutral default.
+                                // the timeline walk (WP 5.1: every clip
+                                // renders its own snapshot from the
+                                // queued project); neutral default.
                                 snapshot = GradeK(),
                                 target = Target.MP4,
                                 state = State.QUEUED,
