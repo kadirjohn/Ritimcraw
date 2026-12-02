@@ -1024,6 +1024,8 @@ fun TimelineScreen(
         // changes only when clips are actually added/removed — the set's
         // equality absorbs the per-frame churn.
         val filmstripCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+        // WP 4.5: the audio blocks' waveforms (closed with the screen).
+        val waveforms = rememberTimelineWaveforms(sources)
         // (audit F1 + TL-M4a follow-up F2) The screen-level in-flight decode
         // lock: clips of the SAME source composing in the same frame share one
         // decode. A snapshot-state set: a waiting sibling observes its release
@@ -1596,6 +1598,8 @@ fun TimelineScreen(
                                 actions = surfaceActions,
                                 onViewportChanged = onViewportChanged,
                                 modifier = Modifier.fillMaxSize(),
+                                waveforms = waveforms,
+                                audioProject = audioProject,
                             )
                             // The round "+" at the last video clip's end: a
                             // SIBLING overlay of the surface (never under its

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -74,6 +75,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
+import com.ritim.ritimcraw.data.audio.AudioProject
+import com.ritim.ritimcraw.data.audio.WaveformMapping
+import com.ritim.ritimcraw.data.timeline.ClipAudioState
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOps
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
@@ -142,6 +146,9 @@ internal val LaneSpacing = 4.dp
  * for narrow clips — TimelineGestures.edgeHit).
  */
 internal val TrimHitZone = 48.dp
+
+/** One waveform column's width (WP 4.5): ~2 px on a phone, crisp and cheap. */
+private val WaveformColumn = 1.dp
 
 /** A clip block's corner radius. */
 private val BlockCorner = 8.dp
@@ -308,6 +315,10 @@ internal fun TimelineSurface(
     actions: State<SurfaceActions>,
     onViewportChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    // WP 4.5: the audio blocks' waveforms (none by default) and the clip
+    // audio rows whose gain scales them / whose mute dims them.
+    waveforms: TimelineWaveforms = TimelineWaveforms.None,
+    audioProject: AudioProject = AudioProject(),
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
@@ -365,6 +376,8 @@ internal fun TimelineSurface(
                         filmstripInFlight = filmstripInFlight,
                         sourceThumbnailAt = sourceThumbnailAt,
                         actions = actions,
+                        waveforms = waveforms,
+                        audioProject = audioProject,
                     )
                 }
             }
@@ -858,6 +871,8 @@ private fun TimelineTrackLane(
     filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
     actions: State<SurfaceActions>,
+    waveforms: TimelineWaveforms,
+    audioProject: AudioProject,
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
@@ -893,6 +908,10 @@ private fun TimelineTrackLane(
                     // audio row would duplicate the video lane's look a lane
                     // below (visual noise, no information).
                     showFilmstrip = trackKind == TrackKind.VIDEO,
+                    // WP 4.5: an AUDIO block (an independent audio clip, or a
+                    // linked video's audio half — both live on the audio
+                    // track) draws its source's waveform.
+                    showWaveform = trackKind == TrackKind.AUDIO,
                     selected = clip.id == selectedClipId,
                     // Known source → its display name; a source since
                     // removed from the Library → its raw id (honest);
@@ -904,6 +923,12 @@ private fun TimelineTrackLane(
                     filmstripInFlight = filmstripInFlight,
                     sourceThumbnailAt = sourceThumbnailAt,
                     actions = actions,
+                    waveforms = waveforms,
+                    audioState = if (trackKind == TrackKind.AUDIO) {
+                        ClipAudioState.of(audioProject.clip(clip.id))
+                    } else {
+                        ClipAudioState.UNITY
+                    },
                 )
             }
         }
@@ -946,6 +971,9 @@ private fun ClipBlock(
     filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
     actions: State<SurfaceActions>,
+    showWaveform: Boolean = false,
+    waveforms: TimelineWaveforms = TimelineWaveforms.None,
+    audioState: ClipAudioState = ClipAudioState.UNITY,
 ) {
     val density = LocalDensity.current
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
@@ -1042,6 +1070,48 @@ private fun ClipBlock(
                                 contentDescription = filmstripDescription
                             },
                     )
+                }
+                // (WP 4.5) The waveform: an audio block's source envelope,
+                // over the fill and under the cue strips / label. Only the
+                // VISIBLE slice is read (the slice offset maps through the
+                // clip's trim into source samples); the provider's revision
+                // is read in DRAW, so a waveform arriving or growing
+                // (partial generation) redraws this block only. No waveform
+                // (none yet / no audio track / failed) draws nothing: the
+                // plain block stays.
+                val waveSource = clip.sourceId
+                if (showWaveform && waveSource != null) {
+                    DisposableEffect(waveforms, waveSource) {
+                        waveforms.acquire(waveSource)
+                        onDispose { waveforms.release(waveSource) }
+                    }
+                    val scratch = remember { WaveformDrawScratch() }
+                    val waveColor = (
+                        if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        ).copy(alpha = if (audioState.muted) 0.2f else 0.45f)
+                    val gain = WaveformMapping.visualGain(audioState)
+                    val columnPx = with(density) { WaveformColumn.toPx() }.coerceAtLeast(1f)
+                    val sourceStart = clip.sourceRange.start
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        @Suppress("UNUSED_VARIABLE")
+                        val rev = waveforms.revision // redraw when a waveform changes
+                        val wf = waveforms.waveform(waveSource) ?: return@Canvas
+                        drawWaveformSlice(
+                            waveform = wf,
+                            scratch = scratch,
+                            sourceStartFrame = sourceStart,
+                            sliceOffsetPx = sliceOffset(),
+                            pxPerFrame = pxPerFrame,
+                            fps = fps,
+                            gain = gain,
+                            color = waveColor,
+                            columnPx = columnPx,
+                        )
+                    }
                 }
                 // (F4-1) The cue mini-strips: every cue the clip carries
                 // shows as a thin block at the top edge, positioned by the
