@@ -189,8 +189,10 @@ data class TimelineExportPlan(
             }
 
             val totalFrames = ceil(TimelineOps.resolveLength(project)).toInt().coerceAtLeast(0)
+            // WP 3.1: a HIDDEN video track's clips are not walked — their span renders
+            // black (one-layer composite: nothing sits underneath), the length is unchanged.
             val videoTrackIds = project.tracks
-                .filter { it.kind == TrackKind.VIDEO }
+                .filter { it.kind == TrackKind.VIDEO && !it.hidden }
                 .map { it.id }
                 .toSet()
             val audioTrackIds = project.tracks

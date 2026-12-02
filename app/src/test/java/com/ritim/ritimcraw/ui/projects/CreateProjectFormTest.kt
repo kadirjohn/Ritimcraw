@@ -181,7 +181,8 @@ class CreateProjectFormTest {
         val p = plan.request.project
         assertTrue(plan.request.autoNumber)
         assertEquals(proposed, plan.request.name)
-        assertEquals(listOf(TrackKind.VIDEO, TrackKind.AUDIO), p.tracks.map { it.kind })
+        // WP 3.1: a created project carries the default 3 audio tracks (docs/TRACKS.md §3).
+        assertEquals(listOf(TrackKind.VIDEO, TrackKind.AUDIO, TrackKind.AUDIO, TrackKind.AUDIO), p.tracks.map { it.kind })
         assertTrue(p.clips.isEmpty())
         assertEquals(1920 to 1080, p.output.width to p.output.height)
         assertEquals(24, p.output.fps)
