@@ -160,6 +160,16 @@ class MediaPanelModelTest {
     }
 
     @Test
+    fun single_pick_replaces_the_selection_and_ignores_an_offline_row() {
+        // WP 2.4: the create sheet's "start from video" picks ONE video.
+        val rows = items(MediaPanelType.VIDEO, offline = mapOf("v1" to MediaOffline.NOT_FOUND)).associateBy { it.id }
+        val picked = MediaPanelSelection(listOf("x", "y")).only(rows.getValue("v2"))
+        assertEquals(listOf("v2"), picked.ids)
+        assertEquals(listOf("v2"), picked.only(rows.getValue("v2")).ids) // a second tap keeps it
+        assertSame(picked, picked.only(rows.getValue("v1")))
+    }
+
+    @Test
     fun an_offline_row_cannot_be_checked_but_a_checked_one_can_be_unchecked() {
         val offlineRow = items(MediaPanelType.VIDEO, offline = mapOf("v1" to MediaOffline.NOT_FOUND)).first { it.id == "v1" }
         assertEquals(0, MediaPanelSelection().toggle(offlineRow).size)

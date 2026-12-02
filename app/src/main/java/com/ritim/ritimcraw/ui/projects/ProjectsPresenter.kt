@@ -11,7 +11,6 @@ import com.ritim.ritimcraw.data.project2.ProjectPill
 import com.ritim.ritimcraw.data.project2.ProjectSummary
 import com.ritim.ritimcraw.data.project2.ProjectsRules
 import com.ritim.ritimcraw.data.project2.TimelineProjectBinding
-import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TimelineWire
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -210,16 +209,22 @@ internal class ProjectsPresenter(
     }
 
     /**
-     * "Yeni proje" (quick create): an empty project named [baseName]
-     * (numbered when that is taken: "… 2", "… 3"), then opened by id.
-     * The detailed create sheet is WP 2.4.
+     * The create sheet's "Create" (WP 2.4, docs/CREATE_PROJECT.md): writes
+     * [request]'s timeline (output settings + the first video, if any) in
+     * the project's FIRST revision, then opens it by id. A kept proposal
+     * ([CreateProjectRequest.autoNumber]) is re-numbered from [baseName]
+     * against the live names NOW, so two quick creates never share a name.
      */
-    fun createQuick(baseName: String): Job = mutate(ProjectsAction.CREATE) {
-        val name = ProjectsRules.numbered(baseName, liveNames())
-        val sections = mapOf(TimelineProjectBinding.TIMELINE_SECTION to (TimelineWire.encodeSection(TimelineStore.defaultProject()) as JsonValue))
+    fun create(request: CreateProjectRequest, baseName: String): Job = mutate(ProjectsAction.CREATE) {
+        val name = if (request.autoNumber) ProjectsRules.numbered(baseName, liveNames()) else request.name
+        val sections = mapOf(TimelineProjectBinding.TIMELINE_SECTION to (TimelineWire.encodeSection(request.project) as JsonValue))
         val meta = repo.create(name, sections)
         _events.trySend(ProjectsEvent.Open(meta.id.value))
     }
+
+    /** The name the create sheet proposes: [baseName] numbered against the rows on screen (re-checked at write). */
+    fun proposedName(baseName: String): String =
+        ProjectsRules.numbered(baseName, _state.value.rows.filterIsInstance<ProjectRow.Project>().map { it.summary.name })
 
     /** Renames [id]; the sheet shows [RenameResult.Invalid] inline and stays open. */
     suspend fun rename(id: ProjectId, raw: String): RenameResult {

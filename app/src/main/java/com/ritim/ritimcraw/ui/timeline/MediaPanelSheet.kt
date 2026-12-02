@@ -126,6 +126,9 @@ internal fun MediaPanelHost(
     requestThumbnail: suspend (MediaSource) -> Unit,
     folderHost: MediaPanelFolderHost?,
     onAdd: (MediaPanelType, List<MediaSource>) -> Boolean,
+    // WP 2.4: the create-project sheet's "start from video" — ONE pick
+    // (a tap replaces the selection), titled and confirmed as a choice.
+    single: Boolean = false,
 ) {
     val type = MediaPanelStage.typeOf(stage)
     val typeKey = type?.name
@@ -195,6 +198,8 @@ internal fun MediaPanelHost(
                 val ids = MediaPanelModel.importedSourceIds(importedUris, latestSources)
                 val fresh = MediaPanelModel.items(latestSources, type, "", usedSourceIds, projectOffline)
                 selection = selection.adopt(ids, fresh.filter { it.selectable }.mapTo(HashSet()) { it.id })
+                // Single pick: the last imported file is the choice.
+                if (single && selection.size > 1) selection = MediaPanelSelection(listOf(selection.ids.last()))
                 importedUris = emptyList()
                 tab = MediaPanelTab.LIBRARY
                 browserTree = null
@@ -213,7 +218,8 @@ internal fun MediaPanelHost(
         items = items,
         hasAnyOfType = allItems.isNotEmpty(),
         selection = selection,
-        onToggle = { selection = selection.toggle(it) },
+        onToggle = { selection = if (single) selection.only(it) else selection.toggle(it) },
+        single = single,
         thumbnailAt = thumbnailAt,
         thumbnailRevision = thumbnailRevision,
         requestThumbnail = requestThumbnail,
@@ -322,6 +328,7 @@ private fun MediaPanelSheet(
     onChooseFolder: () -> Unit,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
+    single: Boolean = false,
 ) {
     val thumbCache = rememberAddClipThumbCache()
     // TL-S2 (kept from the old picker): ask for each missing thumbnail ONE AT
@@ -352,7 +359,7 @@ private fun MediaPanelSheet(
     val addable = type.addable
 
     RitimSheet(
-        title = stringResource(panelTitleRes(type)),
+        title = stringResource(if (single) R.string.media_panel_title_pick_video else panelTitleRes(type)),
         onDismiss = onDismiss,
         size = RitimSheetSize.Tall,
         footer = {
@@ -374,7 +381,13 @@ private fun MediaPanelSheet(
                 enabled = addable && selection.size > 0,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(stringResource(R.string.media_panel_add_count, selection.size))
+                Text(
+                    if (single) {
+                        stringResource(R.string.media_panel_choose)
+                    } else {
+                        stringResource(R.string.media_panel_add_count, selection.size)
+                    },
+                )
             }
         },
     ) {

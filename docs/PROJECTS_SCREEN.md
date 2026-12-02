@@ -19,11 +19,12 @@ Projects sekmesi
       │     ├─ Yeniden adlandır → RitimSheet + metin alanı (kirli koruma, satır içi hata)
       │     ├─ Çoğalt          → "<ad> kopyası" (alınmışsa "<ad> kopyası 2"…)
       │     └─ Sil             → soft-delete + snackbar "“<ad>” silindi  [Geri al]"
-      └─ Yeni proje   → "İsimsiz proje" (alınmışsa "İsimsiz proje 2"…) boş proje → timeline o id ile açılır
+      └─ Yeni proje   → oluşturma sheet'i (WP 2.4, [CREATE_PROJECT.md](CREATE_PROJECT.md)): ad önerisi "İsimsiz proje"
+                        (alınmışsa "İsimsiz proje 2"…), Boş proje / Videodan başlat → "Oluştur" → timeline o id ile açılır
 ```
 
 * "Open timeline" metni ve dizgesi (`projects_open_timeline`) kaldırıldı. Göçle oluşan "İsimsiz proje" sıradan bir satırdır.
-* Ayrıntılı oluşturma sheet'i (çözünürlük/fps/ilk video) WP 2.4'tür; bugünkü "Yeni proje" **hızlı oluştur**dur (varsayılan timeline: `TimelineStore.defaultProject()`).
+* Ayrıntılı oluşturma sheet'i (çözünürlük/fps/ilk video) **WP 2.4'te geldi** ([CREATE_PROJECT.md](CREATE_PROJECT.md)); 1.5'in hızlı oluşturma yolu (`createQuick`) kaldırıldı — sheet'in varsayılanları boş projedir, "Yeni proje" → "Oluştur" iki dokunuştur.
 
 ## 2. Liste modeli
 
@@ -73,7 +74,7 @@ ekran çıkışında hâlâ koşan `releaseLater` işleri beklenir, projenin kir
 
 | Eylem | Kural |
 | --- | --- |
-| **Yeni proje** | ad = `ProjectsRules.numbered(projects_default_name, canlı adlar)`; `repo.create(ad, {timeline: varsayılan})`; `Open(id)` olayı. |
+| **Yeni proje** | (WP 2.4) sheet önerisi `proposedName` = `ProjectsRules.numbered(projects_default_name, ekrandaki adlar)`; "Oluştur" → `create(request, base)`: öneri korunduysa ad yazım anında canlı adlara karşı yeniden numaralanır; `repo.create(ad, {timeline: sheet'in projesi})` (ilk video dahil, tek revizyon); `Open(id)` olayı. |
 | **Yeniden adlandır** | `ProjectNames.normalize` önce: `BLANK` "Bir ad girin", `TOO_LONG` "En fazla 100 karakter kullanın", `INVALID_CHARACTERS` "Ad, kaydedilemeyen karakterler içeriyor" — sheet açık kalır, hata alanın altında. Aynı ad (kırpılmış) → yazım yok. Başka hata → sheet kapanır + snackbar. |
 | **Çoğalt** | `ProjectsRules.copyName(ad, "%1$s kopyası", canlı adlar)`; `repo.duplicate` (yeni id, rev 1, medya kopyalanmaz). |
 | **Sil** | `repo.softDelete`; satır hemen kalkar; `Deleted(id, ad)` → snackbar "Geri al" (uzun süre) → `repo.restore`. Çöp kutusu UI'ı yok. |
@@ -117,7 +118,7 @@ Hatalar fırlatılmaz: `Failed(CREATE | DUPLICATE | DELETE | RESTORE)` → snack
 
 ## 8. 2.4 ve sonrası için notlar
 
-* **2.4 (oluşturma sheet'i):** `ProjectsPresenter.createQuick` yerine sheet'in sonucu (ad, çözünürlük, fps, ilk video) ile `repo.create(ad, {timeline: ayarlı proje})` → aynı `Open(id)` olayı. Ad önerisi `ProjectsRules.numbered(projects_default_name, …)` ile aynı kalabilir. İlk video verilirse klip eklemesi oluşturma ile aynı yazımda yapılmalı (boş projenin ayrı bir revizyonu olmasın).
+* **2.4 (oluşturma sheet'i) — YAPILDI** ([CREATE_PROJECT.md](CREATE_PROJECT.md)). Planlama notu: `ProjectsPresenter.createQuick` yerine sheet'in sonucu (ad, çözünürlük, fps, ilk video) ile `repo.create(ad, {timeline: ayarlı proje})` → aynı `Open(id)` olayı. Ad önerisi `ProjectsRules.numbered(projects_default_name, …)` ile aynı kalabilir. İlk video verilirse klip eklemesi oluşturma ile aynı yazımda yapılmalı (boş projenin ayrı bir revizyonu olmasın).
 * Timeline export adı hâlâ `timeline_export_name` (sabit "Timeline"); proje adı kiralamada var (`repo.open(id).meta.name`) — dışa aktarma adını projeye bağlamak 2.x işi.
 * Çakışma kopyasına geçen kiralama son açılan kaydını güncellemez (kopya listede görünür; bir sonraki açılış kaydı düzeltir).
 * Çöp kutusu UI'ı istenirse: `repo.listDeleted()` + `restore` hazır; purge süresi `ProjectsRules.PURGE_AFTER_MS`.

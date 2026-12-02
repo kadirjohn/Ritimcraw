@@ -39,6 +39,11 @@ Medya paneli: [Kitaplık | Klasör]   başlık: "Video ekle" / "Ses ekle" / "Res
 Durum (`MediaPanelStage`, `rememberSaveable`): `null` / `"PICKER"` / tür adı. Seçim, sekme ve arama tür başına
 saklanır (`rememberSaveable(type)`); panel kapanınca ve başarılı eklemeden sonra sıfırlanır.
 
+**Tek seçim kipi (WP 2.4):** `MediaPanelHost(..., single = true)` — proje oluşturma sheet'inin "Videodan
+başlat"ı. Dokunuş seçimi değiştirir (`MediaPanelSelection.only`), başlık "Video seçin", alt çubuk "Seç";
+Klasör sekmesinden dönüşte içe aktarılanların sonuncusu seçili gelir. "Projede" rozeti yok (henüz proje yok),
+çevrimdışı = Kitaplık erişimi. Ayrıntı: [CREATE_PROJECT.md](CREATE_PROJECT.md).
+
 ## 2. Liste kuralları (`MediaPanelModel.items`)
 
 - **Tür filtresi** Kitaplığın kendi filtresiyle aynı: Video = MCRAW + ENCODED, Ses = AUDIO, Resim = IMAGE.
