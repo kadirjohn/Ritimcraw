@@ -78,13 +78,11 @@ object SourceKindRules {
     fun canExport(kind: SourceKind): Boolean = isVideo(kind)
 
     /**
-     * WP 3.2's ONE switch for image clips (docs/MEDIA_PANEL.md §6): while
-     * false, the media panel lists the Library's images but its "Add" stays
-     * disabled with the "image clips arrive in the next update" note. WP 3.2
-     * flips this to true (and nothing else in the panel) once the timeline
-     * can render an image clip.
+     * WP 3.2's ONE switch for image clips (docs/MEDIA_PANEL.md §6). On since
+     * WP 3.2 merged (still clips render in preview and export); while it was
+     * false the panel listed images with "Add" disabled.
      */
-    const val IMAGE_CLIPS_ENABLED: Boolean = false
+    const val IMAGE_CLIPS_ENABLED: Boolean = true
 
     /**
      * May be placed on the timeline by the media panel (WP 2.3): video

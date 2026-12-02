@@ -47,10 +47,10 @@ class SourceKindRulesTest {
             assertFalse("$k metadata", SourceKindRules.hasVideoMetadata(k))
         }
         assertTrue(SourceKindRules.canAttachGyro(SourceKind.MCRAW))
-        // WP 2.3: the media panel places audio; images wait for WP 3.2's one switch.
+        // WP 2.3 places audio; WP 3.2 turned image clips on (still clips).
         assertTrue(SourceKindRules.canAddToTimeline(SourceKind.AUDIO))
         assertEquals(SourceKindRules.IMAGE_CLIPS_ENABLED, SourceKindRules.canAddToTimeline(SourceKind.IMAGE))
-        assertFalse(SourceKindRules.canAddToTimeline(SourceKind.IMAGE))
+        assertTrue(SourceKindRules.canAddToTimeline(SourceKind.IMAGE))
         assertFalse(SourceKindRules.canAddToTimeline(SourceKind.UNKNOWN))
         assertFalse(SourceKindRules.canAttachGyro(SourceKind.ENCODED))
     }

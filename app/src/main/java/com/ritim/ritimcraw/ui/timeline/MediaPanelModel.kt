@@ -9,6 +9,7 @@ import com.ritim.ritimcraw.data.VideoTree
 import com.ritim.ritimcraw.data.project2.MediaState
 import com.ritim.ritimcraw.data.timeline.ClipKind
 import com.ritim.ritimcraw.data.timeline.FrameRange
+import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineProject
@@ -412,7 +413,22 @@ object MediaPanelPlanner {
                     from = clip.timelineRange.end
                 }
             }
-            MediaPanelType.IMAGE -> return null
+            MediaPanelType.IMAGE -> {
+                // WP 3.2 still clips (docs/STILL_CLIPS.md §8): each image becomes
+                // a still on the video track, 3 s by default; the first one goes to
+                // the playhead if that span is free, every next one right after the
+                // previous still (StillClips falls back to the track end when the
+                // span is taken, like the video add).
+                var from = playhead
+                for (s in sources) {
+                    val edit = StillClips.addStillEdit(current, s, from, newId()) ?: continue
+                    current = edit.apply(current)
+                    edits.add(edit)
+                    placed.add(edit.clip)
+                    from = edit.clip.timelineRange.end
+                }
+                if (edits.isEmpty()) return null
+            }
         }
         val edit = edits.singleOrNull() ?: TimelineEdit.Batch(edits)
         return MediaAddPlan(edit = edit, placed = placed, selectClipId = placed.last().id)

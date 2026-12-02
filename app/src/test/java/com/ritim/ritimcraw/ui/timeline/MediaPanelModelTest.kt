@@ -70,16 +70,16 @@ class MediaPanelModelTest {
         assertTrue(MediaPanelType.VIDEO.addable)
         assertTrue(MediaPanelType.AUDIO.addable)
         assertEquals(SourceKindRules.IMAGE_CLIPS_ENABLED, MediaPanelType.IMAGE.addable)
-        assertFalse("image clips stay off until WP 3.2", MediaPanelType.IMAGE.addable)
+        assertTrue("image clips are on since WP 3.2", MediaPanelType.IMAGE.addable)
     }
 
     @Test
-    fun image_rows_are_listed_but_never_selectable_while_image_clips_are_off() {
+    fun image_rows_are_selectable_now_that_image_clips_are_on() {
         val row = items(MediaPanelType.IMAGE).single()
-        assertFalse(row.typeAddable)
+        assertTrue(row.typeAddable)
         assertNull(row.offline)
-        assertFalse(row.selectable)
-        assertEquals(0, MediaPanelSelection().toggle(row).size)
+        assertTrue(row.selectable)
+        assertEquals(1, MediaPanelSelection().toggle(row).size)
     }
 
     // ---- search + order ------------------------------------------------------

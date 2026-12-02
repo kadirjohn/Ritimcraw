@@ -191,8 +191,16 @@ class MediaPanelPlannerTest {
     // ---- refusals ------------------------------------------------------------
 
     @Test
-    fun images_are_not_placeable_before_wp_3_2() {
-        assertNull(plan(project(), MediaPanelType.IMAGE, listOf(image("i"))))
+    fun images_become_3_second_stills_from_the_playhead_one_after_another() {
+        val p = plan(project(), MediaPanelType.IMAGE, listOf(image("i1"), image("i2")), playhead = 30.0)!!
+        assertEquals(2, p.placed.size)
+        val (a, b) = p.placed
+        assertEquals(ClipKind.IMAGE, a.kind)
+        assertEquals("v", a.trackId)
+        assertEquals(FrameRange(30.0, 120.0), a.timelineRange) // 3 s at 30 fps
+        assertEquals(FrameRange(120.0, 210.0), b.timelineRange)
+        assertEquals(b.id, p.selectClipId)
+        assertTrue(p.edit is TimelineEdit.Batch)
     }
 
     @Test
