@@ -796,6 +796,24 @@
     <string name="timeline_tracks_expand">Şeritleri genişlet</string>
     <string name="timeline_tool_add">Ekle</string>
     <string name="timeline_tool_fit">Sığdır</string>
+    <string name="timeline_tool_frame">Kadraj</string>
+    <string name="timeline_frame_desc">Klibi kadrajla: taşı, yakınlaştır, döndür</string>
+    <string name="timeline_frame_done">Bitti</string>
+    <string name="timeline_frame_fit">Sığdır</string>
+    <string name="timeline_frame_fill">Doldur</string>
+    <string name="timeline_frame_rotate_90">90° döndür</string>
+    <string name="timeline_frame_flip_h">Yatay çevir</string>
+    <string name="timeline_frame_flip_v">Dikey çevir</string>
+    <string name="timeline_frame_reset">Sıfırla</string>
+    <string name="timeline_frame_original">Orijinale dön</string>
+    <string name="timeline_frame_values">Değerler</string>
+    <string name="timeline_frame_values_title">Kadraj değerleri</string>
+    <string name="timeline_frame_scale" formatted="false">Ölçek (sığdırmanın %\'si)</string>
+    <string name="timeline_frame_x" formatted="false">X ofseti (genişliğin %\'si)</string>
+    <string name="timeline_frame_y" formatted="false">Y ofseti (yüksekliğin %\'si)</string>
+    <string name="timeline_frame_angle">Açı (°)</string>
+    <string name="timeline_frame_cancel">İptal</string>
+    <string name="timeline_frame_apply">Uygula</string>
     <string name="timeline_tool_trim_start">Başı kırp</string>
     <string name="timeline_tool_trim_end">Sonu kırp</string>
     <string name="timeline_trim_start_to_playhead">Başlangıcı oynatma başına kırp</string>

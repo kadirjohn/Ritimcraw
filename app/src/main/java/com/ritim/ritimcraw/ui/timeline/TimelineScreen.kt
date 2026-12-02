@@ -1545,6 +1545,65 @@ fun TimelineScreen(
             }
         }
 
+        // ---- (WP 3.4) Frame mode: pan / pinch / rotate the selected picture clip ----
+        // FrameModeMath holds the rules, FrameModeOverlay.kt the gesture layer,
+        // overlay, toolbar and values sheet. A drag shows a LIVE transform
+        // (frameLive) and commits ONE SetClipTransform on release (one undo
+        // step); each toolbar command is one edit. Frame mode follows the
+        // selection: deselecting / selecting a non-picture clip leaves it.
+        var frameMode by rememberSaveable { mutableStateOf(false) }
+        var showFrameValues by rememberSaveable { mutableStateOf(false) }
+        var frameLive by remember { mutableStateOf<ClipTransform?>(null) }
+        var frameGuides by remember { mutableStateOf(emptySet<FrameModeMath.Guide>()) }
+        val frameRaw = remember { arrayOfNulls<ClipTransform>(1) }
+        val frameClip = selected?.takeIf { frameMode && FrameModeMath.canFrame(it) }
+        LaunchedEffect(frameMode, frameClip == null) {
+            if (frameMode && frameClip == null) {
+                frameMode = false
+                frameLive = null
+            }
+        }
+        BackHandler(enabled = frameMode) { frameMode = false }
+        // The clip the preview shows must BE the framed clip (else the gestures are off).
+        val shownClipId = clipAt?.clipId ?: stillAt?.clipId
+        val framedSource: com.ritim.ritimcraw.data.timeline.SourceFrame? = when {
+            frameClip == null || shownClipId != frameClip.id -> null
+            stillAt != null -> shownStill?.takeIf { it.first == stillAt.sourceId }?.second?.let {
+                StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
+            }
+            else -> previewFrame?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                val o = com.ritim.ritimcraw.data.timeline.SourceOrientation.fromDegrees(session?.orientationDeg ?: 0)
+                com.ritim.ritimcraw.data.timeline.SourceFrame(it.width, it.height, applied = o, metadata = o)
+            }
+        }
+        val frameCanvas = CanvasSize.of(project.output) ?: FallbackCanvas
+        fun committedTransform(id: String): ClipTransform = plan?.transformOf(id) ?: ClipTransform.DEFAULT
+        fun commitFrame(t: ClipTransform) {
+            val clip = frameClip ?: return
+            val current = project.clip(clip.id) ?: return
+            applyEdit(
+                TimelineEdit.SetClipTransform(
+                    clip.id,
+                    com.ritim.ritimcraw.data.timeline.ClipTransformWire.encode(t, current.transform),
+                ),
+            )
+        }
+        fun runFrameTool(tool: FrameTool) {
+            val clip = frameClip ?: return
+            val t = committedTransform(clip.id)
+            when (tool) {
+                FrameTool.DONE -> frameMode = false
+                FrameTool.FIT -> commitFrame(FrameModeMath.fit(t))
+                FrameTool.FILL -> commitFrame(FrameModeMath.fill(t))
+                FrameTool.ROTATE_90 -> commitFrame(FrameModeMath.rotate90(t))
+                FrameTool.FLIP_H -> commitFrame(FrameModeMath.flipHorizontal(t))
+                FrameTool.FLIP_V -> commitFrame(FrameModeMath.flipVertical(t))
+                FrameTool.RESET -> commitFrame(FrameModeMath.resetFraming(t))
+                FrameTool.ORIGINAL -> commitFrame(FrameModeMath.original())
+                FrameTool.VALUES -> if (framedSource != null) showFrameValues = true
+            }
+        }
+
         fun runTool(action: TimelineToolbarModel.Action) {
             val sel = project.clip(selectedClipId ?: "")
             when (action) {
@@ -1565,6 +1624,14 @@ fun TimelineScreen(
                 TimelineToolbarModel.Action.AUDIO -> showAudioSheet = true
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
                 TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
+                TimelineToolbarModel.Action.FRAME -> sel?.let {
+                    // The preview must show the clip: park the playhead inside it.
+                    isPlaying = false
+                    if (playheadFrame < it.timelineRange.start || playheadFrame >= it.timelineRange.end) {
+                        playheadFrame = it.timelineRange.start
+                    }
+                    frameMode = true
+                }
             }
         }
 
@@ -1625,8 +1692,9 @@ fun TimelineScreen(
                     ProjectCanvasPreview(
                         frame = f,
                         canvas = canvas,
-                        transform = (clipAt?.clipId ?: stillAt?.clipId)
-                            ?.let { plan?.transformOf(it) } ?: ClipTransform.DEFAULT,
+                        transform = frameLive?.takeIf { framedSource != null }
+                            ?: (clipAt?.clipId ?: stillAt?.clipId)
+                                ?.let { plan?.transformOf(it) } ?: ClipTransform.DEFAULT,
                         metadataOrientationDeg = session?.orientationDeg ?: 0,
                         contentDescription = stringResource(R.string.timeline_preview),
                         modifier = Modifier.fillMaxSize(),
@@ -1634,7 +1702,16 @@ fun TimelineScreen(
                         stillFrame = still?.let {
                             StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
                         },
+                        frameMode = framedSource != null,
                     ) {
+                        // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.
+                        if (framedSource != null && frameClip != null) {
+                            FrameModeCanvasOverlay(
+                                transform = frameLive ?: committedTransform(frameClip.id),
+                                source = framedSource,
+                                guides = frameGuides,
+                            )
+                        }
                         // (F4-1) The caption overlay: the movie's cue track
                         // at the playhead's frame, drawn OVER the canvas in
                         // the UI layer (the GPU preview chain untouched).
@@ -1652,6 +1729,43 @@ fun TimelineScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
+                    }
+                    // (WP 3.4) The Frame mode gesture layer over the whole preview region.
+                    if (framedSource != null && frameClip != null) {
+                        FrameModeGestureLayer(
+                            canvasAspect = canvas.aspect,
+                            onStart = {
+                                // FIT/FILL -> the identical CUSTOM placement: no jump.
+                                val base = com.ritim.ritimcraw.data.timeline.TransformMath.toCustom(
+                                    committedTransform(frameClip.id), framedSource,
+                                    frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+                                )
+                                frameRaw[0] = base
+                                frameGuides = FrameModeMath.snap(
+                                    base, framedSource, frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+                                ).guides
+                                frameLive = base
+                            },
+                            onGesture = { g ->
+                                val raw = frameRaw[0] ?: return@FrameModeGestureLayer
+                                val next = FrameModeMath.applyGesture(
+                                    raw, g.boxW, g.boxH, g.panX, g.panY, g.zoom, g.rotDeg, g.cx, g.cy,
+                                )
+                                frameRaw[0] = next
+                                val snapped = FrameModeMath.snap(
+                                    next, framedSource, frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+                                )
+                                if (FrameModeMath.shouldTick(frameGuides, snapped.guides)) tick()
+                                frameGuides = snapped.guides
+                                frameLive = snapped.transform
+                            },
+                            onEnd = {
+                                frameLive?.let(::commitFrame)
+                                frameRaw[0] = null
+                                frameLive = null
+                                frameGuides = emptySet()
+                            },
+                        )
                     }
                     if (f == null && displayProject.clips.isEmpty()) {
                         Text(
@@ -1786,13 +1900,21 @@ fun TimelineScreen(
                         if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
                     }
                 }
-                TimelineToolbar(
-                    selected = selected,
-                    hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
-                    hasClips = displayProject.clips.isNotEmpty(),
-                    playhead = playheadProvider,
-                    actions = chromeActions,
-                )
+                if (frameClip != null) {
+                    // (WP 3.4) Frame mode's tools replace the clip toolbar.
+                    FrameModeToolbar(
+                        mode = (frameLive ?: committedTransform(frameClip.id)).mode,
+                        onTool = ::runFrameTool,
+                    )
+                } else {
+                    TimelineToolbar(
+                        selected = selected,
+                        hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
+                        hasClips = displayProject.clips.isNotEmpty(),
+                        playhead = playheadProvider,
+                        actions = chromeActions,
+                    )
+                }
             }
         }
         // (TL-P1) The project settings sheet: each choice is ONE history edit
@@ -1820,6 +1942,21 @@ fun TimelineScreen(
                 onMove = { up -> menuTrack?.let { applyEdit(TimelineEdit.ReorderTrack(it.id, pos + if (up) -1 else 1)) } },
                 onDelete = { menuTrack?.let { applyEdit(TimelineEdit.DeleteTrack(it.id)) } },
                 onDismiss = { trackMenuKey = null },
+            )
+        }
+        // (WP 3.4) Frame mode's numeric entry: one undo step on Apply.
+        if (showFrameValues && frameClip != null && framedSource != null) {
+            val custom = com.ritim.ritimcraw.data.timeline.TransformMath.toCustom(
+                committedTransform(frameClip.id), framedSource,
+                frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+            )
+            FrameValuesSheet(
+                initial = FrameModeMath.numericOf(custom),
+                onApply = { n ->
+                    commitFrame(FrameModeMath.withNumeric(custom, n))
+                    showFrameValues = false
+                },
+                onDismiss = { showFrameValues = false },
             )
         }
         if (showSettingsSheet) {

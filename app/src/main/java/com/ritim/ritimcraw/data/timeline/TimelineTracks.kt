@@ -140,6 +140,7 @@ object TimelineTracks {
             is TimelineEdit.TrimClip -> withLink(edit.clipId)
             is TimelineEdit.SplitClip -> withLink(edit.clipId)
             is TimelineEdit.DeleteTrack -> locked(edit.trackId)
+            is TimelineEdit.SetClipTransform -> clipTrack(edit.clipId)
             is TimelineEdit.Batch -> {
                 var p = project
                 for (e in edit.edits) {

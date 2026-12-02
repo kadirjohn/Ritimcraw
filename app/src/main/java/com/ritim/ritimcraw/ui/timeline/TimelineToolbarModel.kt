@@ -29,6 +29,8 @@ object TimelineToolbarModel {
         SPLIT, TRIM_START, TRIM_END, DUPLICATE, REMOVE, AUDIO, CAPTIONS,
         /** TL-P1: the project settings sheet (resolution / fps / orientation). */
         SETTINGS,
+        /** WP 3.4: Frame mode (pan / zoom / rotate the selected picture clip). */
+        FRAME,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -46,6 +48,8 @@ object TimelineToolbarModel {
         val playheadFrame: Double,
         val hasAudioHalf: Boolean,
         val hasClips: Boolean,
+        /** WP 3.4: the selection is a picture clip (video / still) Frame mode can edit. */
+        val canFrame: Boolean = false,
     )
 
     /** The toolbar's items for [state], in display order. */
@@ -75,6 +79,7 @@ object TimelineToolbarModel {
             )
             add(Item(Action.DUPLICATE, enabled = true))
             add(Item(Action.REMOVE, enabled = true))
+            if (state.canFrame) add(Item(Action.FRAME, enabled = true))
             if (state.hasAudioHalf) add(Item(Action.AUDIO, enabled = true))
             add(Item(Action.CAPTIONS, enabled = true))
             // Audit: ADD stays one tap away with a clip selected (a new clip
