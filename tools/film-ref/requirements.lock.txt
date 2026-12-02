@@ -1,0 +1,19 @@
+# Ritimcraw film reference — pinned runtime environment (WP 6.1).
+# Installed by tools/film-ref/setup.sh into ~/.ritimcraw-dev/film-ref/venv.
+# Only the reference's per-pixel runtime needs; its GUI stack is NOT installed.
+# Versions follow the reference's own compatible-release ranges at the pinned
+# commit, at the lowest minor line (the reference's regression baselines were
+# recorded there). Change a pin only together with a re-generated golden set.
+numpy==2.4.6
+scipy==1.17.1
+colour-science==0.4.6
+scikit-image==0.26.0
+matplotlib==3.10.9
+opt_einsum==3.4.0
+numba==0.64.0
+OpenImageIO==3.1.20.0
+pyFFTW==0.15.1
+exiv2==0.18.1
+rawpy==0.26.1
+lensfunpy==1.18.0
+pytest==8.4.2

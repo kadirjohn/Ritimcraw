@@ -1,0 +1,30 @@
+{
+ "schema": "ritimcraw.filmref.pairs/1",
+ "note": "Stock pairs are identified ONLY by the SHA-256 of the reference's profile files at the pinned commit. Names are resolved locally (generate.py) and written only to the local manifest. Rationale: docs/FILM_REFERENCE.md.",
+ "pairs": [
+  {
+   "code": "FR-A",
+   "role": "motion-picture colour negative (daylight, mid speed) + standard print film",
+   "negative_sha256": "9ab85c8627c0533beb925b747e441e93beabe9e98c2429695b0a53866b56fcc7",
+   "print_sha256": "eb7fdfa3b75a909bf5c400802f7401160c8017ed1ac3e8e0d1c8448d56fbe184"
+  },
+  {
+   "code": "FR-B",
+   "role": "same negative as FR-A + higher-contrast / higher-saturation print film",
+   "negative_sha256": "9ab85c8627c0533beb925b747e441e93beabe9e98c2429695b0a53866b56fcc7",
+   "print_sha256": "b564aece5e9fe43a5c7878d661a8c260c9f73a647a55899596c78487c79678dc"
+  },
+  {
+   "code": "FR-C",
+   "role": "still-photo low-contrast portrait negative + matching colour paper (the reference's default pair)",
+   "negative_sha256": "b5cdc73dbec8f462f488bca70bedf23fd13ce79969c0457e8ac2a2565d92bf5d",
+   "print_sha256": "e3bb6069e02d088d8080d38ce28035816038f62786e2aff9176bf4aeeb4820a0"
+  },
+  {
+   "code": "FR-D",
+   "role": "still-photo negative and colour paper from a second manufacturer (different dye set)",
+   "negative_sha256": "da1be731ab79fb5535c43042494fa7298c942179abb68270b928aa012c629b31",
+   "print_sha256": "0db98e5b8e2ed5248696e62bc39b7f21459a8812d64049b1275d7be995af873b"
+  }
+ ]
+}

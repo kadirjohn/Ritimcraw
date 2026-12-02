@@ -52,3 +52,17 @@ STEPS/
 
 # GSD dispatch scratch
 .gsd/
+
+# Film referansı (WP 6.1, plan D13): referans kaynağı, venv, manifest ve
+# golden çıktıları yalnız yerelde (~/.ritimcraw-dev/film-ref/). Repoya yalnız
+# tools/film-ref araçları girer; FilmReferenceDataGuardTest ayrıca doğrular.
+.ritimcraw-dev/
+tools/film-ref/golden/
+tools/film-ref/src/
+tools/film-ref/venv/
+tools/film-ref/manifest.json
+*.npz
+*.npy
+*.f32
+*.exr
+__pycache__/

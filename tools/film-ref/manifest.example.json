@@ -1,0 +1,53 @@
+{
+ "schema": "ritimcraw.filmref.manifest/1",
+ "updated_at": "2026-12-02T00:00:00+00:00",
+ "reference": {
+  "source_url": "https://example.invalid/see-docs-FILM_REFERENCE-kaynak-line",
+  "commit": "0000000000000000000000000000000000000000",
+  "version": "0.0.0",
+  "python_package": "reference_pkg",
+  "python_path": "src/src",
+  "profiles_dir": "src/src/reference_pkg/data/profiles",
+  "upstream_tests": "11 run: 9 passed, 2 failed",
+  "license": {
+   "code": "GPL-3.0 (declared)",
+   "data": "CC BY-SA 4.0 (declared)",
+   "files": {"LICENSE": "1111111111111111111111111111111111111111111111111111111111111111"}
+  }
+ },
+ "environment": {
+  "python": "3.13.x",
+  "requirements_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "packages": {"numpy": "2.4.6"}
+ },
+ "data_files": {
+  "src/src/reference_pkg/data/profiles/negative_a.json": {"sha256": "3333333333333333333333333333333333333333333333333333333333333333", "bytes": 123456}
+ },
+ "patch_set": {"sha256": "4444444444444444444444444444444444444444444444444444444444444444", "count": 105},
+ "pairs": {
+  "FR-A": {
+   "negative": "negative_a",
+   "print": "print_a",
+   "negative_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+   "print_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+   "input_reference_illuminant": "D55",
+   "input_dwg_to_film_xyz": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  }
+ },
+ "golden": {
+  "FR-A": {
+   "file": "golden/FR-A/output.f32",
+   "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+   "rows": 105,
+   "channels": 3,
+   "dtype": "float32-le",
+   "input_space": "DaVinci Wide Gamut, scene-linear (no CCTF)",
+   "output_space": "DaVinci Wide Gamut, linear (no CCTF)",
+   "patch_set_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+   "commit": "0000000000000000000000000000000000000000",
+   "generated_at": "2026-12-02T00:00:00+00:00",
+   "seconds": 1.0,
+   "params": {"lut_mode": true}
+  }
+ }
+}
