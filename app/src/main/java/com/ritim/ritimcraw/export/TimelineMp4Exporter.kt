@@ -189,10 +189,11 @@ class TimelineMp4Exporter(
         com.ritim.ritimcraw.data.audio.AudioProject()
     },
     /**
-     * (WP 4.2) The per-track mix states. Today every track is open at 0 dB (the default
-     * empty list); WP 4.3 supplies mute/solo/gain through this seam.
+     * (WP 4.2) The per-track mix states. Null (the default) = the project's own WP 1.2
+     * track flags (mute/solo, 0 dB) through [TimelineAudioMix.trackStates] — the same
+     * rule the real-time preview (WP 4.4) applies; WP 4.3 may override through this seam.
      */
-    private val audioTracks: () -> List<com.ritim.ritimcraw.data.timeline.TrackAudioState> = { emptyList() },
+    private val audioTracks: () -> List<com.ritim.ritimcraw.data.timeline.TrackAudioState>? = { null },
     /**
      * (WP 3.5) The render graph's stage slots (docs/CLIP_TRANSFORM.md): the
      * POST_CLIP stages run once per decoded frame, the POST_COMPOSITE stages

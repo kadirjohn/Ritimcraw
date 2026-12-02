@@ -138,11 +138,13 @@ Ses ayağı hiç bağlı değilse (JVM testleri) eski satır aynen loglanır.
 ## 8. 4.3 / 4.4 için notlar
 
 * **4.3 (şerit mute/solo/gain):** `TimelineMp4Exporter(audioTracks = { … })` yeni `TrackAudioState`
-  listesini taşır; `AudioExportPlanner.prepare(tracks = …)` mixer'a geçirir (şimdi boş = hepsi açık, 0 dB).
+  listesini taşır; `AudioExportPlanner.prepare(tracks = …)` mixer'a geçirir. **WP 4.4'ten beri** varsayılan
+  (`null`) = projenin WP 1.2 şerit bayrakları (`muted`/`solo`, 0 dB) — `TimelineAudioMix.trackStates`,
+  önizlemeyle aynı fonksiyon.
   Planda olmayan ses (video klibin otomatik sesi) için bağlı AUDIO klibini plan üretmelidir.
-* **4.4 (önizleme):** `DecodedPcmSource`/`PcmSourcePool`/`ForwardPcmDecoder` önizlemede aynen
-  kullanılabilir (havuz boyutu ve skip-ahead eşiği ayarlanabilir). Export'a özgü olan yalnızca
-  feeder + serpiştirme + planner.
+* **4.4 (önizleme) — yapıldı:** plan/şerit/master/limiter tarifi `TimelineAudioMix`'e çıkarıldı; export
+  planlayıcısı ve önizleme aynı fonksiyonları çağırır. Önizleme `MediaCodecExportAudioSources` +
+  `PcmSourcePool`'u (≤ 3 decoder) aynen kullanır. Bkz. `docs/PREVIEW_AUDIO.md`.
 * **4.5 (waveform):** aynı `DecodedPcmSource` üzerinden min/max kutuları.
 
 ## 9. Cihazda doğrulanacaklar / kalan boşluklar

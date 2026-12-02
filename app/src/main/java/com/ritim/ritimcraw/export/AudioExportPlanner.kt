@@ -2,10 +2,7 @@ package com.ritim.ritimcraw.export
 
 import com.ritim.ritimcraw.data.audio.AudioProject
 import com.ritim.ritimcraw.data.timeline.AudioMixPlan
-import com.ritim.ritimcraw.data.timeline.AudioPlan
 import com.ritim.ritimcraw.data.timeline.AudioSkip
-import com.ritim.ritimcraw.data.timeline.LimiterConfig
-import com.ritim.ritimcraw.data.timeline.MasterAudioState
 import com.ritim.ritimcraw.data.timeline.StreamingAudioMixer
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TrackAudioState
@@ -90,12 +87,14 @@ sealed interface AudioExportPrep {
  * back to a clean video-only file BEFORE the muxer layout is chosen; a source that
  * fails later reads as silence with a warning. None of these fail the export.
  *
- * Track states are passed in ([tracks], default: every track open at 0 dB) so WP 4.3's
- * mute/solo reach the export without touching this code.
+ * The plan, the track rules and the mixer come from [TimelineAudioMix] — the SAME
+ * functions the real-time preview (WP 4.4) calls, so what you preview is what you
+ * export. [tracks] null (the default) = the project's own WP 1.2 track flags
+ * ([TimelineAudioMix.trackStates]); an explicit list overrides them (tests, WP 4.3).
  */
 object AudioExportPlanner {
 
-    const val MIX_RATE_HZ = AudioPlan.DEFAULT_MIX_RATE_HZ
+    const val MIX_RATE_HZ = TimelineAudioMix.MIX_RATE_HZ
 
     fun prepare(
         project: TimelineProject,
@@ -103,7 +102,7 @@ object AudioExportPlanner {
         totalFrames: Int,
         fps: Int,
         sources: ExportAudioSources,
-        tracks: List<TrackAudioState> = emptyList(),
+        tracks: List<TrackAudioState>? = null,
         mixRateHz: Int = MIX_RATE_HZ,
         inFrame: Int = 0,
         outFrame: Int = totalFrames,
@@ -115,23 +114,8 @@ object AudioExportPlanner {
             sources.close()
             return AudioExportPrep.VideoOnly(false, "the project has no audio clips", emptyList())
         }
-        val warnings = ArrayList<String>()
-        val plan = AudioPlan.mixPlan(
-            project = project,
-            audio = audio,
-            sourceRateHz = { sid -> sources.probe(sid)?.sampleRateHz },
-            mixRateHz = mixRateHz,
-        )
-        for (s in plan.skips) {
-            when (s.reason) {
-                AudioSkip.Reason.RATE_UNKNOWN ->
-                    warnings.add("audio clip ${s.clipId} (source ${s.sourceId}): no readable audio track — silent")
-                AudioSkip.Reason.SOURCE_MISSING ->
-                    warnings.add("audio clip ${s.clipId}: no source — silent")
-                // The user detached/removed this audio on purpose: silence is the request, not a problem.
-                AudioSkip.Reason.LINK_NOT_ATTACHED -> Unit
-            }
-        }
+        val plan = TimelineAudioMix.plan(project, audio, { sid -> sources.probe(sid) }, mixRateHz)
+        val warnings = ArrayList<String>(TimelineAudioMix.skipWarnings(plan))
         if (plan.placed.isEmpty()) {
             sources.close()
             val onlyDeliberate = plan.skips.all { it.reason == AudioSkip.Reason.LINK_NOT_ATTACHED }
@@ -162,12 +146,11 @@ object AudioExportPlanner {
             sources.close()
             return AudioExportPrep.VideoOnly(true, "no audio source could be decoded", warnings)
         }
-        val mixer = StreamingAudioMixer(
+        val mixer = TimelineAudioMix.mixer(
             plan = plan,
             sources = { sid -> pool.handle(sid) },
-            tracks = tracks,
-            master = MasterAudioState.of(audio),
-            limiter = LimiterConfig(),
+            tracks = tracks ?: TimelineAudioMix.trackStates(project),
+            audio = audio,
             maxBlockFrames = AudioExportFeeder.BLOCK_FRAMES,
         )
         return AudioExportPrep.Active(AudioExportSession(plan, window, mixer, pool, sources, warnings))

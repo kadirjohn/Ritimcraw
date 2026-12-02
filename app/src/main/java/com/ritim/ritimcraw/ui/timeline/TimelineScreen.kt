@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.MediaSource
-import com.ritim.ritimcraw.data.audio.AudioLinkState
 import com.ritim.ritimcraw.data.audio.AudioProject
 import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.audio.AudioTrackOps
@@ -80,7 +79,6 @@ import com.ritim.ritimcraw.data.timeline.TimelinePreviewPlan
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TrackKind
-import com.ritim.ritimcraw.engine.EditorAudioPlayback
 import com.ritim.ritimcraw.engine.EditorPreviewSession
 import com.ritim.ritimcraw.engine.PreviewFrame
 import com.ritim.ritimcraw.engine.PreviewRenderer
@@ -94,10 +92,18 @@ import com.ritim.ritimcraw.data.timeline.StillCacheKey
 import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.StillDecode
 import com.ritim.ritimcraw.ui.theme.RitimTheme
+import com.ritim.ritimcraw.ui.timeline.playback.AndroidAudioSystem
+import com.ritim.ritimcraw.ui.timeline.playback.AudioFocusCoordinator
+import com.ritim.ritimcraw.ui.timeline.playback.AudioTrackPreviewSink
+import com.ritim.ritimcraw.ui.timeline.playback.PreviewAudioEngine
+import com.ritim.ritimcraw.ui.timeline.playback.PreviewMixInput
+import com.ritim.ritimcraw.ui.timeline.playback.TimelinePlayback
+import com.ritim.ritimcraw.ui.timeline.playback.TransportAction
+import com.ritim.ritimcraw.export.MediaCodecExportAudioSources
+import com.ritim.ritimcraw.export.TimelineAudioMix
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -190,27 +196,26 @@ import kotlinx.coroutines.withContext
  * re-derive the plan on the next committed project, so the preview
  * picks them up on the next walk.
  *
- * AUDIO (commit c, the editor's transport verbatim): the CURRENT
- * clip's original audio plays through [EditorAudioPlayback] when the
- * source's AUD-02 link state is ATTACHED (AudioStore lookup — the
- * same honesty gate the editor applies; DETACHED/REMOVED/
- * LINKED_EDITED stay silent, and LINKED_EDITED's edited recording is
- * not played here). One controller per SOURCE (the controller caches
- * the source's whole-clip PCM, so a source switch needs a fresh one
- * — the editor's remember(sourceId) rule). The start hands the
- * controller the plan's CURRENT source frame in the source's own
- * microseconds — the plan's answer already carries sourceRange.start,
- * so a trimmed head skips its audio exactly as its video skips
- * frames, and the source's own fps maps the frame to us (AUD-06's
- * no-assumed-rate rule). Playback pauses it; a gap or a clip switch
- * pauses and the next start re-primes at the new position (the
- * editor's pause + re-prime rule); the plan's end stops it with the
- * loop.
+ * AUDIO (WP 4.4, docs/PREVIEW_AUDIO.md): ONE real-time mix of EVERY
+ * audio-track clip (a video's linked sound and independent audio clips
+ * alike; stills are silent) through the SAME recipe the export uses
+ * (TimelineAudioMix: AudioPlan.mixPlan + the AUD-02 link gate + the
+ * WP 1.2 track mute/solo flags + master + limiter) into ONE AudioTrack
+ * ([PreviewAudioEngine]). The playback loop's clock IS that sink's
+ * clock ([TransportClock]: getTimestamp, head-position fallback, wall
+ * clock when there is no audio to follow): video frames are picked from
+ * it and the playhead follows it. Pause pauses the sink; every play
+ * re-primes at the playhead (flush + limiter reset); a scrub / frame
+ * step pauses (no scrub or jog audio); the plan's end stops it. Audio
+ * focus / noisy / route events go through [AudioFocusCoordinator].
+ * The library's single-clip editor keeps its own EditorAudioPlayback.
  *
  * PREVIEW V1 LIMITS (documented honestly): the preview renders the
  * NEUTRAL grade (the timeline applies per-source grades at export;
  * grading preview in the timeline waits for a later milestone);
- * audio-less sources play video-only.
+ * audio-less sources play video-only; MCRAW sources' embedded audio is
+ * not readable by the shared decoder (MediaExtractor) — silent in the
+ * preview exactly as in the export (docs/PREVIEW_AUDIO.md §8).
  *
  * CHROME (TL-M4b): the screen is TOP BAR (back + white Export pill) /
  * PREVIEW / TRANSPORT ROW (track-density toggle, frame-back, play, frame-
@@ -1074,8 +1079,9 @@ fun TimelineScreen(
         // size (StillImageDecoder's LRU) and drawn by ProjectCanvasPreview
         // with the same TransformMath placement as the export; scrubbing or
         // playing across it never re-decodes, and no video decoder opens
-        // (clipAt is null over a still, so the session effect closes/keeps none
-        // and the audio transport stays paused — a still is silent).
+        // (clipAt is null over a still, so the session effect closes/keeps none).
+        // A still is silent: it has no audio half; audio-track clips under it
+        // still sound through the WP 4.4 mix, exactly as in the export.
         val stillAt = frameAt?.frame as? TimelinePreviewPlan.Frame.Still
         val stillDecoder = remember { StillImageDecoder() }
         DisposableEffect(stillDecoder) { onDispose { stillDecoder.clear() } }
@@ -1250,110 +1256,105 @@ fun TimelineScreen(
             }
         }
 
-        // ---- AUDIO TRANSPORT (commit c; see KDoc, AUDIO) ----
-        // ONE controller per SOURCE (the editor's remember(sourceId)
-        // rule): the controller caches the source's whole-clip PCM in
-        // its openAudio, so a source switch needs a FRESH controller —
-        // the old one is released exactly once on the key change (the
-        // controller's release is exactly-once by contract, and it
-        // subsumes a pause). A gap (null key) holds an unused
-        // controller — never started, released on the next change.
-        // Declared BEFORE the playback loop so the loop's end branch
-        // can stop it.
-        val audioController = remember(clipAt?.sourceId) { EditorAudioPlayback() }
-        DisposableEffect(clipAt?.sourceId) {
-            onDispose { audioController.release() }
+        // ---- AUDIO TRANSPORT (WP 4.4; see KDoc, AUDIO) ----
+        // ONE engine for the screen's life: the feeder thread, the decoder
+        // pool (at most 3, the export's), ONE AudioTrack sink and the
+        // transport clock the playback loop follows. The mix input is the
+        // COMMITTED project + the persisted audio project (never a drag
+        // preview); it is prepared ahead of the first play so source probing
+        // happens off the main thread. Declared BEFORE the playback loop.
+        val audioContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val currentSources by rememberUpdatedState(sources)
+        val audioEngine = remember {
+            PreviewAudioEngine(
+                sources = {
+                    MediaCodecExportAudioSources(audioContext) { sid ->
+                        currentSources.firstOrNull { it.id == sid }?.uri
+                    }
+                },
+                newSink = { AudioTrackPreviewSink.open(TimelineAudioMix.MIX_RATE_HZ) },
+                log = { line -> android.util.Log.w(PreviewAudioLogTag, line) },
+                onFeederThread = {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                },
+            )
+        }
+        val mixInput = remember(project, audioProject) { PreviewMixInput(project, audioProject) }
+        val currentMixInput by rememberUpdatedState(mixInput)
+        LaunchedEffect(mixInput) { audioEngine.prepare(mixInput) }
+        // Audio focus / headphones / route: the event -> action table lives in
+        // AudioFocusCoordinator; AndroidAudioSystem only translates callbacks
+        // (delivered on the main thread).
+        val playingNow by rememberUpdatedState(isPlaying)
+        val focusHolder = remember { arrayOfNulls<AudioFocusCoordinator>(1) }
+        val audioSystem = remember {
+            AndroidAudioSystem(audioContext) { event ->
+                val coordinator = focusHolder[0] ?: return@AndroidAudioSystem
+                when (coordinator.onEvent(event, playingNow)) {
+                    TransportAction.PAUSE, TransportAction.STOP -> isPlaying = false
+                    TransportAction.RESUME -> isPlaying = true
+                    TransportAction.REBUILD_SINK -> audioEngine.onRouteChanged()
+                    TransportAction.NONE -> Unit
+                }
+            }
+        }
+        val focus = remember { AudioFocusCoordinator(audioSystem).also { focusHolder[0] = it } }
+        DisposableEffect(Unit) {
+            onDispose {
+                focus.release()
+                audioSystem.release()
+                audioEngine.release()
+            }
         }
 
-        // PLAYBACK LOOP: the editor's PtsTimeline pacing verbatim, on
-        // the plan's UNIFORM output grid (output frame i at i * 1e6 /
-        // project fps — the exporter's own pts rule). Each tick picks
-        // the frame whose pts is closest to the wall-clock elapsed
-        // (drop-late: never a backlog), moves the playhead with it, and
-        // renders at the playback tier; gaps answer black through the
-        // plan; a clip change swaps the session under the loop (the
-        // session effect above) — the frame renders once the new open
-        // lands. At the last frame: stop, hold the playhead there, and
-        // settle the final frame at the paused tier (a fresh Play then
-        // restarts from 0, the editor's rule).
+        // PLAYBACK LOOP (WP 4.4): the plan's UNIFORM output grid (output
+        // frame i at i * 1e6 / project fps — the exporter's pts rule), paced
+        // by the AUDIO CLOCK: every tick picks the frame nearest the clock's
+        // position (drop-late: never a backlog; the pump's latest-wins tiers
+        // are unchanged), moves the playhead with it and renders at the
+        // playback tier. The clock holds the start position until the primed
+        // sink plays, so picture and sound start together; with no audio to
+        // follow it is the wall clock. Gaps answer black through the plan; a
+        // clip change swaps the session under the loop. At the last frame:
+        // stop (the sink drops its tail), hold the playhead there and settle
+        // the final frame at the paused tier (a fresh Play restarts from 0).
+        // Leaving the loop any other way (pause, scrub, frame step, a plan
+        // change, the screen going) pauses the audio; a plan change re-keys
+        // the loop and its next start re-primes at the playhead with the new
+        // mix (flush + limiter reset).
         LaunchedEffect(isPlaying, pts) {
             val p = pts ?: return@LaunchedEffect
             val pl = plan ?: return@LaunchedEffect
             if (!isPlaying || p.isEmpty()) return@LaunchedEffect
             val startFrame = pl.outputFrameOf(playheadFrame)
-            val startUs = System.nanoTime() / 1000
+            val audible = focus.onPlayRequested()
+            audioEngine.play(p[startFrame], currentMixInput, audible)
+            val clock = audioEngine.clock
             var lastRendered = -1
-            while (isPlaying) {
-                val elapsed = PtsTimeline.elapsedAt(p, startFrame, System.nanoTime() / 1000 - startUs)
-                val idx = PtsTimeline.frameAt(p, elapsed)
-                if (idx >= 0 && idx != lastRendered) {
-                    playheadFrame = pl.playheadOf(idx)
-                    renderPlanFrame(idx, PreviewTiers.PLAYBACK_MAX_DIM)
-                    lastRendered = idx
+            var ended = false
+            try {
+                while (isPlaying) {
+                    val positionUs = clock.positionUs()
+                    val idx = TimelinePlayback.frameAt(p, positionUs)
+                    if (idx >= 0 && idx != lastRendered) {
+                        playheadFrame = pl.playheadOf(idx)
+                        renderPlanFrame(idx, PreviewTiers.PLAYBACK_MAX_DIM)
+                        lastRendered = idx
+                    }
+                    if (TimelinePlayback.reachedEnd(p, idx)) {
+                        ended = true
+                        audioEngine.stop()
+                        isPlaying = false
+                        playheadFrame = pl.playheadOf(p.size - 1)
+                        renderPlanFrame(p.size - 1, PreviewTiers.PAUSED_MAX_DIM)
+                        break
+                    }
+                    delay(TimelinePlayback.delayMs(p, idx, positionUs))
                 }
-                if (idx >= p.size - 1) {
-                    // The plan's end: the audio ends with the movie
-                    // (the editor's clip-end rule — stop drops the
-                    // still-queued tail after the last frame).
-                    audioController.stop()
-                    isPlaying = false
-                    playheadFrame = pl.playheadOf(p.size - 1)
-                    renderPlanFrame(p.size - 1, PreviewTiers.PAUSED_MAX_DIM)
-                    break
-                }
-                val nextDelay = PtsTimeline.delayUntilNextUs(p, idx, elapsed)
-                if (nextDelay > 0) delay(nextDelay / 1000) else delay(1)
-            }
-        }
-
-        // Audio follows the play state (the editor's transport
-        // verbatim): started while the current clip is playing and its
-        // source's AUD-02 link state is ATTACHED (the same honesty gate
-        // the editor applies — DETACHED/REMOVED/LINKED_EDITED stay
-        // silent); paused otherwise (a gap, a clip switch, a pause, a
-        // non-ATTACHED link). Every start re-primes at the CURRENT
-        // position (AUD-08's first form: old queued samples dropped), so
-        // a clip switch or a gap crossing lands the audio at the new
-        // clip's own position on its next start.
-        //
-        // The POSITION the start resumes from is a provider, evaluated
-        // on the audio thread when the start is handled — the plan and
-        // playhead are read FRESH there, so a slow PCM open still
-        // begins in sync wherever the wall clock is at that moment.
-        // The provider answers through the plan: the CURRENT clip's
-        // SOURCE-ABSOLUTE frame (the plan's own answer — it already
-        // carries sourceRange.start, so a trimmed head skips its audio
-        // exactly as its video skips frames) mapped to the source's
-        // own microseconds by the source's own fps (AUD-06: never an
-        // assumed rate; the project's fps would drift the audio against
-        // the video the moment the two disagree). The rate is read once
-        // here on the main thread — the plan guarantees a Clip frame
-        // has one (UNKNOWN gates the span to black), so a null/zero
-        // read pauses: silence, never a guess.
-        //
-        // KEYED ON THE PLAN TOO: a committed edit re-derives the plan,
-        // and the re-fire re-primes the audio at the NEW plan's answer
-        // for the current playhead — what you hear always matches what
-        // you see (the same snapshot rule the video loop gets by
-        // keying on pts). The re-prime is the same operation a seek
-        // does; edits land while paused in practice.
-        LaunchedEffect(isPlaying, plan, clipAt?.clipId, clipAt?.sourceId, sessionSourceId, audioProject) {
-            val c = clipAt
-            val attached =
-                c != null && audioProject.link(c.sourceId).state == AudioLinkState.ATTACHED
-            val sourceFps = if (c == null) null else metadata.get(c.sourceId)?.fpsMeasured?.value
-            if (isPlaying && c != null && attached && sessionSourceId == c.sourceId &&
-                sourceFps != null && sourceFps > 0
-            ) {
-                audioController.start(session, { sourceFdFor(c.sourceId) }) {
-                    val pl = plan ?: return@start 0L
-                    val at = pl.atPlayhead(playheadFrame)
-                    val f = at.frame as? TimelinePreviewPlan.Frame.Clip ?: return@start 0L
-                    if (f.sourceId != c.sourceId) return@start 0L
-                    (f.sourceFrame * 1_000_000.0 / sourceFps).roundToLong()
-                }
-            } else {
-                audioController.pause()
+            } finally {
+                if (!ended) audioEngine.pause()
+                // A plan re-key while still playing keeps the focus (the next launch plays on).
+                if (!isPlaying) focus.onPlaybackStopped()
             }
         }
 
@@ -1868,6 +1869,9 @@ private val NeutralGrade = GradeK()
  * per frame flicked through.
  */
 private const val SessionOpenSettleMs = 120L
+
+/** (WP 4.4) Logcat tag of the preview audio (underruns, open failures, silent clips). */
+private const val PreviewAudioLogTag = "ritim-preview-audio"
 
 /**
  * Snap pull distance on SCREEN (TL-07, TL-M3): a constant ~14dp at any
