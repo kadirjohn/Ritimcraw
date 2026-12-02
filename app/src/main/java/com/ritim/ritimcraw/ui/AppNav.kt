@@ -1384,6 +1384,16 @@ fun AppNav(
     // over whatever screen is composed, editor included.
     val exportSnackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // WP 2.6: the relink sheet's device side; a rebound source refreshes like a Library relink (IN-16).
+    val relinkIo = remember {
+        com.ritim.ritimcraw.data.project2.RelinkIo(context, stores.sources) { rebound ->
+            scope.launch {
+                sources = stores.sources.all()
+                generateThumbnail(rebound)
+            }
+            scope.launch { probeMetadata(rebound) }
+        }
+    }
     val exportQueuedText = stringResource(R.string.export_queued_snackbar)
     // Ask mode: ONE small non-blocking prompt after an import settles (a short quiet
     // period lets a whole batch land first). Only still-eligible, not-yet-built clips
@@ -3381,6 +3391,11 @@ fun AppNav(
                         importMany = { docs -> runBulkFolderImport(docs, null) },
                         folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
                         generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
+                        relink = com.ritim.ritimcraw.ui.relink.RelinkPanelHost(
+                            io = relinkIo,
+                            baselineOf = lease::baselineOf,
+                            onApplied = { out -> lease.acceptRelinked(out.linked) },
+                        ),
                     ),
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
@@ -4758,6 +4773,8 @@ fun AppNav(
                                     timelineProjectId = id
                                     timelineOpen = true
                                 },
+                                relinkIo = relinkIo,
+                                sourceName = { id -> stores.sources.get(id)?.displayOrId },
                             )
                             Destination.EXPORTS -> ExportsScreen(
                                 isActivePage = isActivePage,

@@ -753,27 +753,37 @@ class SourceRepository(
      * exact size) is the identity contract — anything cheaper would be
      * weaker, anything more would re-open the clip this pass must not.
      */
-    fun relink(id: String, uri: String): MediaSource {
+    fun relink(id: String, uri: String, adoptNewContent: Boolean = false): MediaSource {
         val sources = load().toMutableList()
         val index = sources.indexOfFirst { it.id == id }
         if (index < 0) throw IllegalArgumentException("no source $id")
         val current = sources[index]
         val fingerprint = fingerprintOf(uri)
-        if (fingerprint != current.fingerprint) {
+        if (fingerprint != current.fingerprint && !adoptNewContent) {
             throw RelinkMismatchException(current.fingerprint, fingerprint)
         }
         // Same bytes: rebind the uri (the document id differs after a
         // move), clear the degraded status, and backfill a display name
         // the old location could not provide — exactly the import path's
         // existing-record branch.
+        // WP 2.6 "use this file anyway": the user accepted different bytes, so
+        // the record adopts their fingerprint (the id stays: clips keep pointing
+        // at it); stats/thumbnail are re-probed by the caller.
         val updated = current.copy(
             uri = uri,
+            fingerprint = fingerprint,
             access = Access.OK,
             displayName = resolver.displayName(uri) ?: current.displayName,
         )
         sources[index] = updated
         write(sources)
         return updated
+    }
+
+    /** WP 2.6: is [uri] the same bytes [id] was imported with (the [relink] identity)? Throws on IO. */
+    fun sameContent(id: String, uri: String): Boolean {
+        val current = load().firstOrNull { it.id == id } ?: throw IllegalArgumentException("no source $id")
+        return fingerprintOf(uri) == current.fingerprint
     }
 
     fun remove(id: String) {

@@ -96,6 +96,8 @@ class MediaPanelFolderHost(
     val importMany: (docs: List<VideoTree.VideoDocument>) -> BulkImportOutcome,
     val folderPreviewAt: (uri: String) -> String?,
     val generateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
+    /** WP 2.6: an offline row's "Yeniden bağla" opens the relink sheet through this; null = action hidden. */
+    val relink: com.ritim.ritimcraw.ui.relink.RelinkPanelHost? = null,
 )
 
 /** A file the WP 2.2 import gate refused; [message] is the localized reason. */
@@ -141,6 +143,8 @@ internal fun MediaPanelHost(
     // The folder takeover: the tree it shows (null = closed) + the re-enumeration nonce.
     var browserTree by rememberSaveable { mutableStateOf<String?>(null) }
     var browserGeneration by rememberSaveable { mutableStateOf(0) }
+    // WP 2.6: the source whose relink sheet replaces the panel (null = panel shown).
+    var relinkFor by rememberSaveable { mutableStateOf<String?>(null) }
     // Document uris the browser imported this visit — resolved to Library ids on close.
     var importedUris by rememberSaveable { mutableStateOf(listOf<String>()) }
     val latestSources by rememberUpdatedState(sources)
@@ -183,6 +187,27 @@ internal fun MediaPanelHost(
         return
     }
 
+    val relinkHost = folderHost?.relink
+    val relinkSource = relinkFor?.let { id -> sources.firstOrNull { it.id == id } }
+    if (relinkHost != null && relinkSource != null) {
+        val target = com.ritim.ritimcraw.data.project2.RelinkTarget(
+            sourceId = relinkSource.id,
+            name = relinkSource.displayOrId,
+            baseline = relinkHost.baselineOf(relinkSource.id)
+                ?: com.ritim.ritimcraw.data.project2.MediaFingerprint(
+                    displayName = relinkSource.originalName.ifBlank { relinkSource.displayName },
+                    uri = relinkSource.uri,
+                ),
+        )
+        com.ritim.ritimcraw.ui.relink.RelinkSheet(
+            targets = remember(relinkSource.id) { listOf(target) },
+            io = relinkHost.io,
+            onApplied = relinkHost.onApplied,
+            onDismiss = { relinkFor = null },
+        )
+        return
+    }
+
     val tree = browserTree
     if (tree != null && folderHost != null) {
         MediaPanelFolderBrowser(
@@ -219,6 +244,7 @@ internal fun MediaPanelHost(
         hasAnyOfType = allItems.isNotEmpty(),
         selection = selection,
         onToggle = { selection = if (single) selection.only(it) else selection.toggle(it) },
+        onRelink = if (relinkHost != null) ({ relinkFor = it.id }) else null,
         single = single,
         thumbnailAt = thumbnailAt,
         thumbnailRevision = thumbnailRevision,
@@ -319,6 +345,7 @@ private fun MediaPanelSheet(
     hasAnyOfType: Boolean,
     selection: MediaPanelSelection,
     onToggle: (MediaPanelItem) -> Unit,
+    onRelink: ((MediaPanelItem) -> Unit)?,
     thumbnailAt: (String) -> String?,
     thumbnailRevision: Int,
     requestThumbnail: suspend (MediaSource) -> Unit,
@@ -430,6 +457,7 @@ private fun MediaPanelSheet(
                                 thumbnailRevision = thumbnailRevision,
                                 cache = thumbCache,
                                 onToggle = { onToggle(item) },
+                                onRelink = onRelink?.let { r -> { r(item) } },
                             )
                         }
                     }
@@ -458,7 +486,7 @@ private fun EmptyLine(text: String) {
  * One row: thumbnail, name, facts line, badges, check. The WHOLE row is the
  * toggle (role Checkbox — TalkBack reads the merged name/facts/badges and the
  * checked state); an offline row is disabled and carries its reason plus the
- * relink hook (disabled until WP 2.6, with its note).
+ * "Yeniden bağla" (WP 2.6 relink sheet; hidden when the host has no relink seam).
  */
 @Composable
 private fun MediaPanelRow(
@@ -468,6 +496,7 @@ private fun MediaPanelRow(
     thumbnailRevision: Int,
     cache: AddClipThumbCache<Bitmap>,
     onToggle: () -> Unit,
+    onRelink: (() -> Unit)?,
 ) {
     val source = item.source
     val facts = LibraryRowModel.supportingLine(source, LibraryRowModel.durationText(source))
@@ -530,20 +559,15 @@ private fun MediaPanelRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
-                // WP 2.6 hook: the relink flow lands there; until then the
-                // action is visibly present, disabled, and says why.
-                TextButton(
-                    onClick = {},
-                    enabled = false,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(stringResource(R.string.media_panel_relink))
+                // WP 2.6: the relink sheet (the row itself stays disabled).
+                if (onRelink != null) {
+                    TextButton(
+                        onClick = onRelink,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.media_panel_relink))
+                    }
                 }
-                Text(
-                    text = stringResource(R.string.media_panel_relink_later),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
         if (item.typeAddable) {

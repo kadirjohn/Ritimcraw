@@ -68,10 +68,7 @@ Klasör sekmesinden dönüşte içe aktarılanların sonuncusu seçili gelir. "P
 | **Çevrimdışı** | önce projenin MediaCheck kararı (`NOT_FOUND`, `ACCESS_REQUIRED`, `DIFFERENT_FILE`), yoksa Kitaplık erişimi (`LOST` → erişim gerekiyor, `GONE` → bulunamadı) | satır devre dışı, seçilemez; neden metni + **"Yeniden bağla"** |
 | — | `TEMPORARILY_UNAVAILABLE`, `CHECKING`, `READY` | çevrimdışı **sayılmaz** (MediaCheck kuralı: yavaş SSD silinmiş dosya değildir) |
 
-**"Yeniden bağla" (WP 2.6 kancası):** proje düzeyinde relink akışı henüz yok. Eylem görünür ama
-**devre dışı** ve altında açıklama: "Buradan yeniden bağlama sonraki bir güncellemede gelecek". 2.6:
-`MediaPanelRow` içindeki devre dışı `TextButton`'ı kendi akışına bağlar (`onClick` + `enabled = true`),
-açıklama satırını kaldırır; `MediaOffline` nedeni relink'in başlangıç durumudur.
+**"Yeniden bağla" (WP 2.6):** çevrimdışı satırın düğmesi relink sheet'ini açar (tek kaynak); ayrıntı [RELINK.md](RELINK.md).
 
 ## 4. Ekleme kuralları (`MediaPanelPlanner`)
 
@@ -192,8 +189,8 @@ Diğer notlar (WP 4.6 için):
   gövdenin hafif kayması kabul), klavye açıkken arama + alt çubuk.
 - Uzun basış: yuvarlak "+" ve araç çubuğu "Ekle"; dokunma geri bildirimi (yuvarlak "+" artık `FilledIconButton`
   değil, aynı şekil/renk `combinedClickable` kutu — ripple ve basılı durum görünümü).
-- Video: çoklu ekleme art arda, linked pair, tek geri alma; "Projede" rozeti; çevrimdışı satır görünümü ve devre
-  dışı "Yeniden bağla".
+- Video: çoklu ekleme art arda, linked pair, tek geri alma; "Projede" rozeti; çevrimdışı satır görünümü ve "Yeniden bağla"
+  (→ relink sheet).
 - Ses: gerçek mp3/m4a/wav/flac/ogg dosyalarıyla playhead'de yerleşim, şerit seçimi, **export'ta duyulması**;
   önizlemede sessiz olduğu (WP 4.4'e kadar beklenen).
 - Resim: listeleniyor, seçilemiyor, açıklama metinleri (en/tr).

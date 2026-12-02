@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -92,6 +93,9 @@ internal fun ProjectsScreen(
     createHost: CreateProjectHost,
     onOpenProject: (String?) -> Unit,
     modifier: Modifier = Modifier,
+    // WP 2.6: the relink sheet's device side + Library names; null = no "Eksik medyayı bul".
+    relinkIo: com.ritim.ritimcraw.data.project2.RelinkIo? = null,
+    sourceName: (String) -> String? = { null },
 ) {
     val presenter = remember(binding) { ProjectsPresenter(binding, binding.scope) }
     DisposableEffect(presenter) {
@@ -107,6 +111,8 @@ internal fun ProjectsScreen(
     // Menu / rename targets by id (saveable: rotation keeps the sheet open).
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
     var renameFor by rememberSaveable { mutableStateOf<String?>(null) }
+    // WP 2.6: the project whose missing media the relink sheet is finding.
+    var relinkFor by rememberSaveable { mutableStateOf<String?>(null) }
     // WP 2.4: the create sheet is open while this holds its proposed name.
     var createProposed by rememberSaveable { mutableStateOf<String?>(null) }
     val openCreate = { createProposed = presenter.proposedName(defaultName) }
@@ -213,6 +219,7 @@ internal fun ProjectsScreen(
             onAction = { action, project ->
                 menuFor = null
                 when (action) {
+                    RowAction.FIND_MEDIA -> relinkFor = project.id.value
                     RowAction.RENAME -> renameFor = project.id.value
                     RowAction.DUPLICATE -> presenter.duplicate(project.id, copyTemplate)
                     RowAction.DELETE -> presenter.delete(project.id)
@@ -231,6 +238,18 @@ internal fun ProjectsScreen(
             onCreate = { request -> presenter.create(request, defaultName) },
             onDismiss = { createProposed = null },
         )
+    }
+    val relinkRow = relinkFor?.let { k -> state.rows.firstOrNull { it.key == k } as? ProjectRow.Project }
+    if (relinkRow != null && relinkIo != null) {
+        val targets = remember(relinkRow.key) { presenter.relinkTargets(relinkRow, sourceName) }
+        com.ritim.ritimcraw.ui.relink.RelinkSheet(
+            targets = targets,
+            io = relinkIo,
+            onApplied = { out -> presenter.relinkApplied(relinkRow.summary.id, out) },
+            onDismiss = { relinkFor = null },
+        )
+    } else if (relinkFor != null && state.phase == ListPhase.READY) {
+        relinkFor = null
     }
     val renameRow = renameFor?.let { k -> state.rows.firstOrNull { it.key == k } as? ProjectRow.Project }
     if (renameFor != null && renameRow == null && state.phase == ListPhase.READY) renameFor = null
@@ -402,6 +421,9 @@ private fun ProjectMenuSheet(
                 }
                 for (a in row.actions) {
                     when (a) {
+                        RowAction.FIND_MEDIA -> ActionRow(Icons.Filled.Search, stringResource(R.string.projects_action_find_media)) {
+                            onAction(a, row.summary)
+                        }
                         RowAction.RENAME -> ActionRow(Icons.Filled.Edit, stringResource(R.string.projects_action_rename)) {
                             onAction(a, row.summary)
                         }

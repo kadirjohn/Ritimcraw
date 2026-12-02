@@ -62,6 +62,8 @@ Durum satırı (`ProjectsRules.mediaLine`, `MediaHealth.of`): proje listede gör
 | --- | --- |
 | `NOT_FOUND` + `ACCESS_REQUIRED` + `DIFFERENT_FILE` = N > 0 | "N medya eksik" (hata rengi) |
 | yalnız `TEMPORARILY_UNAVAILABLE` = M > 0 | "M medyaya şu an ulaşılamıyor" (sakin renk; **asla "eksik" denmez**) |
+
+N > 0 iken satır menüsünün başında **"Eksik medyayı bul"** → relink sheet'i (WP 2.6, [RELINK.md](RELINK.md)).
 | hepsi READY / henüz cevap yok | — |
 
 * Sonuçlar presenter'da proje id'siyle tutulur; yenilemede eski rozet yeni cevap gelene kadar kalır (titreme yok). Ekrandan çıkınca kontrol iptal edilir.
