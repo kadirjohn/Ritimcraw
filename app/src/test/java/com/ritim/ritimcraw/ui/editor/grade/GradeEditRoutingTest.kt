@@ -289,7 +289,8 @@ class GradeEditRoutingTest {
                 "onChange" to "state::previewGrade",
                 "onDragActiveChange" to "state::setDragActive",
                 "onToggleChange" to "state::commitGrade",
-                "onReset" to "{}",
+                // was "{}" (legacy no-op), wired deliberately after WP 5.4
+                "onReset" to "state::resetGrade",
                 "onCropEdit" to "state::commitGrade",
             ),
         )

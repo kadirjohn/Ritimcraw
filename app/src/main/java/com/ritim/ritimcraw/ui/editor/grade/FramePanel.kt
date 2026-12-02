@@ -52,8 +52,7 @@ import com.ritim.ritimcraw.util.Format
  * same settle routes (sliders drag through [onChange] +
  * [onDragActiveChange]; the toggle, the mode choice, the aspect choice
  * and the group resets are discrete edits through [onToggleChange] /
- * [onCropEdit]; double-tap resets ride [onReset] — a no-op on this tab
- * in the library editor, see the binding below).
+ * [onCropEdit]; double-tap resets ride [onReset] → state.resetGrade).
  *
  * The Stabilize gate is double-armed exactly like the Color row's
  * Wheels: the row drops the tab on the encoded path
@@ -133,16 +132,12 @@ fun FramePanel(
     // The switch, the mode and the gyro choices are not drags: discrete
     // steps, settled immediately at the full tier.
     val onToggleChange: (GradeK) -> Unit = state::commitGrade
-    // Per-control double-tap resets: a NO-OP on this tab, preserved
-    // deliberately. Before WP 5.4 the library editor never passed an
-    // onReset to the Frame panel, so the crop / straighten / stabilization
-    // sliders' own double-tap reset did nothing (the thumb double-tap
-    // "reset every slider" action — LocalSliderResetActions — and the
-    // group Reset button are unaffected). WP 5.4 is a behavior-neutral
-    // refactor, so the gap is kept as it was and reported
-    // (docs/GRADE_EDITOR_COMPONENTS.md "Known gaps"); wiring it to
-    // state::resetGrade is a one-line follow-up once the owner wants it.
-    val onReset: (GradeK) -> Unit = {}
+    // Per-control double-tap resets (crop / straighten / stabilization
+    // sliders). Before WP 5.4 the library editor never passed an onReset
+    // here, so these resets silently did nothing; the supervisor wired
+    // them after the refactor — each reset is its own undo step, like on
+    // the Light / Detail / Color tabs.
+    val onReset: (GradeK) -> Unit = state::resetGrade
     // Aspect choice and the group reset are discrete edits (like the
     // RAW toggles): they settle IMMEDIATELY at the full tier and record
     // as their own undo step, never coalesced into a slider gesture.

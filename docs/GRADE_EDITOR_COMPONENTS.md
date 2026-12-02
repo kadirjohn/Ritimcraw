@@ -134,16 +134,13 @@ yere iletir:
 
 Kalıcılık, render pompası ve geçmiş ekranda kaldı.
 
-## Bilinen boşluk (korunan davranış)
+## Frame çift dokunuş sıfırlaması (düzeltildi)
 
-**Frame sekmesinde kontrol başına çift dokunuş sıfırlaması etkisizdir.**
 WP 5.4 öncesinde kütüphane editörü Frame paneline `onReset` geçirmiyordu;
 kırpma / düzeltme / stabilizasyon kaydırıcılarının kendi çift dokunuş
-sıfırlaması varsayılan boş lambdaya düşüyordu (başparmak çift dokunuşu "tüm
-kaydırıcıları sıfırla" ve grup Sıfırla düğmesi etkilenmez). Refactor
-davranış-nötr olduğu için `FramePanel` bunu açıkça `val onReset = {}` olarak
-korur. Düzeltmek tek satırdır (`state::resetGrade`) ve ayrı bir karar /
-WP olarak bırakıldı.
+sıfırlaması etkisizdi. Refactor davranış-nötr birleştirildikten hemen sonra
+süpervizör bunu `state::resetGrade`'e bağladı: her sıfırlama, diğer
+sekmelerdeki gibi kendi geri al adımıdır.
 
 ## Regresyon güvenliği
 
