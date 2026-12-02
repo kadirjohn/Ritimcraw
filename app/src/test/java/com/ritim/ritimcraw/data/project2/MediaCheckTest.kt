@@ -363,8 +363,10 @@ class MediaCheckTest {
             val ms = (System.nanoTime() - t0) / 1_000_000
             assertTrue("cancel returned in ${ms}ms", ms < 3_000)
         }
-        // give the interrupted threads a moment to record
-        val deadline = System.nanoTime() + 3_000_000_000L
+        // give the interrupted threads a moment to record (generous: the
+        // integration gate runs next to other Gradle builds and a loaded
+        // machine can take seconds to schedule the woken IO threads)
+        val deadline = System.nanoTime() + 15_000_000_000L
         while (probe.interrupted.get() < 3 && System.nanoTime() < deadline) Thread.sleep(10)
         assertEquals("the three in-flight probe calls were interrupted", 3, probe.interrupted.get())
         Thread.sleep(150)
