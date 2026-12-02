@@ -400,18 +400,8 @@ class TimelineMp4Exporter(
             )
         }
         // (WP 5.2) The project stage: null = not engaged (no project grade) -> the pre-5.2 path, untouched.
-        val stagePlan: ProjectStagePlan? = run {
-            val lib = gradeLibrary()
-            ProjectGrades.renderPlan(
-                project,
-                clipOutputs = {
-                    plan.entries.filterIsInstance<TimelineExportPlan.Entry.Clip>().mapNotNull { e ->
-                        project.clip(e.clipId)?.let { ClipGradeSnapshots.renderGrade(it, lib).grade.output to e.frameCount }
-                    }
-                },
-                lutExists = { id -> lutPathFor(id) != null },
-            )
-        }
+        val stagePlan: ProjectStagePlan? =
+            TimelineColorParams.stagePlan(project, plan.entries, gradeLibrary(), lutPathFor)
         if (stagePlan != null) {
             stageLog?.invoke(
                 "timeline project grade: nodes=${stagePlan.nodes.size} output=${stagePlan.output.mode} " +
@@ -887,16 +877,6 @@ class TimelineMp4Exporter(
         }
     }
 
-    /** (WP 5.1) What one clip's frames are rendered with (resolved once per clip). */
-    internal class ClipRenderInputs(
-        val render: ClipRenderGrade,
-        val gradeK: GradeK,
-        val lutPath: String?,
-        val chainWire: FloatArray?,
-        /** (WP 5.2) The clip chain WITHOUT its output transform (the working-frame render); unused otherwise. */
-        val workingChainWire: FloatArray? = null,
-    )
-
     /**
      * (WP 5.2) One clip frame as a 16-bit working frame. A session without the working door falls back to
      * its display render read back through the inverse Rec.709 OETF (logged once per clip).
@@ -933,42 +913,8 @@ class TimelineMp4Exporter(
         sourceId: String,
         library: GradeLibrary,
         working: Boolean = false,
-    ): ClipRenderInputs {
-        val render = if (clip != null) {
-            ClipGradeSnapshots.renderGrade(clip, library)
-        } else {
-            val lib = library.gradeFor(sourceId)
-            val g = ClipGradeSnapshots.withoutMissingNodeLuts(lib.grade, library)
-            ClipRenderGrade(
-                g, g.toGradeKLenient(), lib.legacyRenderer != null,
-                ClipRenderGrade.Origin.LIBRARY_NO_SNAPSHOT, "the clip is not in the snapshot",
-            )
-        }
-        if (render.origin != ClipRenderGrade.Origin.SNAPSHOT) {
-            stageLog?.invoke("timeline grade: clip=$clipId ${render.origin} (${render.note})")
-        }
-        for (id in ClipGradeSnapshots.missingLuts(render.grade, library)) {
-            stageLog?.invoke("timeline grade: clip=$clipId LUT '$id' is missing — bypassed")
-        }
-        val gradeK = render.gradeK
-        val lutId = if (gradeK.lutId.isNullOrBlank()) null else gradeK.lutId
-        val lutPath = lutPathFor(lutId)
-        val chainWire = if (render.legacyRenderer) {
-            stageLog?.invoke("timeline grade: clip=$clipId legacy renderer — flat grade, no node chain")
-            null
-        } else {
-            ExportStore.chainWireFor(render.grade)
-        }
-        if (!render.legacyRenderer && chainWire == null &&
-            (com.ritim.ritimcraw.engine.GradeV2Usage.activeNodes(render.grade).isNotEmpty() ||
-                render.grade.output.mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT)
-        ) {
-            stageLog?.invoke("timeline grade: clip=$clipId the node chain could not be encoded — rendered without it")
-        }
-        val workingChainWire = if (!working || render.legacyRenderer) null
-        else ExportStore.chainWireFor(ProjectGrades.withoutOutput(render.grade))
-        return ClipRenderInputs(render, gradeK, lutPath, chainWire, workingChainWire)
-    }
+    ): ClipRenderInputs =
+        TimelineColorParams.clipInputs(clip, clipId, sourceId, library, lutPathFor, working, stageLog)
 
     /**
      * (WP 4.2) Builds the audio leg: the offline mix session, or the honest video-only

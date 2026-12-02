@@ -57,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
-import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.audio.AudioProject
 import com.ritim.ritimcraw.data.audio.AudioStore
@@ -86,6 +85,7 @@ import com.ritim.ritimcraw.engine.PreviewFrame
 import com.ritim.ritimcraw.engine.PreviewRenderer
 import com.ritim.ritimcraw.engine.PreviewSessions
 import com.ritim.ritimcraw.engine.PreviewTiers
+import com.ritim.ritimcraw.export.NativeProjectStage
 import com.ritim.ritimcraw.engine.PtsTimeline
 import com.ritim.ritimcraw.engine.SourcePathDecision
 import com.ritim.ritimcraw.engine.DecodedStill
@@ -319,6 +319,11 @@ fun TimelineScreen(
     // verdicts by source id) and the Folder tab's seams (null = no Folder tab).
     mediaOffline: Map<String, MediaOffline> = emptyMap(),
     folderHost: MediaPanelFolderHost? = null,
+    // WP 5.3 (docs/PREVIEW_COLOR.md): the library seam the clip snapshots fall back to and the LUT
+    // files — the SAME seams the timeline export reads, so the preview renders the export's colour.
+    gradeLibrary: com.ritim.ritimcraw.data.timeline.GradeLibrary =
+        com.ritim.ritimcraw.data.timeline.GradeLibrary.NEUTRAL,
+    lutPathFor: (String?) -> String? = { null },
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -1109,6 +1114,21 @@ fun TimelineScreen(
         }
         val pts = remember(plan) { plan?.ptsUs() }
 
+        // (WP 5.3) The preview's COLOUR, per committed project (the plan's rule): each clip's render
+        // parameters come from the export's own helper (TimelineColorParams — snapshot, LUT, chain wire,
+        // exposure lane), the project stage from the export's own plan; the bypass switches (preview
+        // only) are folded in here. A failure falls back to the neutral develop (clip colours off).
+        val previewColor = remember(plan, project) {
+            plan?.let { pl ->
+                runCatching { TimelinePreviewColor.of(project, pl.entries, gradeLibrary, lutPathFor) }
+                    .onFailure { android.util.Log.w(PreviewColorLogTag, "preview colour unavailable", it) }
+                    .getOrNull()
+            } ?: TimelinePreviewColor.NEUTRAL
+        }
+        val currentColor by rememberUpdatedState(previewColor)
+        // Per-source pts for clips whose exposure lane moves (the lane's time axis — the export's rule).
+        val lanePts = remember { HashMap<String, LongArray>() }
+
         // What the playhead sits on RIGHT NOW (the plan's own answer —
         // the preview renders, never recomputes). clipAt == null means
         // the plan says BLACK here (a gap, a gated-out span, or no
@@ -1140,6 +1160,30 @@ fun TimelineScreen(
             }
             if (decoded != null) shownStill = id to decoded
         }
+        // (WP 5.3) A still takes the project stage (the export's rule: display-referred -> working ->
+        // project nodes + the ONE output); a still carries no clip grade in the export either. Graded once
+        // per (still, stage) off the main thread; until it lands the ungraded still shows.
+        var gradedStill by remember { mutableStateOf<Triple<String, Int, android.graphics.Bitmap>?>(null) }
+        LaunchedEffect(shownStill, previewColor.stillKey) {
+            val (id, d) = shownStill ?: return@LaunchedEffect
+            val wire = previewColor.stageWire
+            if (wire == null) {
+                gradedStill = null
+                return@LaunchedEffect
+            }
+            val key = previewColor.stillKey
+            val bmp = withContext(Dispatchers.Default) {
+                runCatching {
+                    val b = d.bitmap
+                    val px = IntArray(b.width * b.height)
+                    b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+                    TimelinePreviewColor.applyStage(px, b.width, b.height, wire, NativeProjectStage)?.let { out ->
+                        android.graphics.Bitmap.createBitmap(out, b.width, b.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    }
+                }.getOrNull()
+            }
+            gradedStill = bmp?.let { Triple(id, key, it) }
+        }
 
         // ONE session at a time (the brief's rule): the session for the
         // CURRENT clip's source, plus the source id it was opened for —
@@ -1168,6 +1212,37 @@ fun TimelineScreen(
             return pf
         }
 
+        /**
+         * (WP 5.3) One clip frame in the export's colour: the clip's render parameters (lane folded at
+         * [frame]), POST_CLIP, then the project stage when it runs (docs/PREVIEW_COLOR.md).
+         */
+        suspend fun renderColored(
+            s: EditorPreviewSession, clipId: String?, sourceId: String, frame: Int, maxDim: Int,
+            renderClass: PreviewTiers.RenderClass?,
+        ): PreviewFrame? {
+            val color = currentColor
+            val cc = color.clip(clipId ?: return null, sourceId)
+            val ptsArr = if (!cc.needsPts) null else lanePts[sourceId] ?: run {
+                val arr = LongArray(s.frames) { s.framePtsUs(it) }
+                if (arr.none { it < 0 }) lanePts[sourceId] = arr
+                arr
+            }
+            val grade = cc.gradeAt(frame, ptsArr)
+            val rendered = if (renderClass == null) {
+                s.render(frame, grade, maxDim, lutPath = cc.lutPath, chainWire = cc.chainWire)
+            } else {
+                s.renderCached(frame, grade, maxDim, lutPath = cc.lutPath, renderClass = renderClass, chainWire = cc.chainWire)
+            }
+            val pf = rendered.getOrNull()?.let { postClip(clipId, it) } ?: return null
+            val wire = color.stageWire ?: return pf
+            val graded = withContext(Dispatchers.Default) {
+                runCatching {
+                    TimelinePreviewColor.applyStage(pf.argb, pf.width, pf.height, wire, NativeProjectStage)
+                }.getOrNull()
+            }
+            return if (graded != null) pf.copy(argb = graded) else pf
+        }
+
         /** Renders one plan position at [maxDim] (the loop's tick). */
         suspend fun renderPlanFrame(outputFrame: Int, maxDim: Int) {
             val at = plan?.atOutputFrame(outputFrame) ?: return
@@ -1183,8 +1258,8 @@ fun TimelineScreen(
                         // never a stale frame from the previous clip.
                         previewFrame = null
                     } else {
-                        s.render(f.sourceFrame, NeutralGrade, maxDim)
-                            .getOrNull()?.let { previewFrame = postClip(f.clipId, it) }
+                        renderColored(s, f.clipId, f.sourceId, f.sourceFrame, maxDim, renderClass = null)
+                            ?.let { previewFrame = it }
                     }
                 }
             }
@@ -1273,17 +1348,14 @@ fun TimelineScreen(
                 TimelinePreviewPump(
                     clockMs = { System.nanoTime() / 1_000_000L },
                     render = { t, tier ->
-                        s.renderCached(
-                            t.sourceFrame, NeutralGrade, tier.maxDim,
-                            renderClass = tier.renderClass,
-                        ).getOrNull()?.let { postClip(currentClipId, it) }
+                        renderColored(s, currentClipId, t.sourceId, t.sourceFrame, tier.maxDim, tier.renderClass)
                     },
                     publish = { previewFrame = it },
                 )
             }
         }
         LaunchedEffect(previewPump) { previewPump?.run() }
-        LaunchedEffect(previewPump, sessionSourceId, clipAt, isPlaying) {
+        LaunchedEffect(previewPump, sessionSourceId, clipAt, isPlaying, previewColor) {
             val pump = previewPump
             when {
                 // Playback owns the screen: drop the target and any in-flight scrub result.
@@ -1294,7 +1366,10 @@ fun TimelineScreen(
                 pump == null -> Unit
                 sessionSourceId != clipAt.sourceId -> pump.hold()
                 else -> pump.request(
-                    PreviewRequestPolicy.Target(clipAt.sourceId, clipAt.sourceFrame),
+                    PreviewRequestPolicy.Target(
+                        clipAt.sourceId, clipAt.sourceFrame,
+                        colorKey = previewColor.clip(clipAt.clipId, clipAt.sourceId).key,
+                    ),
                 )
             }
         }
@@ -1622,6 +1697,11 @@ fun TimelineScreen(
                     val f = previewFrame
                     val canvas = CanvasSize.of(displayProject.output) ?: FallbackCanvas
                     val still = shownStill?.takeIf { stillAt != null && it.first == stillAt.sourceId }?.second
+                    val stillBitmap = still?.let { st ->
+                        gradedStill?.takeIf {
+                            it.first == stillAt?.sourceId && it.second == previewColor.stillKey && previewColor.stageWire != null
+                        }?.third ?: st.bitmap
+                    }
                     ProjectCanvasPreview(
                         frame = f,
                         canvas = canvas,
@@ -1630,7 +1710,7 @@ fun TimelineScreen(
                         metadataOrientationDeg = session?.orientationDeg ?: 0,
                         contentDescription = stringResource(R.string.timeline_preview),
                         modifier = Modifier.fillMaxSize(),
-                        still = still?.bitmap,
+                        still = stillBitmap,
                         stillFrame = still?.let {
                             StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
                         },
@@ -1979,7 +2059,7 @@ private const val TracksWeight = 0.6f
  * the timeline waits for a later milestone. One instance, shared by
  * every preview render.
  */
-private val NeutralGrade = GradeK()
+private const val PreviewColorLogTag = "RitimcrawPreviewColor"
 
 /**
  * How long the session-open effect waits before spending an open
