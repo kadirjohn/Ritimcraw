@@ -800,7 +800,6 @@
     <string name="media_panel_offline_access">Erişim gerekiyor</string>
     <string name="media_panel_offline_different">Bu konumda farklı bir dosya var</string>
     <string name="media_panel_relink">Yeniden bağla</string>
-    <string name="media_panel_relink_later">Buradan yeniden bağlama sonraki bir güncellemede gelecek</string>
     <string name="media_panel_image_later">Resim klipleri bir sonraki güncellemede</string>
     <string name="media_panel_add_count">Ekle (%1$d)</string>
     <string name="media_panel_folder_body">Burada seçtiğiniz dosyalar önce Kitaplığa aktarılır, sonra bu panelde seçili olur.</string>
@@ -1286,4 +1285,38 @@
     <string name="create_project_encoder_hevc_only">Bu boyut ve hızı yalnız HEVC kodlayıcısı üretebiliyor; dışa aktarırken HEVC seçin.</string>
     <string name="create_project_encoder_common_limit">Bu, çoğu telefonun kodlayıcı sınırının üstünde (kenarda 8192 piksel, 120 fps’te 2160p piksel hızı); dışa aktarma başarısız olabilir.</string>
     <string name="create_project_create">Oluştur</string>
+    <!-- WP 2.6 relink sheet -->
+    <string name="relink_title">Medyayı yeniden bağla</string>
+    <plurals name="relink_intro">
+        <item quantity="one">%d medya bulunamadı. Şu an bulunduğu klasörü seçin; kesin eşleşme sizin için işaretlenir.</item>
+        <item quantity="other">%d medya bulunamadı. Şu an bulundukları klasörü seçin; kesin eşleşmeler sizin için işaretlenir.</item>
+    </plurals>
+    <string name="relink_pick_folder">Klasör seç</string>
+    <string name="relink_pick_file">Dosya seç</string>
+    <string name="relink_index_failed">Klasör ya da dosya okunamadı. Başka birini deneyin.</string>
+    <string name="relink_apply">Bağla (%d)</string>
+    <string name="relink_state_auto">Eşleşme bulundu</string>
+    <string name="relink_state_conflict">Birden çok medya aynı dosyayı gösteriyor — seçin</string>
+    <string name="relink_state_choose">Olası eşleşmeler — birini seçin</string>
+    <string name="relink_state_none">Bu klasörde bulunamadı</string>
+    <string name="relink_state_manual">Seçilen: %1$s</string>
+    <string name="relink_confidence_confirmed">Aynı içerik</string>
+    <string name="relink_confidence_likely">Aynı boyut</string>
+    <string name="relink_confidence_possible">Benzer ad</string>
+    <string name="relink_different_title">Farklı içerik</string>
+    <plurals name="relink_different_body">
+        <item quantity="one">%d dosya yerine geçtiği medyayla aynı değil. Yine de bağlansın mı?</item>
+        <item quantity="other">%d dosya yerine geçtiği medyayla aynı değil. Yine de bağlansın mı?</item>
+    </plurals>
+    <string name="relink_different_link_anyway">Yine de bağla</string>
+    <string name="relink_different_skip">Bunları atla</string>
+    <plurals name="relink_done">
+        <item quantity="one">%d medya yeniden bağlandı</item>
+        <item quantity="other">%d medya yeniden bağlandı</item>
+    </plurals>
+    <plurals name="relink_failed">
+        <item quantity="one">%d bağlanamadı</item>
+        <item quantity="other">%d bağlanamadı</item>
+    </plurals>
+    <string name="projects_action_find_media">Eksik medyayı bul</string>
 </resources>

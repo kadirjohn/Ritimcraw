@@ -1,6 +1,11 @@
 package com.ritim.ritimcraw.ui.projects
 
 import com.ritim.ritimcraw.data.project2.JsonValue
+import com.ritim.ritimcraw.data.project2.MediaFingerprint
+import com.ritim.ritimcraw.data.project2.RelinkOutcome
+import com.ritim.ritimcraw.data.project2.RelinkTarget
+import com.ritim.ritimcraw.data.project2.SourceId
+import com.ritim.ritimcraw.ui.timeline.MediaOffline
 import com.ritim.ritimcraw.data.project2.MediaHealth
 import com.ritim.ritimcraw.data.project2.MediaLine
 import com.ritim.ritimcraw.data.project2.ProjectError
@@ -27,7 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** What a row's menu offers. */
-internal enum class RowAction { RENAME, DUPLICATE, DELETE }
+internal enum class RowAction { FIND_MEDIA, RENAME, DUPLICATE, DELETE }
 
 /** One row of the Projects list. */
 internal sealed interface ProjectRow {
@@ -41,7 +46,12 @@ internal sealed interface ProjectRow {
 
         /** A newer-schema project refuses every write: its menu only explains. */
         val actions: List<RowAction>
-            get() = if (summary.readOnly) emptyList() else listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.DELETE)
+            get() = when {
+                summary.readOnly -> emptyList()
+                // WP 2.6: "Eksik medyayı bul" leads while the quick check reports missing media.
+                (health?.missing ?: 0) > 0 -> listOf(RowAction.FIND_MEDIA, RowAction.RENAME, RowAction.DUPLICATE, RowAction.DELETE)
+                else -> listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.DELETE)
+            }
     }
 
     /** Neither `project.json` nor its backup is readable: listed, never opened, never deleted; the path helps rescue. */
@@ -131,6 +141,9 @@ internal class ProjectsPresenter(
     /** The last known media health per project id (kept across refreshes so badges do not flicker). */
     private val health = HashMap<String, MediaHealth>()
 
+    /** WP 2.6: per project id, the sources the quick check found missing (the relink sheet's targets). */
+    private val missing = HashMap<String, Set<SourceId>>()
+
     /** Reloads the list (background), then re-runs the quick media check. */
     fun refresh(): Job {
         listJob?.cancel()
@@ -191,7 +204,11 @@ internal class ProjectsPresenter(
                     continue
                 }
                 val h = MediaHealth.of(statuses)
-                synchronized(health) { health[row.key] = h }
+                val gone = statuses.filterValues { MediaOffline.of(it.state) != null }.keys
+                synchronized(health) {
+                    health[row.key] = h
+                    missing[row.key] = gone
+                }
                 _state.update { st ->
                     st.copy(rows = st.rows.map { r -> if (r is ProjectRow.Project && r.key == row.key) r.copy(health = h) else r })
                 }
@@ -271,6 +288,32 @@ internal class ProjectsPresenter(
     fun undoDelete(id: ProjectId): Job = mutate(ProjectsAction.RESTORE) {
         repo.restore(id)
         binding.refreshReaderAudio()
+    }
+
+    /**
+     * WP 2.6: the relink sheet's targets for [row] — every source its quick
+     * check found missing, with the manifest's fingerprint as the baseline.
+     */
+    fun relinkTargets(row: ProjectRow.Project, nameOf: (SourceId) -> String?): List<RelinkTarget> {
+        val ids = synchronized(health) { missing[row.key] }.orEmpty()
+        return row.summary.mediaRequests.filter { it.sourceId in ids }.map { r ->
+            val baseline = r.baseline ?: MediaFingerprint(uri = r.uri)
+            RelinkTarget(r.sourceId, nameOf(r.sourceId) ?: baseline.displayName.ifEmpty { r.sourceId }, baseline)
+        }
+    }
+
+    /** WP 2.6: the sheet relinked [outcome]'s sources: the project's manifest accepts them, then the list re-checks. */
+    fun relinkApplied(id: ProjectId, outcome: RelinkOutcome): Job = scope.launch {
+        if (outcome.linked.isNotEmpty()) {
+            try {
+                binding.acceptRelinked(id, outcome.linked)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                binding.log("relink manifest update failed for $id", e)
+            }
+        }
+        load()
     }
 
     /** Stops the background media check (the screen left). */

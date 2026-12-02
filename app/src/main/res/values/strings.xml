@@ -807,7 +807,6 @@
     <string name="media_panel_offline_access">Access needed</string>
     <string name="media_panel_offline_different">A different file is at this location</string>
     <string name="media_panel_relink">Relink</string>
-    <string name="media_panel_relink_later">Relinking from here arrives in a later update</string>
     <string name="media_panel_image_later">Image clips arrive in the next update</string>
     <string name="media_panel_add_count">Add (%1$d)</string>
     <string name="media_panel_folder_body">Files you pick here are imported into the Library first, then selected in this panel.</string>
@@ -1299,4 +1298,38 @@
     <string name="create_project_encoder_hevc_only">Only the HEVC encoder can make this size and rate; choose HEVC when exporting.</string>
     <string name="create_project_encoder_common_limit">This is above most phones’ encoder limits (8192 px on a side, the pixel rate of 2160p at 120 fps); export may fail.</string>
     <string name="create_project_create">Create</string>
+    <!-- WP 2.6 relink sheet -->
+    <string name="relink_title">Relink media</string>
+    <plurals name="relink_intro">
+        <item quantity="one">%d media file is missing. Pick the folder it is in now; a sure match is ticked for you.</item>
+        <item quantity="other">%d media files are missing. Pick the folder they are in now; sure matches are ticked for you.</item>
+    </plurals>
+    <string name="relink_pick_folder">Choose folder</string>
+    <string name="relink_pick_file">Choose file</string>
+    <string name="relink_index_failed">The folder or file could not be read. Try another one.</string>
+    <string name="relink_apply">Link (%d)</string>
+    <string name="relink_state_auto">Match found</string>
+    <string name="relink_state_conflict">Several media point at the same file — choose</string>
+    <string name="relink_state_choose">Possible matches — choose one</string>
+    <string name="relink_state_none">Not found in this folder</string>
+    <string name="relink_state_manual">Chosen: %1$s</string>
+    <string name="relink_confidence_confirmed">Same content</string>
+    <string name="relink_confidence_likely">Same size</string>
+    <string name="relink_confidence_possible">Similar name</string>
+    <string name="relink_different_title">Different content</string>
+    <plurals name="relink_different_body">
+        <item quantity="one">%d file is not the same as the media it replaces. Link it anyway?</item>
+        <item quantity="other">%d files are not the same as the media they replace. Link them anyway?</item>
+    </plurals>
+    <string name="relink_different_link_anyway">Link anyway</string>
+    <string name="relink_different_skip">Skip them</string>
+    <plurals name="relink_done">
+        <item quantity="one">%d media relinked</item>
+        <item quantity="other">%d media relinked</item>
+    </plurals>
+    <plurals name="relink_failed">
+        <item quantity="one">%d could not be linked</item>
+        <item quantity="other">%d could not be linked</item>
+    </plurals>
+    <string name="projects_action_find_media">Find missing media</string>
 </resources>

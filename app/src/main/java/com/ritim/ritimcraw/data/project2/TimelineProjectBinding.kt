@@ -192,6 +192,16 @@ internal interface TimelineLease {
 
     fun dismissNotice()
 
+    /** WP 2.6: the manifest's remembered fingerprint of [id] (the relink baseline); null = none / legacy. */
+    fun baselineOf(id: SourceId): MediaFingerprint? = null
+
+    /**
+     * WP 2.6: the user relinked these sources (ids unchanged): the manifest
+     * accepts the new fingerprints ([MediaManifest.accepting]) and the media
+     * check runs again. No-op on the legacy path.
+     */
+    fun acceptRelinked(fingerprints: Map<SourceId, MediaFingerprint>) = Unit
+
     /** Writes everything pending NOW. False = not on disk (the notice says why; edits stay queued). */
     suspend fun flush(point: FlushPoint): Boolean
 
@@ -353,7 +363,7 @@ internal class TimelineProjectBinding(
      *
      * @throws ProjectError when the project cannot be opened (corrupt, storage).
      */
-    suspend fun open(projectId: ProjectId? = null): TimelineLease {
+    suspend fun open(projectId: ProjectId? = null, rememberOpened: Boolean = true): TimelineLease {
         val outcome = awaitMigration()
         if (projectId == null && TimelineBindingPolicy.route(outcome) == TimelineBindingPolicy.Route.LEGACY) {
             return LegacyLease(legacyTimeline, legacyAudio)
@@ -372,7 +382,7 @@ internal class TimelineProjectBinding(
             lease
         }
         // WP 1.5: the "son açılan proje" record (share target + readers' audio).
-        withContext(io) { lastOpened.put(ProjectId.of(lease.projectId)) }
+        if (rememberOpened) withContext(io) { lastOpened.put(ProjectId.of(lease.projectId)) }
         return lease
     }
 
@@ -412,6 +422,21 @@ internal class TimelineProjectBinding(
                 }
             }
         }
+
+    /**
+     * WP 2.6 from the Projects screen: [TimelineLease.acceptRelinked] on
+     * [projectId] (shared with an open timeline, if any) and written now. Does
+     * not count as "opening" the project.
+     */
+    suspend fun acceptRelinked(projectId: ProjectId, fingerprints: Map<SourceId, MediaFingerprint>): Boolean {
+        val lease = open(projectId, rememberOpened = false)
+        return try {
+            lease.acceptRelinked(fingerprints)
+            lease.flush(FlushPoint.CLOSE)
+        } finally {
+            lease.release()
+        }
+    }
 
     /** Flushes every open project (the app went to the background). */
     suspend fun flushAll(point: FlushPoint = FlushPoint.APP_BACKGROUND) {
@@ -523,6 +548,7 @@ internal class ProjectLease private constructor(
         TimelineBindingPolicy.readOnlyNotice(session.readOnly, initialTimeline.readOnly)
     private val conflictGate = Mutex()
     private var mediaJob: Job? = null
+    private var mediaCheck: MediaCheck? = null
 
     /** Holders; guarded by the binding's lease lock. */
     var refs: Int = 0
@@ -664,6 +690,7 @@ internal class ProjectLease private constructor(
      */
     fun startMediaCheck(check: MediaCheck?) {
         if (check == null) return
+        mediaCheck = check
         val requests = synchronized(lock) { TimelineBindingPolicy.checkRequests(current, manifest, binding.catalog) }
         if (requests.isEmpty()) return
         mediaJob = binding.scope.launch {
@@ -681,6 +708,23 @@ internal class ProjectLease private constructor(
             }
             adoptObserved(last)
         }
+    }
+
+    override fun baselineOf(id: SourceId): MediaFingerprint? = synchronized(lock) { manifest.fingerprint(id) }
+
+    override fun acceptRelinked(fingerprints: Map<SourceId, MediaFingerprint>) {
+        if (refusal != null || fingerprints.isEmpty()) return
+        val section = synchronized(lock) {
+            val used = TimelineBindingPolicy.usedSources(current)
+            var m = manifest
+            for ((id, fp) in fingerprints) if (id in used || m[id] != null) m = m.accepting(id, fp)
+            if (m == manifest) return
+            manifest = m
+            m.toSection()
+        }
+        schedule(mapOf(MediaManifest.SECTION to section))
+        mediaJob?.cancel()
+        startMediaCheck(mediaCheck)
     }
 
     internal fun adoptObserved(statuses: Map<SourceId, MediaStatus>) {
