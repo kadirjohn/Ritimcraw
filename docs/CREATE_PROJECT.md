@@ -93,7 +93,7 @@ Girdi `SourceFacts.of(kaynak, metadata kaydı)`: depolanan boyut (kayıtta yoksa
 **Dürüstlük notları** (alan yalnız varsayılan dışındayken gösterilir; TL-P1 "sadece çıktıya ulaşanı sun" kuralının oluşturma için uyarlaması — sahip bu alanları istedi, sheet kaydedileni ve bu sürümde etkisini açıkça söyler):
 
 * **Kesirli fps** (23.976/29.97/59.94): WP 3.0'dan beri **uçtan uca rasyonel** (export PTS, ses, altyazı, oynatma — [RATIONAL_FPS.md](RATIONAL_FPS.md)); not kaldırıldı.
-* **HLG/PQ:** kaydedilir; timeline dışa aktarımı bugün `hdr/transfer` okumuyor → "hâlâ 709 SDR üretir" (renk aşaması WP 5.3; not hem oluşturma hem ayar sheet'inde kalır).
+* **HLG/PQ:** kaydedilir; timeline dışa aktarımı bugün `hdr/transfer` okumuyor → "hâlâ 709 SDR üretir" (WP 5.3 renk aşamasını bağladı ama teslim hâlâ SDR Rec.709; HLG/PQ teslimi açık iş — not hem oluşturma hem ayar sheet'inde kalır).
 * **Arka plan:** WP 2.5'ten beri önizleme ve export kanvasının boş alanını (FIT/CUSTOM boşluğu, boşluk kareleri) bu renk doldurur; not kaldırıldı.
 * **Resim süresi:** resim klipleri `SourceKindRules.IMAGE_CLIPS_ENABLED` açılana dek eklenemez → medya panelinin "Resim klipleri bir sonraki güncellemede" metni bayrak kapalıyken gösterilir (3.2 bayrağı açınca kendiliğinden kalkar).
 

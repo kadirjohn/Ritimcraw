@@ -11,13 +11,29 @@ Acquired 2026-11-10 (network available this session). All paths relative to repo
 | third_party/xiaomi-milog/Mi-Log_to_ACES_AP0.dctl | 2025-03-12 | 00103d1f7c5de33a4d0cf1d81bc02dd12d2f068457bf947c37498e78a0ef9ea2 | Xiaomi Mi-Log developer pack | owner-provided (STEPS/media/test/) |
 | third_party/xiaomi-milog/Mi-LogTo709_3DLUT.cube | 2025-02-28 (65³ LUT_3D_SIZE) | 35c610b97de85666c184a7fd5a7315ce5c4d28644262d7a761b4a07c4fde4069 | Xiaomi Mi-Log developer pack | owner-provided (STEPS/media/test/) |
 | third_party/xiaomi-milog/Recommended_ACES_Workflow_for_Mi_Log.pdf | 2025-02-25 | e81d8c57c446e9f44683c57a5630fb7380a7a3c09842ff33e9bc11793718c1cb | Xiaomi Mi-Log developer pack | owner-provided (STEPS/media/test/) |
+| third_party/samsung-log/Samsung_Log_White_Paper_En.pdf | 2025 | a85e7723bcdfa31b32e727c1f0a4f4053885d2dea3f3fa10148bcc30ce71065f | Samsung (redistribution per whitepaper terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
+| third_party/samsung-log/Apple_Log_2_White_Paper.pdf | September 2025 | 030d2441248bd5be2c2e7e766c08f41808ada8aa15fccd7bd5bb877657bf8688 | Apple (redistribution per whitepaper terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
+| third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube | v1.0 (65³ LUT_3D_SIZE) | 9a77cba1db1eebf39d324a74663c221a8bb01ef501f84c3476134187ff2cb696 | Samsung Log developer pack (redistribution per pack terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
+
+The Samsung Log / Apple Log 2 rows above were added by the owner on 2026-11-10
+(they previously sat under the toolchain table below). Material Symbols are
+no longer missing: they ship as vector drawables (`app/src/main/res/drawable/ic_*.xml`).
+
+## Ported, not vendored (no files copied; recorded in NOTICE part A)
+
+| what | license | NOTICE |
+|---|---|---|
+| OpenDRT v1.1.0 C++ port (`core/src/OpenDrt*.cpp`) | GPL-3.0-or-later | A5 |
+| Color node arithmetic port (`core/src/ColorModel.cpp`) | GPL-3.0-only (source project) | A6 |
+| audio-dsp C++ port (`core/src/{Loudness,Resample,Dynamics,Ducking,AudioNormalize,AudioReshape}.cpp`) | MIT OR Apache-2.0 | A7 |
+
+License texts not shipped by a vendored component live in `licenses/` (GPL-3.0, MIT, BSD-3-Clause, OFL-1.1, LLVM exception).
 
 ## Still missing (recorded per owner instruction)
 
 | name | version | purpose | source |
 |---|---|---|---|
 | exiftool | latest | DNG output verification | https://exiftool.org (ffprobe already present via homebrew) |
-| Material Symbols SVGs | latest | app icons (vendored vector drawables) | https://fonts.google.com/icons (androidx compose material-icons is already in the Gradle cache as fallback) |
 
 ## Installed by owner during the session (2026-11-10)
 
@@ -25,6 +41,3 @@ Acquired 2026-11-10 (network available this session). All paths relative to repo
 |---|---|---|
 | Android NDK | 30.0.16248370 | newer than the readiness report's 28.2 recommendation; 16 KB page alignment supported — pin ndkVersion to this |
 | SDK CMake | 4.1.2 | newer than the 3.22.1 recommendation; AGP 8.13 compatible |
-| third_party/samsung-log/Samsung_Log_White_Paper_En.pdf | 2025 | a85e7723bcdfa31b32e727c1f0a4f4053885d2dea3f3fa10148bcc30ce71065f | Samsung (redistribution per whitepaper terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
-| third_party/samsung-log/Apple_Log_2_White_Paper.pdf | September 2025 | 030d2441248bd5be2c2e7e766c08f41808ada8aa15fccd7bd5bb877657bf8688 | Apple (redistribution per whitepaper terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |
-| third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube | v1.0 (65³ LUT_3D_SIZE) | 9a77cba1db1eebf39d324a74663c221a8bb01ef501f84c3476134187ff2cb696 | Samsung Log developer pack (redistribution per pack terms) | owner-provided (STEPS/ritimcraw potential features/feature candidate screenshots/) |

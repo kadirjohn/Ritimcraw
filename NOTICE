@@ -1,114 +1,190 @@
-ritiMCRAW
-Copyright 2026 ritiMCRAW contributors
+Ritimcraw
+Copyright 2026 Ritimcraw contributors
 
-This product includes software developed by third parties:
+Ritimcraw's own code is licensed under the Apache License 2.0 (LICENSE file
+at the repository root). The app (APK) also contains the third-party
+components in part A, each under its own license. Full license texts:
+LICENSE (Apache-2.0) and the licenses/ folder. The in-app Licenses screen
+(app/src/main/java/com/ritim/ritimcraw/ui/settings/LicensesScreen.kt) lists
+exactly the part A entries below, by the same names and license identifiers
+(LicensesNoticeConsistencyTest keeps the two in step). Inventory and APK
+evidence: docs/LICENSE_INVENTORY.md.
 
-1. motioncam-decoder (Apache License 2.0)
-   Vendored at third_party/motioncam-decoder
-   Upstream: https://github.com/mirsadm/motioncam-decoder
-   License text: third_party/motioncam-decoder/LICENSE
+Some entries are ports from the project owner's own sibling project; that
+project is called "the sibling project" here (its name is recorded in the
+port files' provenance headers).
 
-2. doctest 2.4.12 (MIT License, Copyright (c) 2016-2023 Viktor Kirilov)
-   Vendored at third_party/doctest-2.4.12/doctest.h
-   Upstream: https://github.com/doctest/doctest
-   License notice: the header of the vendored file
+The licensing question raised by entries A5 and A6 (GPL code inside an
+Apache-2.0 app) is open and will be decided at the end of the timeline
+refresh (docs/LICENSE_DECISION.md). These entries record provenance only and
+are not legal advice.
 
-3. vqf (MIT License, Copyright (c) 2021 Daniel Laidig)
-   Vendored at third_party/vqf
-   Upstream: https://github.com/dlaidig/vqf
-   License text: third_party/vqf/LICENSE
+==============================================================================
+A. Compiled into the app (APK)
+==============================================================================
 
-4. Xiaomi Mi-Log developer pack materials
-   (Mi-Log_Whitepaper.pdf, Mi-Log_to_ACES_AP0.dctl,
-   Mi-LogTo709_3DLUT.cube, Recommended_ACES_Workflow_for_Mi_Log.pdf)
-   Vendored at third_party/xiaomi-milog
-   Redistribution per the terms of the Xiaomi Mi-Log developer pack itself;
-   the MANIFEST records each file's sha256.
+-- Native library lib/arm64-v8a/librawedit_jni.so --
 
-5. OpenDRT v1.1.0 (GNU General Public License v3.0 or later), Jed Smith
-   Upstream: the jedypod/open-display-transform repository on GitHub
-   Used in: core/src/OpenDrt.cpp, core/include/rawedit/OpenDrt.h — a C++
-   port derived from Klipp's Kotlin port (engine/OpenDrt.kt, itself a
-   derivative of OpenDRT.dctl v1.1.0); look/tonescale presets and matrices
-   carry over unchanged. The reference vectors in core/tests/data/
-   (opendrt_klipp_*.txt) are verbatim subsets of Klipp's test resources;
-   Klipp states they are OpenDRT.dctl v1.1.0 output, which this repository
-   has not independently verified.
-   License note: OpenDRT is GPLv3 while this project is Apache-2.0. The
-   product owner has ruled the licensing question out of scope for now
-   (decision K6, docs/COLOR_MODEL_V2_PLAN.md sections 4.5 and 12); this
-   entry only records the provenance and is not legal advice.
+A1. motioncam-decoder (Apache-2.0)
+    Vendored at third_party/motioncam-decoder (commit b931ec0e2466, see
+    third_party/MANIFEST.md); Decoder.cpp, RawData.cpp, RawData_Legacy.cpp.
+    Upstream: https://github.com/mirsadm/motioncam-decoder
+    License text: third_party/motioncam-decoder/LICENSE
 
-6. FilmCraft audio-dsp crate (MIT OR Apache-2.0), the filmcraft-android
-   project (~/projects/filmcraft-android, workspace main c41b58467e read
-   2026-11-24; license per its Cargo.toml)
-   Used in: core/src/Loudness.cpp, core/include/rawedit/Loudness.h — a
-   line-by-line C++ port (owner decision D1: "the needed audio-dsp
-   modules are ported to pure C++; the test vectors move into doctest")
-   of crates/audio-dsp/src/loudness.rs, biquad.rs and oversample.rs
-   (E5-A first half: the BS.1770-4/EBU R128 loudness meter, K-weighting
-   derivation, the fixed-memory gating histogram, the polyphase
-   true-peak interpolator and the RBJ biquad core) and, with the E5-C
-   core (night D1, 2026-11-27), of crates/audio-dsp/src/effects/
-   dynamics.rs (compressor, gate, look-ahead limiter — the limiter
-   reuses the E5-A PolyphaseBank/Interpolator for its optional
-   true-peak detector), src/ducking.rs (envelope/activity/keyframes
-   auto-ducking analysis), src/smooth.rs (Smoothed, in full) and the
-   lib.rs selections behind core/include/rawedit/AudioFx.h (Unit,
-   ParamSpec, ParamValues, db helpers, the AudioEffect base). The crate
-   states it is clean-room ("written from the public standards"); this
-   port carries that status over unchanged. The crate's unit-test
-   vectors (loudness.rs 14, biquad.rs 6, oversample.rs 1, dynamics.rs
-   7, ducking.rs 5, smooth.rs 3) are ported to core/tests/
-   test_loudness.cpp, test_dynamics.cpp, test_ducking.cpp and
-   test_audio_fx.cpp with the crate's own tolerances. Nothing
-   from the crate is vendored: no files are copied verbatim, only the
-   algorithm is carried over, so third_party/MANIFEST.md has no entry
-   (the OpenDRT precedent: NOTICE + a provenance header in the port).
-   Unwired in these packages: no production code path calls the audio
-   DSP core yet.
+A2. nlohmann/json 3.11.3 (MIT)
+    Copyright (c) 2013-2023 Niels Lohmann. Header-only, bundled inside
+    third_party/motioncam-decoder/thirdparty/nlohmann.
+    Upstream: https://github.com/nlohmann/json
+    License text: licenses/MIT.txt
 
-7. nlohmann/json 3.11.3 (MIT License, Copyright (c) 2013-2022 Niels Lohmann)
-   Upstream: https://github.com/nlohmann/json
-
-8. tinydng (MIT License, Syoyo Fujita and contributors)
-   Upstream: https://github.com/syoyo/tinydng
-
-9. AudioFile (MIT License, Copyright (c) 2017 Adam Stark)
-   Upstream: https://github.com/adamstark/AudioFile
-
-10. simde (MIT License, SIMDe contributors)
+A3. simde (MIT)
+    Copyright (c) SIMDe contributors. Header-only, bundled inside
+    third_party/motioncam-decoder/thirdparty/simde.
     Upstream: https://github.com/simd-everywhere/simde
+    License text: licenses/MIT.txt
 
-11. Inter typeface (SIL Open Font License 1.1, Copyright The Inter Project Authors)
-    Upstream: https://github.com/rsms/inter
+A4. vqf (MIT)
+    Copyright (c) 2021 Daniel Laidig. Vendored at third_party/vqf.
+    Upstream: https://github.com/dlaidig/vqf
+    License text: third_party/vqf/LICENSE
 
-12. Material Symbols (Apache License 2.0, Google)
-    Upstream: https://github.com/google/material-design-icons
+A5. OpenDRT 1.1.0 (C++ port) (GPL-3.0-or-later)
+    OpenDRT v1.1.0, Jed Smith. Upstream: https://github.com/jedypod/open-display-transform
+    Used in: core/src/OpenDrt.cpp, core/src/OpenDrtAsync.cpp,
+    core/include/rawedit/OpenDrt.h, core/include/rawedit/OpenDrtAsync.h
+    (called from CubeExport, the GPU develop pipeline and the JNI bridge);
+    the same preset tables are mirrored in engine/OpenDrtPacks.kt. A C++
+    port of the sibling project's Kotlin port of OpenDRT.dctl v1.1.0;
+    look/tonescale presets and matrices carry over unchanged and were not
+    compared against the original DCTL.
+    License text: licenses/GPL-3.0.txt
 
-13. Media3 (Apache License 2.0, © The Android Open Source Project)
-    Artifacts: androidx.media3:media3-transformer / media3-effect /
-    media3-common 1.5.1 (Maven, not vendored)
+A6. Color node arithmetic (port) (GPL-3.0-only)
+    core/src/ColorModel.cpp, core/include/rawedit/ColorModel.h: the node
+    arithmetic (computeParams / apply / log curve / primaries / curve
+    table) is a port of the sibling project's grade node code. The
+    sibling project is GPL-3.0-only; the identifier above is that
+    project's license, recorded as declared.
+    License text: licenses/GPL-3.0.txt
+
+A7. audio-dsp (C++ port) (MIT OR Apache-2.0)
+    The sibling project's audio-dsp crate (license per its Cargo.toml; the
+    crate states it is clean-room, "written from the public standards").
+    Line-by-line C++ ports, nothing vendored: core/src/Loudness.cpp,
+    Resample.cpp, AudioNormalize.cpp, AudioReshape.cpp, Dynamics.cpp,
+    Ducking.cpp (+ core/include/rawedit/{Loudness,Resample,Dynamics,
+    Ducking,AudioFx}.h). Loudness, resampling, normalization (with the
+    look-ahead limiter of the dynamics port) and reshape are reached from
+    the app (JNI bridge); the compressor/gate and the ducking analysis are
+    built but no app code path calls them yet.
+    License text: LICENSE (Apache-2.0) or licenses/MIT.txt
+
+A8. LLVM libc++ / libc++abi (Apache-2.0 WITH LLVM-exception)
+    Statically linked C++ runtime from Android NDK 30.0.16248370.
+    Upstream: https://github.com/llvm/llvm-project
+    License text: LICENSE (Apache-2.0) + licenses/LLVM-exception.txt
+
+A9. colour-science constants (BSD-3-Clause)
+    Copyright 2013 Colour Developers. Constants and formulas only (pin
+    7ca0c87; core/src/Color.cpp, core/include/rawedit/Color.h), no code.
+    Upstream: https://github.com/colour-science/colour
+    License text: licenses/BSD-3-Clause.txt
+
+A10. AgX minimal fit (constants) (MIT)
+    Benjamin Wrensch's MIT-licensed minimal AgX fit (core/src/Develop.cpp,
+    core/include/rawedit/Develop.h). The Punchy/Golden/Greyscale look
+    values follow Troy Sobotka's AgX config and the EaryChow/AgX Blender
+    config; their licenses are not recorded in this repository (unverified).
+    License text: licenses/MIT.txt
+
+A11. Camera log and gamut constants (published specifications)
+    Transfer/gamut constants transcribed from vendor publications: Xiaomi
+    Mi-Log (developer pack DCTL), Samsung Log and Apple Log 2 (white
+    papers), Apple Log via colour-science, Blackmagic Wide Gamut /
+    DaVinci Intermediate (Blackmagic documentation), ACES CTL pin 79688e5
+    (D65 coordinate). Constants only; no vendor file ships in the APK. The
+    vendors' redistribution terms are not in this repository (unverified).
+
+-- Java/Kotlin libraries (Maven, not vendored) and their assets --
+
+A12. AndroidX and Jetpack Compose (Apache-2.0)
+    Compose 1.7.0 (BOM 2024.09.00), Material3 1.3.0, material-icons-core,
+    core, activity, lifecycle, savedstate, emoji2, exifinterface,
+    graphics-path (ships lib/arm64-v8a/libandroidx.graphics.path.so) and
+    their transitive AndroidX artifacts. © The Android Open Source Project.
+    Upstream: https://developer.android.com/jetpack/androidx
+    License text: LICENSE (Apache-2.0)
+
+A13. Media3 1.5.1 (Apache-2.0)
+    androidx.media3: transformer, effect, common (+ transitive container,
+    database, datasource, decoder, exoplayer, extractor, muxer); the effect
+    artifact ships the GLSL files in assets/shaders/. © The Android Open
+    Source Project. Used by the GPU proxy encode path
+    (proxy/ProxyTransformerEncoder.kt); published artifacts only, no
+    vendored or modified Media3 source.
     Upstream: https://github.com/androidx/media
-    Used in: app/src/main/java/com/ritim/ritimcraw/proxy/
-    ProxyTransformerEncoder.kt — the GPU proxy encode path (Transformer
-    transcode: hardware decode, GLES Presentation downscale, hardware HEVC).
-    Only the published Maven artifacts are used; no vendored or modified
-    Media3 source (unlike Klipp, which vendors media3-effect/-transformer).
+    License text: LICENSE (Apache-2.0)
 
-Display-rate matching (app/src/main/java/com/ritim/ritimcraw/engine/DisplayRate.kt): written
-for this project from the arithmetic of refresh intervals (whole multiples, otherwise least
-RMS hold-time deviation), with its own structure and names. The owner's other app, Klipp,
-solves the same problem, but Klipp is GPL-3.0-only and this project is Apache-2.0, so no
-Klipp code was copied. The Android side (Surface.setFrameRate on API 30+, the window mode as
-the fallback) is also new in this project.
+A14. Guava, Kotlin, kotlinx-coroutines (Apache-2.0)
+    Guava 33.3.1-android (+ failureaccess, listenablefuture), Kotlin
+    standard library 2.0.21, kotlinx-coroutines 1.7.3, JetBrains
+    annotations 23.0.0.
+    License text: LICENSE (Apache-2.0)
 
-The Xiaomi Mi-Log materials' redistribution terms are those stated in the
-developer pack itself. The full per-component provenance table — versions,
-commit pins, sha256 checksums, and source URLs for every vendored
-component — lives in third_party/MANIFEST.md. Ported-but-not-vendored
-components (OpenDRT, FilmCraft audio-dsp) are recorded above and in the
-port files' provenance headers.
+-- Resources --
 
-This project is licensed under the Apache License 2.0; see the LICENSE file
-at the repository root.
+A15. Material Symbols (Apache-2.0)
+    Google. Vector drawables app/src/main/res/drawable/ic_*.xml (those whose
+    header says Material Symbols).
+    Upstream: https://github.com/google/material-design-icons
+    License text: LICENSE (Apache-2.0)
+
+A16. Inter (glyph outline) (OFL-1.1)
+    Copyright The Inter Project Authors. One letter outline converted to a
+    vector path (ui/components/RitimIcons.kt); no font file is bundled.
+    Upstream: https://github.com/rsms/inter
+    License text: licenses/OFL-1.1.txt
+
+==============================================================================
+B. In the repository only (not in the APK)
+==============================================================================
+
+B1. doctest 2.4.12 (MIT, Copyright (c) 2016-2023 Viktor Kirilov)
+    third_party/doctest-2.4.12/doctest.h — desktop C++ tests only.
+B2. tinydng (MIT, Syoyo Fujita and contributors) and AudioFile (MIT,
+    Copyright (c) 2017 Adam Stark) — headers bundled inside
+    third_party/motioncam-decoder/thirdparty; no compiled file includes them.
+B3. Xiaomi Mi-Log developer pack (Mi-Log_Whitepaper.pdf,
+    Mi-Log_to_ACES_AP0.dctl, Mi-LogTo709_3DLUT.cube,
+    Recommended_ACES_Workflow_for_Mi_Log.pdf) at third_party/xiaomi-milog;
+    Samsung Log white paper + SamsungLog_to_Rec709_3DLUT_v1.0.cube and the
+    Apple Log 2 white paper at third_party/samsung-log. Redistribution per
+    each pack's / paper's own terms (not in this repository); sha256 in
+    third_party/MANIFEST.md.
+B4. OpenDRT reference vectors core/tests/data/opendrt_*_{sdr,hlg}.txt —
+    verbatim subsets of the sibling project's test resources, stated to be
+    OpenDRT.dctl v1.1.0 output (not independently verified); see A5.
+B5. Test-only Maven artifacts: JUnit 4.13.2 (EPL-1.0), AndroidX Test and
+    Espresso (Apache-2.0).
+
+==============================================================================
+C. Film packs
+==============================================================================
+
+No film data ships in any build (docs/FILM_PACK_FORMAT.md). A film pack the
+user imports carries its own license names, license-text hashes and source
+(URL + commit) in its manifest; the Licenses screen lists them under
+"Installed film packs" while the pack is installed. They are not part of
+this NOTICE.
+
+------------------------------------------------------------------------------
+Display-rate matching (app/src/main/java/com/ritim/ritimcraw/engine/DisplayRate.kt):
+written for this project from the arithmetic of refresh intervals (whole
+multiples, otherwise least RMS hold-time deviation), with its own structure
+and names. The sibling project solves the same problem under GPL-3.0-only;
+no code was copied. The Android side (Surface.setFrameRate on API 30+, the
+window mode as the fallback) is also new in this project.
+
+The full per-component provenance table — versions, commit pins, sha256
+checksums and source URLs for every vendored component — lives in
+third_party/MANIFEST.md.

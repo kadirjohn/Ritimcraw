@@ -195,7 +195,7 @@ Bugünkü durum: F1 zaten APK'da (OpenDRT). Film verisi için sahibin ayrı kara
 
 WP 6.1 (masaüstü film referansı, `docs/FILM_REFERENCE.md`): referansın kodu, profil/tablo verisi ve ürettiği golden çıktılar **yalnız geliştirme makinesinde** (`~/.ritimcraw-dev/film-ref/`), ayrı bir süreç olarak çalışır; repoya ve APK'ya girmez. Repoya giren `tools/film-ref/` yalnız Ritimcraw'ın kendi araçları, sentetik patch tanımı ve profil **hash'leridir** (veri değil). `FilmReferenceDataGuardTest` bunu her Android kapısında doğrular. F4'ün "APK'da mı?" sütunu değişmedi: **Hayır**.
 
-WP 6.2 (film tabloları + `.rfp` paket biçimi + uygulama içi yükleyici, `docs/FILM_PACK_FORMAT.md`): üretilen tablolar ve paketler profil verisinden türediği için **veri lisansına tabi** sayılır ve yalnız yerelde durur (`~/.ritimcraw-dev/film-ref/tables|packs/`). Paket manifesti kaynak URL + commit ile lisans adlarını ve lisans **metinlerinin** SHA-256'sını taşır (ileride lisans ekranı için okunur). APK'ya yalnız Ritimcraw'ın kendi yükleyici kodu girer (veri yok); paket yalnız kullanıcının seçtiği dosyadan uygulama özel dizinine kopyalanır. Koruma testi `.rfp`/`.f16` dosyalarını repo ağacında yasaklar. F4'ün "APK'da mı?" sütunu değişmedi: **Hayır**.
+WP 6.2 (film tabloları + `.rfp` paket biçimi + uygulama içi yükleyici, `docs/FILM_PACK_FORMAT.md`): üretilen tablolar ve paketler profil verisinden türediği için **veri lisansına tabi** sayılır ve yalnız yerelde durur (`~/.ritimcraw-dev/film-ref/tables|packs/`). Paket manifesti kaynak URL + commit ile lisans adlarını ve lisans **metinlerinin** SHA-256'sını taşır (WP 7.4'ten beri Lisanslar ekranında gösterilir). APK'ya yalnız Ritimcraw'ın kendi yükleyici kodu girer (veri yok); paket yalnız kullanıcının seçtiği dosyadan uygulama özel dizinine kopyalanır. Koruma testi `.rfp`/`.f16` dosyalarını repo ağacında yasaklar. F4'ün "APK'da mı?" sütunu değişmedi: **Hayır**.
 
 ---
 
@@ -208,3 +208,11 @@ WP 6.2 (film tabloları + `.rfp` paket biçimi + uygulama içi yükleyici, `docs
 5. `third_party/MANIFEST.md`: Samsung/Apple satırları yanlış tabloda; "Material Symbols SVGs: still missing" satırı güncel değil; ses DSP portu için girdi yok (emsal OpenDRT; NOTICE'ta var).
 6. `app/src/test/resources/data/hdr10/reference_hdr10_p3d65_1000nit_2s.mp4`: kaynak ve üretim lisansı kayıtlı değil.
 7. Release APK'da (R8 açık) yerel kitaplık içeriği ayrıca doğrulanmadı.
+
+### 7.1 WP 7.4 durumu (beyan düzeltmeleri; lisans değişikliği yok)
+
+- 1, 2, 4: `NOTICE` yeniden düzenlendi — **A** (APK'da, 16 girdi: F2 düğüm portu, libc++, AndroidX/Compose/Media3/Guava/Kotlin, colour-science, AgX, log/gamut sabitleri eklendi), **B** (yalnız repoda: doctest, tinydng, AudioFile, Mi-Log/Samsung/Apple dosyaları, test vektörleri), **C** (film paketleri). Başlık **Ritimcraw**; kardeş proje adı NOTICE'tan ve kullanıcıya görünen metinden çıkarıldı ("sibling project"). Lisanslar ekranı A'yı birebir listeler (Media3 eklendi; tinydng/AudioFile/doctest çıktı); `LicensesNoticeConsistencyTest` korur. Ekran ayrıca "Yüklü film paketleri" bölümünü manifestten gösterir.
+- Lisans metinleri: `licenses/` (GPL-3.0, MIT, BSD-3-Clause, OFL-1.1, LLVM istisnası); Apache-2.0 = kök `LICENSE`.
+- 5: `third_party/MANIFEST.md` — Samsung/Apple satırları doğru tabloya taşındı, Material Symbols "eksik" satırı kaldırıldı, "port edildi, vendored değil" tablosu (A5–A7) eklendi.
+- Düzeltme (§2.4): normalizasyon dinamik portunun **look-ahead limiter**'ını kullanır (`AudioNormalize.cpp`); yalnız compressor/gate ve ducking analizi uygulamadan çağrılmaz.
+- Açık kalanlar: 3 (Mi-Log/Samsung/Apple şart metni repoda yok), 6 (HDR10 test videosu kaynağı), 7 (release APK taraması), AgX config ve ACES CTL lisanslarının doğrulanması. Lisans yolu: `docs/LICENSE_DECISION.md`.

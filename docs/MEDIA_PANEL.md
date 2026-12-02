@@ -97,7 +97,7 @@ Seçilenlerin tamamı **tek kayıtlı düzenleme**dir: bir kaynak = `AddClip`/`A
   bir ses şeridi vardır).
 - Çoklu seçim: her sonraki kaynak bir öncekinin bitişinden itibaren aranır (art arda).
 
-**Resim** — WP 3.2'ye kadar yerleştirilemez (§6).
+**Resim** — WP 3.2'den beri yerleştirilir (`SourceKindRules.IMAGE_CLIPS_ENABLED = true`; §6, [STILL_CLIPS.md](STILL_CLIPS.md)).
 
 Çevrimdışı (`access != OK`) ya da türü uymayan kaynak planda atlanır; geriye bir şey kalmazsa plan yok.
 
@@ -124,6 +124,8 @@ Diğer notlar (WP 4.6 için):
 - Ses klibinin dalga formu WP 4.5'te (bu dalgada W4.5).
 
 ## 6. Resim (WP 3.2 kancası)
+
+> **Güncel durum:** WP 3.2 bayrağı `true` yaptı; aşağıdaki "seçilemez" davranışı tarihseldir. Güncel davranış: [STILL_CLIPS.md](STILL_CLIPS.md).
 
 - Tür seçicide **Resim** seçilebilir; satırın alt metni "Resim klipleri bir sonraki güncellemede".
 - Panel Kitaplığın resimlerini listeler (arama, rozetler, Klasör sekmesiyle içe aktarma çalışır), ama satırlar
@@ -192,7 +194,7 @@ Diğer notlar (WP 4.6 için):
 - Video: çoklu ekleme art arda, linked pair, tek geri alma; "Projede" rozeti; çevrimdışı satır görünümü ve "Yeniden bağla"
   (→ relink sheet).
 - Ses: gerçek mp3/m4a/wav/flac/ogg dosyalarıyla playhead'de yerleşim, şerit seçimi, **export'ta duyulması**;
-  önizlemede sessiz olduğu (WP 4.4'e kadar beklenen).
+  önizlemede de duyulması (WP 4.4'ten beri önizleme sesi şerit miksinden gelir, [PREVIEW_AUDIO.md](PREVIEW_AUDIO.md)).
 - Resim: listeleniyor, seçilemiyor, açıklama metinleri (en/tr).
 - Klasör sekmesi: ilk kez klasör seçimi, hatırlanan klasör, ses/resim dosyalarının listelenmesi, kapı reddi
   mesajı, kopya sorusu, tarayıcıdan dönünce yeni kaynakların seçili gelmesi; büyük ses toplu içe aktarmasında
