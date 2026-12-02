@@ -154,16 +154,26 @@ class TimelineMp4ExporterTest {
             videoFrames++
             sawPts.add(ptsUs)
             frames.add(i420.copyOf())
+            events.add("V")
         }
+
+        val audioPts = ArrayList<Long>()
+        var audioFrames = 0L
+        val events = ArrayList<String>()
 
         override fun writeAudioBlock(ptsUs: Long, pcm: ShortArray) {
             requireStarted()
+            check(startArgs!![5] as Int > 0) { "audio written but the writer was started video-only" }
+            audioPts.add(ptsUs)
+            audioFrames += pcm.size / 2
+            events.add("A")
         }
 
         override fun finish(): Boolean {
             requireStarted()
             check(!finished) { "the encoder already received end of stream" }
             finished = true
+            events.add("finish")
             if (finishOk) {
                 File(outPath!!).writeBytes(ByteArray(64))
             }
@@ -242,6 +252,7 @@ class TimelineMp4ExporterTest {
         captionBurnIn: ((ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
         encoderFacts: () -> List<EncoderFacts> = { emptyList() },
         apiLevel: () -> Int = { 34 },
+        audioSources: (() -> ExportAudioSources)? = null,
     ): TimelineMp4Exporter {
         val fdOf = sources.keys.withIndex().associate { (i, id) -> id to 10 + i }
         return TimelineMp4Exporter(
@@ -259,6 +270,7 @@ class TimelineMp4ExporterTest {
             captionBurnIn = captionBurnIn,
             encoderFacts = encoderFacts,
             apiLevel = apiLevel,
+            audioSources = audioSources,
         )
     }
 
@@ -525,6 +537,159 @@ class TimelineMp4ExporterTest {
         assertEquals(State.DONE, result.state)
         assertEquals(2, writer.videoFrames) // the video clip only
         assertTrue(lines.any { it.contains("audio") && it.contains("skipped") })
+    }
+
+    // ---- WP 4.2: the audible export ----
+
+    /** Fake audio provider: probe table + decoder-backed constant-level sources; tracks every open/close. */
+    private class FakeAudio(
+        val infos: Map<String, AudioTrackInfo?>,
+        val failOpen: Set<String> = emptySet(),
+    ) : ExportAudioSources {
+        val live = HashSet<Any>()
+        var closedAll = false
+        override fun probe(sourceId: String) = infos[sourceId]
+        override fun open(sourceId: String): ClosablePcmBlockSource {
+            if (sourceId in failOpen) throw java.io.IOException("decoder refused")
+            val info = infos.getValue(sourceId)!!
+            val token = Any()
+            live.add(token)
+            return object : ClosablePcmBlockSource {
+                override val sampleRateHz = info.sampleRateHz
+                override val channels = info.channels
+                override val frameCount = info.frameCount
+                override fun read(sourceSampleStart: Long, frames: Int, out: FloatArray, outOffset: Int) {
+                    for (i in 0 until frames * channels) out[outOffset + i] = 0.25f
+                }
+                override fun close() {
+                    live.remove(token)
+                }
+            }
+        }
+        override fun close() {
+            closedAll = true
+        }
+    }
+
+    /** 8 video frames @ 30 fps (source s1) + one audio clip on the audio track (source s2). */
+    private fun audibleProject(): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(
+                TimelineTrack("v", TrackKind.VIDEO, 0),
+                TimelineTrack("a", TrackKind.AUDIO, 1),
+            ),
+            clips = listOf(
+                TimelineClip("va", "v", "s1", FrameRange(0.0, 8.0), FrameRange(0.0, 8.0)),
+                TimelineClip("aa", "a", "s2", FrameRange(0.0, 8.0), FrameRange(0.0, 8.0)),
+            ),
+        )
+
+    private val goodAudio = AudioTrackInfo(48_000, 2, 48_000L * 30)
+
+    @Test
+    fun audible_export_muxes_a_48k_stereo_track_in_lock_step_with_the_video() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
+        val out = File(tmp.root, "timeline.mp4")
+        val result = runBlocking { e.export(timelineJob(audibleProject()), out) }
+
+        assertEquals(State.DONE, result.state)
+        // The writer was started with the mix's layout, video grid untouched.
+        assertEquals(48_000, writer.startArgs!![4])
+        assertEquals(2, writer.startArgs!![5])
+        assertEquals((0 until 8).map { it * 1_000_000L / 30 }, writer.sawPts)
+        // 8 frames @ 30 fps = 12800 samples: 12 full 1024-blocks + one of 512; PTS from the sample index.
+        assertEquals(12_800L, writer.audioFrames)
+        assertEquals(13, writer.audioPts.size)
+        assertEquals(0L, writer.audioPts[0])
+        for (k in writer.audioPts.indices) {
+            assertEquals(com.ritim.ritimcraw.data.timeline.PcmTime.ptsUs(k * 1024L, 48_000), writer.audioPts[k])
+        }
+        // Lock-step: audio is already flowing before the first video frame, and the whole
+        // audio tail is in before the encoders' end of stream.
+        assertEquals("A", writer.events.first())
+        assertEquals("finish", writer.events.last())
+        assertEquals(13, writer.events.count { it == "A" })
+        assertEquals(8, writer.events.count { it == "V" })
+        // Nothing leaks.
+        assertTrue(audio.live.isEmpty())
+        assertTrue(audio.closedAll)
+        assertTrue(writer.released)
+        assertTrue(lines.any { it.contains("timeline audio: mixing 1 clip") })
+    }
+
+    @Test
+    fun audio_is_cut_to_the_video_end_even_when_the_source_is_longer() {
+        // The audio clip's own span equals the video's; the 30 s source must not extend the movie.
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        runBlocking { e.export(timelineJob(audibleProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(12_800L, writer.audioFrames)
+    }
+
+    @Test
+    fun when_no_source_can_be_decoded_the_export_falls_back_to_video_only_and_says_so() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio), failOpen = setOf("s2"))
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(audibleProject()), File(tmp.root, "timeline.mp4")) }
+
+        assertEquals(State.DONE, result.state)
+        assertEquals(0, writer.startArgs!![4])
+        assertEquals(0, writer.startArgs!![5])
+        assertEquals(8, writer.videoFrames)
+        assertEquals(0, writer.audioPts.size)
+        assertTrue(lines.any { it.contains("timeline audio: skipped") })
+        assertTrue(lines.any { it.contains("timeline audio warning") })
+        assertTrue(audio.closedAll)
+        assertTrue(audio.live.isEmpty())
+    }
+
+    @Test
+    fun a_project_without_audio_clips_exports_video_only_and_claims_no_skip() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(twoClipProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(0, writer.startArgs!![4])
+        assertFalse(lines.any { it.contains("timeline audio: skipped") })
+    }
+
+    @Test
+    fun a_cancelled_audible_export_closes_every_audio_resource() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        val out = File(tmp.root, "timeline.mp4")
+        val result = runBlocking {
+            e.export(timelineJob(audibleProject()), out) { done, _ ->
+                if (done == 3) throw IllegalStateException("cancelled")
+            }
+        }
+        assertEquals(State.FAILED, result.state)
+        assertTrue(writer.released)
+        assertTrue(audio.live.isEmpty())
+        assertTrue(audio.closedAll)
+        assertFalse(out.exists())
+        assertFalse(File(out.parentFile, out.name + ".partial").exists())
+    }
+
+    @Test
+    fun a_failing_writer_start_still_closes_the_audio_resources() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter(throwOnStart = true)
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(audibleProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(State.FAILED, result.state)
+        assertTrue(audio.live.isEmpty())
+        assertTrue(audio.closedAll)
     }
 
     // ---- the plan's honesty gates at run time ----
