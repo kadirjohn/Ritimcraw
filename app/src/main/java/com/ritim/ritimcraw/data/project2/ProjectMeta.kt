@@ -4,9 +4,14 @@ import com.ritim.ritimcraw.data.project2.JsonValue.Num
 import com.ritim.ritimcraw.data.project2.JsonValue.Obj
 import com.ritim.ritimcraw.data.project2.JsonValue.Str
 
-/** Current on-disk schema of `project.json`; later work packages raise it. */
+/**
+ * Current on-disk schema of `project.json`; later work packages raise it.
+ *
+ *  - 1: WP 1.1 container (meta + opaque sections).
+ *  - 2: WP 1.2 — the `timeline` section is timeline schema v2 (docs/TIMELINE_SCHEMA_V2.md).
+ */
 internal object ProjectSchema {
-    const val CURRENT = 1
+    const val CURRENT = 2
 }
 
 /**

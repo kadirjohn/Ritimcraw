@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.data.timeline
 
+import com.ritim.ritimcraw.data.project2.JsonValue
 import com.ritim.ritimcraw.data.text.StyledCue
 
 /**
@@ -50,13 +51,116 @@ import com.ritim.ritimcraw.data.text.StyledCue
 /** Timeline track kinds: video, audio, and independent text (TL-03). */
 enum class TrackKind { VIDEO, AUDIO, TEXT }
 
-/** One track. Ids are stable strings (see the file KDoc, ID STABILITY). */
+/**
+ * One track. Ids are stable strings (see the file KDoc, ID STABILITY).
+ *
+ * Schema v2 (WP 1.2) adds the per-track editing flags and a display [name];
+ * all default to "off" and are omitted from the file while at their default.
+ * [extras] holds fields of the track row this build does not understand
+ * (written by a newer build) and writes them back unchanged (plan D17).
+ */
 data class TimelineTrack(
     val id: String,
     val kind: TrackKind,
     /** 0-based stacking order; the timeline UI lays tracks out by this. */
     val index: Int = 0,
+    /** Optional user-facing name; null = the UI's generated label. */
+    val name: String? = null,
+    val muted: Boolean = false,
+    val hidden: Boolean = false,
+    val solo: Boolean = false,
+    val locked: Boolean = false,
+    val extras: Map<String, JsonValue> = emptyMap(),
 )
+
+/**
+ * A track row whose `kind` this build does not know (a newer build's "STILL",
+ * ...). It is NOT dropped: the row is kept verbatim in
+ * [TimelineProject.unknownTracks] and written back as it was (plan D17).
+ * Clips that sit on it are quarantined for the same reason.
+ */
+data class UnknownTrack(
+    /** The track's id when the row has a string one (clips refer to it). */
+    val id: String?,
+    /** The kind string exactly as read. */
+    val kind: String,
+    val rawJson: JsonValue,
+)
+
+/** Where a quarantined row came from. */
+enum class QuarantineSlot { TRACK, CLIP }
+
+/** Why a row was quarantined (stable codes; [Quarantined.reason] is the human sentence). */
+enum class QuarantineCode {
+    NOT_AN_OBJECT,
+    MISSING_ID,
+    MISSING_TRACK_ID,
+    WRONG_FIELD_TYPE,
+    REVERSED_RANGE,
+    DURATION_MISMATCH,
+    UNKNOWN_CLIP_KIND,
+    ON_UNKNOWN_TRACK,
+    NON_FINITE_NUMBER,
+}
+
+/**
+ * A row this build could not interpret safely. It is neither repaired nor
+ * dropped: it stays in the project, is written back byte-equivalent, and is
+ * listed in the read report (plan D17: "okuma hiçbir zaman veri kaybettirmez").
+ */
+data class Quarantined(
+    val slot: QuarantineSlot,
+    val code: QuarantineCode,
+    val reason: String,
+    val rawJson: JsonValue,
+)
+
+/**
+ * A project frame rate as an exact fraction (plan D7: the frame GRID model is
+ * unchanged, the rate becomes rational so 23.976 / 29.97 / 59.94 are exact).
+ * [value] is num/den. This WP only carries the rate; timing math still runs on
+ * [TimelineOutput.fps].
+ */
+data class FrameRate(val num: Int, val den: Int = 1) {
+    init {
+        require(num > 0 && den > 0) { "frame rate $num/$den must be positive" }
+    }
+
+    val value: Double get() = num.toDouble() / den
+
+    /** The integer frame-grid rate: [value] rounded half up (30000/1001 -> 30). */
+    val nominal: Int get() = Math.floor(value + 0.5).toInt()
+
+    companion object {
+        val NTSC_23_976 = FrameRate(24000, 1001)
+        val NTSC_29_97 = FrameRate(30000, 1001)
+        val NTSC_47_952 = FrameRate(48000, 1001)
+        val NTSC_59_94 = FrameRate(60000, 1001)
+        val NTSC_119_88 = FrameRate(120000, 1001)
+
+        /**
+         * The exact rate behind a decimal fps (`29.97` -> 30000/1001,
+         * `25.0` -> 25/1). Values within 0.01 of an NTSC rate map to it;
+         * other fractions become the reduced thousandths (`12.5` -> 25/2).
+         * Null for non-finite / non-positive input.
+         */
+        fun fromDecimal(fps: Double): FrameRate? {
+            if (!fps.isFinite() || fps <= 0.0 || fps > 100_000.0) return null
+            val whole = Math.rint(fps)
+            if (Math.abs(fps - whole) < 1e-9) return FrameRate(whole.toInt(), 1)
+            // NTSC family: n * 1000/1001 for integer n (24, 30, 48, 60, 120, ...).
+            val n = Math.rint(fps * 1.001)
+            if (n >= 1.0 && Math.abs(fps - n * 1000.0 / 1001.0) < 0.01) return FrameRate(n.toInt() * 1000, 1001)
+            // Anything else: the value as reduced thousandths.
+            val milli = Math.rint(fps * 1000.0).toLong()
+            if (milli <= 0L) return null
+            val g = gcd(milli, 1000L)
+            return FrameRate((milli / g).toInt(), (1000L / g).toInt())
+        }
+
+        private tailrec fun gcd(a: Long, b: Long): Long = if (b == 0L) a else gcd(b, a % b)
+    }
+}
 
 /**
  * Project output settings (TL-01): resolution, aspect, orientation, fps,
@@ -69,7 +173,10 @@ data class TimelineTrack(
 data class TimelineOutput(
     val width: Int = 1920,
     val height: Int = 1080,
-    /** Frames per second of the PROJECT frame grid (the timebase). */
+    /**
+     * Frames per second of the PROJECT frame grid (the timebase) — the
+     * integer, NOMINAL rate every timing computation uses (29.97 -> 30).
+     */
     val fps: Int = 30,
     /** 0 = landscape, 90 = portrait, 180/270 = the flips. */
     val orientationDeg: Int = 0,
@@ -79,7 +186,32 @@ data class TimelineOutput(
     val transfer: String = "sdr-video",
     /** HDR output toggle (HLG/PQ); false = SDR. */
     val hdr: Boolean = false,
+    /**
+     * The exact rate as a fraction (schema v2, plan D7). 0/0 means "the
+     * integer [fps] over 1". The pair is only honoured while it agrees with
+     * [fps] (see [rate]); a stale pair left behind by `copy(fps = ...)` is
+     * ignored, never trusted. Use [withRate] to change it consistently.
+     */
+    val fpsNum: Int = 0,
+    val fpsDen: Int = 0,
+    /** Output fields this build does not know (a newer build's), kept verbatim. */
+    val extras: Map<String, JsonValue> = emptyMap(),
 ) {
+    /** The exact frame rate: the fraction when it agrees with [fps], else [fps]/1. */
+    val rate: FrameRate
+        get() {
+            if (fpsNum > 0 && fpsDen > 0) {
+                val r = FrameRate(fpsNum, fpsDen)
+                if (r.nominal == fps) return r
+            }
+            return FrameRate(maxOf(fps, 1), 1)
+        }
+
+    /** This output at [r]: [fps] becomes its nominal integer, the fraction is stored only when it is not whole. */
+    fun withRate(r: FrameRate): TimelineOutput =
+        if (r.den == 1) copy(fps = r.num, fpsNum = 0, fpsDen = 0)
+        else copy(fps = r.nominal, fpsNum = r.num, fpsDen = r.den)
+
     companion object {
         val SUPPORTED_COLOR_SPACES = listOf("rec709", "display-p3", "rec2020")
         val SUPPORTED_TRANSFERS = listOf("srgb", "hlg", "pq", "sdr-video")
@@ -104,6 +236,23 @@ data class ClipColorDefinition(
     /** Source transfer expected in the file, e.g. "hlg" for APV; null = project default. */
     val transfer: String? = null,
 )
+
+/**
+ * What a clip is (schema v2 placeholder, WP 1.2). Nothing interprets it yet —
+ * the timeline still derives a clip's role from its track; 3.x/2.x fill it in.
+ * [wire] is the persisted spelling (never the Kotlin name, so renaming a
+ * constant cannot change the file).
+ */
+enum class ClipKind(val wire: String) {
+    VIDEO("VIDEO"),
+    AUDIO("AUDIO"),
+    IMAGE("IMAGE"),
+    TEXT("TEXT");
+
+    companion object {
+        fun fromWire(s: String): ClipKind? = entries.firstOrNull { it.wire == s }
+    }
+}
 
 /**
  * A frame-grid range [start, end) — HALF-OPEN: end is exclusive, so a
@@ -161,6 +310,16 @@ data class TimelineClip(
     val subtitleCues: List<StyledCue>? = null,
     /** Linked audio clip id when this video clip has attached audio (TL-05). */
     val linkedAudioId: String? = null,
+    /** Schema v2 placeholder (WP 1.2): what the clip is; not interpreted yet. */
+    val kind: ClipKind = ClipKind.VIDEO,
+    /** Schema v2 placeholder: shared id of an A/V pair; not interpreted yet. */
+    val linkId: String? = null,
+    /** Schema v2 placeholder: the clip's grade snapshot (WP 5.x). Opaque; round-trips untouched. */
+    val grade: JsonValue? = null,
+    /** Schema v2 placeholder: the clip's transform (WP 3.x). Opaque; round-trips untouched. */
+    val transform: JsonValue? = null,
+    /** Clip fields this build does not know (a newer build's), kept verbatim (plan D17). */
+    val extras: Map<String, JsonValue> = emptyMap(),
 ) {
     init {
         require(sourceRange.duration == timelineRange.duration) {
@@ -195,6 +354,15 @@ data class TimelineProject(
      * duration = no background definition = the audio (or title) rule wins.
      */
     val backgroundDuration: Double? = null,
+    /**
+     * Rows kept verbatim although this build cannot edit them (plan D17):
+     * track rows of an unknown kind, and rows quarantined for being damaged.
+     * They are written back unchanged and never take part in editing.
+     */
+    val unknownTracks: List<UnknownTrack> = emptyList(),
+    val quarantined: List<Quarantined> = emptyList(),
+    /** Section fields this build does not know (a newer build's), kept verbatim. */
+    val extras: Map<String, JsonValue> = emptyMap(),
 ) {
     /** Clip lookup by stable id — edits address clips by id, never position. */
     fun clip(id: String): TimelineClip? = clips.firstOrNull { it.id == id }

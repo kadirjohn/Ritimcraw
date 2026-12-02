@@ -12,6 +12,9 @@ internal sealed class ProjectError(message: String, cause: Throwable? = null) : 
     /** No project folder with that id. */
     class NotFound(val id: ProjectId) : ProjectError("project $id not found")
 
+    /** [ProjectRepository.createWithId] found a project (live, deleted or corrupt) under that id. Nothing was written. */
+    class AlreadyExists(val id: ProjectId) : ProjectError("project $id already exists")
+
     /**
      * Optimistic-concurrency failure: the file moved on (another writer,
      * another session) since [expected] was read. Nothing was written.

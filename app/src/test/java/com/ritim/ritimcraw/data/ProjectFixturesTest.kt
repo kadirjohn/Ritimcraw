@@ -3,6 +3,7 @@ package com.ritim.ritimcraw.data
 import com.ritim.ritimcraw.data.audio.AudioLinkState
 import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.metadata.MetadataStore
+import com.ritim.ritimcraw.data.timeline.FrameRate
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TrackKind
@@ -410,7 +411,8 @@ class ProjectFixturesTest {
         )
     }
 
-    // ------------- parser tolerance, characterised (inventory §2; Faz 1.2 must know)
+    // ------------- parser tolerance (WP 1.2 / plan D17: these used to be characterisations of
+    // the data-loss bugs; they now pin the fixed behavior — see TimelineSchemaV2Test for the rest)
 
     private fun timelineWith(tracks: String, clips: String): String =
         "{\"version\":2,\"timeline\":{\"version\":1,\"tracks\":[$tracks],\"clips\":[$clips]," +
@@ -425,56 +427,59 @@ class ProjectFixturesTest {
     }
 
     @Test
-    fun characterise_an_unknown_track_kind_empties_the_whole_timeline() {
-        // A forward-version file whose track kind this build does not know (e.g. a future
-        // "STILL"/"IMAGE") makes enumOrThrow throw -> loadOrNull() == null -> the DEFAULT
-        // empty project. Not row-tolerant; the next on-back save would overwrite the file.
+    fun an_unknown_track_kind_no_longer_empties_the_timeline_and_is_kept() {
+        // WAS: enumOrThrow threw -> the DEFAULT empty project, overwritten by the next save.
+        // NOW (D17): the unknown track is kept verbatim, its clips are quarantined, the rest loads.
         val t = timelineWith(
             "$trackV,{\"id\":\"s\",\"kind\":\"STILL\",\"index\":1}",
             "{\"id\":\"c1\",\"trackId\":\"v\",\"sourceId\":\"x\",\"sourceStart\":0,\"sourceEnd\":10," +
                 "\"timelineStart\":0,\"timelineEnd\":10}",
         )
         val p = loadText(t)
-        assertTrue(p.clips.isEmpty())
-        assertEquals(listOf("v", "a"), p.tracks.map { it.id }) // TimelineStore.defaultProject()
+        assertEquals(listOf("c1"), p.clips.map { it.id })
+        assertEquals(listOf("v"), p.tracks.map { it.id })
+        assertEquals(listOf("s"), p.unknownTracks.map { it.id })
     }
 
     @Test
-    fun characterise_a_reversed_clip_range_empties_the_whole_timeline() {
-        // end < start in BOTH ranges with equal (negative) durations passes the per-row
-        // duration check and then FrameRange.init throws IllegalArgumentException, which
-        // load() catches for the WHOLE section: one bad row loses the project's clips.
+    fun a_reversed_clip_range_quarantines_only_that_row() {
+        // WAS: FrameRange.init threw for the WHOLE section -> every clip lost.
         val bad = "{\"id\":\"bad\",\"trackId\":\"v\",\"sourceId\":\"x\",\"sourceStart\":10,\"sourceEnd\":5," +
             "\"timelineStart\":10,\"timelineEnd\":5}"
         val good = "{\"id\":\"ok\",\"trackId\":\"v\",\"sourceId\":\"x\",\"sourceStart\":0,\"sourceEnd\":10," +
             "\"timelineStart\":0,\"timelineEnd\":10}"
-        assertTrue(loadText(timelineWith(trackV, "$good,$bad")).clips.isEmpty())
+        val p = loadText(timelineWith(trackV, "$good,$bad"))
+        assertEquals(listOf("ok"), p.clips.map { it.id })
+        assertEquals(1, p.quarantined.size)
     }
 
     @Test
-    fun characterise_a_mismatched_duration_row_is_skipped_and_the_rest_loads() {
+    fun a_mismatched_duration_row_is_quarantined_and_the_rest_loads() {
         val mismatch = "{\"id\":\"m\",\"trackId\":\"v\",\"sourceId\":\"x\",\"sourceStart\":0,\"sourceEnd\":10," +
             "\"timelineStart\":0,\"timelineEnd\":12}"
         val good = "{\"id\":\"ok\",\"trackId\":\"v\",\"sourceId\":\"x\",\"sourceStart\":0,\"sourceEnd\":10," +
             "\"timelineStart\":0,\"timelineEnd\":10}"
         val p = loadText(timelineWith(trackV, "$mismatch,$good"))
         assertEquals(listOf("ok"), p.clips.map { it.id })
+        assertEquals(1, p.quarantined.size) // WAS: silently dropped
     }
 
     @Test
-    fun characterise_fps_fraction_and_unknown_fields_are_dropped_silently() {
-        // output.fps is an Int on the wire: 29.97 is read as 29 (toInt), a rational fps
-        // does not exist yet; unknown clip/section fields are ignored (and lost on re-save).
+    fun fps_fraction_is_rounded_with_an_exact_rational_and_unknown_fields_survive_a_save() {
+        // WAS: 29.97 read as 29 (toInt) and futureField/futureSection lost on re-save.
+        // NOW: 29.97 -> nominal 30 over 30000/1001; unknown fields are kept (extras).
         val t = "{\"version\":2,\"timeline\":{\"version\":1,\"tracks\":[$trackV],\"clips\":[" +
             "{\"id\":\"c\",\"trackId\":\"v\",\"sourceId\":\"x\",\"sourceStart\":0,\"sourceEnd\":10," +
             "\"timelineStart\":0,\"timelineEnd\":10,\"futureField\":{\"a\":1}}]," +
             "\"output\":{\"width\":1920,\"height\":1080,\"fps\":29.97},\"futureSection\":true}}"
         val f = File(tmp.newFolder(), "project.json").also { it.writeText(t) }
         val p = TimelineStore(f).load()
-        assertEquals(29, p.output.fps)
+        assertEquals(30, p.output.fps)
+        assertEquals(FrameRate.NTSC_29_97, p.output.rate)
         TimelineStore(f).save(p)
         val saved = f.readText()
-        assertFalse(saved.contains("futureField"))
-        assertFalse(saved.contains("futureSection"))
+        assertTrue(saved.contains("\"futureField\":{\"a\":1}"))
+        assertTrue(saved.contains("\"futureSection\":true"))
+        assertTrue(StrictJson.isValid(saved))
     }
 }

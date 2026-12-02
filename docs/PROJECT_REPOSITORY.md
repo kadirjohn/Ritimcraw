@@ -16,7 +16,7 @@ files/projects/
 
 `<id>` = `ProjectId`: `[a-z0-9][a-z0-9_-]{0,63}`, üretilen: `p` + 128 bit hex. Ad ASLA klasör adına girmez.
 
-`project.json` biçimi (şema 1):
+`project.json` biçimi (şema 1; **WP 1.2'den beri `ProjectSchema.CURRENT = 2`**: kapsayıcı aynı, `timeline` bölümü [timeline şeması v2](TIMELINE_SCHEMA_V2.md)):
 
 ```json
 { "schemaVersion": 1,
@@ -35,6 +35,8 @@ Repo `sections` içeriğini YORUMLAMAZ (opak `JsonValue`). Sayılar kaynak metni
 | `list()` / `listDeleted()` | canlı / soft-delete edilmiş; `modifiedAt` azalan; **Corrupt satırları da** listelenir |
 | `open(id)` | `OpenedProject(document, readOnly, recoveredFromBackup)`; `NotFound`, `Corrupt` |
 | `create(name, initialSections, thumbnail?)` | revizyon 1; yinelenen ad serbest (kimlik = id) |
+| `createWithId(id, name, initialSections, thumbnail?)` | **(WP 1.2)** çağıranın seçtiği kimlikle `create`; o kimlikte proje dosyası (canlı/silinmiş/bozuk) varsa `AlreadyExists`, hiçbir şey ezilmez; yalnız proje dosyasız artık klasör yeniden kullanılır |
+| `discardUnedited(id)` | **(WP 1.2)** yalnız revizyon 1 ve silinmemiş projenin klasörünü siler (başarısız göçün kendi kopyasını geri alma); başka her durumda false |
 | `save(id, sections, expectedRevision, removeSections, schemaVersion?)` | **birleştirir** (bölüm adına göre değiştir; verilmeyen/bilinmeyen bölümler KORUNUR); rev+1; uyuşmazlık → `RevisionConflict` |
 | `rename(id, ad, expectedRevision?)` | rev+1 |
 | `duplicate(id, ad, sectionOverrides)` | **Kopya olarak kaydet**: yeni id, rev 1, taze tarihler, medya kopyalanmaz (yalnız referans), kaynak değişmez; editörün kaydedilmemiş durumu `sectionOverrides` ile |
@@ -53,7 +55,7 @@ Repo `sections` içeriğini YORUMLAMAZ (opak `JsonValue`). Sayılar kaynak metni
 
 ## Hata modeli (`ProjectError`)
 
-`NotFound` · `RevisionConflict(expected, actual)` · `ReadOnlyFutureSchema(schemaVersion, supported)` · `Corrupt(reason, projectFile, backupFile)` · `InvalidName(BLANK | TOO_LONG | INVALID_CHARACTERS)` · `Storage(operation, cause)` (IO, izin, kök bir dosya, UTF-8'e sığmayan karakter, id tükenmesi).
+`NotFound` · `AlreadyExists(id)` (WP 1.2) · `RevisionConflict(expected, actual)` · `ReadOnlyFutureSchema(schemaVersion, supported)` · `Corrupt(reason, projectFile, backupFile)` · `InvalidName(BLANK | TOO_LONG | INVALID_CHARACTERS)` · `Storage(operation, cause)` (IO, izin, kök bir dosya, UTF-8'e sığmayan karakter, id tükenmesi).
 
 ## Güvenlik sözleşmeleri
 
@@ -66,7 +68,7 @@ Repo `sections` içeriğini YORUMLAMAZ (opak `JsonValue`). Sayılar kaynak metni
 
 ## 1.2 / 1.3 / 1.4 için notlar
 
-* **1.2 (şema v2 + göç):** `ProjectSchema.CURRENT = 1` tek yükseltme noktasıdır; bölümler dönüştürülünce `save(..., schemaVersion = 2)` damgayı yükseltir (düşürmek/desteklenenin üstü `IllegalArgumentException`). `supportedSchemaVersion` yapıcı parametresidir. D17 bölüm-içi toleransı (satır-toleranslı timeline okuma, bilinmeyen `TrackKind` korunur) 1.2'nin işidir; repo yalnız bölümü bayt-eşdeğer taşır. Eski tek `files/project.json` → "İsimsiz proje" göçü `create` + `save` ile yapılır; kararlı göç kimliği için `ProjectIdGenerator` enjekte edilebilir (ör. sabit id) — `create` çakışmada ikinci id dener, mevcut projeyi asla ezmez: **idempotans için göç önce `exists(id)` bakmalı** (şu an `create` kimliği dışarıdan veremez; gerekirse `createWithId` eklenir).
+* **1.2 (şema v2 + göç) — YAPILDI, ayrıntı [TIMELINE_SCHEMA_V2.md](TIMELINE_SCHEMA_V2.md); aşağıdaki not planlama zamanındandır:** `ProjectSchema.CURRENT = 1` tek yükseltme noktasıdır; bölümler dönüştürülünce `save(..., schemaVersion = 2)` damgayı yükseltir (düşürmek/desteklenenin üstü `IllegalArgumentException`). `supportedSchemaVersion` yapıcı parametresidir. D17 bölüm-içi toleransı (satır-toleranslı timeline okuma, bilinmeyen `TrackKind` korunur) 1.2'nin işidir; repo yalnız bölümü bayt-eşdeğer taşır. Eski tek `files/project.json` → "İsimsiz proje" göçü `create` + `save` ile yapılır; kararlı göç kimliği için `ProjectIdGenerator` enjekte edilebilir (ör. sabit id) — `create` çakışmada ikinci id dener, mevcut projeyi asla ezmez: **idempotans için göç önce `exists(id)` bakmalı** (şu an `create` kimliği dışarıdan veremez; gerekirse `createWithId` eklenir).
 * **1.3 (TimelineStore bağlama):** editör `openSession` alır, `timeline` bölümünü `schedule`/`saveNow` ile yazar; `Delayer.Real` + `viewModelScope`. `RevisionConflict` UI'de "başka yerde değişti" akışı gerektirir (şimdilik yalnız hata + bekleyen düzenlemeler korunur; "yeniden yükle / benim sürümümle ez" seçimi 1.3 kararı — ezmek için `save(..., expectedRevision = actual)` çağrılır).
 * **1.4 (medya manifesti):** `MediaManifest` ayrı bir bölüm olarak (`sections["manifest"]`) taşınabilir; repo değişiklik gerektirmez.
 * **1.5 (Projects ekranı):** `list()` satırları `meta.thumbnail` (proje klasörüne göreli ipucu) ve durum (`Available.recoveredFromBackup/readOnly`, `Corrupt`) taşır; indeks satırında `meta.extras` YOKTUR (yalnız `open()` döndürür). Geri al snackbar'ı = `restore(id)`; "Son silinenler" = `listDeleted()`, kalıcı silme = `purgeDeleted(olderThan)` (uygulama açılışında çağrılabilir).
