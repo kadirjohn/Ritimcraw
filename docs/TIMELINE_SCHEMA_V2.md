@@ -108,13 +108,13 @@ runIfNeeded
 * **Sarkan `linkedAudioId`:** temizlenir, **eski değer `clip.extras["droppedLinkedAudioId"]`'a yazılır**, rapor `DANGLING_LINK_CLEARED`. Gerçek cihaz dosyasında 3 bağdan 1'i.
 * **Yetim kayıtlar** yalnız raporlanır, hiçbirine dokunulmaz: kütüphanede kaynağı olmayan klip (`CLIP_SOURCE_NOT_IN_LIBRARY`), yetim `metadata` (`ORPHAN_METADATA`, gerçek dosyada 18), yetim export satırı (`ORPHAN_EXPORT`, 4; `sourceId:"timeline"` yetim sayılmaz).
 * Hata sonuçları (`Failed`) işaret yazmaz → sonraki açılış yeniden dener; eski dosya bayt-özdeş kalır. Süreç genelinde salt-okunur (global `TooNew`) → `Skipped`.
-* `audio` bölümü (klip ses ayarları) **bu göçe dahil değil** → 1.3 notu aşağıda.
+* `audio` bölümü (klip ses ayarları) 1.2'de göçe dahil değildi; **WP 1.3'ten beri (R1.7) dahil**: boş değilse kayıpsız kopyalanır ve doğrulanır — [PROJECT_BINDING.md](PROJECT_BINDING.md) §4.
 
 Depo eklemeleri: `createWithId(id, ...)` (var olan projeyi asla ezmez; yalnız boş artık klasörü yeniden kullanır; `AlreadyExists`), `discardUnedited(id)` (yalnız revizyon 1 ve silinmemiş), `ProjectSchema.CURRENT = 2`.
 
 ## 5. Sonraki WP'ler için notlar
 
-**1.3 (TimelineStore bağlama)**
+**1.3 (TimelineStore bağlama)** — **YAPILDI**, ayrıntı [PROJECT_BINDING.md](PROJECT_BINDING.md); aşağıdaki notlar planlama zamanındandır.
 * Açılışta `LegacyTimelineMigration.runIfNeeded(File(files, "project.json"), repo)` çağır; sonuç `Migrated/AdoptedExisting/AlreadyDone/EmptyMarked/Skipped/Failed`; `Failed.reason` kullanıcıya/log'a. Çalışma sırası: **önce** göç, **sonra** `openSession`. Göç, 1.3 bağlanana dek global timeline'ın ANLIK görüntüsüdür; eski yol çalışmaya devam ettiği için 1.3 çağırdığı anda güncel veri taşınır (ondan önce çağrılmamalı).
 * Editör `TimelineWire.encodeSection(project)` ile `sections["timeline"]` yazar, `decodeSection(section)` ile okur (`decodeDocument/TimelineStore` değil: proje dosyasında bölüm doğrudan nesnedir). `TimelineDecoded.readOnly != null` iken **kaydetme**; arayüzde "salt okunur" göster. `issues`'ı (özellikle karantina) kullanıcıya bir kez bildir.
 * `audio` bölümü: `clips[]` klip kimliğine bağlı, proje-yerel (göçe taşınmalı); `links[]` kaynak kimliğine bağlı (R1.7, sahip kararı bekliyor). Bu WP kopyalamadı; eski dosyada duruyor.

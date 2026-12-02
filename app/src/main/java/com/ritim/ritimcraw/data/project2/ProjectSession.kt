@@ -103,6 +103,32 @@ internal class ProjectSession internal constructor(
         }
     }
 
+    /**
+     * Takes everything pending OUT of the session (sections and removals) and
+     * cancels the armed timer: the conflict path (WP 1.3) hands those edits
+     * to a conflict copy instead of overwriting what moved on in the file.
+     * If the hand-off fails the caller puts them back with [restorePending].
+     */
+    internal fun takePending(): Pair<Map<String, JsonValue>, Set<String>> {
+        val taken = synchronized(state) {
+            val s = pending
+            val r = pendingRemove
+            pending = LinkedHashMap()
+            pendingRemove = LinkedHashSet()
+            timer.also { timer = null } to (s to r)
+        }
+        taken.first?.cancel()
+        return taken.second
+    }
+
+    /** Puts [sections]/[remove] back UNDER anything newer (the [drain] failure rule). */
+    internal fun restorePending(sections: Map<String, JsonValue>, remove: Set<String> = emptySet()) {
+        synchronized(state) {
+            for ((k, v) in sections) if (k !in pending && k !in pendingRemove) pending[k] = v
+            for (k in remove) if (k !in pending) pendingRemove.add(k)
+        }
+    }
+
     /** Waits for an armed timer and any running write (tests, shutdown). */
     internal suspend fun awaitIdle() {
         synchronized(state) { timer }?.join()

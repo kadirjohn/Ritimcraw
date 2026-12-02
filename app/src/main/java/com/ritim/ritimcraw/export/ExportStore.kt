@@ -260,7 +260,9 @@ class ExportStore(private val file: File) {
         /** The timeline snapshot row: name + the wrapped section, both quoted strings. */
         private fun renderTimelineRef(t: TimelineRef): String =
             "{\"name\":" + ProjectJson.quote(t.name) +
-                ",\"projectJson\":" + ProjectJson.quote(t.projectJson) + "}"
+                ",\"projectJson\":" + ProjectJson.quote(t.projectJson) +
+                // projectId (WP 1.3, R1.8): omit-when-null, so pre-1.3 rows stay byte-identical.
+                (t.projectId?.let { ",\"projectId\":" + ProjectJson.quote(it) } ?: "") + "}"
 
         /**
          * The export snapshot's grade record: THE GradeStore WIRE renderer

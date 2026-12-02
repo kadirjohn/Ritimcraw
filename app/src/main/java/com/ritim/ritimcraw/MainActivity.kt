@@ -64,6 +64,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         acceptShareFrom(intent)
         ProjectFile.open(File(filesDir, "project.json"))
+        // WP 1.3: the legacy timeline -> "İsimsiz proje" migration, once per
+        // process, in the background, AFTER the gate above (it honors the
+        // gate's read-only verdict). Never blocks or crashes the start.
+        com.ritim.ritimcraw.data.project2.TimelineProjectsHost.start(applicationContext)
 
         val initialThemeStore = ThemeStore(File(filesDir, "project.json"))
         syncAppNightMode(initialThemeStore.get(), initialThemeStore.getCustomThemeId())

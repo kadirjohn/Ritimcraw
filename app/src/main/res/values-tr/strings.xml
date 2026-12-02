@@ -1100,4 +1100,12 @@
     <string name="sources_multi_scan_hint">Birkaç kaynaktan tek seferde içe aktarın — bağlı her kaynağın klasörü taranır.</string>
     <string name="editor_access_lost_body">Dosya açılamıyor. Kaynak depolaması çıkarılmış ya da klasör izni gitmiş olabilir. Kaynağı yeniden bağlayın, gerekiyorsa klipi yeniden bağlayın.</string>
     <string name="editor_access_lost_open_sources">Kaynakları aç</string>
+    <!-- WP 1.3: projeye bağlı timeline bildirimleri (R1.10) -->
+    <string name="project_notice_read_only_newer">Bu proje daha yeni bir sürümle oluşturulmuş; salt okunur</string>
+    <string name="project_notice_read_only_unreadable">Bu projenin zaman çizelgesi okunamadı; değişiklikler kaydedilmeyecek</string>
+    <string name="project_notice_save_failed">Proje kaydedilemedi; değişiklikleriniz korunuyor ve yeniden denenecek</string>
+    <string name="project_notice_conflict_copy">Proje başka bir yerde değişmiş; düzenlemeleriniz \"%1$s\" olarak kaydedildi</string>
+    <string name="project_notice_dismiss">Kapat</string>
+    <string name="project_conflict_copy_name">%1$s (çakışma kopyası)</string>
+    <string name="project_open_failed">Proje açılamadı</string>
 </resources>

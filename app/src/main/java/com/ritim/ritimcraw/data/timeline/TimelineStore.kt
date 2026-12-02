@@ -45,61 +45,84 @@ import java.nio.charset.StandardCharsets
  * IDs: persisted verbatim — the model's ID STABILITY rule means the store
  * never regenerates an id; what was saved is what reloads.
  */
-class TimelineStore(private val file: File) {
+class TimelineStore internal constructor(private val backend: Backend) {
 
-    private val lock = Any()
+    /** The file-backed store: the global `files/project.json` (the legacy path, and the fallback of WP 1.3). */
+    constructor(file: File) : this(FileBackend(file))
+
+    /**
+     * Where the section lives. The file backend is the original behavior;
+     * WP 1.3 adds a project-bound one (`TimelineProjectBinding`) that holds
+     * the section of the open project's `project.json`.
+     */
+    internal interface Backend {
+        fun loadResult(): TimelineDecoded
+
+        /** False = nothing was written (protected section / read-only process or project). */
+        fun save(project: TimelineProject): Boolean
+    }
 
     /** Loads the timeline section; default empty project when absent. */
-    fun load(): TimelineProject = synchronized(lock) { loadResult().project }
+    fun load(): TimelineProject = loadResult().project
 
     /**
      * Loads the section together with the read report (what was kept,
      * quarantined or flagged) and whether it is protected from saving.
      */
-    internal fun loadResult(): TimelineDecoded = synchronized(lock) {
-        if (!file.exists()) return@synchronized fresh()
-        try {
-            TimelineWire.decodeDocument(file.readText(StandardCharsets.UTF_8))
-        } catch (e: IllegalArgumentException) {
-            // Corrupt store: keep the app usable; the project loads as
-            // empty (the raw text survives on disk untouched).
-            fresh()
-        }
-    }
+    internal fun loadResult(): TimelineDecoded = backend.loadResult()
 
     /**
      * Persists immediately (every save persists — the GradeStore rule).
      * Returns false — and writes nothing — when the stored section is
      * protected ([TimelineReadOnly]) or the process is read-only.
+     * (A project-bound store hands the section to its project session, which
+     * writes it 500 ms later or at the next flush; false still means "refused".)
      */
-    fun save(project: TimelineProject): Boolean = synchronized(lock) { write(project) }
+    fun save(project: TimelineProject): Boolean = backend.save(project)
 
-    private fun fresh() = TimelineDecoded(defaultProject(), emptyList(), TimelineWire.SCHEMA_VERSION, null)
+    private class FileBackend(private val file: File) : Backend {
+        private val lock = Any()
 
-    private fun write(project: TimelineProject): Boolean {
-        file.parentFile?.mkdirs()
-        val text = file.takeIf { it.exists() }?.readText(StandardCharsets.UTF_8)
-        if (text != null && protectedOnDisk(text)) return false
-        val merged = ProjectJson.withSection(
-            existingText = text,
-            section = "timeline",
-            renderedSection = renderTimeline(project),
-            version = SCHEMA_VERSION,
-        )
-        // AtomicFiles via the single write gate (plan §6.5/F1-2): tmp +
-        // fsync + atomic rename, and an observable no-op when the process
-        // is read-only (a newer build's project file).
-        return ProjectFile.writeTextIfWritable(file, merged)
-    }
+        override fun loadResult(): TimelineDecoded = synchronized(lock) {
+            if (!file.exists()) return@synchronized fresh()
+            try {
+                TimelineWire.decodeDocument(file.readText(StandardCharsets.UTF_8))
+            } catch (e: IllegalArgumentException) {
+                // Corrupt store: keep the app usable; the project loads as
+                // empty (the raw text survives on disk untouched).
+                fresh()
+            }
+        }
 
-    /** True when the section on disk is one this build must not replace. */
-    private fun protectedOnDisk(text: String): Boolean = try {
-        TimelineWire.decodeDocument(text).readOnly != null
-    } catch (e: IllegalArgumentException) {
-        false // an unparseable file has no section to protect (see the class KDoc)
+        override fun save(project: TimelineProject): Boolean = synchronized(lock) { write(project) }
+
+        private fun fresh() = TimelineDecoded(defaultProject(), emptyList(), TimelineWire.SCHEMA_VERSION, null)
+
+        private fun write(project: TimelineProject): Boolean {
+            file.parentFile?.mkdirs()
+            val text = file.takeIf { it.exists() }?.readText(StandardCharsets.UTF_8)
+            if (text != null && protectedOnDisk(text)) return false
+            val merged = ProjectJson.withSection(
+                existingText = text,
+                section = "timeline",
+                renderedSection = renderTimeline(project),
+                version = SCHEMA_VERSION,
+            )
+            // AtomicFiles via the single write gate (plan §6.5/F1-2): tmp +
+            // fsync + atomic rename, and an observable no-op when the process
+            // is read-only (a newer build's project file).
+            return ProjectFile.writeTextIfWritable(file, merged)
+        }
     }
 
     companion object {
+        /** True when the section on disk is one this build must not replace. */
+        private fun protectedOnDisk(text: String): Boolean = try {
+            TimelineWire.decodeDocument(text).readOnly != null
+        } catch (e: IllegalArgumentException) {
+            false // an unparseable file has no section to protect (see the class KDoc)
+        }
+
         /** Section schema version (see the class KDoc). */
         const val SCHEMA_VERSION = TimelineWire.SCHEMA_VERSION
 

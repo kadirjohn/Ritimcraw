@@ -40,6 +40,9 @@ internal data class MigrationReport(
     val orphanMetadataSources: List<String>,
     /** Export rows whose source is not in the library (left in the legacy file). */
     val orphanExportIds: List<String>,
+    /** (WP 1.3, R1.7) rows of the legacy `audio` section copied into the project (0 = none copied). */
+    val audioLinkRows: Int = 0,
+    val audioClipRows: Int = 0,
 )
 
 /**
@@ -58,7 +61,13 @@ internal data class MigrationReport(
  *  - MARKED: the global file gets a `migration` section: target project id,
  *    time, source versions, counts and the issue list.
  *  - LEGACY KEPT: the global `timeline` section (and everything else) stays
- *    where it is — the old path keeps working until WP 1.3 binds the new one.
+ *    where it is — the old path keeps working as the fallback when a run
+ *    does not complete (WP 1.3 binds the new one: docs/PROJECT_BINDING.md).
+ *  - AUDIO (WP 1.3, owner decision R1.7): the `audio` section is per project,
+ *    so a non-trivial legacy `audio` section (links and/or clips and/or
+ *    master) is copied VERBATIM (lossless tree) into the project next to the
+ *    timeline and verified the same way. The legacy section stays in place.
+ *    A legacy file with audio but an empty timeline is therefore NOT "empty".
  *  - NO DATA LOSS: unknown fields/tracks and damaged rows travel into the
  *    project (extras / unknownTracks / quarantined); a dangling
  *    `linkedAudioId` is cleared but its old value is kept in the clip's
@@ -91,6 +100,8 @@ internal object LegacyTimelineMigration {
             val report: MigrationReport,
             val legacy: TimelineDecoded,
             val legacyFileVersion: Int?,
+            /** The legacy `audio` section to copy (null = nothing to copy). */
+            val audio: JsonValue? = null,
         ) : Plan
 
         /** No timeline content: no project is made, the run is only marked. */
@@ -104,10 +115,16 @@ internal object LegacyTimelineMigration {
     fun plan(legacyRoot: Obj): Plan {
         val fileVersion = (legacyRoot["version"] as? Num)?.asLong()?.toInt()
         val sectionValue = legacyRoot["timeline"]
-        if (sectionValue == null || sectionValue == JsonValue.Null) {
+        val audio = audioToCopy(legacyRoot)
+        val timelineAbsent = sectionValue == null || sectionValue == JsonValue.Null
+        if (timelineAbsent && audio == null) {
             return Plan.Empty(emptyReport(), fileVersion)
         }
-        val legacy = TimelineWire.decodeSection(sectionValue)
+        val legacy = if (timelineAbsent) {
+            TimelineDecoded(TimelineStore.defaultProject(), emptyList(), TimelineWire.SCHEMA_VERSION, null)
+        } else {
+            TimelineWire.decodeSection(sectionValue!!)
+        }
         when (legacy.readOnly) {
             TimelineReadOnly.FUTURE_SCHEMA ->
                 return Plan.Blocked(BlockReason.FUTURE_SCHEMA, "timeline schema ${legacy.sectionVersion} is newer than this build understands")
@@ -171,11 +188,27 @@ internal object LegacyTimelineMigration {
             clipsWithoutLibrarySource = clipsWithoutSource,
             orphanMetadataSources = orphanMeta,
             orphanExportIds = orphanExports,
+            audioLinkRows = audio?.let { rowCount(it, "links") } ?: 0,
+            audioClipRows = audio?.let { rowCount(it, "clips") } ?: 0,
         )
-        // "Empty" = exactly what a fresh app holds: nothing the user made.
-        if (legacy.project == TimelineStore.defaultProject()) return Plan.Empty(report, fileVersion)
-        return Plan.Migrate(cleaned, report, legacy, fileVersion)
+        // "Empty" = exactly what a fresh app holds: nothing the user made
+        // (no timeline content AND no audio state).
+        if (legacy.project == TimelineStore.defaultProject() && audio == null) return Plan.Empty(report, fileVersion)
+        return Plan.Migrate(cleaned, report, legacy, fileVersion, audio)
     }
+
+    /** The legacy `audio` section when it holds anything (links, clips or master state); else null. */
+    private fun audioToCopy(legacyRoot: Obj): JsonValue? {
+        val a = legacyRoot[AUDIO_SECTION] as? Obj ?: return null
+        val links = (a["links"] as? Arr)?.items?.isNotEmpty() == true
+        val clips = (a["clips"] as? Arr)?.items?.isNotEmpty() == true
+        val master = (a["master"] as? Obj)?.fields?.isNotEmpty() == true
+        return if (links || clips || master) a else null
+    }
+
+    private fun rowCount(section: JsonValue, key: String): Int = ((section as? Obj)?.get(key) as? Arr)?.items?.size ?: 0
+
+    const val AUDIO_SECTION = "audio"
 
     private const val TIMELINE_EXPORT_SOURCE = "timeline"
 
@@ -200,6 +233,23 @@ internal object LegacyTimelineMigration {
 
     // ============================================================ the run
 
+    /** Why a run was [Outcome.Skipped] (WP 1.3: the binding routes on it). */
+    enum class SkipKind {
+        /** There is no global `project.json`: nothing legacy exists (a fresh install). */
+        NO_FILE,
+
+        /** The process is read-only (a newer build owns the global file). */
+        READ_ONLY_PROCESS,
+
+        /** The global file is not parseable JSON / not an object, or its version is newer than this build's. */
+        UNREADABLE_OR_TOO_NEW,
+
+        /** The legacy timeline section is protected (newer schema / damaged container). */
+        LEGACY_BLOCKED,
+
+        OTHER,
+    }
+
     sealed interface Outcome {
         /** A project was created, verified and the marker written. */
         data class Migrated(val projectId: ProjectId, val report: MigrationReport) : Outcome
@@ -214,7 +264,7 @@ internal object LegacyTimelineMigration {
         data class AlreadyDone(val projectId: String?) : Outcome
 
         /** Deliberately not run (read-only global file, newer schema, unreadable file, no file). Nothing written. */
-        data class Skipped(val reason: String) : Outcome
+        data class Skipped(val reason: String, val kind: SkipKind = SkipKind.OTHER) : Outcome
 
         /** Something went wrong; the legacy file is unchanged and no marker was written (the next run retries). */
         data class Failed(val reason: String, val cause: Throwable? = null) : Outcome
@@ -245,22 +295,22 @@ internal object LegacyTimelineMigration {
         clock: () -> Long,
         afterCreate: suspend (ProjectId) -> Unit,
     ): Outcome {
-        if (ProjectFile.readOnly) return Outcome.Skipped("project.json belongs to a newer build (read-only)")
-        if (!globalFile.isFile) return Outcome.Skipped("no project.json")
+        if (ProjectFile.readOnly) return Outcome.Skipped("project.json belongs to a newer build (read-only)", SkipKind.READ_ONLY_PROCESS)
+        if (!globalFile.isFile) return Outcome.Skipped("no project.json", SkipKind.NO_FILE)
         val text = globalFile.readText(StandardCharsets.UTF_8)
         val root = try {
-            TimelineWire.parseTree(text) as? Obj ?: return Outcome.Skipped("project.json is not a JSON object")
+            TimelineWire.parseTree(text) as? Obj ?: return Outcome.Skipped("project.json is not a JSON object", SkipKind.UNREADABLE_OR_TOO_NEW)
         } catch (e: IllegalArgumentException) {
-            return Outcome.Skipped("project.json is not readable JSON: ${e.message}")
+            return Outcome.Skipped("project.json is not readable JSON: ${e.message}", SkipKind.UNREADABLE_OR_TOO_NEW)
         }
         val fileVersion = (root["version"] as? Num)?.asLong()
         if (fileVersion != null && fileVersion > ProjectMigrations.CURRENT_VERSION) {
-            return Outcome.Skipped("project.json version $fileVersion is newer than ${ProjectMigrations.CURRENT_VERSION}")
+            return Outcome.Skipped("project.json version $fileVersion is newer than ${ProjectMigrations.CURRENT_VERSION}", SkipKind.UNREADABLE_OR_TOO_NEW)
         }
         markerOf(root)?.let { return Outcome.AlreadyDone((it["projectId"] as? Str)?.value) }
 
         return when (val plan = plan(root)) {
-            is Plan.Blocked -> Outcome.Skipped("legacy timeline not migrated: ${plan.detail}")
+            is Plan.Blocked -> Outcome.Skipped("legacy timeline not migrated: ${plan.detail}", SkipKind.LEGACY_BLOCKED)
             is Plan.Empty -> {
                 val ok = writeMarker(globalFile, entry(null, "empty", plan.report, plan.legacyFileVersion, null, clock()))
                 if (ok) Outcome.EmptyMarked(plan.report) else Outcome.Failed("the empty-timeline marker could not be written")
@@ -278,7 +328,9 @@ internal object LegacyTimelineMigration {
     ): Outcome {
         val id = ProjectId.of(PROJECT_ID)
         val expected = TimelineWire.encodeSection(plan.project)
-        val sections = mapOf(TIMELINE_SECTION to expected)
+        val sections = LinkedHashMap<String, JsonValue>()
+        sections[TIMELINE_SECTION] = expected
+        plan.audio?.let { sections[AUDIO_SECTION] = it }
 
         val created = try {
             repo.createWithId(id, ProjectDocumentCodec.DEFAULT_NAME, sections)
@@ -320,6 +372,9 @@ internal object LegacyTimelineMigration {
         if (opened.document.meta.isDeleted) return "the project is in the trash"
         val stored = opened.document.sections[TIMELINE_SECTION] ?: return "the project has no timeline section"
         if (stored != expected) return "the stored timeline section differs from what was written"
+        if (plan.audio != null && opened.document.sections[AUDIO_SECTION] != plan.audio) {
+            return "the stored audio section differs from the legacy one"
+        }
         val decoded = TimelineWire.decodeSection(stored)
         if (decoded.readOnly != null) return "the stored section reads back as protected (${decoded.readOnly})"
         val back = decoded.project
@@ -366,6 +421,8 @@ internal object LegacyTimelineMigration {
         f["clipsWithoutLibrarySource"] = Num.of(report.clipsWithoutLibrarySource.size)
         f["orphanMetadata"] = Num.of(report.orphanMetadataSources.size)
         f["orphanExports"] = Num.of(report.orphanExportIds.size)
+        f["audioLinkRows"] = Num.of(report.audioLinkRows)
+        f["audioClipRows"] = Num.of(report.audioClipRows)
         f["issueCount"] = Num.of(report.issues.size)
         f["issues"] = Arr(
             report.issues.take(MAX_ISSUES_IN_MARKER).map {
