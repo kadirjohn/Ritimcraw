@@ -62,7 +62,8 @@ object TimelineOps {
      */
     fun duplicate(project: TimelineProject, clipId: String, newId: String): TimelineProject {
         val clip = project.clip(clipId) ?: return project
-        val copy = clip.copy(id = newId, linkedAudioId = null)
+        // linkId (schema v2) names one A/V pair; the twin is not part of it.
+        val copy = clip.copy(id = newId, linkedAudioId = null, linkId = null)
         return project.copy(clips = project.clips + copy)
     }
 
@@ -332,6 +333,14 @@ object TimelineOps {
             colorDefinition = clip.colorDefinition,
             text = clip.text,
             linkedAudioId = clip.linkedAudioId,
+            // Schema v2 (WP 1.2): the clip's kind, grade/transform placeholders
+            // and unknown fields are properties of the clip's LOOK, so both
+            // halves carry them. linkId is deliberately NOT copied: a link id
+            // names one A/V pair, and the right half is a new pair.
+            kind = clip.kind,
+            grade = clip.grade,
+            transform = clip.transform,
+            extras = clip.extras,
         )
         return SplitResult(left, right)
     }

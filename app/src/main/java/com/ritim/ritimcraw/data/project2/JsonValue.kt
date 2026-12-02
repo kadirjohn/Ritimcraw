@@ -10,7 +10,9 @@ import com.ritim.ritimcraw.data.JsonWire
  * not the app's older `JsonParser` (which turns every number into a Double:
  * `3` would come back `3.0` and an int64 above 2^53 would lose digits).
  * [Num] keeps the original token, so unknown fields and sections round-trip
- * exactly (plan D17).
+ * exactly (plan D17). Public since WP 1.2: the timeline model carries opaque
+ * [JsonValue]s (unknown fields, grade/transform placeholders) it must hand back
+ * unchanged.
  *
  * Reading is deliberately lenient where old Ritimcraw builds were sloppy
  * (raw control characters inside strings, a UTF-8 BOM, `\u` lone surrogates)
@@ -18,7 +20,7 @@ import com.ritim.ritimcraw.data.JsonWire
  * bad literals, bad numbers). All writing goes through [JsonWire.quoteTo], the
  * single correct string escaper.
  */
-internal sealed interface JsonValue {
+sealed interface JsonValue {
 
     data class Obj(val fields: Map<String, JsonValue>) : JsonValue {
         operator fun get(key: String): JsonValue? = fields[key]
@@ -74,6 +76,44 @@ internal object JsonValues {
         p.ws()
         if (p.i != text.length) throw JsonSyntaxException("trailing garbage at ${p.i}")
         return v
+    }
+
+    /** Compact (no whitespace) deterministic rendering, key order preserved; no trailing newline. */
+    fun renderCompact(v: JsonValue): String {
+        val sb = StringBuilder()
+        writeCompact(v, sb)
+        return sb.toString()
+    }
+
+    private fun writeCompact(v: JsonValue, sb: StringBuilder) {
+        when (v) {
+            is JsonValue.Obj -> {
+                sb.append('{')
+                var first = true
+                for ((k, x) in v.fields) {
+                    if (!first) sb.append(',')
+                    first = false
+                    JsonWire.quoteTo(k, sb)
+                    sb.append(':')
+                    writeCompact(x, sb)
+                }
+                sb.append('}')
+            }
+            is JsonValue.Arr -> {
+                sb.append('[')
+                var first = true
+                for (x in v.items) {
+                    if (!first) sb.append(',')
+                    first = false
+                    writeCompact(x, sb)
+                }
+                sb.append(']')
+            }
+            is JsonValue.Str -> JsonWire.quoteTo(v.value, sb)
+            is JsonValue.Num -> sb.append(v.raw)
+            is JsonValue.Bool -> sb.append(if (v.value) "true" else "false")
+            JsonValue.Null -> sb.append("null")
+        }
     }
 
     /** Deterministic pretty rendering (2-space indent, key order preserved). */

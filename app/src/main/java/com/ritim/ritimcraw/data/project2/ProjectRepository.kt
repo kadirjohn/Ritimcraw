@@ -97,6 +97,51 @@ internal class ProjectRepository(
     }
 
     /**
+     * [create] under a CALLER-CHOSEN id — for work that must be idempotent
+     * (the legacy-timeline migration uses a fixed id so a second run finds
+     * its own project instead of making another). Never touches an existing
+     * project: a project file (live, soft-deleted or corrupt) under [id] is
+     * [ProjectError.AlreadyExists]. A leftover folder with no project file
+     * (a crash before the first write finished) is reused.
+     *
+     * @throws ProjectError.AlreadyExists
+     */
+    suspend fun createWithId(
+        id: ProjectId,
+        name: String,
+        initialSections: Map<String, JsonValue> = emptyMap(),
+        thumbnail: String? = null,
+    ): ProjectMeta {
+        val clean = ProjectNames.normalize(name)
+        val meta = lockFor(id).withLock {
+            withContext(io) {
+                ensureRoot()
+                val dir = layout.dir(id)
+                if (layout.projectFile(id).exists() || layout.backupFile(id).exists()) {
+                    throw ProjectError.AlreadyExists(id)
+                }
+                val made = dir.mkdir()
+                if (!made && !dir.isDirectory) throw ProjectError.Storage("create", "cannot create $dir")
+                val now = clock()
+                val m = ProjectMeta(
+                    id = id, name = clean, createdAt = now, modifiedAt = now, revision = 1,
+                    thumbnail = thumbnail, appVersion = appVersion, schemaVersion = supportedSchemaVersion,
+                )
+                try {
+                    persist(id, ProjectDocument(m, LinkedHashMap(initialSections)), previous = null)
+                } catch (e: Throwable) {
+                    // Remove only what this call made; a reused folder keeps whatever it held.
+                    if (made) dir.deleteRecursively() else File(dir, "project.json.tmp").delete()
+                    throw e
+                }
+                m
+            }
+        }
+        touchIndex(meta.id)
+        return meta
+    }
+
+    /**
      * Applies [sections] (replace-by-name; other sections, unknown ones
      * included, are KEPT) and drops [removeSections], at revision
      * [expectedRevision] -> +1. [schemaVersion] may raise (never lower) the
@@ -141,6 +186,28 @@ internal class ProjectRepository(
         mutate(id, expectedRevision) { doc ->
             if (!doc.meta.isDeleted) null else doc.copy(meta = doc.meta.copy(deletedAt = null))
         }
+
+    /**
+     * Undo of a [create]/[createWithId] that nothing has touched since:
+     * deletes the project folder only while the file is still at revision 1
+     * (never saved, renamed or deleted). Returns false (and deletes nothing)
+     * for any other state, a missing project included. Used to roll back a
+     * migration whose verification failed; it can never remove user edits.
+     */
+    suspend fun discardUnedited(id: ProjectId): Boolean {
+        val done = lockFor(id).withLock {
+            withContext(io) {
+                val doc = (readProject(id) as? Loaded.Ok)?.doc ?: return@withContext false
+                if (doc.meta.revision != 1L || doc.meta.isDeleted) return@withContext false
+                if (!layout.dir(id).deleteRecursively()) {
+                    throw ProjectError.Storage("discard", "could not delete ${layout.dir(id)}")
+                }
+                true
+            }
+        }
+        if (done) touchIndex(id)
+        return done
+    }
 
     /**
      * Hard-deletes soft-deleted projects whose `deletedAt <= olderThan`

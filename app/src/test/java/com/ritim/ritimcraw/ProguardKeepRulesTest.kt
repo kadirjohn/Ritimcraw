@@ -210,7 +210,8 @@ class ProguardKeepRulesTest {
             // MetadataStore.enumValue<E> (MetadataStore.kt:278-301)
             "$pkg.data.SourceKind", "$pkg.data.metadata.Diagnosis",
             "$pkg.data.metadata.LogDiagnosis", "$pkg.data.metadata.Capability",
-            // TimelineStore.enumOrThrow — java.lang.Enum.valueOf (TimelineStore.kt:220)
+            // TimelineWire.decodeTrack — TrackKind.entries.firstOrNull { it.name == } (WP 1.2 moved
+            // the wire out of TimelineStore.kt)
             "$pkg.data.timeline.TrackKind",
             // SourceRepository row parse — valueOf (SourceRepository.kt:633-635)
             "$pkg.data.Access",
@@ -234,7 +235,7 @@ class ProguardKeepRulesTest {
         // must stay in sync).
         val writerFiles = listOf(
             "export/ExportSettings.kt", "export/ExportStore.kt",
-            "data/metadata/MetadataStore.kt", "data/timeline/TimelineStore.kt",
+            "data/metadata/MetadataStore.kt", "data/timeline/TimelineWire.kt",
             "data/SourceRepository.kt", "data/audio/AudioStore.kt",
             "data/ThemeStore.kt", "data/RenderBackendStore.kt",
             "data/PreviewQualityStore.kt", "proxy/ProxySignature.kt",
