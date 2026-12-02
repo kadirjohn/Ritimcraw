@@ -263,3 +263,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **Entegrasyon kapısı 31c6d7e7 (4.5+3.3 sonrası): 5677 / 0.**
 **LİMİT (03-12, 13:50 sıfırlandı):** W2.3 (20 dosya commit'siz), W6.1 (1), W3.2 (boş) düştü; üçü aynı thread'lerden devam ettirildi.
 **WP 2.3 ✅ (03-12):** W2.3 831c9565 → merge **8b4d8e98** (TimelineScreen import çakışması: HEAD importları korundu). Entegrasyon kapısı **5715 / 0**. Not: bağımsız ses klipleri önizlemede sessiz → WP 4.4 öncelikli. **W2.4** (proje oluşturma sheet'i) açıldı; çalışanlar W6.1, W3.2, W2.4.
+**WP 3.2 ✅ (03-12):** W3.2 1c0451b7 → merge **929c54aa**; süpervizör entegrasyonu **2e22556d**: IMAGE_CLIPS_ENABLED=true + planlayıcı IMAGE dalı (StillClips.addStillEdit, art arda), 2.3 merge'ünün düşürdüğü Dispatchers/withContext importları geri. Entegrasyon kapısı **5746 / 0**. **W4.4** (önizleme ses mikseri, AudioTrack saati) açıldı; çalışanlar W6.1, W2.4, W4.4.
