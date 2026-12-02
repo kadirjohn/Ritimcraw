@@ -1113,4 +1113,12 @@
     <string name="sources_multi_scan_hint">Import from several sources at once — every connected source folder is scanned.</string>
     <string name="editor_access_lost_body">The file cannot be opened. Its source storage may be unplugged, or the folder permission is gone. Reconnect the source, then re-link if needed.</string>
     <string name="editor_access_lost_open_sources">Open sources</string>
+    <!-- WP 1.3: project-bound timeline notices (R1.10) -->
+    <string name="project_notice_read_only_newer">This project was created with a newer version; read-only</string>
+    <string name="project_notice_read_only_unreadable">This project\'s timeline could not be read; changes will not be saved</string>
+    <string name="project_notice_save_failed">The project could not be saved; your changes are kept and will be retried</string>
+    <string name="project_notice_conflict_copy">The project changed elsewhere; your edits were saved as \"%1$s\"</string>
+    <string name="project_notice_dismiss">Dismiss</string>
+    <string name="project_conflict_copy_name">%1$s (conflict copy)</string>
+    <string name="project_open_failed">The project could not be opened</string>
 </resources>

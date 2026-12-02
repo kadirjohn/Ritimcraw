@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -112,15 +113,14 @@ import com.ritim.ritimcraw.data.ThemeMode
 import com.ritim.ritimcraw.data.ThumbnailRules
 import com.ritim.ritimcraw.data.ThumbnailStore
 import com.ritim.ritimcraw.data.VideoTree
-import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.metadata.Field
 import com.ritim.ritimcraw.data.metadata.FieldStatus
 import com.ritim.ritimcraw.data.metadata.MetadataExtractor
 import com.ritim.ritimcraw.data.metadata.MetadataStore
+import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.timeline.FrameRange
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineIds
-import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.engine.ClipThumbnails
 import com.ritim.ritimcraw.engine.CodecMeasurer
@@ -261,6 +261,12 @@ fun AppNav(
         AutoHidePlayerBarStore(File(context.filesDir, "project.json"))
     }
     var autoHidePlayerBar by remember { mutableStateOf(autoHidePlayerBarStore.get()) }
+    // WP 1.3: the timeline is bound to a project identity. One process-wide
+    // binding (MainActivity already started its legacy migration; start() is
+    // idempotent). See docs/PROJECT_BINDING.md.
+    val timelineBinding = remember {
+        com.ritim.ritimcraw.data.project2.TimelineProjectsHost.get(context).also { it.start() }
+    }
     val stores = remember {
         val project = File(context.filesDir, "project.json")
         Stores(
@@ -322,15 +328,16 @@ fun AppNav(
             // the probe launched alongside generateThumbnail on import
             // and relink; the UI surface is a later stage's.
             metadata = MetadataStore(project),
-            // The timeline (spec TL-01): the same shared project.json,
-            // own top-level "timeline" section (TimelineStore) — the
-            // timeline core model's own store, opened from Projects.
-            timeline = TimelineStore(project),
-            // The audio track state (spec AUD-02/AUD-03): the same
-            // shared project.json, own "audio" section (AudioStore)
-            // — the audio model's own store, same file as every other
-            // section-scoped store.
-            audio = AudioStore(project),
+            // The timeline (spec TL-01) is no longer a global store
+            // (WP 1.3): it lives in the open project, reached through a
+            // TimelineLease from timelineBinding.open().
+            // The audio track state (spec AUD-02/AUD-03) is PER PROJECT
+            // since WP 1.3 (owner decision R1.7). The timeline screen
+            // writes it through its lease; THIS store is the project-less
+            // READERS' view (the per-clip export's audioLinkFor, the
+            // editor's link state): the last bound project's audio, the
+            // global "audio" section until a project is known.
+            audio = timelineBinding.readerAudioStore,
             // The Library toolbar's sort + view choices (library toolbar
             // redesign, 2026-11-16): same shared project.json, own THREE
             // top-level scalars (library_sort_key, library_sort_ascending,
@@ -364,6 +371,14 @@ fun AppNav(
             // by sourceId, AUTO absent (old files round-trip untouched).
             inputProfiles = com.ritim.ritimcraw.data.ClipInputProfileStore(project),
         )
+    }
+    // WP 1.3: the binding's library view (where each source lives now) —
+    // the manifest's first location and the open-time media check's target.
+    remember(stores) {
+        timelineBinding.catalog = object : com.ritim.ritimcraw.data.project2.SourceCatalog {
+            override fun uriOf(sourceId: String): String? = stores.sources.get(sourceId)?.uri
+        }
+        Unit
     }
     // Image-based stabilization analysis service (S4, ships dark behind
     // FeatureFlags.IMAGE_STABILIZATION_ENABLED; the S5 Stabilize tab is its
@@ -1374,6 +1389,43 @@ fun AppNav(
     // for the export's output file name, the Exports row label, and the
     // job's snapshot name.
     val timelineTitleText = stringResource(R.string.timeline_export_name)
+    // WP 1.3: the open timeline's lease (project session or the legacy
+    // fallback). Opened when the route opens — the open waits for the
+    // app-start migration — and released (flush + close, on the binding's
+    // own scope so it outlives this composition) when it closes.
+    val projectOpenFailedText = stringResource(R.string.project_open_failed)
+    var timelineLease by remember {
+        mutableStateOf<com.ritim.ritimcraw.data.project2.TimelineLease?>(null)
+    }
+    LaunchedEffect(timelineOpen) {
+        if (timelineOpen) {
+            if (timelineLease == null) {
+                timelineLease = try {
+                    timelineBinding.open()
+                } catch (e: com.ritim.ritimcraw.data.project2.ProjectError) {
+                    Log.w("RitimcrawProjects", "timeline project could not be opened", e)
+                    timelineOpen = false
+                    exportSnackbar.showSnackbar(projectOpenFailedText, duration = SnackbarDuration.Long)
+                    null
+                }
+            }
+        } else {
+            timelineLease?.let { lease ->
+                timelineLease = null
+                timelineBinding.releaseLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.SCREEN_EXIT)
+            }
+        }
+    }
+    // WP 1.3 flush policy: the app going to the background writes every open
+    // project's pending edits NOW (the 500 ms debounce is not waited for).
+    val lifecycleActivity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(lifecycleActivity) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) timelineBinding.flushAllLater()
+        }
+        lifecycleActivity?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleActivity?.lifecycle?.removeObserver(observer) }
+    }
     fun enqueueFeedback() {
         // SHORT (not LONG): confirmation, not an error the user must read.
         scope.launch { exportSnackbar.showSnackbar(exportQueuedText, duration = SnackbarDuration.Short) }
@@ -2225,11 +2277,23 @@ fun AppNav(
     // committed state the timeline's own BackHandler does not own), and
     // the snackbar announces with the Open action routing to the
     // timeline.
-    fun addToTimeline(source: MediaSource) {
-        val project = stores.timeline.load()
+    // WP 1.3: written into the default timeline project through a lease
+    // (opened after the migration, flushed and released right away).
+    fun addToTimeline(source: MediaSource) = scope.launch {
+        val lease = try {
+            timelineBinding.open()
+        } catch (e: com.ritim.ritimcraw.data.project2.ProjectError) {
+            Log.w("RitimcrawProjects", "timeline project could not be opened", e)
+            exportSnackbar.showSnackbar(projectOpenFailedText, duration = SnackbarDuration.Long)
+            return@launch
+        }
+        val project = lease.timeline.load()
         val trackId = project.tracks
             .firstOrNull { it.kind == TrackKind.VIDEO }?.id
-            ?: return
+        if (trackId == null) {
+            timelineBinding.releaseLater(lease)
+            return@launch
+        }
         val start = TimelineGeometry.appendStart(project, trackId)
         val duration = TimelineGeometry.addDuration(source.frameCount)
         val clip = TimelineClip(
@@ -2258,19 +2322,18 @@ fun AppNav(
         } else {
             project.copy(clips = project.clips + clip)
         }
-        stores.timeline.save(next)
+        lease.timeline.save(next)
+        timelineBinding.releaseLater(lease)
         sources = stores.sources.all()
         destination = Destination.LIBRARY
         val text = context.getString(R.string.share_timeline_added)
-        scope.launch {
-            if (exportSnackbar.showSnackbar(
-                    text,
-                    actionLabel = shareOpenActionText,
-                    duration = SnackbarDuration.Long,
-                ) == SnackbarResult.ActionPerformed
-            ) {
-                timelineOpen = true
-            }
+        if (exportSnackbar.showSnackbar(
+                text,
+                actionLabel = shareOpenActionText,
+                duration = SnackbarDuration.Long,
+            ) == SnackbarResult.ActionPerformed
+        ) {
+            timelineOpen = true
         }
     }
 
@@ -3106,7 +3169,15 @@ fun AppNav(
                         }
                     },
                 )
+            } else if (timelineOpen && timelineLease == null) {
+                // WP 1.3: the project is being opened (waits for the
+                // app-start migration — local file work): a plain dark
+                // stand-in, never the old global timeline.
+                Box(modifier = Modifier.fillMaxSize())
             } else if (timelineOpen) {
+                val lease = timelineLease!!
+                val leaseNotice by lease.notice.collectAsState()
+                Box(modifier = Modifier.fillMaxSize()) {
                 // The timeline (spec TL-01): a full-screen sibling of the
                 // editor branch above — entered instantly like the editor
                 // (the branch swap, not a Crossfade: there is one timeline
@@ -3114,10 +3185,10 @@ fun AppNav(
                 // owns its own back handling (save + close), and the
                 // sources list feeds the add-clip picker.
                 TimelineScreen(
-                    store = stores.timeline,
+                    store = lease.timeline,
                     sources = sources,
                     metadata = stores.metadata,
-                    audio = stores.audio,
+                    audio = lease.audio,
                     // The preview's seams (the editor's sourceFdProvider /
                     // sourceMime pattern): a FRESH read-only fd per open
                     // and the content type for the MCRAW/ENCODED decision.
@@ -3173,6 +3244,10 @@ fun AppNav(
                     // output file name and the row label.
                     onExportTimeline = { project ->
                         val title = timelineTitleText
+                        // WP 1.3 flush policy: the exported state is also
+                        // the project's saved state, written NOW.
+                        lease.timeline.save(project)
+                        timelineBinding.flushLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.EXPORT_START)
                         stores.exports.add(
                             ExportJob(
                                 id = "job-" + System.nanoTime(),
@@ -3184,7 +3259,8 @@ fun AppNav(
                                 target = Target.MP4,
                                 state = State.QUEUED,
                                 outputName = ExportQueue.displayOutputName(title, Target.MP4),
-                                timeline = TimelineRef.capture(title, project),
+                                // R1.8: the row records its project (null on the legacy path).
+                                timeline = TimelineRef.capture(title, project, lease.projectId),
                                 // (E1) the timeline has no export sheet yet: it
                                 // exports with the MP4 settings the user last
                                 // chose in the clip export sheet (the default
@@ -3198,6 +3274,13 @@ fun AppNav(
                         enqueueFeedback()
                     },
                 )
+                // R1.10: a refused / failed save is visible (read-only banner).
+                ProjectNoticeBanner(
+                    notice = leaseNotice,
+                    onDismiss = { lease.dismissNotice() },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+                }
             } else if (route != null) {
                 // Fade between browse and editor (DESIGN.md Motion).
                 Crossfade(targetState = route, animationSpec = tween(220), label = "editor") { r ->
@@ -4951,11 +5034,8 @@ private class Stores(
     // Per-source metadata records (spec IN-13, Stage A): same shared
     // project.json, own "metadata" section keyed by sourceId.
     val metadata: MetadataStore,
-    // The timeline (spec TL-01): same shared project.json, own
-    // top-level "timeline" section (TimelineStore).
-    val timeline: TimelineStore,
-    // The audio track state (spec AUD-02/AUD-03): same shared
-    // project.json, own "audio" section (AudioStore) — link states
+    // The audio track state (spec AUD-02/AUD-03): since WP 1.3 the
+    // READERS' view of the bound project's "audio" section — link states
     // and per-clip audio settings. The timeline's add path reads it
     // through the metadata gate; the audio settings sheet (AUD-03)
     // is the same store's UI.
