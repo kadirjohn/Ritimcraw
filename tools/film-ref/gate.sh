@@ -24,6 +24,27 @@ if ! (cd "$HERE" && "$PY" -m unittest discover -s tests -t . 2>&1 | tail -n 4); 
   echo "film-ref: unit tests FAILED"; exit 1
 fi
 
+# WP 6.3: the C++ film stage (the GLES FILM_STAGE shader's math twin) against
+# the local goldens at the `gpu` tier — only when the local tables exist.
+TABLES="$HOME_DIR/tables"
+if [ -n "${FILM_STAGE_EVAL:-}" ] && [ -x "${FILM_STAGE_EVAL:-}" ] && [ -f "$TABLES/index.json" ] && [ -d "$HOME_DIR/golden" ]; then
+  STMP="$(mktemp -d "${TMPDIR:-/tmp}/ritimcraw-filmstage.XXXXXX")"
+  "$PY" -I -c 'import json,struct,sys; p=json.load(open(sys.argv[1]))["patches"]; open(sys.argv[2],"wb").write(b"".join(struct.pack("<3f",*x["dwg_linear"]) for x in p))' \
+    "$HERE/patches.json" "$STMP/in.f32" || { echo "film-stage: patch input FAILED"; rm -rf "$STMP"; exit 1; }
+  for T in "$TABLES"/*.lut3d.f16; do
+    [ -f "$T" ] || continue
+    CODE="$(basename "$T" .lut3d.f16)"
+    [ -d "$HOME_DIR/golden/$CODE" ] || continue
+    "$FILM_STAGE_EVAL" "$T" 49 "$STMP/in.f32" "$STMP/$CODE.f32" || { echo "film-stage: $CODE eval FAILED"; rm -rf "$STMP"; exit 1; }
+    if ! "$PY" "$HERE/compare.py" "$HOME_DIR/golden/$CODE" "$STMP/$CODE.f32" --tier gpu 2>&1 | tail -n 2 | sed "s/^/  film-stage $CODE: /"; then
+      echo "film-stage: $CODE gpu tier FAILED"; rm -rf "$STMP"; exit 1
+    fi
+  done
+  rm -rf "$STMP"
+else
+  echo "film-stage: gpu katmanı atlandı (yerel tablo yok)"
+fi
+
 if [ "${RITIMCRAW_FILMREF_SKIP:-0}" = "1" ]; then
   echo "film-ref: referans karşılaştırması atlandı (RITIMCRAW_FILMREF_SKIP=1)"; exit 0
 fi

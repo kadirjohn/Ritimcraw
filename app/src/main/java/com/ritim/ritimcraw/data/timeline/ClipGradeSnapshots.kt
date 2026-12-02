@@ -4,6 +4,8 @@ import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.grade2.ClipGradeLibraryCompare
 import com.ritim.ritimcraw.data.grade2.ClipGradeSnapshot
 import com.ritim.ritimcraw.data.grade2.ClipGradeV2
+import com.ritim.ritimcraw.data.grade2.FilmSpecRead
+import com.ritim.ritimcraw.data.grade2.FilmSpecWire
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
 import com.ritim.ritimcraw.data.grade2.GradeV2Fiber
 import com.ritim.ritimcraw.data.grade2.LibraryGrade
@@ -78,6 +80,9 @@ object ClipGradeSnapshotWire {
 
     const val META = "snapshot"
 
+    /** WP 6.5: the clip film member (data/grade2/FilmSpec.kt). */
+    const val FILM = "film"
+
     private val META_KEYS = setOf("v", "rev", "takenAt", "legacyRenderer")
     private val RECORD_KEYS = setOf("v2", "develop", "legacy", "nodes", "output", "transform")
     private val OBJECT_GROUPS = listOf("develop", "legacy", "output", "transform")
@@ -141,7 +146,12 @@ object ClipGradeSnapshotWire {
         val grade = ClipGradeV2.parse(TimelineWire.toLegacy(o) as Map<String, Any?>)
 
         val unsupported = ArrayList<String>()
-        for (k in o.fields.keys) if (k !in RECORD_KEYS && k != META) unsupported += "'$k'"
+        for (k in o.fields.keys) if (k !in RECORD_KEYS && k != META && k != FILM) unsupported += "'$k'"
+        val film = when (val fr = FilmSpecWire.read(o[FILM])) {
+            is FilmSpecRead.Typed -> fr.spec
+            is FilmSpecRead.Unreadable -> { unsupported += "'film' (${fr.reason})"; null }
+            FilmSpecRead.Absent -> null
+        }
         (nodesV as? Arr)?.items?.forEachIndexed { i, n ->
             val no = n as? Obj
             if (no == null) {
@@ -158,6 +168,7 @@ object ClipGradeSnapshotWire {
                 sourceGradeRevision = rev,
                 takenAtMs = takenAt,
                 legacyRenderer = legacy,
+                film = film,
             ),
             unsupported,
         )
@@ -179,7 +190,8 @@ object ClipGradeSnapshotWire {
         s.legacyRenderer?.let { meta["legacyRenderer"] = Num.of(it) }
         (prev?.get(META) as? Obj)?.fields?.forEach { (k, x) -> if (k !in META_KEYS) meta.putIfAbsent(k, x) }
         f[META] = Obj(meta)
-        prev?.fields?.forEach { (k, x) -> if (k !in RECORD_KEYS && k != META) f.putIfAbsent(k, x) }
+        FilmSpecWire.member(s.film, prev?.get(FILM))?.let { f[FILM] = it }
+        prev?.fields?.forEach { (k, x) -> if (k !in RECORD_KEYS && k != META && k != FILM) f.putIfAbsent(k, x) }
         return Obj(f)
     }
 }
@@ -196,6 +208,8 @@ data class ClipRenderGrade(
     val origin: Origin,
     /** Why the export did not use the clip's own snapshot (null for [Origin.SNAPSHOT]). */
     val note: String? = null,
+    /** WP 6.5: the clip film of the snapshot (null = none; never taken from the library). */
+    val film: com.ritim.ritimcraw.data.grade2.FilmSpec? = null,
 ) {
     enum class Origin {
         /** The clip's own snapshot. */
@@ -370,6 +384,7 @@ object ClipGradeSnapshots {
         val base: ClipRenderGrade = when {
             r is ClipGradeRead.Typed -> ClipRenderGrade(
                 r.snapshot.grade, GRADE_K_PLACEHOLDER, r.snapshot.legacyRenderer != null, ClipRenderGrade.Origin.SNAPSHOT,
+                film = r.snapshot.film,
             )
             clip.kind == ClipKind.IMAGE || sourceId == null -> ClipRenderGrade(
                 ClipGradeSnapshot.NEUTRAL_GRADE, GRADE_K_PLACEHOLDER, false, ClipRenderGrade.Origin.NEUTRAL,

@@ -1,6 +1,9 @@
 package com.ritim.ritimcraw.data.timeline
 
 import com.ritim.ritimcraw.data.grade2.ClipGradeV2
+import com.ritim.ritimcraw.data.grade2.FilmSpec
+import com.ritim.ritimcraw.data.grade2.FilmSpecRead
+import com.ritim.ritimcraw.data.grade2.FilmSpecWire
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
 import com.ritim.ritimcraw.data.grade2.GradeV2Fiber
 import com.ritim.ritimcraw.data.grade2.OutputTransformV2
@@ -34,6 +37,11 @@ data class ProjectGrade(
     /** The project's single output transform; null = inherit the clips' (docs/PROJECT_GRADE.md §Output). */
     val output: OutputTransformV2? = null,
     val bypass: ProjectGradeBypass = ProjectGradeBypass(),
+    /**
+     * WP 6.5: the PROJECT film (docs/FILM_STAGE.md) — after the project nodes, before the ONE output; null =
+     * none. D5: skipped on every clip that has its own film (the project nodes still apply there).
+     */
+    val film: FilmSpec? = null,
 ) {
     /** The nodes that actually change pixels (GradeV2Usage's trimming: neutral / disabled nodes dropped). */
     val activeNodes: List<GradeNodeV2>
@@ -43,7 +51,7 @@ data class ProjectGrade(
      * True when the export runs the project stage: a live node or an explicit output. False = the timeline
      * exports exactly like before WP 5.2 (each clip's own output, byte-identical).
      */
-    val engaged: Boolean get() = activeNodes.isNotEmpty() || output != null
+    val engaged: Boolean get() = activeNodes.isNotEmpty() || output != null || film?.active == true
 
     /** The look part only (what [TimelineEdit.SetProjectGrade] replaces; the bypass is kept). */
     fun look(): ProjectGrade = copy(bypass = ProjectGradeBypass())
@@ -75,7 +83,7 @@ sealed interface ProjectGradeRead {
  */
 object ProjectGradeWire {
 
-    private val KNOWN = setOf("v", "nodes", "output", "bypass")
+    private val KNOWN = setOf("v", "nodes", "output", "bypass", "film")
 
     fun read(v: JsonValue?): ProjectGradeRead {
         if (v == null || v == JsonValue.Null) return ProjectGradeRead.Absent
@@ -99,7 +107,12 @@ object ProjectGradeWire {
         @Suppress("UNCHECKED_CAST")
         val parsed = ClipGradeV2.parse(TimelineWire.toLegacy(Obj(carrier)) as Map<String, Any?>)
         val b = o["bypass"] as? Obj
-        val unsupported = o.fields.keys.filter { it !in KNOWN }.map { "'$it'" }
+        val unsupported = o.fields.keys.filter { it !in KNOWN }.map { "'$it'" }.toMutableList()
+        val film = when (val fr = FilmSpecWire.read(o["film"])) {
+            is FilmSpecRead.Typed -> fr.spec
+            is FilmSpecRead.Unreadable -> { unsupported += "'film' (${fr.reason})"; null }
+            FilmSpecRead.Absent -> null
+        }
         return ProjectGradeRead.Typed(
             ProjectGrade(
                 nodes = parsed.nodes,
@@ -108,6 +121,7 @@ object ProjectGradeWire {
                     clips = (b?.get("clips") as? Bool)?.value ?: false,
                     project = (b?.get("project") as? Bool)?.value ?: false,
                 ),
+                film = film,
             ),
             unsupported,
         )
@@ -117,7 +131,8 @@ object ProjectGradeWire {
     fun encode(g: ProjectGrade, previous: JsonValue? = null): JsonValue? {
         val prev = previous as? Obj
         val extras = prev?.fields?.filterKeys { it !in KNOWN }.orEmpty()
-        if (g == ProjectGrade.NONE && extras.isEmpty()) return null
+        val filmMember = FilmSpecWire.member(g.film, prev?.get("film"))
+        if (g == ProjectGrade.NONE && extras.isEmpty() && filmMember == null) return null
         val rec = JsonValues.parse(
             GradeV2Fiber.render(ClipGradeV2(nodes = g.nodes, output = g.output ?: OutputTransformV2())),
         ) as Obj
@@ -128,6 +143,7 @@ object ProjectGradeWire {
         if (g.bypass != ProjectGradeBypass()) {
             f["bypass"] = Obj(linkedMapOf("clips" to Bool(g.bypass.clips), "project" to Bool(g.bypass.project)))
         }
+        if (filmMember != null) f["film"] = filmMember
         for ((k, x) in extras) f.putIfAbsent(k, x)
         return Obj(f)
     }
@@ -147,7 +163,15 @@ data class ProjectStagePlan(
     val chainWire: FloatArray?,
     /** Stage-log lines worth telling (mixed clip outputs, a chain that could not be encoded, ...). */
     val notes: List<String> = emptyList(),
+    /**
+     * WP 6.5: the project film (active only; null = none). Applied per clip unless the clip has its own
+     * film ([skipsProjectFilm], D5); a frame a film ran on gets the display-encode output.
+     */
+    val film: FilmSpec? = null,
 ) {
+    /** D5: the per-clip "skip the project film" flag (the clip's own film wins). */
+    fun skipsProjectFilm(clipFilm: FilmSpec?): Boolean = film != null && clipFilm?.active == true
+
     enum class OutputOrigin { PROJECT, CLIPS, CLIPS_MAJORITY, DEFAULT }
 }
 
@@ -216,6 +240,14 @@ object ProjectGrades {
             notes += "project grade: the legacy output's tonemap/LUT are not rendered at project level " +
                 "(Rec.709 display encode only) — put a look LUT on a project node"
         }
+        val film = g.film?.takeIf { it.active }
+        if (film != null && output.mode == OutputTransformV2.MODE_OPENDRT) {
+            notes += "project film: the print is display-referred — the output is a display encode only " +
+                "(the OpenDRT output is not applied, no second tonemap)"
+        }
+        if (film?.pendingSpatial == true) {
+            notes += "project film: grain/halation/diffusion are stored but not rendered yet"
+        }
         val live = GradeV2Usage.activeNodes(ClipGradeV2(nodes = nodes))
         val wire: FloatArray? = if (live.isEmpty() && output.mode != OutputTransformV2.MODE_OPENDRT) {
             null
@@ -229,7 +261,7 @@ object ProjectGrades {
                 } else null
             }
         }
-        return ProjectStagePlan(live, output, origin, wire, notes)
+        return ProjectStagePlan(live, output, origin, wire, notes, film)
     }
 
     /** A clip grade without its output transform (the working-frame render of the project stage). */

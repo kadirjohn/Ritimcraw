@@ -365,7 +365,8 @@ sealed interface TimelineEdit {
                             s.legacyRenderer == fresh.legacyRenderer
                         ) return@map c
                         changed = true
-                        c.copy(grade = ClipGradeSnapshotWire.encode(fresh, previous = c.grade))
+                        // WP 6.5: the clip film is not part of the library grade — the refresh keeps it.
+                        c.copy(grade = ClipGradeSnapshotWire.encode(fresh.copy(film = s.film), previous = c.grade))
                     }
                     ClipGradeRead.Absent -> {
                         changed = true

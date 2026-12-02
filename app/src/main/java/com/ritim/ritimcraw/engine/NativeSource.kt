@@ -663,7 +663,27 @@ class NativeSource private constructor(
             width: Int,
             height: Int,
             projectChainWire: FloatArray?,
+            filmLut: Long,
+            filmExposureEv: Float,
+            filmStrength: Float,
+            displayEncode: Boolean,
         ): ByteArray?
+
+        /** WP 6.3: a film table (direct buffer of size^3*3 float16 bits) -> native handle; 0 = refused. */
+        @JvmStatic private external fun nativeFilmLutLoad(halfBuffer: java.nio.ByteBuffer, size: Int, log2Values: Boolean): Long
+
+        /** WP 6.3: frees a [nativeFilmLutLoad] handle (unknown handles are ignored). */
+        @JvmStatic private external fun nativeFilmLutFree(handle: Long)
+
+        /** WP 6.3: the clip film on a working frame, in place. False = bad frame / handle. */
+        @JvmStatic private external fun nativeFilmStageWorking(
+            workingFrame: ShortArray,
+            width: Int,
+            height: Int,
+            filmLut: Long,
+            exposureEv: Float,
+            strength: Float,
+        ): Boolean
 
         /** WP 5.2: display-referred RGB888 (Rec.709 OETF codes) -> 16-bit working codes. */
         @JvmStatic private external fun nativeDisplayToWorking(rgb: ByteArray): ShortArray?
@@ -2120,8 +2140,20 @@ class NativeSource private constructor(
         )
 
         /** JNI bridge (WP 5.2): see nativeProjectStage. */
-        internal fun jniProjectStage(working: ShortArray, width: Int, height: Int, chainWire: FloatArray?): ByteArray? =
-            nativeProjectStage(working, width, height, chainWire)
+        internal fun jniProjectStage(
+            working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+            filmLut: Long = 0L, filmExposureEv: Float = 0f, filmStrength: Float = 0f, displayEncode: Boolean = false,
+        ): ByteArray? = nativeProjectStage(working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode)
+
+        /** JNI bridge (WP 6.3): see nativeFilmLutLoad / nativeFilmLutFree / nativeFilmStageWorking. */
+        internal fun jniFilmLutLoad(halfBuffer: java.nio.ByteBuffer, size: Int, log2Values: Boolean): Long =
+            nativeFilmLutLoad(halfBuffer, size, log2Values)
+
+        internal fun jniFilmLutFree(handle: Long) = nativeFilmLutFree(handle)
+
+        internal fun jniFilmStageWorking(
+            working: ShortArray, width: Int, height: Int, filmLut: Long, exposureEv: Float, strength: Float,
+        ): Boolean = nativeFilmStageWorking(working, width, height, filmLut, exposureEv, strength)
 
         /** JNI bridge (WP 5.2): see nativeDisplayToWorking. */
         internal fun jniDisplayToWorking(rgb: ByteArray): ShortArray? = nativeDisplayToWorking(rgb)
