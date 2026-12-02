@@ -55,6 +55,22 @@ Global dosyanın kök sürümü **yükseltilmedi** (envanter R1.2 seçenek b): e
 * Eşleme (`FrameRate.fromDecimal`): 23.976→24000/1001, 29.97→30000/1001, 47.952, 59.94→60000/1001, 119.88; tam sayılar → n/1; diğer kesirler indirgenmiş binde (12.5→25/2).
 * Yazma: `fpsNum/fpsDen` her zaman, `rate`'ten (tamsayı fps için `25/1`).
 
+### 2.2 Arka plan ve resim süresi (WP 2.4)
+
+```jsonc
+"output": { …, "background": "#000000", "stillDurationUs": 3000000 }
+```
+
+| Alan | Tip | Varsayılan (yok / yanlış tür) | Not |
+| --- | --- | --- | --- |
+| `output.background` | `"#RRGGBB"` dizgesi | `#000000` (siyah) | kanvasın boş alanı; bugün önizleme/export hâlâ siyah çizer (okuyucu sonraki WP) |
+| `output.stillDurationUs` | tam sayı µs, 100 000…600 000 000 | 3 000 000 (3 sn, plan §8) | resim kliplerinin varsayılan süresi (W3.2 okur) |
+
+* **Sürüm artışı yok, model/tel değişmedi:** iki alan `TimelineOutput.extras` (D17 kanalı) içinde taşınır; tipli okuma/yazma `data/timeline/TimelineOutputFields.kt`. 1.2'den beri her sürüm onları bilinmeyen alan olarak korur ve aynen geri yazar; eski bir sürümde açılan proje bu ayarları kaybetmez.
+* Yanlış türdeki değer varsayılan okunur ve kullanıcı alanı ayarlayana kadar yerinde kalır (yukarıdaki "isteğe bağlı alan yanlış türde" kuralı). WP 2.4 ile oluşturulan projeler iki alanı her zaman yazar.
+* Teslim profili (709 SDR / HLG / PQ) yeni alan istemez: mevcut `colorSpace` / `transfer` / `hdr` (`DeliveryProfile`, [CREATE_PROJECT.md](CREATE_PROJECT.md) §4).
+* Testler: `TimelineOutputFieldsTest` (varsayılanlar, tel üzerinden gidiş-dönüş + ikinci yazımın bayt-özdeşliği, yanlış tür korunur, hex).
+
 ## 3. Okuma toleransı (D17)
 
 Tek okuyucu: `TimelineWire.decodeSection` (kayıpsız `JsonValue` ağacı üzerinde). **Fırlatmaz**; hasar `TimelineDecoded.issues`'a yazılır. Hiçbir şey onarılmaz, hiçbir şey silinmez.

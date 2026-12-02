@@ -94,6 +94,26 @@ class RitimSheetSourceGuardTest {
     }
 
     @Test
+    fun the_create_project_sheet_is_a_tall_shell_sheet_and_reuses_the_media_panel() {
+        // WP 2.4 (docs/CREATE_PROJECT.md): one Tall RitimSheet with the dirty guard;
+        // "start from video" is the media panel in single-pick mode, not a new picker.
+        val sheet = text("projects/CreateProjectSheet.kt")
+        assertTrue(sheet.contains("RitimSheet("))
+        assertTrue(sheet.contains("size = RitimSheetSize.Tall"))
+        assertTrue(sheet.contains("dirty = CreateProjectRules.isDirty("))
+        assertTrue(sheet.contains("MediaPanelHost("))
+        assertTrue(sheet.contains("single = true"))
+        for (name in listOf("projects/CreateProjectSheet.kt", "projects/ProjectFormatPickers.kt")) {
+            val code = codeLines(File(uiRoot(), name)).joinToString("\n")
+            assertFalse("$name: ModalBottomSheet", code.contains("ModalBottomSheet("))
+            assertFalse("$name: AlertDialog", code.contains("AlertDialog("))
+            assertFalse("$name: imePadding", code.contains("imePadding("))
+            assertFalse("$name: navigationBarsPadding", code.contains("navigationBarsPadding("))
+            assertFalse("$name: windowInsetsPadding", code.contains("windowInsetsPadding("))
+        }
+    }
+
+    @Test
     fun the_share_sheets_use_the_shell_and_the_duplicate_confirm_stays_a_dialog() {
         val nav = text("AppNav.kt")
         assertTrue(nav.contains("title = stringResource(R.string.share_dialog_title)"))

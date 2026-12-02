@@ -73,7 +73,8 @@ import kotlinx.coroutines.launch
 /**
  * Projects screen (WP 1.5, docs/PROJECTS_SCREEN.md): the real project list
  * — poster, name, last change, length, media/read-only status — with "New
- * project" (quick create, opens the timeline on the new id), a per-row menu
+ * project" (the WP 2.4 create sheet, docs/CREATE_PROJECT.md; opens the
+ * timeline on the new id), a per-row menu
  * (rename / duplicate / delete with Undo) and the designed empty state.
  *
  * Thin on purpose: every decision (rows, badges, numbering, actions, undo)
@@ -88,6 +89,7 @@ internal fun ProjectsScreen(
     binding: TimelineProjectBinding,
     thumbnailPathFor: (String) -> String?,
     snackbar: SnackbarHostState,
+    createHost: CreateProjectHost,
     onOpenProject: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -105,11 +107,17 @@ internal fun ProjectsScreen(
     // Menu / rename targets by id (saveable: rotation keeps the sheet open).
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
     var renameFor by rememberSaveable { mutableStateOf<String?>(null) }
+    // WP 2.4: the create sheet is open while this holds its proposed name.
+    var createProposed by rememberSaveable { mutableStateOf<String?>(null) }
+    val openCreate = { createProposed = presenter.proposedName(defaultName) }
 
     LaunchedEffect(presenter) {
         presenter.events.collect { e ->
             when (e) {
-                is ProjectsEvent.Open -> onOpenProject(e.projectId)
+                is ProjectsEvent.Open -> {
+                    createProposed = null
+                    onOpenProject(e.projectId)
+                }
                 is ProjectsEvent.Deleted -> uiScope.launch {
                     val r = snackbar.showSnackbar(
                         context.getString(R.string.projects_deleted, e.name),
@@ -135,7 +143,7 @@ internal fun ProjectsScreen(
                     // The screen's primary action (DESIGN.md: one filled-ish
                     // primary): tonal here, filled in the empty state.
                     FilledTonalButton(
-                        onClick = { presenter.createQuick(defaultName) },
+                        onClick = openCreate,
                         enabled = !state.working,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
@@ -178,7 +186,7 @@ internal fun ProjectsScreen(
                     modifier = Modifier.padding(top = 8.dp),
                 )
                 Button(
-                    onClick = { presenter.createQuick(defaultName) },
+                    onClick = openCreate,
                     enabled = !state.working,
                     modifier = Modifier.padding(top = 24.dp).heightIn(min = 48.dp),
                 ) { Text(stringResource(R.string.projects_new)) }
@@ -211,6 +219,17 @@ internal fun ProjectsScreen(
                 }
             },
             onPathCopied = { uiScope.launch { snackbar.showSnackbar(context.getString(R.string.projects_path_copied)) } },
+        )
+    }
+    createProposed?.let { proposed ->
+        CreateProjectFlow(
+            host = createHost,
+            proposedName = proposed,
+            working = state.working,
+            // The sheet closes on the Open event (the project exists); a failed
+            // write keeps it open with the input (snackbar: create failed).
+            onCreate = { request -> presenter.create(request, defaultName) },
+            onDismiss = { createProposed = null },
         )
     }
     val renameRow = renameFor?.let { k -> state.rows.firstOrNull { it.key == k } as? ProjectRow.Project }

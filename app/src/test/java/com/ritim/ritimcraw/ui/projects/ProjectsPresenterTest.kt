@@ -210,21 +210,47 @@ class ProjectsPresenterTest {
 
     // ------------------------------------------------------------ create
 
+    private fun request(name: String, auto: Boolean, project: TimelineProject = TimelineWire.defaultProject()) =
+        CreateProjectRequest(name = name, autoNumber = auto, project = project)
+
     @Test
-    fun quick_create_makes_a_numbered_empty_project_and_opens_it_by_id() = runBlocking {
+    fun create_makes_a_numbered_project_and_opens_it_by_id() = runBlocking {
         val p = presenter()
         p.refresh().join()
-        p.createQuick("İsimsiz proje").join()
+        assertEquals("İsimsiz proje", p.proposedName("İsimsiz proje"))
+        p.create(request("İsimsiz proje", auto = true), "İsimsiz proje").join()
         val first = p.nextEvent() as ProjectsEvent.Open
-        p.createQuick("İsimsiz proje").join()
+        // the sheet proposed the SAME name before the list refreshed: re-numbered at write time
+        p.create(request("İsimsiz proje", auto = true), "İsimsiz proje").join()
         val second = p.nextEvent() as ProjectsEvent.Open
         assertEquals(setOf("İsimsiz proje", "İsimsiz proje 2"), p.names().toSet())
+        assertEquals("İsimsiz proje 3", p.proposedName("İsimsiz proje"))
         val opened = repo.open(ProjectId.of(second.projectId!!))
         assertEquals("İsimsiz proje 2", opened.meta.name)
         val tl = TimelineWire.decodeSection(opened.document.sections["timeline"]!!).project
         assertTrue(tl.clips.isEmpty())
         assertTrue(first.projectId != second.projectId)
         assertFalse(p.state.value.working)
+    }
+
+    @Test
+    fun create_writes_the_sheets_timeline_in_the_first_revision_and_keeps_a_typed_name() = runBlocking {
+        project("Trip")
+        val p = presenter()
+        p.refresh().join()
+        val tl = TimelineWire.defaultProject().let { d ->
+            d.copy(
+                output = d.output.copy(width = 1080, height = 1920).withRate(FrameRate(30000, 1001)),
+                clips = listOf(clip("c1", "srcA", track = "v")),
+            )
+        }
+        p.create(request("Trip", auto = false, project = tl), "İsimsiz proje").join()
+        val opened = repo.open(ProjectId.of((p.nextEvent() as ProjectsEvent.Open).projectId!!))
+        assertEquals("Trip", opened.meta.name) // names are not unique; a typed name is kept
+        assertEquals(1L, opened.meta.revision)
+        val back = TimelineWire.decodeSection(opened.document.sections["timeline"]!!).project
+        assertEquals(tl, back)
+        assertEquals(FrameRate(30000, 1001), back.output.rate)
     }
 
     // ------------------------------------------------------------ rename

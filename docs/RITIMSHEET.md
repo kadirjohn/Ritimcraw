@@ -145,6 +145,12 @@ Kaydet/İptal çubuğu, `CaptionSheetState.isDirty` ile kirli koruması),
 tek klip paylaşım sheet'i ("Editörde aç / Timeline'a ekle"), çoklu paylaşım onay
 sheet'i (önizleme şeridi + Kitaplığa ekle / İptal).
 
+## Yeni sheet'ler
+
+- WP 2.3 medya paneli (tür seçici Compact + panel Tall) — [MEDIA_PANEL.md](MEDIA_PANEL.md).
+- WP 2.4 proje oluşturma sheet'i (Tall, kirli koruma, sabit "Oluştur"; video seçimi sırasında yerini
+  panele bırakır, üst üste iki sheet açılmaz) — [CREATE_PROJECT.md](CREATE_PROJECT.md).
+
 ## Taşınmayanlar ve nedeni
 
 - `ui/editor/PanelSheet.kt`: bir sheet değil; editörün sürüklenebilir

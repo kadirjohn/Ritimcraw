@@ -237,6 +237,10 @@ data class MediaPanelSelection(val ids: List<String> = emptyList()) {
         else -> this
     }
 
+    /** Single-pick mode (WP 2.4): [item] becomes the whole selection; an unselectable row changes nothing. */
+    fun only(item: MediaPanelItem): MediaPanelSelection =
+        if (item.selectable) MediaPanelSelection(listOf(item.id)) else this
+
     /**
      * Drops every id that is no longer selectable — deleted from the
      * Library, gone offline, or of another type. [selectable] is computed

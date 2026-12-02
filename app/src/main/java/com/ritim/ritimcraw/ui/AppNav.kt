@@ -4686,6 +4686,23 @@ fun AppNav(
                                 binding = timelineBinding,
                                 thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
                                 snackbar = exportSnackbar,
+                                // WP 2.4 create sheet: the media panel's seams + metadata + encoder list.
+                                createHost = com.ritim.ritimcraw.ui.projects.CreateProjectHost(
+                                    sources = sources,
+                                    metadataFor = { id -> stores.metadata.get(id) },
+                                    thumbnailAt = { id -> thumbnailStore.fileFor(id)?.absolutePath },
+                                    thumbnailRevision = thumbnailRevision,
+                                    requestThumbnail = { src -> generateThumbnail(src) },
+                                    folderHost = MediaPanelFolderHost(
+                                        rememberedFolder = importFolder,
+                                        onFolderPicked = ::onImportFolderPicked,
+                                        importOne = ::importOneFromFolder,
+                                        importMany = { docs -> runBulkFolderImport(docs, null) },
+                                        folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
+                                        generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
+                                    ),
+                                    encoders = com.ritim.ritimcraw.data.project2.AndroidEncoderCaps,
+                                ),
                                 onOpenProject = { id ->
                                     timelineProjectId = id
                                     timelineOpen = true
