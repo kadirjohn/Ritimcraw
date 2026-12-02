@@ -56,6 +56,10 @@ enum class TimelineIssueCode {
 
     /** A clip's grade carries parts this build does not render (unknown node entries / fields, film, ...): kept, not rendered. */
     GRADE_PART_UNSUPPORTED,
+
+    // ---- WP 5.2 project grade (ProjectGrades.inspect), never by a plain read
+    /** The project grade could not be read (damaged / newer): kept untouched, not rendered, not editable. */
+    PROJECT_GRADE_UNREADABLE,
 }
 
 data class TimelineIssue(
@@ -208,6 +212,7 @@ internal object TimelineWire {
         val row = Row(sec)
         val projectEnd = row.number("projectEnd")
         val background = row.number("backgroundDuration")
+        val projectGrade = row.any("projectGrade")
         for (k in row.wrongKeys) {
             issues += TimelineIssue(TimelineIssueCode.FIELD_IGNORED, null, "section field '$k' has the wrong type; kept as-is")
         }
@@ -220,6 +225,7 @@ internal object TimelineWire {
             clips = clips,
             projectEnd = projectEnd,
             backgroundDuration = background,
+            projectGrade = projectGrade,
             unknownTracks = unknownTracks,
             quarantined = quarantined,
             extras = extras,
@@ -570,6 +576,7 @@ internal object TimelineWire {
         f["output"] = encodeOutput(p.output)
         p.projectEnd?.let { f["projectEnd"] = num(it) }
         p.backgroundDuration?.let { f["backgroundDuration"] = num(it) }
+        p.projectGrade?.let { f["projectGrade"] = it }
         putExtras(f, p.extras)
         return Obj(f)
     }

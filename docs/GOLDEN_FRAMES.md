@@ -138,6 +138,7 @@ yetmezse farkı raporla, `meanAtol`'u değil nedeni incele.
 | (e3) eski ton/renk aşamaları 9-20 + ACES (aşama 23) | `legacy_tone_color_stages`, `legacy_stage23_aces` | `applyToneColorStagesCpu`, `tonemapFrame` | `kLinearTol`, `kDisplayTol` |
 | (e4) eski aşama 24 `.cube` LUT | `legacy_lut_stage24` | `parseCubeText` + `applyLut` | `kLinearTol` |
 | (f) OpenDRT SDR sRGB 2.2 / HLG 1000 / PQ 1000 / baked 65³ | `drt_sdr_srgb22`, `drt_hlg1000`, `drt_pq1000`, `drt_baked_sdr_srgb22` | `applyNodes(DwgLinear)` → `applyOpenDrt` / `applyOpenDrtBaked` | `kDisplayTol` |
+| (g) WP 5.2 proje aşaması: klip → 16-bit çalışma karesi → proje düğümü → **tek** çıkış (Rec.709 / OpenDRT); çift çıkış negatif kontrolü, sıra eşitliği, still gidiş-dönüşü | `project_stage_rec709`, `project_stage_drt_sdr` | `packWorkingDi16` → `applyProjectStage` (`docs/PROJECT_GRADE.md`) | `kDisplayTol` + bayt ≤1 |
 
 ## Yeni vaka nasıl eklenir
 

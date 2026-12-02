@@ -73,6 +73,7 @@ add_library(rawedit STATIC
     src/Ducking.cpp
     src/Yuv.cpp
     src/CubeExport.cpp
+    src/ProjectStage.cpp
     src/AudioNormalize.cpp
     src/AudioReshape.cpp
     src/DngSequenceWriter.cpp

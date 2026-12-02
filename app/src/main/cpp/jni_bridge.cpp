@@ -38,6 +38,7 @@
 #include <rawedit/ImageStab.h>
 #include <rawedit/Lut.h>
 #include <rawedit/OpenDrt.h>
+#include <rawedit/ProjectStage.h>
 #include <rawedit/Orientation.h>
 #include <rawedit/OrientationEstimate.h>
 #include <rawedit/OpticalSync.h>
@@ -3747,7 +3748,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesFragmentParityDiag(
 // LEGACY fast path, bit-identical; a NODES/DRT grade's chain runs
 // applyV2ChainCpu after the warp. Returns nullptr (error state set) on
 // any failure.
-jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
+// [working] (WP 5.2, docs/PROJECT_GRADE.md): false = the RGB888 door
+// above, byte-identical; true = the WORKING-FRAME door — the same develop,
+// warp and clip chain, but the output transform is SKIPPED (the chain must
+// not carry the OpenDRT output) and the frame returns as the 16-bit
+// DWG/DI working codes (rawedit/ProjectStage.h) in a jshortArray, for the
+// timeline's project stage to apply the single output transform after the
+// composite.
+jarray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                            const rawedit::Grade& grade,
                            const gles::NodeChainDecoded* chain,
                            jstring lutPath,
@@ -3755,7 +3763,8 @@ jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                            jfloat stabZoomLimit, jfloat stabFocalMm, jfloat stabTrimMs,
                            jint lutRole, jint lutInGamut, jint lutInTransfer,
                            jint lutOutGamut, jint lutOutTransfer,
-                           const rawedit::RawLevelsOverride& rawLevels) {
+                           const rawedit::RawLevelsOverride& rawLevels,
+                           bool working = false) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -3867,6 +3876,24 @@ jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                      "develop: the v2 node chain exceeds the N1 limits "
                      "(recovery: cap the chain at 8 nodes)");
             return nullptr;
+        }
+
+        if (working) {
+            // WP 5.2: the working frame — no output transform here (the
+            // project stage applies the ONE output after the composite).
+            if (drtOutput) {
+                setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                         "develop: a working-space frame cannot carry the OpenDRT output "
+                         "(recovery: encode the clip chain with the legacy output mode)");
+                return nullptr;
+            }
+            const jsize wn = static_cast<jsize>(img.w) * static_cast<jsize>(img.h) * 3;
+            std::vector<uint16_t> codes(static_cast<size_t>(wn));
+            rawedit::packWorkingDi16(img, codes.data());
+            jshortArray warr = env->NewShortArray(wn);
+            if (warr == nullptr) return nullptr;
+            env->SetShortArrayRegion(warr, 0, wn, reinterpret_cast<const jshort*>(codes.data()));
+            return warr;
         }
 
         // 3. linearToRec709 -> clamp -> 8-bit RGB888, row-major, 3 bytes
@@ -4070,12 +4097,126 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameParcel(
     rawedit::Grade grade;
     gles::applyGradeToRawedit(decoded, &grade);
     grade.lutStrength = lutStrength;
-    return exportFrameBody(env, handle, frameIndex, grade, chain.get(),
+    return static_cast<jbyteArray>(exportFrameBody(env, handle, frameIndex, grade, chain.get(),
                            lutPath, gyroPath, stabMode, stabStrength,
                            stabZoomLimit, stabFocalMm, stabTrimMs,
                            lutRole, lutInGamut, lutInTransfer,
                            lutOutGamut, lutOutTransfer,
-                           rawLevelsFromParcel(decoded));
+                           rawLevelsFromParcel(decoded)));
+}
+
+// WP 5.2 (docs/PROJECT_GRADE.md): the WORKING-FRAME twin of
+// nativeExportFrameParcel — same parameters, same develop / warp / clip
+// chain, NO output transform; returns the 16-bit DWG/DI working codes
+// (w * h * 3 shorts, row-major, NOT rotated). The chain wire must carry the
+// legacy output mode (the Kotlin side strips the clip's OpenDRT: the
+// project stage owns the single output). Null on failure (error state set).
+JNIEXPORT jshortArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameWorkingParcel(
+        JNIEnv* env, jclass, jlong handle, jint frameIndex,
+        jfloatArray gradeParcel,
+        jstring lutPath, jfloat lutStrength,
+        jstring gyroPath, jint stabMode, jfloat stabStrength,
+        jfloat stabZoomLimit, jfloat stabFocalMm, jfloat stabTrimMs,
+        jint lutRole, jint lutInGamut, jint lutInTransfer,
+        jint lutOutGamut, jint lutOutTransfer,
+        jfloatArray chainWire) {
+    gles::DevelopGrade decoded;
+    std::string parcelError;
+    if (!readGradeParcel(env, gradeParcel, &decoded, &parcelError)) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageFrameRead,
+                 parcelError);
+        return nullptr;
+    }
+    std::unique_ptr<gles::NodeChainDecoded> chain;
+    if (!v2ChainFor(env, chainWire, &chain)) return nullptr;
+    rawedit::Grade grade;
+    gles::applyGradeToRawedit(decoded, &grade);
+    grade.lutStrength = lutStrength;
+    return static_cast<jshortArray>(exportFrameBody(env, handle, frameIndex, grade, chain.get(),
+                           lutPath, gyroPath, stabMode, stabStrength,
+                           stabZoomLimit, stabFocalMm, stabTrimMs,
+                           lutRole, lutInGamut, lutInTransfer,
+                           lutOutGamut, lutOutTransfer,
+                           rawLevelsFromParcel(decoded), /*working=*/true));
+}
+
+// WP 5.2: the PROJECT STAGE on one composed working frame (w * h * 3
+// shorts): the project node chain (null wire = no nodes, the Rec.709 OETF
+// output; a wire's outputMode 1 = the OpenDRT output) and then the ONE
+// output transform, quantized to RGB888 exactly like the export tail
+// (rawedit::applyProjectStage + quantizeDisplayRgb888). Null on failure.
+JNIEXPORT jbyteArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jfloatArray projectChainWire) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
+    if (w <= 0 || h <= 0 || n != static_cast<jsize>(w) * static_cast<jsize>(h) * 3) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                 "project stage: the working frame does not match its size "
+                 "(recovery: re-render the frame)");
+        return nullptr;
+    }
+    std::unique_ptr<gles::NodeChainDecoded> chain;
+    if (!v2ChainFor(env, projectChainWire, &chain)) return nullptr;
+    try {
+        std::vector<uint16_t> codes(static_cast<size_t>(n));
+        env->GetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<jshort*>(codes.data()));
+        rawedit::ImageF img = rawedit::unpackWorkingDi16(codes.data(),
+                                                         static_cast<uint32_t>(w),
+                                                         static_cast<uint32_t>(h));
+        rawedit::ProjectOutput out;
+        if (chain && chain->outputMode == 1) {
+            out.mode = rawedit::ProjectOutput::Mode::OpenDrt;
+            out.drt.look = chain->drtLook;
+            out.drt.tonescale = chain->drtTonescale;
+            out.drt.cwp = chain->drtCwp;
+            out.drt.cwpLimit = chain->drtCwpLimit;
+            out.drt.grey = chain->drtGrey;
+            out.drt.display = chain->drtDisplay == 2 ? rawedit::OpenDrtDisplay::Hlg1000
+                : chain->drtDisplay == 3 ? rawedit::OpenDrtDisplay::Pq1000
+                : chain->drtDisplay == 1 ? rawedit::OpenDrtDisplay::SdrRec1886
+                : rawedit::OpenDrtDisplay::SdrSrgb22;
+        }
+        const size_t nodeCount = chain ? static_cast<size_t>(chain->nodeCount) : 0;
+        if (!rawedit::applyProjectStage(img, nodeCount == 0 ? nullptr : chain->nodes.data(),
+                                        nodeCount, out)) {
+            setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                     "project stage: the project node chain exceeds the N1 limits "
+                     "(recovery: cap the chain at 8 nodes)");
+            return nullptr;
+        }
+        std::vector<jbyte> bytes(static_cast<size_t>(n));
+        rawedit::quantizeDisplayRgb888(img, reinterpret_cast<uint8_t*>(bytes.data()));
+        jbyteArray arr = env->NewByteArray(n);
+        if (arr == nullptr) return nullptr;
+        env->SetByteArrayRegion(arr, 0, n, bytes.data());
+        return arr;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "project stage: out of memory (recovery: free memory and retry)");
+        return nullptr;
+    }
+}
+
+// WP 5.2: a display-referred RGB888 frame (a decoded still, a fallback
+// render; Rec.709 OETF code values) -> the 16-bit working codes.
+JNIEXPORT jshortArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeDisplayToWorking(
+        JNIEnv* env, jclass, jbyteArray rgb) {
+    const jsize n = rgb == nullptr ? 0 : env->GetArrayLength(rgb);
+    if (n <= 0 || n % 3 != 0) return nullptr;
+    std::vector<jbyte> in(static_cast<size_t>(n));
+    env->GetByteArrayRegion(rgb, 0, n, in.data());
+    std::vector<uint16_t> codes(static_cast<size_t>(n));
+    rawedit::displayRgb888ToWorkingDi16(reinterpret_cast<const uint8_t*>(in.data()),
+                                        static_cast<size_t>(n / 3), codes.data());
+    jshortArray arr = env->NewShortArray(n);
+    if (arr == nullptr) return nullptr;
+    env->SetShortArrayRegion(arr, 0, n, reinterpret_cast<const jshort*>(codes.data()));
+    return arr;
 }
 
 JNIEXPORT jlong JNICALL

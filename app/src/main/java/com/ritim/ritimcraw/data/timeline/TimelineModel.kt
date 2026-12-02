@@ -363,6 +363,11 @@ data class TimelineProject(
     val quarantined: List<Quarantined> = emptyList(),
     /** Section fields this build does not know (a newer build's), kept verbatim. */
     val extras: Map<String, JsonValue> = emptyMap(),
+    /**
+     * WP 5.2: the optional project grade (section member `projectGrade`), kept as the lossless tree (the
+     * clip `grade` pattern); typed through [ProjectGrades] / [ProjectGradeWire]. Null = none (pre-5.2).
+     */
+    val projectGrade: JsonValue? = null,
 ) {
     /** Clip lookup by stable id — edits address clips by id, never position. */
     fun clip(id: String): TimelineClip? = clips.firstOrNull { it.id == id }
