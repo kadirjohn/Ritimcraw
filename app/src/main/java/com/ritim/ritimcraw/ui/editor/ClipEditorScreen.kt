@@ -1375,6 +1375,9 @@ fun ClipEditorScreen(
         // render pump (spec §7).
         var scopePresentation by rememberSaveable { mutableStateOf(ScopePresentation.OFF) }
         var scopeContent by rememberSaveable { mutableStateOf(ScopeContent.WAVEFORM) }
+        // WP 5.8: the vectorscope content's frame + its reused compute buffers.
+        var vectorscopeRendered by remember { mutableStateOf<Vectorscope.Rendered?>(null) }
+        val vectorscopeBuffers = remember { Vectorscope.Buffers() }
         var waveformModeOrdinal by rememberSaveable { mutableStateOf(WaveformMode.LUMA.ordinal) }
         // The histogram content's own mode (feature N6): RGB / Luma /
         // Parade / RAW. Saveable like the waveform mode — and lifted
@@ -4318,6 +4321,17 @@ fun ClipEditorScreen(
                     histogram = withContext(Dispatchers.Default) {
                         FrameHistogram.of(f.argb)
                     }
+                    if (content == ScopeContent.VECTORSCOPE) {
+                        // WP 5.8: the vectorscope — reused buffers, no per-frame allocation in the compute.
+                        val buffers = vectorscopeBuffers
+                        vectorscopeRendered = withContext(Dispatchers.Default) {
+                            Vectorscope.accumulate(f.argb, f.width, f.height, buffers.bins)
+                            Vectorscope.Rendered(
+                                Vectorscope.render(buffers.bins, buffers.nextPixels()),
+                                SystemClock.elapsedRealtimeNanos(),
+                            )
+                        }
+                    }
                     if (content == ScopeContent.WAVEFORM) {
                         waveformRendered = withContext(Dispatchers.Default) {
                             WaveformDisplay.render(
@@ -5377,6 +5391,7 @@ fun ClipEditorScreen(
                                 histogramModeOrdinal = histogramModeOrdinal,
                                 rawPresentationOrdinal = rawHistogramPresentationOrdinal,
                                 waveform = waveformRendered,
+                                vectorscope = vectorscopeRendered,
                                 waveformModeOrdinal = waveformModeOrdinal,
                                 midGrayAvailable = grade.tonemap == 0 && grade.lutId == null,
                                 midGrayShown = scopeMidGrayShown,
@@ -5875,6 +5890,7 @@ fun ClipEditorScreen(
                         scopePresentation =
                             ScopePresentationRules.onGraphTap(scopePresentation)
                     },
+                    vectorscope = vectorscopeRendered,
                     modifier = Modifier.onSizeChanged { scopeStripHeight = it.height },
                     // Landscape two-column: one control row + a shorter
                     // graph, so the strip never pushes the preview away.

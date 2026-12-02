@@ -114,6 +114,8 @@ import com.ritim.ritimcraw.ui.components.CompactSegmented
 enum class ScopeContent(val labelRes: Int) {
     HISTOGRAM(R.string.editor_histogram),
     WAVEFORM(R.string.editor_scope_waveform),
+    /** WP 5.8: the vectorscope (Cb/Cr density, 75 % targets, skin-tone line). */
+    VECTORSCOPE(R.string.editor_scope_vectorscope),
 }
 
 /** The scope graph's height in both contents (see HEIGHT STABILITY). */
@@ -176,6 +178,8 @@ fun ScopeStrip(
     // placeholder (Settings > Preview stats readback off): the graphs
     // show a hint instead of a "histogram" of one black pixel.
     statsLive: Boolean = true,
+    // WP 5.8: the vectorscope frame (null until the first compute / while another content is shown).
+    vectorscope: Vectorscope.Rendered? = null,
 ) {
     val contentLabels = ScopeContent.entries.map { stringResource(it.labelRes) }
     val contentSelector: @Composable RowScope.(Float) -> Unit = { weight ->
@@ -244,6 +248,31 @@ fun ScopeStrip(
                         leading = leading,
                         trailing = trailing,
                     )
+                } else if (content == ScopeContent.VECTORSCOPE) {
+                    // WP 5.8: the label row (same 44dp as the other contents' mode rows, so the strip's
+                    // height stays put) over a square vectorscope centred in the graph panel.
+                    Row(
+                        Modifier.fillMaxWidth().height(44.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        leading?.invoke(this)
+                        Text(
+                            stringResource(R.string.editor_scope_vector_caption),
+                            style = ScopeLook.LabelStyle,
+                            modifier = Modifier.weight(1f),
+                        )
+                        trailing?.invoke(this)
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(graphHeight)
+                            .clip(ScopeLook.PanelShape)
+                            .pointerInput(Unit) { detectTapGestures { onGraphTap() } },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VectorscopeGraph(vectorscope, Modifier.height(graphHeight))
+                    }
                 } else {
                     HistogramScopeView(
                         result = histogram,
@@ -599,6 +628,7 @@ fun ScopeMiniOverlay(
     onMiniTap: () -> Unit,
     modifier: Modifier = Modifier,
     statsLive: Boolean = true,
+    vectorscope: Vectorscope.Rendered? = null,
 ) {
     val description = stringResource(R.string.editor_scope_show)
     // The honesty gate is derived by the screen and passed here as
@@ -616,7 +646,11 @@ fun ScopeMiniOverlay(
             .clickable(role = Role.Image, onClick = onMiniTap)
             .semantics { contentDescription = description },
     ) {
-        if (content == ScopeContent.WAVEFORM) {
+        if (content == ScopeContent.VECTORSCOPE) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                VectorscopeGraph(vectorscope, Modifier.fillMaxSize())
+            }
+        } else if (content == ScopeContent.WAVEFORM) {
             WaveformGraph(
                 rendered = waveform,
                 midGrayLine = midGrayLine,

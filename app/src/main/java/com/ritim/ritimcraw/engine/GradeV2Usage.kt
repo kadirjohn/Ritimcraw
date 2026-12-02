@@ -70,7 +70,7 @@ object GradeV2Usage {
                 curveY.isIdentity() && curveR.isIdentity() &&
                 curveG.isIdentity() && curveB.isIdentity() &&
                 logShadow.isNeutralW() && logMid.isNeutralW() && logHi.isNeutralW() &&
-                lutId == null
+                lutId == null && !hasHsl()
         )
 
     private fun NodeWheelV2.isNeutralW(): Boolean = x == 0f && y == 0f && master == 0f

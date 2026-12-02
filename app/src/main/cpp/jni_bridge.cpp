@@ -6199,6 +6199,13 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionSetColorModelCh
                  "preview session color chain: " + wireError);
         return JNI_FALSE;
     }
+    // WP 5.8: HSL curves have no GPU leg yet; refuse so the caller's CPU arm renders the chain.
+    if (gles::nodeChainNeedsCpu(decoded)) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
+                 "preview session color chain: HSL curves render on the CPU path "
+                 "(recovery: the CPU arm serves this frame)");
+        return JNI_FALSE;
+    }
     // The DRT uniform block: required for outputMode 1 (the pipeline's
     // own contract; the session re-checks), ignored for legacy.
     std::vector<float> drt;
@@ -6342,6 +6349,13 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionSetColorModelCh
     if (!readNodeChainWire(env, chainWire, &decoded, &wireError)) {
         setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
                  "develop session color chain: " + wireError);
+        return JNI_FALSE;
+    }
+    // WP 5.8: HSL curves have no GPU leg yet; refuse so the caller's CPU arm renders the chain.
+    if (gles::nodeChainNeedsCpu(decoded)) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
+                 "develop session color chain: HSL curves render on the CPU path "
+                 "(recovery: the CPU arm serves this frame)");
         return JNI_FALSE;
     }
     // The DRT uniform block: required for outputMode 1 (the pipeline's

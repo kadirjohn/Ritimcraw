@@ -315,6 +315,36 @@ TEST_CASE("decode -> compileNode: the wire cannot change what the chain computes
     CHECK(diWire[2] == diHand[2]);
 }
 
+TEST_CASE("decode: WP 5.8 HSL curves ride mask bits 16..128 and send the chain to the CPU") {
+    // One node, HueSat (bit 32) with ONE point + LumSat (bit 128) with two.
+    const int curveSlots = 1 + (1 + 1 * 2) + (1 + 2 * 2);
+    std::vector<float> w(gles::kNodeChainWireHeader + gles::kNodeChainWireStride + curveSlots +
+                             gles::kNodeChainWireOutput, 0.0f);
+    w[0] = 1.0f;
+    w[2] = 3.0f;  // pairs: 1 + 2
+    float* r = w.data() + gles::kNodeChainWireHeader;
+    r[gles::kNodeChainEnabled] = 1.0f;
+    r[gles::kNodeChainMix] = 1.0f;
+    r[gles::kNodeChainContrast] = 1.0f;
+    r[gles::kNodeChainSat] = 1.0f;
+    r[gles::kNodeChainHasCurves] = 1.0f;
+    float* c = r + gles::kNodeChainWireStride;
+    *c++ = 32.0f + 128.0f;
+    *c++ = 1.0f; *c++ = 0.3f; *c++ = 0.8f;
+    *c++ = 2.0f; *c++ = 0.0f; *c++ = 0.4f; *c++ = 1.0f; *c++ = 0.6f;
+    gles::NodeChainDecoded d;
+    REQUIRE(gles::decodeNodeChainWire(w.data(), static_cast<int>(w.size()), &d));
+    REQUIRE(d.nodes.size() == 1);
+    CHECK(d.nodes[0].hsl[rawedit::kHslHueSat].points.size() == 1);
+    CHECK(d.nodes[0].hsl[rawedit::kHslLumSat].points.size() == 2);
+    CHECK(d.nodes[0].hsl[rawedit::kHslHueHue].points.empty());
+    CHECK(d.nodes[0].curveY.isIdentity());
+    CHECK(gles::nodeChainNeedsCpu(d));
+    // A mask past the eight channels is refused.
+    w[gles::kNodeChainWireHeader + gles::kNodeChainWireStride] = 256.0f;
+    CHECK_FALSE(gles::decodeNodeChainWire(w.data(), static_cast<int>(w.size()), &d));
+}
+
 TEST_CASE("the wire's constants agree with the Kotlin mirror's caps") {
     // The stale-mirror catch is the JVM NodeChainWireTest reading this
     // header; this side pins the same invariants the decode relies on.

@@ -159,6 +159,16 @@ Compiled compile(const GradeNode& n) {
             }
         }
     }
+    if (n.hasHsl()) {
+        p.hsl.assign(static_cast<size_t>(kHslCurveCount) * kHslTableN, 0.5f);
+        for (int k = 0; k < kHslCurveCount; ++k) {
+            if (n.hsl[k].isNeutral())
+                continue;
+            p.hslMask |= 1 << k;
+            const std::vector<float> t = hslCurveTable(n.hsl[k], hslCurveIsPeriodic(k));
+            std::copy(t.begin(), t.end(), p.hsl.begin() + static_cast<long>(k) * kHslTableN);
+        }
+    }
     if (n.hasLut()) {
         c.lutActive = true;
         c.lut = n.lut;
@@ -206,6 +216,9 @@ void applyCompiled(const Compiled& c, float rgb[3]) {
         for (int i = 0; i < 3; ++i)
             rgb[i] = nodeCurveSample(&p.curves[static_cast<size_t>(i) * kNodeCurveN], rgb[i]);
     }
+    // WP 5.8: the HSL curves, after the RGB/luma curves, before the LUT.
+    if (p.hslMask != 0)
+        applyHslDi(p.hsl.data(), p.hslMask, rgb);
     if (c.lutActive) {
         float lin[3], l709[3], out709[3], outDwg[3], outDi[3];
         // DI -> DWG linear -> linear 709 (the managed binding's working space)
@@ -338,6 +351,128 @@ std::vector<float> nodeCurveTable(const NodeCurve& c) {
     return out;
 }
 
+// ---- HSL curves (WP 5.8) ----
+
+std::vector<float> hslCurveTable(const HslCurve& c, bool periodic) {
+    std::vector<float> out(static_cast<size_t>(kHslTableN), 0.5f);
+    std::vector<std::pair<float, float>> p;
+    p.reserve(c.points.size());
+    for (const auto& q : c.points) {
+        if (!std::isfinite(q.first) || !std::isfinite(q.second))
+            continue;
+        p.emplace_back(std::min(std::max(q.first, 0.0f), 1.0f),
+                       std::min(std::max(q.second, 0.0f), 1.0f));
+    }
+    std::stable_sort(p.begin(), p.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    const size_t n = p.size();
+    if (n == 0)
+        return out;
+    if (n == 1) {
+        std::fill(out.begin(), out.end(), p[0].second);
+        return out;
+    }
+    // The knots: periodic curves get two wrapped neighbours on each side
+    // (x - 1 / x + 1), so the tangent and the segment search never leave
+    // the array; clamped curves use the points as they are.
+    std::vector<float> xs, ys;
+    if (periodic) {
+        for (int k = -2; k < static_cast<int>(n) + 2; ++k) {
+            const int m = ((k % static_cast<int>(n)) + static_cast<int>(n)) % static_cast<int>(n);
+            const float shift = k < 0 ? -1.0f : (k >= static_cast<int>(n) ? 1.0f : 0.0f);
+            xs.push_back(p[static_cast<size_t>(m)].first + shift);
+            ys.push_back(p[static_cast<size_t>(m)].second);
+        }
+    } else {
+        for (const auto& q : p) {
+            xs.push_back(q.first);
+            ys.push_back(q.second);
+        }
+    }
+    const size_t kn = xs.size();
+    std::vector<float> tan(kn, 0.0f);
+    for (size_t i = 0; i < kn; ++i) {
+        const size_t a = i == 0 ? 0 : i - 1;
+        const size_t b = i + 1 == kn ? kn - 1 : i + 1;
+        const float dx = xs[b] - xs[a];
+        tan[i] = dx > 1e-6f ? (ys[b] - ys[a]) / dx : 0.0f;
+    }
+    for (int k = 0; k < kHslTableN; ++k) {
+        const float x = periodic ? static_cast<float>(k) / kHslTableN
+                                 : static_cast<float>(k) / (kHslTableN - 1);
+        float v;
+        if (!periodic && x <= xs[0]) {
+            v = ys[0];
+        } else if (!periodic && x >= xs[kn - 1]) {
+            v = ys[kn - 1];
+        } else {
+            size_t i = 0;
+            while (i + 2 < kn && x >= xs[i + 1])
+                ++i;
+            const float h = xs[i + 1] - xs[i];
+            const float t = h > 1e-6f ? (x - xs[i]) / h : 0.0f;
+            const float t2 = t * t, t3 = t2 * t;
+            v = (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * tan[i] +
+                (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * tan[i + 1];
+        }
+        out[static_cast<size_t>(k)] = std::isfinite(v) ? std::min(std::max(v, 0.0f), 1.0f) : 0.5f;
+    }
+    return out;
+}
+
+namespace {
+float hslSamplePeriodic(const float* t, float x) {
+    const float p = (x - std::floor(x)) * static_cast<float>(kHslTableN);
+    const int i = std::min(static_cast<int>(p), kHslTableN - 1);
+    const int j = (i + 1) % kHslTableN;
+    return t[i] + (t[j] - t[i]) * (p - static_cast<float>(i));
+}
+float hslSampleClamped(const float* t, float x) {
+    const float p = std::min(std::max(x, 0.0f), 1.0f) * static_cast<float>(kHslTableN - 1);
+    const int i = std::min(static_cast<int>(p), kHslTableN - 2);
+    return t[i] + (t[i + 1] - t[i]) * (p - static_cast<float>(i));
+}
+} // namespace
+
+void applyHslDi(const float* tables, int mask, float di[3]) {
+    if (mask == 0 || tables == nullptr)
+        return;
+    constexpr float kSqrt3 = 1.7320508075688772f;
+    const float r = di[0], g = di[1], b = di[2];
+    const float m = (r + g + b) / 3.0f;
+    float oa = r - 0.5f * (g + b);
+    float ob = 0.5f * kSqrt3 * (g - b);
+    const float rho = std::hypot(oa, ob);
+    float hue = rho > 1e-7f ? std::atan2(ob, oa) / (2.0f * kPi) : 0.0f;
+    if (hue < 0.0f)
+        hue += 1.0f;
+    const float y = std::min(std::max(kNodeLuma[0] * r + kNodeLuma[1] * g + kNodeLuma[2] * b, 0.0f), 1.0f);
+    const auto table = [&](int k) { return tables + static_cast<size_t>(k) * kHslTableN; };
+    float satF = 1.0f, mean = m;
+    if (mask & (1 << kHslHueSat))
+        satF *= 2.0f * hslSamplePeriodic(table(kHslHueSat), hue);
+    if (mask & (1 << kHslLumSat))
+        satF *= 2.0f * hslSampleClamped(table(kHslLumSat), y);
+    if (mask & (1 << kHslHueLum)) {
+        const float w = std::min(1.0f, rho / kHslLumChroma);
+        mean += (hslSamplePeriodic(table(kHslHueLum), hue) - 0.5f) * kHslLumRange * w;
+    }
+    if (mask & (1 << kHslHueHue)) {
+        const float turns = (hslSamplePeriodic(table(kHslHueHue), hue) - 0.5f) * kHslHueRangeTurns;
+        const float ang = turns * 2.0f * kPi;
+        const float cs = std::cos(ang), sn = std::sin(ang);
+        const float na = oa * cs - ob * sn;
+        const float nb = oa * sn + ob * cs;
+        oa = na;
+        ob = nb;
+    }
+    oa *= satF;
+    ob *= satF;
+    di[0] = mean + oa * (2.0f / 3.0f);
+    di[1] = mean - oa / 3.0f + ob / kSqrt3;
+    di[2] = mean - oa / 3.0f - ob / kSqrt3;
+}
+
 // Klipp GradeNode.logCurve (double precision inside, as the original).
 std::vector<float> nodeLogCurve(float shadow, float mid, float high, float low,
                                 float top) {
@@ -386,7 +521,8 @@ bool GradeNode::isNeutral() const {
     return !enabled || mix <= 0.0001f ||
            (lift.isNeutral() && gamma.isNeutral() && gain.isNeutral() &&
             offset.isNeutral() && contrast == 1.0f && sat == 1.0f && hue == 0.0f &&
-            temp == 0.0f && tint == 0.0f && !hasCurves() && !hasLog() && !hasLut());
+            temp == 0.0f && tint == 0.0f && !hasCurves() && !hasLog() && !hasLut() &&
+            !hasHsl());
 }
 
 std::string validateNodeChain(const GradeNode* nodes, size_t n) {

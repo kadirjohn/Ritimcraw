@@ -1154,6 +1154,21 @@
     <string name="node_curve_r">Red</string>
     <string name="node_curve_g">Green</string>
     <string name="node_curve_b">Blue</string>
+    <string name="node_curve_rgb">RGB</string>
+    <string name="node_hsl_hue_hue_short">H/H</string>
+    <string name="node_hsl_hue_sat_short">H/S</string>
+    <string name="node_hsl_hue_lum_short">H/L</string>
+    <string name="node_hsl_lum_sat_short">L/S</string>
+    <string name="node_hsl_hue_hue">Hue vs Hue</string>
+    <string name="node_hsl_hue_sat">Hue vs Saturation</string>
+    <string name="node_hsl_hue_lum">Hue vs Luminance</string>
+    <string name="node_hsl_lum_sat">Luminance vs Saturation</string>
+    <string name="node_hsl_canvas_desc">%1$s curve, drag to add or move points, double tap a point to delete it, double tap empty space to reset</string>
+    <string name="timeline_scope_luma">Luma</string>
+    <string name="timeline_scope_parade">Parade</string>
+    <string name="timeline_scope_vector">Vector</string>
+    <string name="editor_scope_vectorscope">Vectorscope</string>
+    <string name="editor_scope_vector_caption">Preview · BT.709 · 75% targets</string>
     <string name="node_curve_reset">Reset curve</string>
     <string name="node_curve_canvas_desc">%1$s curve, drag points to shape, double tap empty space to reset</string>
     <!-- F1-8d: node LUT page -->
