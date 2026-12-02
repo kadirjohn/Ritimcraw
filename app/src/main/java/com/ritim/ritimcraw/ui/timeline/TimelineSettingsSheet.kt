@@ -1,13 +1,5 @@
 package com.ritim.ritimcraw.ui.timeline
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,23 +11,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,20 +27,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.timeline.TimelineOutput
+import com.ritim.ritimcraw.ui.components.RitimSheet
+import com.ritim.ritimcraw.ui.components.RitimSheetSize
+import com.ritim.ritimcraw.ui.components.rememberRitimSheetNav
 import com.ritim.ritimcraw.ui.theme.Tnum
 import com.ritim.ritimcraw.ui.timeline.TimelineSettingsModel.Change
 import com.ritim.ritimcraw.ui.timeline.TimelineSettingsModel.Orientation
-import kotlinx.coroutines.launch
 
 /**
  * TL-P1: the timeline's project settings sheet — the EXPORT menu's design
- * language (ExportSettingsPanel): a bottom sheet that opens full height, a
+ * language (ExportSettingsPanel): a bottom sheet (no half-way stop), a
  * list of 56dp setting rows (label left, current value right, thin chevron)
  * and, on a tap, a sub-page that slides in INSIDE the same sheet with the
  * choices as one-line option rows (the chosen one told by colour and a thin
- * check) under a back-arrow title. The row/page composables below mirror the
- * export panel's private ones (same metrics) because those are private to
- * ExportSettingsPanel, which this change does not touch.
+ * check) under a back-arrow title. WP 2.1: the sheet frame (title row, close
+ * and back buttons, page stack, system back, insets) is the shared
+ * [RitimSheet] shell; this file keeps only the rows/pages, whose composables
+ * mirror the export panel's private ones (same metrics) because those are
+ * private to ExportSettingsPanel.
  *
  * WHAT IS OFFERED = WHAT REACHES THE OUTPUT (see [TimelineSettingsModel]):
  * resolution, frame rate and orientation (the last one through the
@@ -72,77 +55,60 @@ import kotlinx.coroutines.launch
  * The sheet renders the CURRENT [output]: after a choice the screen's project
  * changes and the list shows the new value; there is no local copy to drift.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TimelineSettingsSheet(
     output: TimelineOutput,
     onChange: (Change) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var page by remember { mutableStateOf<SettingsPage?>(null) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        // Back closes a sub-page first, and only from the list hides the sheet
-        // (the export sheet's rule).
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
-    ) {
-        BackHandler {
-            if (page != null) {
-                page = null
-            } else {
-                scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+    // The sub-page lives in the shell's saved page stack (the shared
+    // RitimSheet owns back handling, the header and the slide).
+    val nav = rememberRitimSheetNav()
+    RitimSheet(
+        title = stringResource(R.string.timeline_settings_title),
+        onDismiss = onDismiss,
+        size = RitimSheetSize.Compact,
+        nav = nav,
+        pageTitle = { key ->
+            when (SettingsPage.fromKey(key)) {
+                SettingsPage.RESOLUTION -> stringResource(R.string.export_resolution_field)
+                SettingsPage.FRAME_RATE -> stringResource(R.string.export_frame_rate)
+                SettingsPage.ORIENTATION -> stringResource(R.string.timeline_settings_orientation)
+                null -> stringResource(R.string.timeline_settings_title)
             }
-        }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-        ) {
-            AnimatedContent(
-                targetState = page,
-                transitionSpec = {
-                    if (targetState != null) {
-                        (slideInHorizontally(tween(220)) { it / 3 } + fadeIn(tween(220))) togetherWith
-                            (slideOutHorizontally(tween(220)) { -it / 3 } + fadeOut(tween(220)))
-                    } else {
-                        (slideInHorizontally(tween(220)) { -it / 3 } + fadeIn(tween(220))) togetherWith
-                            (slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(220)))
-                    }
+        },
+    ) { key ->
+        val page = key?.let(SettingsPage::fromKey)
+        if (page == null) {
+            SettingsList(output = output, onOpen = { nav.push(it.key) })
+        } else {
+            SettingsPageBody(
+                page = page,
+                output = output,
+                onChange = { change ->
+                    onChange(change)
+                    nav.reset()
                 },
-                label = "timeline-settings-page",
-            ) { p ->
-                if (p == null) {
-                    SettingsList(output = output, onOpen = { page = it })
-                } else {
-                    SettingsPageBody(
-                        page = p,
-                        output = output,
-                        onBack = { page = null },
-                        onChange = { change ->
-                            onChange(change)
-                            page = null
-                        },
-                    )
-                }
-            }
+            )
         }
     }
 }
 
-private enum class SettingsPage { RESOLUTION, FRAME_RATE, ORIENTATION }
+/** The sub-pages of the settings sheet; [key] is the id the shell's page stack stores. */
+internal enum class SettingsPage(val key: String) {
+    RESOLUTION("resolution"),
+    FRAME_RATE("frame_rate"),
+    ORIENTATION("orientation");
+
+    companion object {
+        /** The page for a stored [key], or null for the root page / an unknown (stale) key. */
+        fun fromKey(key: String?): SettingsPage? = values().firstOrNull { it.key == key }
+    }
+}
 
 @Composable
 private fun SettingsList(output: TimelineOutput, onOpen: (SettingsPage) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            stringResource(R.string.timeline_settings_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        HorizontalDivider(Modifier.padding(top = 4.dp))
         SettingRow(
             label = stringResource(R.string.export_resolution_field),
             value = resolutionValue(output),
@@ -178,14 +144,11 @@ private fun orientationName(o: Orientation): String = stringResource(
 private fun SettingsPageBody(
     page: SettingsPage,
     output: TimelineOutput,
-    onBack: () -> Unit,
     onChange: (Change) -> Unit,
 ) {
     when (page) {
         SettingsPage.RESOLUTION -> PageFrame(
-            title = stringResource(R.string.export_resolution_field),
             help = stringResource(R.string.timeline_settings_help_resolution),
-            onBack = onBack,
         ) {
             for (opt in TimelineSettingsModel.resolutionOptions(output)) {
                 val preset = opt.preset
@@ -200,9 +163,7 @@ private fun SettingsPageBody(
             }
         }
         SettingsPage.FRAME_RATE -> PageFrame(
-            title = stringResource(R.string.export_frame_rate),
             help = stringResource(R.string.timeline_settings_help_fps),
-            onBack = onBack,
         ) {
             for (opt in TimelineSettingsModel.fpsOptions(output)) {
                 OptionRow(
@@ -214,9 +175,7 @@ private fun SettingsPageBody(
             }
         }
         SettingsPage.ORIENTATION -> PageFrame(
-            title = stringResource(R.string.timeline_settings_orientation),
             help = stringResource(R.string.timeline_settings_help_orientation),
-            onBack = onBack,
         ) {
             val current = TimelineSettingsModel.orientationOf(output)
             OptionRow(
@@ -266,20 +225,13 @@ private fun SettingRow(label: String, value: String, onClick: () -> Unit) {
     }
 }
 
-/** A sub-page: back arrow + title, a short help paragraph, then the options. */
+/**
+ * A sub-page body: a short help paragraph, then the options. The back arrow
+ * and the page title are the shell's header (RitimSheet) now.
+ */
 @Composable
-private fun PageFrame(title: String, help: String?, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun PageFrame(help: String?, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = stringResource(R.string.export_back),
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Text(title, style = MaterialTheme.typography.titleMedium)
-        }
         if (help != null) {
             Text(
                 help,

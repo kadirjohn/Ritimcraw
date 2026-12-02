@@ -932,6 +932,13 @@
     <string name="export_row_format">Format</string>
     <string name="export_row_preset">Preset</string>
     <string name="export_back">Back</string>
+    <!-- RitimSheet shared sheet shell (WP 2.1) -->
+    <string name="ritim_sheet_close">Close</string>
+    <string name="ritim_sheet_back">Back</string>
+    <string name="ritim_sheet_discard_title">Discard changes?</string>
+    <string name="ritim_sheet_discard_body">Your changes in this sheet have not been saved.</string>
+    <string name="ritim_sheet_discard_confirm">Discard</string>
+    <string name="ritim_sheet_discard_keep">Keep editing</string>
     <string name="export_format_mp4_hint">Video file, plays anywhere</string>
     <string name="export_preset_compatible_hint">H.264, plays on almost every device</string>
     <string name="export_preset_smaller_hint">HEVC at a low bitrate</string>

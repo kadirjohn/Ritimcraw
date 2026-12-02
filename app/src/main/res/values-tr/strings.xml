@@ -919,6 +919,13 @@
     <string name="export_row_format">Biçim</string>
     <string name="export_row_preset">Hazır ayar</string>
     <string name="export_back">Geri</string>
+    <!-- RitimSheet shared sheet shell (WP 2.1) -->
+    <string name="ritim_sheet_close">Kapat</string>
+    <string name="ritim_sheet_back">Geri</string>
+    <string name="ritim_sheet_discard_title">Değişiklikler atılsın mı?</string>
+    <string name="ritim_sheet_discard_body">Bu pencerede yaptığın değişiklikler kaydedilmedi.</string>
+    <string name="ritim_sheet_discard_confirm">At</string>
+    <string name="ritim_sheet_discard_keep">Düzenlemeye devam et</string>
     <string name="export_format_mp4_hint">Her yerde oynayan video dosyası</string>
     <string name="export_preset_compatible_hint">H.264, hemen her cihazda oynar</string>
     <string name="export_preset_smaller_hint">Düşük bit hızında HEVC</string>
