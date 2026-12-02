@@ -803,6 +803,24 @@
     <string name="timeline_tracks_expand">Expand tracks</string>
     <string name="timeline_tool_add">Add</string>
     <string name="timeline_tool_fit">Fit</string>
+    <string name="timeline_tool_frame">Frame</string>
+    <string name="timeline_frame_desc">Frame the clip: move, zoom, rotate</string>
+    <string name="timeline_frame_done">Done</string>
+    <string name="timeline_frame_fit">Fit</string>
+    <string name="timeline_frame_fill">Fill</string>
+    <string name="timeline_frame_rotate_90">Rotate 90°</string>
+    <string name="timeline_frame_flip_h">Flip H</string>
+    <string name="timeline_frame_flip_v">Flip V</string>
+    <string name="timeline_frame_reset">Reset</string>
+    <string name="timeline_frame_original">Original</string>
+    <string name="timeline_frame_values">Values</string>
+    <string name="timeline_frame_values_title">Frame values</string>
+    <string name="timeline_frame_scale" formatted="false">Scale (% of fit)</string>
+    <string name="timeline_frame_x" formatted="false">X offset (% of width)</string>
+    <string name="timeline_frame_y" formatted="false">Y offset (% of height)</string>
+    <string name="timeline_frame_angle">Angle (°)</string>
+    <string name="timeline_frame_cancel">Cancel</string>
+    <string name="timeline_frame_apply">Apply</string>
     <string name="timeline_tool_trim_start">Trim in</string>
     <string name="timeline_tool_trim_end">Trim out</string>
     <string name="timeline_trim_start_to_playhead">Trim start to playhead</string>

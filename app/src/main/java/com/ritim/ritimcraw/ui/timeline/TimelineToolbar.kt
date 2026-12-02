@@ -76,6 +76,7 @@ internal fun TimelineToolbar(
                     playheadFrame = playhead(),
                     hasAudioHalf = hasAudioHalf,
                     hasClips = hasClips,
+                    canFrame = selected != null && FrameModeMath.canFrame(selected),
                 ),
             )
         }
@@ -181,6 +182,7 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.AUDIO -> R.string.timeline_audio
     Action.CAPTIONS -> R.string.timeline_captions
     Action.SETTINGS -> R.string.timeline_tool_settings
+    Action.FRAME -> R.string.timeline_tool_frame
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -195,6 +197,7 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.AUDIO -> R.string.timeline_audio_settings
     Action.CAPTIONS -> R.string.timeline_captions_edit
     Action.SETTINGS -> R.string.timeline_settings_title
+    Action.FRAME -> R.string.timeline_frame_desc
 }
 
 @Composable
@@ -209,4 +212,5 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.AUDIO -> painterResource(R.drawable.ic_track_audio)
     Action.CAPTIONS -> painterResource(R.drawable.ic_captions)
     Action.SETTINGS -> rememberVectorPainter(Icons.Filled.Settings)
+    Action.FRAME -> painterResource(R.drawable.ic_frame_crop)
 }

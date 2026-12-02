@@ -249,6 +249,39 @@ SOURCE (çözme + oturumun develop'u)
 - **Ken Burns (sonra):** klip-yerel zamanda iki `ClipTransform` arası
   interpolasyon; model buna hazır (tüm alanlar sürekli).
 
+## Frame modu (WP 3.4)
+
+Seçili video/still klipte araç çubuğu → **Kadraj**: oynatma durur, playhead klibin
+içine alınır (önizleme o klibi göstermeli), araç çubuğunun yerini Frame araçları alır.
+Kurallar saf `ui/timeline/FrameModeMath.kt`'te; jest katmanı, kanvas overlay'i, araç
+çubuğu ve değer sheet'i `FrameModeOverlay.kt`'te. Render işi yok: sonuç hep bir
+`ClipTransform`, önizleme ve export aynı `TransformMath.place`'ten geçer.
+
+- **Jest:** katman önizleme bölgesinin tamamını örter; jest başladığı yere aittir
+  (Compose işaretçiyi indiği düğüme yönlendirir — timeline görmez). Tek parmak pan,
+  iki parmak pinch + döndürme **iki parmak merkezi etrafında** (merkezin altındaki
+  içerik noktası yerinde kalır; testle kilitli). Dokunma eşiği aşılmadan hiçbir şey
+  oynamaz. İlk olayda `toCustom` (FIT/FILL → CUSTOM, zıplamasız).
+- **Snap** (ham birikmiş dönüşüm üstünde, geri beslenmez → eşik aşılınca bırakır):
+  açı 0/90/180/270'e (±2°), içerik sınırlayıcı kutusunun merkezi kanvas merkezine,
+  kenarları kanvas kenarlarına (eksen başına en yakın aday, ±%1.5 kanvas). Yeni bir
+  kılavuz **devreye girince** tek haptik tik (mevcut `TextHandleMove` zinciri).
+- **Overlay:** Frame modunda kanvas kutusu kırpmaz: kanvas dışına taşan içerik
+  ~%35 opak (export'un kırptığı kısım), içerik dış hattı beyaz; kanvasın bir kısmı
+  boş (siyah) kalacaksa kanvas **kehribar** kenarlık; devredeki snap kılavuzları
+  vurgu renginde.
+- **Araçlar:** Bitti · Sığdır (FIT) · Doldur (FILL) · 90° döndür (`rotationDeg + 90`;
+  FIT/FILL dönmüş içeriği kendisi yeniden sığdırır) · Yatay/Dikey çevir · **Sıfırla**
+  (pan/zoom/açı → varsayılan FILL; çevirme, kırpma, yön kalır) · **Orijinale dön**
+  (`DEFAULT` → alan yazılmaz) · **Değerler** (RitimSheet Compact: ölçek % fit'e göre,
+  X/Y kanvasın %'si, açı °).
+- **Undo:** `TimelineEdit.SetClipTransform(clipId, ClipTransformWire.encode(t, clip.transform))`.
+  Sürükleme boyunca yalnız canlı önizleme (`frameLive`), bırakınca **tek** edit;
+  her araç tek edit. Aynı değer → no-op. Kilitli izde reddedilir (`lockedTrackFor`).
+- **Karar:** yeni klip varsayılanı **FILL kalır** (eski görünüm, export ile aynı);
+  daha geniş klip için kullanıcı Sığdır'a basar veya elle kadrajlar.
+- Geri tuşu / Bitti / seçimin kalkması Frame modundan çıkar.
+
 ## Cihazda doğrulanacaklar (cihaz kabul turu — bu WP'de görülmedi)
 
 1. Önizleme kutusu proje en-boyunda; 16:9 projede 4:3 MCRAW klip **kırpılmış**
@@ -262,3 +295,7 @@ SOURCE (çözme + oturumun develop'u)
 6. FIT/CUSTOM dönüşümlü bir klibin export'u (JSON'a elle yazılmış) siyah çubuklar /
    konum doğru; CPU yolunun export hızı (1080p kare başına süre) ölçülmeli.
 7. `CANVAS_TRANSFORM` cihazda derlenmedi (bağlanmadı).
+8. (3.4) Frame modu jest hissi: pan/pinch/döndürme yönü ve hızı, dokunma eşiği,
+   snap eşiklerinin büyüklüğü ve tik sıklığı, taşma hayaleti ve kehribar uyarı
+   kenarlığı, araç çubuğu etiketleri (TR "Yatay çevir" 72dp'de kısalabilir),
+   değer sheet'i klavyesi; export'un önizlemeyle aynı kadrajı yazdığı.

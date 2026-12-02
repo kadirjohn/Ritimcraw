@@ -446,6 +446,27 @@ sealed interface TimelineEdit {
         }
     }
 
+    /**
+     * WP 3.4: sets one clip's `transform` wire value (Frame mode — a whole
+     * pan/pinch/rotate drag commits as ONE of these on release; each toolbar
+     * command is one). [transform] is `ClipTransformWire.encode(t, clip.transform)`:
+     * null = the default (field absent). Same value -> no-op (not recorded).
+     */
+    data class SetClipTransform(val clipId: String, val transform: com.ritim.ritimcraw.data.project2.JsonValue?) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val c = project.clip(clipId) ?: return project
+            if (c.transform == transform) return project
+            return project.copy(
+                clips = project.clips.map { if (it.id == clipId) c.copy(transform = transform) else it },
+            )
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val c = project.clip(clipId) ?: return NoOp
+            return SetClipTransform(clipId, c.transform)
+        }
+    }
+
     // -------------------------------------------------------------
     // WP 2.3: the media panel's multi-add
     // -------------------------------------------------------------

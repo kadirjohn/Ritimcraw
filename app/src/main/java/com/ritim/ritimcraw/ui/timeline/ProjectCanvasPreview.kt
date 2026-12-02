@@ -67,18 +67,24 @@ fun ProjectCanvasPreview(
      */
     still: Bitmap? = null,
     stillFrame: SourceFrame? = null,
+    /**
+     * (WP 3.4) Frame mode: the box no longer clips — the content OUTSIDE the
+     * canvas is drawn translucent (the overflow the export crops), the
+     * canvas part at full strength. Off = the WP 3.3 draw, unchanged.
+     */
+    frameMode: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
                 .aspectRatio(canvas.aspect)
-                .clipToBounds()
+                .then(if (frameMode) Modifier else Modifier.clipToBounds())
                 .background(Color.Black)
                 .semantics { this.contentDescription = contentDescription },
         ) {
             if (still != null && stillFrame != null && !still.isRecycled) {
-                PlacedBitmap(still, stillFrame, transform)
+                PlacedBitmap(still, stillFrame, transform, frameMode)
             } else if (frame != null && frame.width > 0 && frame.height > 0) {
                 val bitmap = remember(frame) {
                     Bitmap.createBitmap(frame.argb, frame.width, frame.height, Bitmap.Config.ARGB_8888)
@@ -88,6 +94,7 @@ fun ProjectCanvasPreview(
                     bitmap,
                     SourceFrame(frame.width, frame.height, applied = orientation, metadata = orientation),
                     transform,
+                    frameMode,
                 )
             }
             overlay()
@@ -97,11 +104,12 @@ fun ProjectCanvasPreview(
 
 /** One bitmap placed on the canvas box by [TransformMath.place] (WP 3.3's draw, shared by video frames and stills). */
 @Composable
-private fun PlacedBitmap(bitmap: Bitmap, source: SourceFrame, transform: ClipTransform) {
+private fun PlacedBitmap(bitmap: Bitmap, source: SourceFrame, transform: ClipTransform, ghost: Boolean = false) {
     // Draw-time scratch: one Matrix/values/Paint per composable, not per frame.
     val matrix = remember { Matrix() }
     val values = remember { FloatArray(9) }
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+    val ghostPaint = remember { Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = GhostAlpha } }
     Canvas(modifier = Modifier.fillMaxSize()) {
         val placement = TransformMath.place(
             transform,
@@ -114,7 +122,19 @@ private fun PlacedBitmap(bitmap: Bitmap, source: SourceFrame, transform: ClipTra
         val clip = placement.sourceClip
         drawIntoCanvas { c ->
             val nc = c.nativeCanvas
+            if (ghost) {
+                // (WP 3.4) The overflow: the whole content, translucent, unclipped by the canvas.
+                val g = nc.save()
+                nc.concat(matrix)
+                nc.clipRect(
+                    clip.left.toFloat(), clip.top.toFloat(),
+                    clip.right.toFloat(), clip.bottom.toFloat(),
+                )
+                nc.drawBitmap(bitmap, 0f, 0f, ghostPaint)
+                nc.restoreToCount(g)
+            }
             val save = nc.save()
+            if (ghost) nc.clipRect(0f, 0f, size.width, size.height)
             nc.concat(matrix)
             nc.clipRect(
                 clip.left.toFloat(), clip.top.toFloat(),
@@ -125,3 +145,6 @@ private fun PlacedBitmap(bitmap: Bitmap, source: SourceFrame, transform: ClipTra
         }
     }
 }
+
+/** Frame mode's overflow ghost: ~35% opacity. */
+private const val GhostAlpha = 90
