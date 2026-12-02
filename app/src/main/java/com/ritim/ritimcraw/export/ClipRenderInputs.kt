@@ -105,6 +105,8 @@ internal object TimelineColorParams {
         entries: List<TimelineExportPlan.Entry>,
         library: GradeLibrary,
         lutPathFor: (String?) -> String?,
+        /** WP 5.9: an HDR delivery forces the stage (see [ProjectGrades.renderPlan]). */
+        force: Boolean = false,
     ): ProjectStagePlan? = ProjectGrades.renderPlan(
         project,
         clipOutputs = {
@@ -113,5 +115,6 @@ internal object TimelineColorParams {
             }
         },
         lutExists = { id -> lutPathFor(id) != null },
+        force = force,
     )
 }

@@ -93,7 +93,7 @@ Girdi `SourceFacts.of(kaynak, metadata kaydı)`: depolanan boyut (kayıtta yoksa
 **Dürüstlük notları** (alan yalnız varsayılan dışındayken gösterilir; TL-P1 "sadece çıktıya ulaşanı sun" kuralının oluşturma için uyarlaması — sahip bu alanları istedi, sheet kaydedileni ve bu sürümde etkisini açıkça söyler):
 
 * **Kesirli fps** (23.976/29.97/59.94): WP 3.0'dan beri **uçtan uca rasyonel** (export PTS, ses, altyazı, oynatma — [RATIONAL_FPS.md](RATIONAL_FPS.md)); not kaldırıldı.
-* **HLG/PQ:** kaydedilir; timeline dışa aktarımı bugün `hdr/transfer` okumuyor → "hâlâ 709 SDR üretir" (WP 5.3 renk aşamasını bağladı ama teslim hâlâ SDR Rec.709; HLG/PQ teslimi açık iş — not hem oluşturma hem ayar sheet'inde kalır).
+* **HLG/PQ:** kaydedilir; WP 5.9'dan beri timeline export'u 10-bit HEVC HLG/PQ yazar (`docs/HDR_DELIVERY.md`); önizleme SDR kalır, sheet notu bunu söyler.
 * **Arka plan:** WP 2.5'ten beri önizleme ve export kanvasının boş alanını (FIT/CUSTOM boşluğu, boşluk kareleri) bu renk doldurur; not kaldırıldı.
 * **Resim süresi:** resim klipleri `SourceKindRules.IMAGE_CLIPS_ENABLED` açılana dek eklenemez → medya panelinin "Resim klipleri bir sonraki güncellemede" metni bayrak kapalıyken gösterilir (3.2 bayrağı açınca kendiliğinden kalkar).
 
@@ -150,7 +150,7 @@ Saf taraf: `ProjectFormats.fromOutput(output)` mevcut bir projenin çıktısın�
 
 * Fps → `TimelineEdit.RetimeTo(FrameRate)` (rasyonel; saniye korunur, snapshot ile geri alınır).
 * En-boy / basamak / yön → `SetOutput` (yalnız boyut). Klip düzenlemesi gerekmez: FIT/FILL her render'da kanvastan yeniden hesaplanır, CUSTOM kanvasa normalize (CLIP_TRANSFORM.md).
-* Teslim → `SetOutput` (yalnız `colorSpace/transfer/hdr`); HLG/PQ notu kalır.
+* Teslim → `SetOutput` (yalnız `colorSpace/transfer/hdr`); HLG/PQ notu (export HDR, önizleme SDR) kalır.
 * Arka plan → `SetOutput` (`output.background`); Özel hex yalnız **tam** renkte bir adım yazar (tuş başına değil).
 * Resim süresi → `SetOutput` (`output.stillDurationUs`); yalnız yeni eklenen resimleri etkiler.
 * Özel boyutlu projede çözünürlük sayfası boyutu salt gösterir (Özel G×Y düzenleme bu sheet'te yok — bilinen sınır).

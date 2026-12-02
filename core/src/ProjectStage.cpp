@@ -14,7 +14,88 @@ namespace {
 constexpr float kSpan = kWorkingDiMax - kWorkingDiMin;
 constexpr float kCodeMax = 65535.0f;
 
+// Rec.709 -> Rec.2020 primaries (linear, D65; BT.2087).
+constexpr float k709To2020[9] = {
+    0.627403896f, 0.329283039f, 0.043313065f,
+    0.069097289f, 0.919540395f, 0.011362316f,
+    0.016391439f, 0.088013308f, 0.895595253f,
+};
+
+void to2020Clamped(float rgb[3], float hi) {
+    const float r = rgb[0], g = rgb[1], b = rgb[2];
+    for (int i = 0; i < 3; ++i) {
+        float v = k709To2020[i * 3] * r + k709To2020[i * 3 + 1] * g + k709To2020[i * 3 + 2] * b;
+        if (!(v > 0.0f)) v = 0.0f; // NaN too
+        rgb[i] = v > hi ? hi : v;
+    }
+}
+
+float hlgOetf(float e) { // BT.2100 Table 5, scene light 0..1 -> signal
+    if (e <= 1.0f / 12.0f) return std::sqrt(3.0f * e);
+    return 0.17883277f * std::log(12.0f * e - 0.28466892f) + 0.55991073f;
+}
+
+float pqEncodeNits(float nits) { // ST 2084 inverse EOTF
+    constexpr float kM1 = 2610.0f / 16384.0f, kM2 = 2523.0f / 32.0f;
+    constexpr float kC1 = 3424.0f / 4096.0f, kC2 = 2413.0f / 128.0f, kC3 = 2392.0f / 128.0f;
+    float y = nits / 10000.0f;
+    if (!(y > 0.0f)) y = 0.0f;
+    if (y > 1.0f) y = 1.0f;
+    const float ym = std::pow(y, kM1);
+    return std::pow((kC1 + kC2 * ym) / (1.0f + kC3 * ym), kM2);
+}
+
+constexpr float kHlgGamma = 1.2f;   // the 1000-nit reference OOTF
+constexpr float kHlgPeakNits = 1000.0f;
+
+float luma2020(const float rgb[3]) { return 0.2627f * rgb[0] + 0.6780f * rgb[1] + 0.0593f * rgb[2]; }
+
 } // namespace
+
+void hdrFromSceneLinear709(float rgb[3], ProjectOutput::Hdr hdr) {
+    for (int i = 0; i < 3; ++i) rgb[i] *= kHlgReferenceWhiteScene;
+    to2020Clamped(rgb, 1.0f);
+    if (hdr == ProjectOutput::Hdr::Pq) {
+        // HLG reference OOTF (1000 nits): Fd = Lw * Ys^(gamma-1) * Es.
+        const float ys = luma2020(rgb);
+        const float k = ys > 0.0f ? kHlgPeakNits * std::pow(ys, kHlgGamma - 1.0f) : 0.0f;
+        for (int i = 0; i < 3; ++i) rgb[i] = pqEncodeNits(k * rgb[i]);
+        return;
+    }
+    for (int i = 0; i < 3; ++i) rgb[i] = hlgOetf(rgb[i]);
+}
+
+void hdrFromDisplayLinear709(float rgb[3], ProjectOutput::Hdr hdr) {
+    for (int i = 0; i < 3; ++i) {
+        if (!(rgb[i] > 0.0f)) rgb[i] = 0.0f;
+        if (rgb[i] > 1.0f) rgb[i] = 1.0f;
+    }
+    to2020Clamped(rgb, 1.0f);
+    if (hdr == ProjectOutput::Hdr::Pq) {
+        for (int i = 0; i < 3; ++i) rgb[i] = pqEncodeNits(kHdrReferenceWhiteNits * rgb[i]);
+        return;
+    }
+    // Display light normalized to the 1000-nit peak -> scene light through
+    // the inverse reference OOTF: Es = Fd * Yd^((1-gamma)/gamma).
+    for (int i = 0; i < 3; ++i) rgb[i] *= kHdrReferenceWhiteNits / kHlgPeakNits;
+    const float yd = luma2020(rgb);
+    const float k = yd > 0.0f ? std::pow(yd, (1.0f - kHlgGamma) / kHlgGamma) : 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        float e = rgb[i] * k;
+        if (e > 1.0f) e = 1.0f;
+        rgb[i] = hlgOetf(e);
+    }
+}
+
+void quantizeSignal16(const ImageF& signal, uint16_t* out) {
+    const size_t n = static_cast<size_t>(signal.w) * signal.h * 3;
+    for (size_t i = 0; i < n; ++i) {
+        float v = signal.rgb[i];
+        if (!(v > 0.0f)) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        out[i] = static_cast<uint16_t>(v * 65535.0f + 0.5f);
+    }
+}
 
 uint16_t encodeWorkingDi16(float di) {
     if (std::isnan(di)) return workingBlackCode();
@@ -102,14 +183,29 @@ bool applyProjectStage(ImageF& img, const GradeNode* nodes, size_t n, const Proj
     const bool filmOn = film != nullptr && film->active();
     const ProjectOutput::Mode mode = filmOn ? ProjectOutput::Mode::DisplayEncode : out.mode;
     const bool drt = mode == ProjectOutput::Mode::OpenDrt;
+    const ProjectOutput::Hdr hdr = out.hdr;
     if (!applyNodes(img, n == 0 ? nullptr : nodes, n,
                     drt ? NodesOutput::DwgLinear : NodesOutput::Rec709Linear)) {
         return false;
     }
     if (filmOn) applyFilmStage(img, *film); // linear 709 in, linear 709 (display-referred) out
     if (drt) {
-        // The SAME baked table the clip path's export tail samples.
-        applyOpenDrtBaked(img, *bakedOpenDrtLut(out.drt));
+        // The SAME baked table the clip path's export tail samples. WP 5.9:
+        // an HDR delivery runs the SAME look at the delivery's display.
+        OpenDrtSpec spec = out.drt;
+        if (hdr == ProjectOutput::Hdr::Hlg) spec.display = OpenDrtDisplay::Hlg1000;
+        if (hdr == ProjectOutput::Hdr::Pq) spec.display = OpenDrtDisplay::Pq1000;
+        applyOpenDrtBaked(img, *bakedOpenDrtLut(spec));
+        return true;
+    }
+    if (hdr != ProjectOutput::Hdr::None) {
+        const size_t pixels = static_cast<size_t>(img.w) * img.h;
+        const bool display = mode == ProjectOutput::Mode::DisplayEncode;
+        for (size_t p = 0; p < pixels; ++p) {
+            float* px = &img.rgb[p * 3];
+            if (display) hdrFromDisplayLinear709(px, hdr);
+            else hdrFromSceneLinear709(px, hdr);
+        }
         return true;
     }
     if (mode == ProjectOutput::Mode::DisplayEncode) {

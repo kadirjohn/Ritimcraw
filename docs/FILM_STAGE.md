@@ -38,7 +38,7 @@ Film baskısı **ekran-referanslıdır**: film çalışan karede çıkış yaln�
 * Filmli klipte klibin legacy tonemap'i ve aşama-24 çıkış LUT'u render edilmez (stage satırı) — film görünümün kuyruğunun sahibidir.
 * Proje çıkışı OpenDRT iken proje filmi aktifse rapor notu: OpenDRT uygulanmaz.
 * Neden 1/2.4 (Rec.709 OETF değil): baskı lineer **ekran** ışığıdır; OETF sahne ışığı içindir ve BT.1886 ekranda sistem gamması ekleyip baskıyı koyulaştırırdı.
-* Bilinen sınırlar: HDR (HLG/PQ) OpenDRT seçimi filmle SDR ekran kodlamasına düşer; strength < 1'de 1'in üstündeki sahne değerleri kırpılır. Proje filmi boşluk karelerine ve still'lere de uygulanır (still ekran-referanslı → ters OETF ile çalışma uzayına → film; yaklaşık). Klip legacy tonemap'i açık bir klipte proje filmi tonemap'li girdiyi alır.
+* Bilinen sınırlar: HDR teslimde (WP 5.9) film baskısı 203 nit referans beyazına yerleştirilir (`docs/HDR_DELIVERY.md` §2) — HDR kap, SDR aralıklı baskı; strength < 1'de 1'in üstündeki sahne değerleri kırpılır. Proje filmi boşluk karelerine ve still'lere de uygulanır (still ekran-referanslı → ters OETF ile çalışma uzayına → film; yaklaşık). Klip legacy tonemap'i açık bir klipte proje filmi tonemap'li girdiyi alır.
 
 ## 5. Eksik paket / çift
 

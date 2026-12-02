@@ -1337,7 +1337,11 @@
     <string name="create_project_delivery_sdr">709 SDR</string>
     <string name="create_project_delivery_hlg">HLG</string>
     <string name="create_project_delivery_pq">PQ</string>
-    <string name="create_project_delivery_hdr_note">Saved with the project. In this version the timeline export still delivers 709 SDR.</string>
+    <string name="create_project_delivery_hdr_note">Saved with the project. The timeline export writes 10-bit HEVC in this HDR format; the preview stays SDR.</string>
+    <string name="timeline_hdr_unsupported_title">HDR export not available</string>
+    <string name="timeline_hdr_unsupported_body">This device cannot encode the project\'s %1$s delivery as 10-bit HEVC. Export this time as 709 SDR instead? The project keeps its %1$s delivery.</string>
+    <string name="timeline_hdr_unsupported_sdr">Export as 709 SDR</string>
+    <string name="timeline_hdr_unsupported_cancel">Cancel</string>
     <string name="create_project_audio">Audio</string>
     <string name="create_project_audio_value">48 kHz — every project mixes at 48 kHz</string>
     <string name="create_project_still">Image duration</string>

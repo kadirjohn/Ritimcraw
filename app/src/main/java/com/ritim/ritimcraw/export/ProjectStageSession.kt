@@ -64,6 +64,17 @@ interface ProjectStageSession {
         film: FilmStageArgs?, displayEncode: Boolean, frameIndex: Int,
     ): ByteArray? = projectToDisplay(working, width, height, chainWire, film, displayEncode)
 
+    /**
+     * WP 5.9 (docs/HDR_DELIVERY.md): [projectToDisplay] with the HDR delivery's output — BT.2100 signal RGB
+     * (BT.2020 primaries; HLG or PQ code values) as 16-bit full-scale codes (w*h*3). OpenDRT runs at its
+     * Hlg1000/Pq1000 display, the legacy output becomes its BT.2408 scene-light twin, a film print is placed
+     * at the 203-nit reference white. Null on failure; the default (fakes, sessions without the door) refuses.
+     */
+    fun projectToHdr(
+        working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+        film: FilmStageArgs?, displayEncode: Boolean, frameIndex: Int, delivery: HdrDelivery,
+    ): ShortArray? = null
+
     /** WP 6.3: the CLIP film on a clip working frame, in place. False = not applied (the caller reports it). */
     fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean = false
 
@@ -119,6 +130,19 @@ internal object NativeProjectStage : ProjectStageSession {
             working, width, height, chainWire,
             film?.lutHandle ?: 0L, film?.exposureEv ?: 0f, film?.strength ?: 0f, displayEncode,
             film?.spatial, film?.seed ?: 0, frameIndex,
+        )
+    }
+
+    override fun projectToHdr(
+        working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+        film: FilmStageArgs?, displayEncode: Boolean, frameIndex: Int, delivery: HdrDelivery,
+    ): ShortArray? {
+        requireNative()
+        if (delivery == HdrDelivery.NONE) return null
+        return NativeSource.jniProjectStageHdr(
+            working, width, height, chainWire,
+            film?.lutHandle ?: 0L, film?.exposureEv ?: 0f, film?.strength ?: 0f, displayEncode,
+            film?.spatial, film?.seed ?: 0, frameIndex, delivery.nativeMode,
         )
     }
 

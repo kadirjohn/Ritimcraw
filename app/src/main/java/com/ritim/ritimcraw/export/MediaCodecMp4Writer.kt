@@ -129,6 +129,9 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
      */
     private var sessionSurfaceMode = false
 
+    /** WP 5.9: the 10-bit BUFFER input (COLOR_FormatYUVP010) — the timeline's CPU HDR path. */
+    private var tenBitBufferMode = false
+
     /** True once start() brought the whole Surface path up. */
     private var surfaceInputActive = false
 
@@ -179,7 +182,7 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
             )
         }
         plan = p
-        if (p.bitDepth == 10 && !sessionSurfaceMode) {
+        if (p.bitDepth == 10 && !sessionSurfaceMode && !tenBitBufferMode) {
             // 10-bit exists only on the session-owned GPU surface path (the
             // pipeline plans it only then); anything else is a wiring bug and
             // must not become an 8-bit file in a 10-bit container.
@@ -271,7 +274,7 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     private fun createVideoEncoder(p: ExportPlan): MediaCodec {
         val name = p.encoderName
         if (name != null) return MediaCodec.createByCodecName(name)
-        if (p.mime == "video/hevc" && p.bitDepth == 10) {
+        if (p.mime == "video/hevc" && p.bitDepth == 10 && !tenBitBufferMode) {
             // The warmable shape in this writer: a Surface-input 10-bit
             // HEVC plan (both Surface modes; the CPU/YUV420Flexible
             // 8-bit path honestly never matches a warm entry). The spec
@@ -307,7 +310,78 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     }
 
     private fun videoMediaFormat(p: ExportPlan, surface: Boolean): MediaFormat =
-        toMediaFormat(ExportFormats.video(p, surface))
+        toMediaFormat(ExportFormats.video(p, surface, p010 = tenBitBufferMode && !surface))
+
+    override fun requestTenBitBufferInput() {
+        if (videoCodec != null || muxer != null) throw encodeFailure("requestTenBitBufferInput must be called before start")
+        tenBitBufferMode = true
+    }
+
+    /**
+     * WP 5.9: one planar 10-bit frame ([Yuv10]) into the P010 input: each sample's 10 bits in the HIGH bits
+     * of a little-endian 16-bit word (value << 6), written through the input Image's own plane strides
+     * (semi-planar P010: chroma pixelStride 4). A codec without an input Image gets the raw buffer in the
+     * canonical P010 layout (KEY_STRIDE / KEY_SLICE_HEIGHT of its input format).
+     */
+    override fun writeVideoFrame10(ptsUs: Long, yuv10: ShortArray) {
+        val codec = videoCodec ?: throw notStarted()
+        if (!tenBitBufferMode) throw encodeFailure("the writer is not in the 10-bit buffer mode")
+        val w = width
+        val h = height
+        val cw = (w + 1) / 2
+        val ch = (h + 1) / 2
+        if (yuv10.size != Yuv10.size(w, h)) throw encodeFailure("10-bit frame must hold ${Yuv10.size(w, h)} samples")
+        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        if (index < 0) throw encodeFailure("$videoMime returned no input buffer")
+        val image = codec.getInputImage(index)
+        val size: Int
+        if (image != null) {
+            val yP = image.planes[0]
+            val uP = image.planes[1]
+            val vP = image.planes[2]
+            putPlane(yP.buffer, yuv10, 0, w, h, yP.rowStride, yP.pixelStride)
+            putPlane(uP.buffer, yuv10, w * h, cw, ch, uP.rowStride, uP.pixelStride)
+            putPlane(vP.buffer, yuv10, w * h + cw * ch, cw, ch, vP.rowStride, vP.pixelStride)
+            val chromaBase = h * yP.rowStride
+            size = if (uP.pixelStride >= 4) {
+                chromaBase + (ch - 1) * uP.rowStride + cw * 4 // semi-planar: V rides U's plane
+            } else {
+                chromaBase + ch * uP.rowStride + (ch - 1) * vP.rowStride + cw * vP.pixelStride
+            }
+        } else {
+            val buf = codec.getInputBuffer(index) ?: throw encodeFailure("$videoMime gave no input buffer for this frame")
+            val fmt = codec.inputFormat
+            val stride = if (fmt.containsKey(MediaFormat.KEY_STRIDE)) fmt.getInteger(MediaFormat.KEY_STRIDE) else w * 2
+            val slice = if (fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT) else h
+            val uvBase = stride * maxOf(slice, h)
+            buf.clear()
+            putPlane(buf, yuv10, 0, w, h, stride, 2)
+            buf.position(0)
+            val uv = buf.duplicate().also { it.position(uvBase) }.slice()
+            putPlane(uv, yuv10, w * h, cw, ch, stride, 4)
+            uv.position(0)
+            val v = buf.duplicate().also { it.position(uvBase + 2) }.slice()
+            putPlane(v, yuv10, w * h + cw * ch, cw, ch, stride, 4)
+            size = uvBase + (ch - 1) * stride + cw * 4
+        }
+        codec.queueInputBuffer(index, 0, size, ptsUs, 0)
+        drain(codec, isVideo = true, timeoutUs = 0)
+    }
+
+    private fun putPlane(
+        buf: java.nio.ByteBuffer, src: ShortArray, offset: Int, pw: Int, ph: Int, rowStride: Int, pixelStride: Int,
+    ) {
+        val b = buf.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (row in 0 until ph) {
+            var dst = row * rowStride
+            var i = offset + row * pw
+            for (col in 0 until pw) {
+                b.putShort(dst, ((src[i].toInt() and 0x3FF) shl 6).toShort())
+                dst += pixelStride
+                i++
+            }
+        }
+    }
 
     /**
      * The explicit encoder-Surface input request (GPU deliverable F,
@@ -1251,7 +1325,7 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     private fun refillWarmAfterRelease() {
         val p = plan ?: return
         if (p.encoderName != null) return
-        if (p.mime != "video/hevc" || p.bitDepth != 10) return
+        if (p.mime != "video/hevc" || p.bitDepth != 10 || tenBitBufferMode) return
         if (!surfaceInputRequested && !sessionSurfaceMode) return
         // The SAME spec shape createVideoEncoder matches against (the
         // plan's own color tags + rate mode — the 9f95 lesson: a warm

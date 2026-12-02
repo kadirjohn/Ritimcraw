@@ -1002,6 +1002,24 @@ interface Mp4MediaWriter {
     fun writeVideoFrame(ptsUs: Long, i420: ByteArray)
 
     /**
+     * WP 5.9 (docs/HDR_DELIVERY.md): asks for the 10-bit BUFFER input (COLOR_FormatYUVP010) for a 10-bit
+     * plan — the timeline's CPU HDR path, whose frames are real 10-bit samples ([Yuv10]). Call BEFORE
+     * [start]. The default no-op: a writer without it refuses [writeVideoFrame10].
+     */
+    fun requestTenBitBufferInput() {}
+
+    /** WP 5.9: feeds one planar 4:2:0 10-bit frame ([Yuv10] layout) at [ptsUs]. */
+    fun writeVideoFrame10(ptsUs: Long, yuv10: ShortArray) {
+        throw IllegalStateException(
+            Mp4ExportErrors.kotlinMessage(
+                Mp4ExportErrors.STAGE_ENCODE,
+                "this writer has no 10-bit buffer input",
+                "export the project as 709 SDR",
+            )
+        )
+    }
+
+    /**
      * The direct-to-plane offer (commit (c)): dequeues the encoder input
      * buffer and returns its plane geometry so the conversion can write
      * the encoder's memory directly. Null (the default) = this writer

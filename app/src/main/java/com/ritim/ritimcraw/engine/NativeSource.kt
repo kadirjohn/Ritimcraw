@@ -672,6 +672,22 @@ class NativeSource private constructor(
             frameIndex: Int,
         ): ByteArray?
 
+        /** WP 5.9: [nativeProjectStage] with the HDR delivery's output (1 = HLG, 2 = PQ) -> 16-bit signal RGB. */
+        @JvmStatic private external fun nativeProjectStageHdr(
+            workingFrame: ShortArray,
+            width: Int,
+            height: Int,
+            projectChainWire: FloatArray?,
+            filmLut: Long,
+            filmExposureEv: Float,
+            filmStrength: Float,
+            displayEncode: Boolean,
+            filmSpatial: FloatArray?,
+            filmSeed: Int,
+            frameIndex: Int,
+            hdrMode: Int,
+        ): ShortArray?
+
         /** WP 6.3: a film table (direct buffer of size^3*3 float16 bits) -> native handle; 0 = refused. */
         @JvmStatic private external fun nativeFilmLutLoad(halfBuffer: java.nio.ByteBuffer, size: Int, log2Values: Boolean): Long
 
@@ -2153,6 +2169,16 @@ class NativeSource private constructor(
         ): ByteArray? = nativeProjectStage(
             working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode,
             filmSpatial, filmSeed, frameIndex,
+        )
+
+        /** JNI bridge (WP 5.9): see nativeProjectStageHdr. */
+        internal fun jniProjectStageHdr(
+            working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+            filmLut: Long, filmExposureEv: Float, filmStrength: Float, displayEncode: Boolean,
+            filmSpatial: FloatArray?, filmSeed: Int, frameIndex: Int, hdrMode: Int,
+        ): ShortArray? = nativeProjectStageHdr(
+            working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode,
+            filmSpatial, filmSeed, frameIndex, hdrMode,
         )
 
         /** JNI bridge (WP 6.3): see nativeFilmLutLoad / nativeFilmLutFree / nativeFilmStageWorking. */

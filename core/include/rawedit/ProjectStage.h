@@ -82,7 +82,39 @@ struct ProjectOutput {
     };
     Mode mode = Mode::Rec709Oetf;
     OpenDrtSpec drt; // read only for Mode::OpenDrt
+    // WP 5.9 (docs/HDR_DELIVERY.md): the project's HDR delivery. None = the
+    // SDR outputs above, unchanged. Hlg/Pq = the output is a BT.2100 signal
+    // (BT.2020 primaries, HLG or PQ code values 0..1):
+    //   OpenDrt       -> the same OpenDRT at its Hlg1000 / Pq1000 display;
+    //   Rec709Oetf    -> hdrFromSceneLinear709 (BT.2408 scene light);
+    //   DisplayEncode -> hdrFromDisplayLinear709 (film print at 203 nits).
+    enum class Hdr { None, Hlg, Pq };
+    Hdr hdr = Hdr::None;
 };
+
+// BT.2408 reference white: the SDR 100 % level in an HDR signal.
+constexpr float kHdrReferenceWhiteNits = 203.0f;
+// HLG scene light of the 75 % signal (BT.2408 reference white), = 203 nits
+// through the 1000-nit reference OOTF.
+constexpr float kHlgReferenceWhiteScene = 0.26496256f;
+
+// WP 5.9: the HDR twin of the legacy Rec.709 OETF. [rgb] is SCENE-linear
+// Rec.709 (1.0 = the SDR clip level); scaled so 1.0 lands on the BT.2408
+// reference white (HLG scene 0.265 = 75 % signal), primaries to BT.2020,
+// clamped to the HLG scene range (highlights up to ~3.8x SDR white survive),
+// then the HLG OETF — or, for PQ, the BT.2100 HLG reference OOTF at
+// 1000 nits followed by the PQ encode (SDR white = 203 nits). In place.
+void hdrFromSceneLinear709(float rgb[3], ProjectOutput::Hdr hdr);
+
+// WP 5.9: a DISPLAY-referred linear Rec.709 value (a film print, 0..1 =
+// the SDR display range) placed in the HDR signal at the BT.2408 reference
+// white: clamp, BT.2020 primaries, x 203 nits, then the PQ encode or (HLG)
+// the inverse 1000-nit reference OOTF + the HLG OETF. In place.
+void hdrFromDisplayLinear709(float rgb[3], ProjectOutput::Hdr hdr);
+
+// An HDR signal image (0..1) -> 16-bit full-scale codes (clamp, x 65535,
+// round half up), RGB interleaved: the timeline's 10-bit encode tail input.
+void quantizeSignal16(const ImageF& signal, uint16_t* out);
 
 // The project stage on one working frame: [img] is linear Rec.709 (as
 // unpackWorkingDi16 returns it); the project's node chain runs (in DI,

@@ -1324,7 +1324,11 @@
     <string name="create_project_delivery_sdr">709 SDR</string>
     <string name="create_project_delivery_hlg">HLG</string>
     <string name="create_project_delivery_pq">PQ</string>
-    <string name="create_project_delivery_hdr_note">Projeyle kaydedilir. Bu sürümde zaman çizelgesi dışa aktarımı hâlâ 709 SDR üretir.</string>
+    <string name="create_project_delivery_hdr_note">Projeyle kaydedilir. Zaman çizelgesi dışa aktarımı bu HDR biçiminde 10-bit HEVC yazar; önizleme SDR kalır.</string>
+    <string name="timeline_hdr_unsupported_title">HDR dışa aktarım kullanılamıyor</string>
+    <string name="timeline_hdr_unsupported_body">Bu cihaz projenin %1$s teslimini 10-bit HEVC olarak kodlayamıyor. Bu seferlik 709 SDR olarak dışa aktarılsın mı? Proje %1$s teslimini korur.</string>
+    <string name="timeline_hdr_unsupported_sdr">709 SDR olarak aktar</string>
+    <string name="timeline_hdr_unsupported_cancel">İptal</string>
     <string name="create_project_audio">Ses</string>
     <string name="create_project_audio_value">48 kHz — her proje 48 kHz’de karıştırılır</string>
     <string name="create_project_still">Resim süresi</string>
