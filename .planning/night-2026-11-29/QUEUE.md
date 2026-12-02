@@ -273,3 +273,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **LİMİT (03-12, 18:50 sıfırlandı; tik 20:36):** W4.8 (17 dosya), W5.2 (6), W3.1 (1) devam ettirildi. Entegrasyon 5d76d421: Android EXIT 0, masaüstü 53 SUCCESS.
 **WP 4.8 ✅ (03-12):** W4.8 111fba44 → merge **2d35df92**; 5859/0 (worker). MCRAW sesi önizleme/export/waveform'da geri; bağlantısız video klip sesi ATTACHED kuralıyla. **W2.6** (relink, az test) açıldı; çalışanlar W5.2, W3.1, W2.6.
 **HIZLANDIRMA (03-12):** 7.3 + 7.5 çıkarıldı (➖), 6.7 cihaz turuna; çiftler: 1.6+2.5, 4.3+4.6, 5.6+5.7. Tahmin ~8–10 saat.
+**WP 3.1 ✅ (03-12):** W3.1 f9ee6c95 → merge **575e07e4**; 5918/0 (worker). Kabul: 1 video şeridi sınırı (plan tek katman), eski projede sanal ses satırları. **W3.0** (3.0+2.5) açıldı; çalışanlar W5.2, W2.6, W3.0.
