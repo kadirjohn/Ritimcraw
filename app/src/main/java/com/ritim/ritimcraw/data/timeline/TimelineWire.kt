@@ -43,6 +43,19 @@ enum class TimelineIssueCode {
     CLIP_SOURCE_NOT_IN_LIBRARY,
     ORPHAN_METADATA,
     ORPHAN_EXPORT,
+
+    // ---- raised by the clip grade snapshot pass (WP 5.1, ClipGradeSnapshots), never by a plain read
+    /** D14: clips without a grade were given their source's full library grade (one summary line). */
+    GRADE_SNAPSHOT_MIGRATED,
+
+    /** A clip's `grade` could not be read (damaged / newer schema): kept untouched; export uses the library grade. */
+    GRADE_UNREADABLE,
+
+    /** A clip's grade names a LUT whose file is missing: that LUT is bypassed at render. */
+    GRADE_LUT_MISSING,
+
+    /** A clip's grade carries parts this build does not render (unknown node entries / fields, film, ...): kept, not rendered. */
+    GRADE_PART_UNSUPPORTED,
 }
 
 data class TimelineIssue(

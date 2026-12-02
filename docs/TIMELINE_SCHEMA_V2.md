@@ -40,7 +40,7 @@ Global dosyanın kök sürümü **yükseltilmedi** (envanter R1.2 seçenek b): e
 | `track.muted/hidden/solo/locked` | `Boolean` (false) | yalnız true iken yazılır |
 | `clip.kind` | `ClipKind {VIDEO, AUDIO, IMAGE, TEXT}` (VIDEO) | **yer tutucu** — `IMAGE` WP 3.2'den beri yorumlanır (still klip, `docs/STILL_CLIPS.md`), diğerleri yorumlanmaz; tel adı `ClipKind.wire` (Kotlin adına bağlı değil). Bilinmeyen değer → klip karantinaya (§3) |
 | `clip.linkId` | `String?` | bağlı A/V çifti kimliği; **yer tutucu** |
-| `clip.grade` | `JsonValue?` | 5.x'in dolduracağı opak değer; **yer tutucu** |
+| `clip.grade` | `JsonValue?` | WP 5.1: klibin renk snapshot'ı (v2 grade kaydı + `snapshot` üyesi); kayıpsız ağaç, tipli okuma `ClipGradeSnapshots.read` — bkz. `docs/CLIP_GRADE_SNAPSHOT.md` |
 | `clip.transform` | `JsonValue?` | WP 3.3: `ClipTransformWire` ile okunur/yazılır (eksik → FILL = eski export görünümü; bilinmeyen anahtar korunur) — `docs/CLIP_TRANSFORM.md`. Alan opak saklanmaya devam eder |
 | `output.fpsNum/fpsDen` | `Int/Int` (0/0 = tamsayı `fps`/1) | D7 rasyonel fps; aşağıda |
 | `*.extras` | `Map<String, JsonValue>` | okunan ama anlaşılmayan alanlar; aynen geri yazılır |
@@ -144,8 +144,8 @@ Depo eklemeleri: `createWithId(id, ...)` (var olan projeyi asla ezmez; yalnız b
 * Yeni `TimelineClip` alanı eklerken: `TimelineWire` `decodeClip`/`encodeClip` + `extras` çakışmasını (`putIfAbsent`) güncelle; `TimelineSchemaFuzzTest` gözden geçir.
 
 **5.x (renk)**
-* `clip.grade` opak `JsonValue`: 5.1 göçü `ClipGradeV2` snapshot'ını buraya yazar; `TimelineWire` değere dokunmaz, sayı kaynak metni korunur. Sürümü grade nesnesinin kendi `v2` işaretçisi taşır (R5.5); bölüm sürümünü artırmak gerekmez.
-* Göç `grade`'i boş bırakır (D3/R5.1 kararı 5.1'e ait). `grade` var iken `TimelineMp4Exporter` bugün onu görmez.
+* `clip.grade` opak `JsonValue`: 5.1 göçü `ClipGradeV2` snapshot'ını buraya yazar (`docs/CLIP_GRADE_SNAPSHOT.md`); `TimelineWire` değere dokunmaz, sayı kaynak metni korunur. Sürümü grade nesnesinin kendi `v2` işaretçisi + `snapshot.v` taşır (R5.5); bölüm sürümünü artırmak gerekmez.
+* Göç `grade`'i boş bırakır; WP 5.1'in D14 göçü proje açılışında (`ClipGradeSnapshots.store` → `migrate`) boş grade'leri kaynağın tam library grade'iyle doldurur. `TimelineMp4Exporter` WP 5.1'den beri klibin snapshot'ını render eder.
 
 ## 6. Test haritası
 

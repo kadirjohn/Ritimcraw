@@ -16,6 +16,13 @@ import com.ritim.ritimcraw.data.timeline.StageFrame
 import com.ritim.ritimcraw.data.timeline.TimelineExportPlan
 import com.ritim.ritimcraw.data.timeline.TransformMath
 import com.ritim.ritimcraw.data.timeline.TimelineStore
+import com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots
+import com.ritim.ritimcraw.data.timeline.ClipRenderGrade
+import com.ritim.ritimcraw.data.timeline.GradeLibrary
+import com.ritim.ritimcraw.data.grade2.LibraryGrade
+import com.ritim.ritimcraw.data.grade2.toClipGradeV2
+import com.ritim.ritimcraw.data.grade2.toGradeKLenient
+import com.ritim.ritimcraw.ui.editor.ExposureKeyframeUi
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
@@ -111,10 +118,19 @@ class TimelineMp4Exporter(
     private val sources: () -> Map<String, MediaSource>,
     private val fpsMeasured: (String) -> Double?,
     private val frameCount: (String) -> Int?,
-    /** The clip's CURRENT source grade from GradeStore by sourceId. */
+    /**
+     * The source's CURRENT library grade as a flat GradeK (GradeStore.get). Since WP 5.1 a clip renders its
+     * OWN snapshot (docs/CLIP_GRADE_SNAPSHOT.md); this is only the fallback for a clip without one when
+     * [libraryGradeFor] is not wired (its v2 twin: no node chain).
+     */
     private val gradeFor: (String) -> GradeK,
-    /** The LUT path seam (the per-clip export's lutPathFor pattern). */
+    /** The LUT path seam (the per-clip export's lutPathFor pattern); null = the LUT file is missing. */
     private val lutPathFor: (String?) -> String? = { null },
+    /**
+     * (WP 5.1, D14) The source's CURRENT library grade as the FULL v2 value (GradeStore.libraryGrade) — what a
+     * clip without a (readable) snapshot renders, live. Null = derived from [gradeFor].
+     */
+    private val libraryGradeFor: ((String) -> LibraryGrade)? = null,
     /**
      * The image-stabilization analysis seam (S7, brif 2026-11-27): the
      * COMPLETE analysis file path of a source whose grade selects the
@@ -242,14 +258,18 @@ class TimelineMp4Exporter(
         // render.
         val stabAnalyses = HashMap<String, String?>()
         if (com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED) {
-            val placedSources = try {
+            // WP 5.1: the clip's OWN grade (its snapshot) decides, not the source's.
+            val placed = try {
                 TimelineStore.parseTimeline(ref.projectJson)
-                    .clips.mapNotNull { it.sourceId }.toSet()
+                    .clips.filter { it.sourceId != null }
             } catch (e: IllegalArgumentException) {
-                emptySet()
+                emptyList()
             }
-            for (sourceId in placedSources) {
-                val grade = gradeFor(sourceId)
+            val library = gradeLibrary()
+            for (clip in placed) {
+                val sourceId = clip.sourceId!!
+                if (stabAnalyses.containsKey(sourceId)) continue
+                val grade = ClipGradeSnapshots.renderGrade(clip, library).gradeK
                 if (!grade.stabilization ||
                     grade.stabilizationEngine != com.ritim.ritimcraw.engine.StabilizationGate.ENGINE_IMAGE
                 ) continue
@@ -497,6 +517,12 @@ class TimelineMp4Exporter(
             // the legacy geometry); the canvas buffer the compositor path
             // reuses for every frame of the export (allocated on first use).
             val transforms = project.clips.associate { it.id to ClipTransformWire.decode(it.transform) }
+            // (WP 5.1, D14) Each clip's grade: its OWN snapshot, rendered with the full v2 chain (the
+            // library export's exact parameters — see [clipRenderInputs]); resolved once per clip.
+            val library = gradeLibrary()
+            val clipGrades = HashMap<String, ClipRenderInputs>()
+            // Per-source pts, only for clips whose exposure lane is not empty (the lane's time axis).
+            val sourcePts = HashMap<String, LongArray>()
             var canvasBuf: ByteArray? = null
             // (WP 3.2) Decoded stills of this run, by source (null = unreadable).
             val stills = HashMap<String, com.ritim.ritimcraw.data.timeline.StillRaster?>()
@@ -567,10 +593,18 @@ class TimelineMp4Exporter(
                                 }
                                 continue
                             }
-                            val grade = gradeFor(entry.sourceId)
-                            val lutPath = lutPathFor(
-                                if (grade.lutId.isNullOrBlank()) null else grade.lutId,
-                            )
+                            val inputs = clipGrades.getOrPut(entry.clipId) {
+                                clipRenderInputs(project.clip(entry.clipId), entry.clipId, entry.sourceId, library)
+                            }
+                            val grade = inputs.gradeK
+                            val lutPath = inputs.lutPath
+                            val chainWire = inputs.chainWire
+                            val lane = inputs.render.grade.develop.exposureKeys
+                            val laneNeutral = ExposureKeyframeUi.laneIsNeutral(lane)
+                            val lanePts: LongArray? = if (laneNeutral) null else sourcePts.getOrPut(entry.sourceId) {
+                                val n = geometry[entry.sourceId]?.frameCount ?: 0
+                                LongArray(n) { session.framePts(handle, it) }
+                            }
                             // S7 (brif 2026-11-27): the image engine rides
                             // the renderFrame gyroPath slot as the image
                             // argument (the per-clip pipeline's rule). The
@@ -637,8 +671,12 @@ class TimelineMp4Exporter(
                                     // source frame repeats its warp verdict.)
                                     lastRgb
                                 } else {
+                                    // F-16 parity: the lane folds per frame through the SAME pure
+                                    // function the library export uses (an empty lane keeps the grade).
+                                    val frameGrade = if (laneNeutral) grade
+                                    else ExposureKeyframeUi.gradeAtFrame(grade, lane, f, lanePts)
                                     val rendered = session.renderFrame(
-                                        handle, f, grade, lutPath, stabArg,
+                                        handle, f, frameGrade, lutPath, stabArg, chainWire,
                                     )
                                     if (rendered == null) {
                                         // Mid-render failure: this frame
@@ -751,6 +789,66 @@ class TimelineMp4Exporter(
                 audioSession?.close()
             }
         }
+    }
+
+    /** (WP 5.1) What one clip's frames are rendered with (resolved once per clip). */
+    internal class ClipRenderInputs(
+        val render: ClipRenderGrade,
+        val gradeK: GradeK,
+        val lutPath: String?,
+        val chainWire: FloatArray?,
+    )
+
+    /** The library seam the snapshot rules read (live, at run time). */
+    private fun gradeLibrary(): GradeLibrary = GradeLibrary.of(
+        gradeFor = { id -> libraryGradeFor?.invoke(id) ?: LibraryGrade(gradeFor(id).toClipGradeV2()) },
+        lutExists = { id -> lutPathFor(id) != null },
+    )
+
+    /**
+     * (WP 5.1, D14) One clip's render inputs — the SAME parameters the library export derives from a
+     * grade (Mp4Exporter via AppNav: the GradeK view, `lutPathFor(lutId)`, `ExportStore.chainWireFor(v2)`),
+     * here from the clip's snapshot. A legacy-renderer snapshot keeps the pre-5.1 flat path (no chain wire).
+     * Missing LUTs are bypassed with a stage line (never a failed export).
+     */
+    private fun clipRenderInputs(
+        clip: com.ritim.ritimcraw.data.timeline.TimelineClip?,
+        clipId: String,
+        sourceId: String,
+        library: GradeLibrary,
+    ): ClipRenderInputs {
+        val render = if (clip != null) {
+            ClipGradeSnapshots.renderGrade(clip, library)
+        } else {
+            val lib = library.gradeFor(sourceId)
+            val g = ClipGradeSnapshots.withoutMissingNodeLuts(lib.grade, library)
+            ClipRenderGrade(
+                g, g.toGradeKLenient(), lib.legacyRenderer != null,
+                ClipRenderGrade.Origin.LIBRARY_NO_SNAPSHOT, "the clip is not in the snapshot",
+            )
+        }
+        if (render.origin != ClipRenderGrade.Origin.SNAPSHOT) {
+            stageLog?.invoke("timeline grade: clip=$clipId ${render.origin} (${render.note})")
+        }
+        for (id in ClipGradeSnapshots.missingLuts(render.grade, library)) {
+            stageLog?.invoke("timeline grade: clip=$clipId LUT '$id' is missing — bypassed")
+        }
+        val gradeK = render.gradeK
+        val lutId = if (gradeK.lutId.isNullOrBlank()) null else gradeK.lutId
+        val lutPath = lutPathFor(lutId)
+        val chainWire = if (render.legacyRenderer) {
+            stageLog?.invoke("timeline grade: clip=$clipId legacy renderer — flat grade, no node chain")
+            null
+        } else {
+            ExportStore.chainWireFor(render.grade)
+        }
+        if (!render.legacyRenderer && chainWire == null &&
+            (com.ritim.ritimcraw.engine.GradeV2Usage.activeNodes(render.grade).isNotEmpty() ||
+                render.grade.output.mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT)
+        ) {
+            stageLog?.invoke("timeline grade: clip=$clipId the node chain could not be encoded — rendered without it")
+        }
+        return ClipRenderInputs(render, gradeK, lutPath, chainWire)
     }
 
     /**

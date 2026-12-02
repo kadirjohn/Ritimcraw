@@ -330,6 +330,89 @@ sealed interface TimelineEdit {
     }
 
     // -------------------------------------------------------------
+    // WP 5.1: clip grade snapshots
+    // -------------------------------------------------------------
+
+    /**
+     * "Library rengini yeniden al" (WP 5.1, docs/CLIP_GRADE_SNAPSHOT.md): each
+     * clip of [clipIds] that carries a snapshot ([ClipGradeSnapshots.wantsSnapshot])
+     * gets a fresh snapshot of [library]`[sourceId]`, stamped [takenAtMs]. The
+     * library grades are resolved by the caller ([ClipGradeSnapshots.refreshEdit])
+     * so redo re-applies exactly the same values. ONE undo step for the whole set.
+     *
+     * Skipped (unchanged): a clip whose snapshot already IS that library grade
+     * (same value, same revision, same renderer — refreshing it changes nothing,
+     * so nothing is recorded), and a clip whose grade is from a NEWER schema
+     * (read-only, plan D17). A DAMAGED grade is replaced, its old value kept in
+     * the clip's extras as `quarantinedGrade` (nothing is dropped).
+     */
+    data class RefreshGradeFromLibrary(
+        val clipIds: List<String>,
+        val library: Map<String, com.ritim.ritimcraw.data.grade2.LibraryGrade>,
+        val takenAtMs: Long,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val ids = clipIds.toSet()
+            var changed = false
+            val clips = project.clips.map { c ->
+                if (c.id !in ids || !ClipGradeSnapshots.wantsSnapshot(project, c)) return@map c
+                val lib = library[c.sourceId] ?: return@map c
+                val fresh = com.ritim.ritimcraw.data.grade2.ClipGradeSnapshot.of(lib, takenAtMs)
+                when (val r = ClipGradeSnapshots.read(c)) {
+                    is ClipGradeRead.Typed -> {
+                        val s = r.snapshot
+                        if (s.grade == fresh.grade && s.sourceGradeRevision == fresh.sourceGradeRevision &&
+                            s.legacyRenderer == fresh.legacyRenderer
+                        ) return@map c
+                        changed = true
+                        c.copy(grade = ClipGradeSnapshotWire.encode(fresh, previous = c.grade))
+                    }
+                    ClipGradeRead.Absent -> {
+                        changed = true
+                        c.copy(grade = ClipGradeSnapshotWire.encode(fresh))
+                    }
+                    is ClipGradeRead.Unreadable -> {
+                        if (r.newer) return@map c
+                        changed = true
+                        c.copy(
+                            grade = ClipGradeSnapshotWire.encode(fresh),
+                            extras = c.extras + (QUARANTINED_GRADE to r.raw),
+                        )
+                    }
+                }
+            }
+            return if (changed) project.copy(clips = clips) else project
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val ids = clipIds.toSet()
+            return RestoreClipGrades(
+                project.clips.filter { it.id in ids }.associate { it.id to (it.grade to it.extras) },
+            )
+        }
+
+        companion object {
+            /** The extras key a replaced damaged grade is kept under. */
+            const val QUARANTINED_GRADE = "quarantinedGrade"
+        }
+    }
+
+    /** Puts captured clip grades (and extras) back by id. Internal to [RefreshGradeFromLibrary.inverse]. */
+    data class RestoreClipGrades(
+        val grades: Map<String, Pair<com.ritim.ritimcraw.data.project2.JsonValue?, Map<String, com.ritim.ritimcraw.data.project2.JsonValue>>>,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            project.copy(
+                clips = project.clips.map { c ->
+                    val g = grades[c.id] ?: return@map c
+                    c.copy(grade = g.first, extras = g.second)
+                },
+            )
+
+        override fun inverse(project: TimelineProject): TimelineEdit = NoOp
+    }
+
+    // -------------------------------------------------------------
     // F4-1: caption cues
     // -------------------------------------------------------------
 

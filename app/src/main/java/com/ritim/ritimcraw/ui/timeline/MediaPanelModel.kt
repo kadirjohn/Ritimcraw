@@ -337,6 +337,11 @@ data class MediaAddPlan(
  * returns null.
  *
  * Several clips are ONE [TimelineEdit.Batch]: one "Add (N)" = one undo step.
+ *
+ * GRADE (WP 5.1, docs/CLIP_GRADE_SNAPSHOT.md): with [gradeSnapshotFor] wired,
+ * every VIDEO clip copies its source's library grade AT ADD TIME (the audio
+ * half of a pair and audio/still clips carry none). Unwired (null), the clip is
+ * added without one and the snapshot store freezes it at the next save.
  */
 object MediaPanelPlanner {
 
@@ -347,6 +352,7 @@ object MediaPanelPlanner {
         playhead: Double,
         hasAudioPair: (MediaSource) -> Boolean,
         newId: () -> String,
+        gradeSnapshotFor: ((sourceId: String) -> com.ritim.ritimcraw.data.project2.JsonValue?)? = null,
     ): MediaAddPlan? {
         if (!type.addable) return null
         val sources = picked.filter { type.matches(it.kind) && it.access == Access.OK }
@@ -367,6 +373,7 @@ object MediaPanelPlanner {
                         sourceId = s.id,
                         sourceRange = FrameRange(0.0, duration),
                         timelineRange = FrameRange(start, start + duration),
+                        grade = gradeSnapshotFor?.invoke(s.id),
                     )
                     val edit = if (audioTrackId != null && hasAudioPair(s)) {
                         TimelineEdit.AddClipPair(

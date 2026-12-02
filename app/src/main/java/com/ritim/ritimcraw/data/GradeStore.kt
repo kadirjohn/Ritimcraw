@@ -476,6 +476,39 @@ class GradeStore(private val file: File) {
         }
     }
 
+    /**
+     * WP 5.1 (plan D14): the source's library grade as the FULL v2 value a timeline clip snapshot copies — the
+     * same grade the library export renders ([get] for the flat fields, [getV2] for the node chain / output /
+     * exposure lane). A record that is not a v2 record (a v1 flat record, or none) resolves through [get]'s
+     * GradeK and its v2 twin, so a source without a record is the neutral grade. A v2 record whose output mode
+     * this build cannot name is flagged [com.ritim.ritimcraw.data.grade2.LibraryGrade.legacyRenderer]
+     * (docs/CLIP_GRADE_SNAPSHOT.md §Legacy renderer).
+     */
+    fun libraryGrade(sourceId: String): com.ritim.ritimcraw.data.grade2.LibraryGrade {
+        return synchronized(lock) {
+            load()
+            val raw = if (rejectedNewerVersion != null) null else {
+                @Suppress("UNCHECKED_CAST")
+                loadRoot()?.get("grades")
+                    ?.let { it as? Map<String, Any?> }
+                    ?.get(sourceId) as? Map<String, Any?>
+            }
+            if (raw != null && raw["v2"] is Double) {
+                val mode = (raw["output"] as? Map<*, *>)?.get("mode")
+                val known = mode == null ||
+                    mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_LEGACY ||
+                    mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT
+                com.ritim.ritimcraw.data.grade2.LibraryGrade(
+                    grade = com.ritim.ritimcraw.data.grade2.ClipGradeV2.parse(raw),
+                    legacyRenderer = if (known) null
+                    else com.ritim.ritimcraw.data.grade2.ClipGradeSnapshot.LEGACY_RENDERER_FLAT_GRADEK,
+                )
+            } else {
+                com.ritim.ritimcraw.data.grade2.LibraryGrade(get(sourceId).toClipGradeV2())
+            }
+        }
+    }
+
     /** The parsed whole file (the raw carry), or null on IO/parse failure. */
     private fun loadRoot(): Map<String, Any?>? {
         if (!file.exists()) return null
