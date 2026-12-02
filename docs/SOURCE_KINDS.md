@@ -130,7 +130,8 @@ Kapının uygulandığı yerler:
   manifest `audio/*` ekledi; ses ayrıca probe kapısından geçer (ret = sayılan reddedilen dosya).
 - **Depo**: `SourceRepository.import` parmak izinin okuduğu başın ilk 4 KiB'ını aynı tabloyla sınıflar
   (`importKind`): bayt kanıtı AUDIO/IMAGE ad kuralını yener, video dışı kayıt ad kuralıyla videoya dönmez.
-- **Klasörden içe aktarma** yalnız video uzantılarını listeler (değişmedi; 2.3'ün "Klasörden ekle"si genişletir).
+- **Klasörden içe aktarma** (Kitaplık) yalnız video uzantılarını listeler (değişmedi). WP 2.3: medya panelinin
+  Klasör sekmesi aynı tarayıcıyı türün isim kuralıyla (ses/resim) açar ve önce bu kapıdan geçirir (`docs/MEDIA_PANEL.md` §7).
 
 ## 3. Probe
 
@@ -184,7 +185,7 @@ Kapının uygulandığı yerler:
 | Kütüphane dokunma (`SourceKindRules.opensEditor`) | editör | bilgi sheet'i | bilgi sheet'i | bilgi sheet'i |
 | Paylaşım sonrası "editör / timeline" sorusu | sorulur | sorulmaz, "içe aktarıldı" snackbar | sorulmaz | — (paylaşım kapısı reddeder) |
 | Per-klip export (`canExport`) | evet | hayır (editöre girmez) | hayır | hayır |
-| Timeline ekleme diyaloğu (`canAddToTimeline`) | listelenir | **listelenmez** (2.3/4.6) | **listelenmez** (2.3/3.2) | listelenmez |
+| Timeline medya paneli (`canAddToTimeline`, WP 2.3) | eklenir (linked pair) | **eklenir** (bağımsız ses klibi) | listelenir, eklenemez (`IMAGE_CLIPS_ENABLED`, 3.2) | listelenmez |
 | Proxy (`ProxySourceKind.of`, seçim menüsü) | MCRAW/ENCODED | `null` → yok | `null` → yok | `null` → yok |
 | Küçük resim (`ClipThumbnails`) | video motorları | glif, hiçbir şey açılmaz | decoder + PNG | uyarı glifi |
 | `ThumbnailRules.needsThumbnail` | eskisi gibi | her zaman false | eskisi gibi | her zaman false |

@@ -81,6 +81,19 @@ class RitimSheetSourceGuardTest {
     }
 
     @Test
+    fun the_media_panel_is_a_shell_sheet_and_the_old_add_dialog_is_gone() {
+        // WP 2.3: the type picker and the panel both ride RitimSheet (Compact, Tall).
+        val panel = text("timeline/MediaPanelSheet.kt")
+        assertTrue(panel.contains("size = RitimSheetSize.Compact"))
+        assertTrue(panel.contains("size = RitimSheetSize.Tall"))
+        assertFalse(panel.contains("ModalBottomSheet("))
+        assertFalse(panel.contains("AlertDialog("))
+        val screen = text("timeline/TimelineScreen.kt")
+        assertFalse("the old add dialog is removed", screen.contains("TimelineAddDialog"))
+        assertTrue(screen.contains("MediaPanelHost("))
+    }
+
+    @Test
     fun the_share_sheets_use_the_shell_and_the_duplicate_confirm_stays_a_dialog() {
         val nav = text("AppNav.kt")
         assertTrue(nav.contains("title = stringResource(R.string.share_dialog_title)"))

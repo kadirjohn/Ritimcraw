@@ -331,6 +331,27 @@ sealed interface TimelineEdit {
         }
     }
 
+    // -------------------------------------------------------------
+    // WP 2.3: the media panel's multi-add
+    // -------------------------------------------------------------
+
+    /**
+     * Several edits as ONE transaction (WP 2.3: the media panel's
+     * "Add (N)" — N clips, or pairs, placed back to back are one undo
+     * step). Applies [edits] in order, each to the previous result; the
+     * inverse restores the pre-batch project wholesale (the [Retime]
+     * shape), and redo re-applies the same stored edits — their clip ids
+     * are minted once by the caller, so redo recreates the SAME ids.
+     * An empty batch (or one that changes nothing) is a no-op and is not
+     * recorded (the history's same-instance rule).
+     */
+    data class Batch(val edits: List<TimelineEdit>) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            edits.fold(project) { p, e -> e.apply(p) }
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
     /** The null transaction: an inverse with nothing to undo. */
     data object NoOp : TimelineEdit {
         override fun apply(project: TimelineProject) = project

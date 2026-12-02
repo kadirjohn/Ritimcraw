@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.ui.timeline
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -99,6 +100,12 @@ internal fun TimelineToolbar(
                         enabled = item.enabled,
                         width = itemWidth,
                         onClick = { actions.value.onTool(item.action) },
+                        // WP 2.3: Add's long press = the last used media type's panel.
+                        onLongClick = if (item.action == Action.ADD) {
+                            { actions.value.onAddQuick() }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -113,14 +120,17 @@ private val ToolbarHeight = 64.dp
 private val ToolbarItemMinWidth = 72.dp
 
 /** One tool: icon over a short label; the full name rides the semantics. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ToolbarButton(
     action: Action,
     enabled: Boolean,
     width: Dp,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val label = stringResource(toolLabelRes(action))
+    val longClickLabel = if (onLongClick != null) stringResource(R.string.timeline_add_quick) else null
     val fullName = stringResource(toolDescriptionRes(action))
     val color = if (enabled) {
         MaterialTheme.colorScheme.onSurface
@@ -132,7 +142,13 @@ private fun ToolbarButton(
             .width(width)
             .fillMaxHeight()
             .semantics { contentDescription = fullName }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                enabled = enabled,
+                role = Role.Button,
+                onLongClickLabel = longClickLabel,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            )
             .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

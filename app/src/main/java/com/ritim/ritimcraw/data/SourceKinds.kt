@@ -78,10 +78,24 @@ object SourceKindRules {
     fun canExport(kind: SourceKind): Boolean = isVideo(kind)
 
     /**
-     * May be placed on the timeline by the CURRENT add dialog (WP 2.2: none
-     * of the new kinds — audio/image placement is WP 2.3/3.2/4.6's).
+     * WP 3.2's ONE switch for image clips (docs/MEDIA_PANEL.md §6): while
+     * false, the media panel lists the Library's images but its "Add" stays
+     * disabled with the "image clips arrive in the next update" note. WP 3.2
+     * flips this to true (and nothing else in the panel) once the timeline
+     * can render an image clip.
      */
-    fun canAddToTimeline(kind: SourceKind): Boolean = isVideo(kind)
+    const val IMAGE_CLIPS_ENABLED: Boolean = false
+
+    /**
+     * May be placed on the timeline by the media panel (WP 2.3): video
+     * (linked audio pair as before) and audio (a standalone audio clip);
+     * images behind [IMAGE_CLIPS_ENABLED]; an unknown kind never.
+     */
+    fun canAddToTimeline(kind: SourceKind): Boolean = when (kind) {
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.AUDIO -> true
+        SourceKind.IMAGE -> IMAGE_CLIPS_ENABLED
+        SourceKind.UNKNOWN -> false
+    }
 
     /** May get a proxy build (the proxy engines decode video only). */
     fun canProxy(kind: SourceKind): Boolean = isVideo(kind)
