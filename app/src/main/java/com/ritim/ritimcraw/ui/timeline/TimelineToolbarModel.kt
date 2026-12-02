@@ -38,6 +38,8 @@ object TimelineToolbarModel {
         REPLACE_SOURCE,
         /** Move the audio clip to another audio track (free there over its span). */
         MOVE_TRACK,
+        /** WP 5.6: the colour copy / paste sheet (a graded video clip). */
+        COLOR,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -65,6 +67,8 @@ object TimelineToolbarModel {
         val audioEditable: Boolean = true,
         /** WP 4.6: another audio track is free over the audio clip's span. */
         val canMoveTrack: Boolean = false,
+        /** WP 5.6: the selection carries a grade snapshot (colour copy / paste). */
+        val canColor: Boolean = false,
     )
 
     /** The toolbar's items for [state], in display order. */
@@ -110,6 +114,7 @@ object TimelineToolbarModel {
             add(Item(Action.DUPLICATE, enabled = true))
             add(Item(Action.REMOVE, enabled = true))
             if (state.canFrame) add(Item(Action.FRAME, enabled = true))
+            if (state.canColor) add(Item(Action.COLOR, enabled = true))
             if (state.hasAudioHalf) add(Item(Action.AUDIO, enabled = true))
             if (state.linked) add(Item(Action.DETACH, enabled = true))
             add(Item(Action.CAPTIONS, enabled = true))

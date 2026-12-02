@@ -78,8 +78,10 @@ internal fun TimelineToolbar(
     linked: Boolean = false,
     audioEditable: Boolean = true,
     canMoveTrack: Boolean = false,
+    // WP 5.6: the colour copy / paste tool.
+    canColor: Boolean = false,
 ) {
-    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack) {
+    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack, canColor) {
         derivedStateOf {
             TimelineToolbarModel.items(
                 TimelineToolbarModel.State(
@@ -92,6 +94,7 @@ internal fun TimelineToolbar(
                     linked = linked,
                     audioEditable = audioEditable,
                     canMoveTrack = canMoveTrack,
+                    canColor = canColor,
                 ),
             )
         }
@@ -205,6 +208,7 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.DETACH -> R.string.timeline_tool_detach
     Action.REPLACE_SOURCE -> R.string.timeline_tool_replace
     Action.MOVE_TRACK -> R.string.timeline_tool_move_track
+    Action.COLOR -> R.string.timeline_tool_color
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -227,6 +231,7 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.DETACH -> R.string.timeline_audio_detach_desc
     Action.REPLACE_SOURCE -> R.string.timeline_audio_replace_desc
     Action.MOVE_TRACK -> R.string.timeline_audio_move_desc
+    Action.COLOR -> R.string.color_copy_title
 }
 
 @Composable
@@ -249,6 +254,7 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.DETACH -> rememberVectorPainter(AudioGlyphs.detach)
     Action.REPLACE_SOURCE -> rememberVectorPainter(AudioGlyphs.replace)
     Action.MOVE_TRACK -> rememberVectorPainter(AudioGlyphs.moveTrack)
+    Action.COLOR -> painterResource(R.drawable.ic_editor_nav_color)
 }
 
 /** WP 4.6: the audio clip tools' 24-unit stroke glyphs (icons-core has no audio set). */

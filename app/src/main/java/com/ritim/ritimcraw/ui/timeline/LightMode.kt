@@ -152,6 +152,8 @@ internal fun LightModePanel(
     sliderResetActions: SliderResetActions,
     frameBody: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    /** WP 5.6: opens the colour copy / paste sheet (null = hidden). */
+    onColorMenu: (() -> Unit)? = null,
 ) {
     val caps = state.capabilities
     val tabs = LightModeModel.tabs(caps)
@@ -204,6 +206,14 @@ internal fun LightModePanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                 )
+            }
+            if (onColorMenu != null) {
+                androidx.compose.material3.IconButton(onClick = onColorMenu) {
+                    androidx.compose.material3.Icon(
+                        androidx.compose.ui.res.painterResource(R.drawable.ic_editor_nav_color),
+                        contentDescription = stringResource(R.string.color_copy_title),
+                    )
+                }
             }
         }
         // ---- bypass (preview only) + Library badge / refresh ----
