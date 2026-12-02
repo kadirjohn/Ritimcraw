@@ -326,6 +326,8 @@ internal fun TimelineSurface(
     // WP 3.1: the audio section's vertical scroll, SHARED with the header column
     // (the header column takes the swipe; the lanes only follow).
     audioScroll: ScrollState = rememberScrollState(),
+    // WP 1.6: per-source offline look (docs/OFFLINE_MEDIA.md); the clip's length/place never change.
+    offline: Map<String, ClipOffline> = emptyMap(),
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
@@ -391,6 +393,7 @@ internal fun TimelineSurface(
                         waveforms = waveforms,
                         audioProject = audioProject,
                         dimmed = dimmed,
+                        offline = offline,
                     )
                 }
             }
@@ -899,6 +902,7 @@ private fun TimelineTrackLane(
     waveforms: TimelineWaveforms,
     audioProject: AudioProject,
     dimmed: Boolean = false,
+    offline: Map<String, ClipOffline> = emptyMap(),
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
@@ -957,6 +961,7 @@ private fun TimelineTrackLane(
                     } else {
                         ClipAudioState.UNITY
                     },
+                    offline = clip.sourceId?.let { offline[it] },
                 )
             }
         }
@@ -1002,6 +1007,7 @@ private fun ClipBlock(
     showWaveform: Boolean = false,
     waveforms: TimelineWaveforms = TimelineWaveforms.None,
     audioState: ClipAudioState = ClipAudioState.UNITY,
+    offline: ClipOffline? = null,
 ) {
     val density = LocalDensity.current
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
@@ -1030,6 +1036,9 @@ private fun ClipBlock(
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val borderColor = MaterialTheme.colorScheme.primary
+    val hatchColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+    val hatchStepPx = with(density) { 10.dp.toPx() }
+    val hatchStrokePx = with(density) { 2.dp.toPx() }
     val cornerPx = with(density) { BlockCorner.toPx() }
     val strokePx = with(density) { 2.dp.toPx() }
     val fullWidthPx = TimelineGeometry.frameToPx(clip.timelineRange.duration, pxPerFrame)
@@ -1174,20 +1183,41 @@ private fun ClipBlock(
                 // The label sits at the SLICE's start: on a clip wider than
                 // the screen that is the viewport's left edge, so the name
                 // stays readable (the old "sticky label" is inherent now).
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                // WP 1.6: an offline clip reads faded + hatched (over the filmstrip /
+                // waveform, under the label); it stays selectable and editable.
+                if (offline == ClipOffline.OFFLINE) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(fill.copy(alpha = 0.6f))
+                        drawOfflineHatch(hatchColor, hatchStepPx, hatchStrokePx, sliceOffset().toFloat())
+                    }
+                }
+                val labelColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(horizontal = 6.dp),
-                )
+                ) {
+                    // WP 1.6: the offline / unreachable marker before the name.
+                    if (offline != null) {
+                        ClipOfflineIcon(
+                            look = offline,
+                            tint = if (offline == ClipOffline.OFFLINE) MaterialTheme.colorScheme.error else labelColor,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (selected) {
                     TrimHandleZone(
                         description = stringResource(R.string.timeline_trim_start),

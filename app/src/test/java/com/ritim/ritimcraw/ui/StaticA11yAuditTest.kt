@@ -757,6 +757,9 @@ class StaticA11yAuditTest {
         // (WP 2.5 settings sheet, 2026-12-02) 67 -> 66 (-1): the sheet's
         // private OptionRow (its selected-check icon) is gone — the sub-pages
         // now draw the WP 2.4 chip pickers.
-        const val DECORATIVE_NULL_COUNT = 66
+        // (WP 1.6 offline media, 2026-12-03) 66 -> 69 (+3): the missing-media and
+        // read-report banner icons (each beside its own banner Text) and the
+        // preview's "Medya çevrimdışı" card icon (beside the card Text) — decorative.
+        const val DECORATIVE_NULL_COUNT = 69
     }
 }
