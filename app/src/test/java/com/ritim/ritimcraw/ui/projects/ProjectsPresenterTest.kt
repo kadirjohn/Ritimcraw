@@ -147,7 +147,12 @@ class ProjectsPresenterTest {
         assertEquals("srcA", alpha.summary.posterSourceId)
         assertEquals(2_000L, alpha.summary.lengthMs) // 60 frames at 30 fps
         assertEquals(FrameRate(30, 1), alpha.summary.rate)
-        assertEquals(listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.EXPORT_ARCHIVE, RowAction.DELETE), alpha.actions)
+        // FIND_MEDIA joins the menu once the background quick media check has reported the
+        // (fake, missing) sources — it may or may not have landed by now, so it is not pinned here.
+        assertEquals(
+            listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.EXPORT_ARCHIVE, RowAction.DELETE),
+            alpha.actions - RowAction.FIND_MEDIA,
+        )
         assertTrue(p.projects().any { it.summary.id == copy })
     }
 
