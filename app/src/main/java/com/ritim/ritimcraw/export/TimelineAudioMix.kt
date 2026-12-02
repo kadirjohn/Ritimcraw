@@ -22,10 +22,16 @@ import com.ritim.ritimcraw.data.timeline.TrackKind
  *  - [plan]: `AudioPlan.mixPlan` wired to the persisted [AudioProject] (per-clip rows,
  *    AUD-02 link gate: only ATTACHED places; DETACHED / REMOVED / LINKED_EDITED are
  *    silent) and the honest probe rate (no audio track = RATE_UNKNOWN skip, never a
- *    guessed 48 kHz).
+ *    guessed 48 kHz). WP 4.8: a VIDEO clip with NO audio half
+ *    ([AudioPlan.playsOwnAudio]) also places its source's own sound (same link gate;
+ *    a linked pair plays only its audio half — never double audio).
  *  - [trackStates]: the WP 1.2 track flags (`muted`, `solo`) of the AUDIO tracks. The
  *    schema has no per-track gain yet, so every track is 0 dB; the UI that edits the
- *    flags lands in WP 3.1 — this only consumes them.
+ *    flags lands in WP 3.1 — this only consumes them. WP 4.8: VIDEO tracks are listed
+ *    too, with their `muted` flag only (a muted video track silences its clips' own
+ *    sound); a video track's `solo` is NOT an audio solo (it never silences the audio
+ *    tracks) — so a soloed AUDIO track silences the video clips' own sound like any
+ *    other non-soloed track.
  *  - [mixer]: [StreamingAudioMixer] at 48 kHz stereo float with the default
  *    −1 dBFS look-ahead limiter and the master state from the audio project.
  */
@@ -44,17 +50,23 @@ object TimelineAudioMix {
         audio = audio,
         sourceRateHz = { sid -> probe(sid)?.sampleRateHz },
         mixRateHz = mixRateHz,
+        videoOwnAudio = true,
     )
 
     /**
-     * The mixer states of [project]'s AUDIO tracks from the WP 1.2 flags: `muted` and
-     * `solo` as stored, gain 0 dB (no per-track gain in the schema yet). VIDEO tracks are
-     * not listed (no audio clip sits on them).
+     * The mixer states from the WP 1.2 flags, gain 0 dB (no per-track gain in the schema
+     * yet): AUDIO tracks with `muted` and `solo` as stored; VIDEO tracks (WP 4.8: their
+     * clips' own sound) with `muted` only — `solo` false, a picture solo is not an audio
+     * solo. Other track kinds carry no sound and are not listed.
      */
     fun trackStates(project: TimelineProject): List<TrackAudioState> =
-        project.tracks
-            .filter { it.kind == TrackKind.AUDIO }
-            .map { TrackAudioState(trackId = it.id, gainDb = 0f, muted = it.muted, solo = it.solo) }
+        project.tracks.mapNotNull {
+            when (it.kind) {
+                TrackKind.AUDIO -> TrackAudioState(trackId = it.id, gainDb = 0f, muted = it.muted, solo = it.solo)
+                TrackKind.VIDEO -> TrackAudioState(trackId = it.id, gainDb = 0f, muted = it.muted, solo = false)
+                else -> null
+            }
+        }
 
     /** The streaming mixer over [plan] with the shared master/limiter settings. */
     fun mixer(

@@ -44,7 +44,12 @@ class PreviewAudioEngineTest {
     }
 
     private class Sources(private val events: MutableList<String>) : ExportAudioSources {
-        override fun probe(sourceId: String) = AudioTrackInfo(48_000, 1, 48_000L * 5)
+        override fun probe(sourceId: String) =
+            if (sourceId == SILENT) null else AudioTrackInfo(48_000, 1, 48_000L * 5)
+        override fun openRealtime(sourceId: String): ClosablePcmBlockSource {
+            events.add("realtime $sourceId")
+            return open(sourceId)
+        }
         override fun open(sourceId: String): ClosablePcmBlockSource {
             events.add("open $sourceId")
             return object : ClosablePcmBlockSource {
@@ -64,12 +69,23 @@ class PreviewAudioEngineTest {
         }
     }
 
+    /** withAudio: a linked pair (video + its audio half); without: a video of a source with no sound. */
     private fun project(withAudio: Boolean) = TimelineProject(
         output = TimelineOutput(width = 4, height = 4, fps = 30),
         tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0), TimelineTrack("a", TrackKind.AUDIO, 1)),
-        clips = listOf(TimelineClip("va", "v", "s1", FrameRange(0.0, 90.0), FrameRange(0.0, 90.0))) +
-            if (withAudio) listOf(TimelineClip("aa", "a", "s1", FrameRange(0.0, 90.0), FrameRange(0.0, 90.0))) else emptyList(),
+        clips = if (withAudio) {
+            listOf(
+                TimelineClip("va", "v", "s1", FrameRange(0.0, 90.0), FrameRange(0.0, 90.0), linkedAudioId = "aa"),
+                TimelineClip("aa", "a", "s1", FrameRange(0.0, 90.0), FrameRange(0.0, 90.0)),
+            )
+        } else {
+            listOf(TimelineClip("va", "v", SILENT, FrameRange(0.0, 90.0), FrameRange(0.0, 90.0)))
+        },
     )
+
+    private companion object {
+        const val SILENT = "silent"
+    }
 
     private fun waitFor(what: String, cond: () -> Boolean) {
         val deadline = System.nanoTime() + 10_000_000_000L
@@ -96,6 +112,8 @@ class PreviewAudioEngineTest {
         waitFor("the teardown") { sink.released && "provider closed" in events }
         assertTrue(events.contains("open s1"))
         assertTrue(events.contains("close s1"))
+        // WP 4.8: the preview's pool opens through the REAL-TIME door (never a blocking whole-PCM load).
+        assertTrue(events.contains("realtime s1"))
     }
 
     @Test

@@ -1,7 +1,8 @@
 # Ritimcraw — Gerçek zamanlı önizleme sesi (WP 4.4, D15)
 
 Timeline oynatılırken **tüm ses şeridi klipleri** (video kliplerin bağlı sesi + bağımsız AUDIO
-klipleri; still sessiz) export ile **aynı tarifle** gerçek zamanlı karıştırılır ve **tek bir
+klipleri; still sessiz) — WP 4.8'den beri **ses yarısı olmayan video kliplerin kendi sesi** ve
+**MCRAW gömülü sesi** de (§8) — export ile **aynı tarifle** gerçek zamanlı karıştırılır ve **tek bir
 `AudioTrack`** (MODE_STREAM, float, stereo, 48 kHz) üzerinden çalınır. Oynatma saati bu sink'in
 **ses saatidir**: video kareleri ve playhead ondan seçilir. Mixer çekirdeği: `docs/AUDIO_MIXER_CORE.md`;
 decoder bağı ve havuz: `docs/AUDIO_EXPORT.md` §6.
@@ -23,6 +24,8 @@ duyulamadı; tüm karar mantığı host testli, Android tarafı ince bağdır.
 | `ui/timeline/playback/AudioTrackPreviewSink.kt` | **ince Android**: `AudioTrack` float stereo, non-blocking yazma, `getTimestamp`, 32-bit head genişletme | derlenir; cihazda |
 | `ui/timeline/playback/AndroidAudioSystem.kt` | **ince Android**: `AudioFocusRequest`, `ACTION_AUDIO_BECOMING_NOISY`, `AudioDeviceCallback` | derlenir; cihazda |
 | `ui/timeline/TimelineScreen.kt` | motor + odak bağlama, saatle sürülen oynatma döngüsü; eski ses efekti kaldırıldı | — |
+| `export/McrawAudioSources.kt` (WP 4.8) | MCRAW tüm-klip PCM önbelleği (`McrawPcmCache`, 256 MB LRU), `McrawExportAudioSources` (bloklayan + gerçek-zamanlı açılış), `RoutedExportAudioSources` (kapsayıcı türüne göre dal) | `McrawAudioSourcesTest`, `PreviewExportParityTest` |
+| `export/MediaCodecExportAudioSources.kt` (WP 4.8) | **ince Android**: başlık sniff'i ("MOTION " v3), native okuyucu (`NativeMcrawAudioReader`), süreç-geneli önbellek | derlenir; cihazda |
 
 ## 2. Mimari
 
@@ -41,8 +44,10 @@ TimelineScreen (ana iş parçacığı)
 ```
 
 * **Tek sink:** her şey bir `AudioTrack`'e gider; kaynak sayısı ne olursa olsun karışım mixer'dadır.
-* **Kaynaklar:** `MediaCodecExportAudioSources` (export'un MediaExtractor+MediaCodec bağı, probe önbellekli)
-  + tek `PcmSourcePool` (**en çok 3 decoder**, LRU) motorun ömrü boyunca yaşar: proje yeniden kurulunca
+* **Kaynaklar:** `MediaCodecExportAudioSources` (export'un sağlayıcısı, probe önbellekli; WP 4.8'den beri
+  `.mcraw` → native tüm-klip PCM, diğerleri → MediaExtractor+MediaCodec — §8.1)
+  + tek `PcmSourcePool` (**en çok 3 decoder**, LRU; havuz kaynakları **gerçek-zamanlı kapıdan**,
+  `openRealtime`, açar) motorun ömrü boyunca yaşar: proje yeniden kurulunca
   decoder'lar sıcak kalır. Açılamayan/okurken ölen kaynak **sessiz + tek uyarı** (export'taki gibi) ve
   ekran yeniden açılana dek yeniden denenmez. Mixer'ın `missingSources` tanısı klip başına bir kez loglanır.
 * **Render yolu tahsissiz:** tek önceden ayrılmış 512×2 float tampon; mixer'ın blok yolu tahsis etmez.
@@ -137,26 +142,95 @@ Kayıt anındaki ilk "eklendi" bildirimi (zaten bağlı cihazlar) değişim say�
   bayrakları değiştiren UI WP 3.1'de geleceği için bugün kullanıcıya görünen fark yok).
 * **Link durumları** (`AudioProject`): yalnız ATTACHED yerleşir; DETACHED / REMOVED / LINKED_EDITED sessiz —
   ikisinde de `AudioPlan.mixPlan`'ın aynı kapısı.
+* **Kendi sesi kuralı (WP 4.8, §8.2):** ses yarısı olmayan video klibin kaynağının sesi — önizlemede ve
+  export'ta aynı `TimelineAudioMix.plan` (`videoOwnAudio = true`) ile.
 * `PreviewExportParityTest`: aynı proje (bağlı ses + 44.1 kHz mono bağımsız ses + still) için önizleme
   planı == export planı; önizlemenin 512'lik bloklarla render ettiği float'lar export besleyicisinin
   niceleme kuralıyla 16-bit'e çevrilince export'un 1024'lük bloklarıyla **örnek örnek aynı**; mute, solo,
-  REMOVED link ve master mute altında da.
+  REMOVED link ve master mute altında da. **WP 4.8 ekleri:** bağlantısız video klibin kendi sesi (bağlı çiftle
+  aynı örnekler = çift ses yok; REMOVED → sessiz); **MCRAW** bağlı çift + bağlantısız MCRAW klip (sahte native
+  okuyucu, ortak önbellek: kaynak bir kez okunur) örnek örnek aynı; yükleme kuralı (yükleniyor = sessizlik,
+  yüklenince sonraki bloktan devreye girer).
 
-## 8. Eski ses yolunun durumu ve bilinen boşluklar
+## 8. Eski ses yolunun durumu, MCRAW ve kendi sesi (WP 4.8)
 
 * **Timeline'da `EditorAudioPlayback` yolu kapatıldı** (o anki video klibinin kendi sesini tüm-klip PCM ile
   çalan efekt ve denetleyici `TimelineScreen`'den kaldırıldı). **Kütüphanedeki tek-klip editörünün sesi
-  değişmedi** (`ClipEditorScreen` → `EditorAudioPlayback`, dokunulmadı).
-* **MCRAW kaynaklarının gömülü sesi önizlemede de sessiz** — export'ta olduğu gibi (`MediaExtractor` .mcraw
-  açamaz → probe `null` → plan `RATE_UNKNOWN`). Eski yol bunu native tüm-klip PCM ile çalıyordu; bu bir
-  **bilinçli gerileme**: önizleme artık export'un duyulacağını duyurur. Çözüm (ayrı iş): native MCRAW sesini
-  `ExportAudioSources`'a bir `PcmBlockSource` olarak bağlamak — o zaman önizleme ve export birlikte kazanır.
-* **Ses yarısı olmayan eski video klipleri** (metadata'da ses KNOWN değilken eklenmiş, bağlı AUDIO klibi yok)
-  önizlemede de sessiz (export'la aynı). Eskiden kaynak ATTACHED ise çalardı.
+  değişmedi** (`ClipEditorScreen` → `EditorAudioPlayback`, dokunulmadı; WP 4.8 de dokunmadı).
+* WP 4.4'ün bildirdiği iki gerileme (MCRAW sessiz, ses yarısı olmayan eski video klipleri sessiz) **WP 4.8'de
+  giderildi** — önizleme ve export **birlikte** (tek sağlayıcı, tek tarif):
+
+### 8.1 MCRAW gömülü sesi
+
+* **Dal (kaynak türü):** `MediaCodecExportAudioSources` artık bir yönlendiricidir
+  (`RoutedExportAudioSources`): kaynağın ilk 8 baytı MCRAW başlığıysa ("MOTION " + sürüm 3,
+  `MediaSignatures.detect`; kaynak başına bir kez) → **native yol** (`McrawExportAudioSources`), değilse
+  MediaExtractor + MediaCodec. Export, önizleme ve waveform aynı sınıfı kurduğu için üçü birlikte kazanır
+  (`TimelineScreen.kt`'e dokunulmadı).
+* **Native çağrılar (C++ değişmedi):** `nativeAudioInfoForFd` (= `[hız, kanal]`, başlık) ve
+  `nativeReadAudioForFd` (= tüm klibin serpiştirilmiş 16-bit PCM'i) — Kütüphanenin CinemaDNG export'unun
+  kullandığı tek-atımlık fd kapıları (her çağrı kendi geçici native `Source`'unu açar; fd natively dup'lanır).
+  İnce sarmalayıcı: `NativeMcrawAudioReader`; mantık sahte okuyucu arkasında host testli.
+* **Kütüphane = timeline:** Kütüphanenin MP4 export'u MCRAW sesini **ham** olarak yazar (klibin kendi hızı ve
+  kanal düzeni); `nativeAudioNormalize` (BS.1770 loudness) ve `nativeAudioReshape` (remix + resample) **yalnız**
+  iş ayarlarında loudness hedefi / çıkış hızı-kanalı seçilmişse koşar — bunlar teslim tercihidir, klibin sesi
+  değil (tek-klip editörü de ham PCM'i çalar). Timeline da **aynı ham PCM'i** kullanır: normalize/reshape
+  YOK; 48 kHz'e resample ve kanal eşleme mixer'da (WP 4.1). Hız/kanal `nativeAudioInfo*`'dan.
+* **Uzunluk:** MCRAW başlığı ses uzunluğunu vermez → probe kare sayısı `OPEN_ENDED_FRAMES` (2^40); her okuma
+  yerleşimle sınırlıdır, gerçek sonun ötesi sessizlik (PcmBlockSource sözleşmesi) — uzunluk hiç kısa tahmin
+  edilmez. Bloklayan açılış gerçek uzunluğu bildirir (waveform bunu kullanır).
+* **Bellek — tavanlı LRU (karar: 256 MB):** `McrawPcmCache` süreç genelinde **tek**; her kaynağın PCM'i
+  **bir kez** okunur ve önizleme, waveform ve export arasında paylaşılır. Toplam yerleşik PCM ≤ **256 MB**;
+  yeni klip eklenirken en eski kullanılan(lar) bırakılır. Gerekçe: 256 MB ≈ 48 kHz stereo 16-bit'te
+  **~24 dk** (11 MiB/dk) — çok klipli bir timeline'ın kamera çekimleri sıcak kalır. PCM **Java yığını dışında**
+  (doğrudan `ByteBuffer`) tutulur: uygulamada `largeHeap` yok ve ~256 MB'lık Java yığın sınırıyla yarışmamalı.
+  Tavandan büyük **tek** klip yüklenmez (sessiz + uyarı; sınır bozulmaz). Bırakılmış ama hâlâ açık bir
+  kaynağın tuttuğu kayıt o kaynak kapanınca serbest kalır (havuzlar en çok 3 açık tutar) → en kötü durum
+  tavan + birkaç açık klip. Yükleme sırasında geçici olarak bir klibin PCM'i Java yığınında da bulunur
+  (JNI dizisi; tek yükleyici iş parçacığı → aynı anda en çok bir klip).
+* **Yükleme kuralı (besleyici bloklanmaz):** native okuma yalnız **tek** "ritim-mcraw-audio" iş parçacığında.
+  Önizleme havuzu kaynakları `openRealtime` ile açar: kaynak hemen döner; PCM yerleşik değilse yükleme başlar
+  ve o kaynak **yüklenene kadar sessizlik** okur; yükleme biter bitmez **sonraki bloktan** gerçek örneklerle
+  devreye girer (başlangıçta küçük bir tık olabilir; geçiş yumuşatılmaz). Yükleme başarısızsa sonraki okuma
+  hata atar → havuz kaynağı başarısız sayar (tek uyarı, sessiz, ekran yeniden açılana dek yeniden denenmez;
+  önbellek başarısızlığı hatırlamaz — yeni ekran yeniden dener).
+  **İleri bakış:** `PreviewMix.render` start/seek'te ve sonra her 1 s'de bir, imleçten itibaren **10 s** içinde
+  çalacak klipleri `prefetch` ile ipucu verir → yükleme oynatma kafası gelmeden başlar (tahsissiz döngü;
+  yerleşik/yüklenen kaynak için yalnız bir harita bakışı).
+  Export ve waveform `open` ile **bloklayarak** bekler (zaman aşımı 120 s → kaynak sessiz + uyarı).
+* **Waveform:** `.mcraw` artık waveform alır — aynı sağlayıcı, bloklayan açılış (`docs/WAVEFORM.md`).
+
+### 8.2 Ses yarısı olmayan video klipler ("ses ekli")
+
+`AudioPlan.playsOwnAudio` + `mixPlan(videoOwnAudio = true)` (`TimelineAudioMix.plan` her zaman açar):
+
+| Video klibi (VIDEO şeridinde, `kind = VIDEO`, kaynağı var) | Karışıma giren |
+| --- | --- |
+| `linkedAudioId == null`, kaynakta ses var, link **ATTACHED** (varsayılan) | **klibin kendi sesi** — klibin zaman aralığı ve kaynak ofsetiyle, ses klibiyle birebir aynı yerleşim (`placementOf`), `boundVideoId` = kendisi, şerit = video şeridi |
+| link DETACHED / REMOVED / LINKED_EDITED | hiçbir şey (uyarısız) |
+| bağlı ses yarısı **var** (`linkedAudioId` → AUDIO klibi) | **yalnız ses yarısı** — çift ses YOK |
+| `linkedAudioId` sarkıyor (yarı tek başına silinmiş) veya göç kaydı `extras.droppedLinkedAudioId` | hiçbir şey — **silinen ses geri gelmez** (karar) |
+| kaynakta ses izi yok / still (`IMAGE`) / metin | hiçbir şey, **uyarı yok** (istenen bir ses yoktu) |
+
+* Şerit kuralı: video şeridinin `muted` bayrağı kendi kliplerinin sesini susturur; video şeridinin `solo`'su
+  ses solosu **değildir** (ses şeritlerini susturmaz); bir ses şeridi solo'daysa video kliplerin kendi sesi de
+  (solo olmayan her şerit gibi) susar. Kazanç/pan/fade: klip kimliğine göre `AudioClip` satırı (yoksa birim).
+* Klip hızı: şemada `sourceRange` ve `timelineRange` süreleri eşittir (hız alanı yok) — yerleşim ses klibiyle
+  aynı kuralla; bir hız alanı gelirse ikisi birlikte değişir.
+* **Davranış değişikliği (D14 ruhu: Kütüphanede duyulan = timeline'da duyulan):** bu klipler artık hem
+  önizlemede hem **export'ta** ses getirir (WP 4.2–4.4 export'u onları sessiz yazıyordu). Yalnız video
+  kliplerden oluşan, kaynaklarında ses olan bir proje artık **sesli** MP4 üretir.
+
+### 8.3 Kalan bilinen boşluklar
+
 * Başarısız kaynak ekran yeniden açılana dek sessiz kalır (havuzun hata hafızası).
 * Kazanç değişimi yumuşatılmaz (mixer `setTracks` anlık); bayrak UI'ı gelince (3.1) değişim zaten oynatmayı
   yeniden başlatır (plan değişimi → yeniden doldurma).
 * Çok uzun oynatmada (≈ 24,8 saat) 32-bit head sayacı genişletmesi testsiz (cihaz bağında).
+* MCRAW yüklemesi bitene kadar o klip sessiz (ileri bakış bunu çoğunlukla gizler; doğrudan uzun bir MCRAW
+  klibin ortasına seek edip play'e basınca ilk yükleme süresi kadar sessizlik duyulur). Geçişte fade yok.
+* Bellek baskısında (`onTrimMemory`) önbellek kendiliğinden boşaltılmaz (tavan yine geçerli).
+* Video şeridindeki kendi sesin waveform'u yok (waveform yalnız AUDIO şeridi bloklarında çizilir).
 
 ## 9. Cihazda doğrulanacaklar
 
@@ -172,10 +246,20 @@ Kayıt anındaki ilk "eklendi" bildirimi (zaten bağlı cihazlar) değişim say�
 * **Flush'ta head sayacı:** platformun davranışı (sıfırlıyor mu) — saat iki durumu da destekliyor.
 * `AudioTimestamp`'ın ilk geçerli olduğu an ve `playbackHeadPosition` tahminiyle farkı (görüntü tutması).
 * Mute/solo bayraklarıyla (elle düzenlenmiş project.json) önizleme = export dinleme karşılaştırması.
+* **WP 4.8 — MCRAW:** gerçek `.mcraw` çekimin gömülü sesi timeline önizlemesinde ve export'ta Kütüphane
+  editöründe duyulanla **aynı** mı (seviye, hız, kanal; A/V hizası — ses örnek 0 = klibin ilk karesi
+  varsayımı); `nativeReadAudioForFd` süresi (uzun klipte yükleme kaç ms/s), ileri bakışın klip başındaki
+  sessizliği gizleyip gizlemediği, seek sonrası yükleme sessizliği ve yüklenme anındaki tık; 256 MB tavanda
+  çok klipli projede bellek (native heap) ve LRU tahliyesi; sniff'in SAF/`content://` URI'lerinde çalışması;
+  önizleme + waveform + export'un aynı anda farklı native `Source` açmasının (ayrı iş parçacıkları) güvenli
+  olduğu.
+* **WP 4.8 — bağlantısız video:** eski (ses yarısı olmayan) bir video klibinin sesi önizlemede ve export'ta
+  çalıyor mu; bağlı çiftte çift ses olmadığı; ses yarısı silinmiş klibin sessiz kaldığı; DETACHED/REMOVED.
 
 ## 10. Testler
 
 `TransportClockTest` (17), `PreviewFeederCoreTest` (16), `AudioFocusCoordinatorTest` (10),
-`TimelinePlaybackTest` (4), `PreviewExportParityTest` (6), `PreviewAudioEngineTest` (3, gerçek besleyici
-iş parçacığı + sahteler). Export tarafının mevcut testleri (`AudioExportPlannerTest`,
+`TimelinePlaybackTest` (4), `PreviewExportParityTest` (9; WP 4.8 +3: bağlantısız video kendi sesi / çift ses
+yok / REMOVED, MCRAW parity, MCRAW yükleme kuralı), `PreviewAudioEngineTest` (3, gerçek besleyici iş parçacığı +
+sahteler; gerçek-zamanlı kapı), `McrawAudioSourcesTest` (1: önbellek bellek tavanı / LRU). Export tarafının mevcut testleri (`AudioExportPlannerTest`,
 `TimelineMp4ExporterTest`, `MediaPanelAudioExportTest`, …) değişmeden yeşil.

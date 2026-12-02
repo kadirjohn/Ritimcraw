@@ -165,10 +165,12 @@ class PreviewAudioEngine(
                 val p = pool ?: PcmSourcePool(
                     maxOpen = maxOpenDecoders,
                     probe = { prov.probe(it) },
-                    factory = { prov.open(it) },
+                    // WP 4.8: the real-time open — a whole-PCM source (MCRAW) never blocks
+                    // this thread: silent until its background load lands, then audible.
+                    factory = { prov.openRealtime(it) },
                     onWarning = log,
                 ).also { pool = it }
-                PreviewMix.build(next, { prov.probe(it) }, p)
+                PreviewMix.build(next, { prov.probe(it) }, p, prefetch = { prov.prefetch(it) })
             } catch (t: Throwable) {
                 log("preview audio: the mix could not be built (${t.message ?: t.javaClass.simpleName}) — silent")
                 null

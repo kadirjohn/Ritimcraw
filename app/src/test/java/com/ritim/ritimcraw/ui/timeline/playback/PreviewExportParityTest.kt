@@ -17,6 +17,11 @@ import com.ritim.ritimcraw.export.AudioExportPrep
 import com.ritim.ritimcraw.export.AudioTrackInfo
 import com.ritim.ritimcraw.export.ClosablePcmBlockSource
 import com.ritim.ritimcraw.export.ExportAudioSources
+import com.ritim.ritimcraw.export.McrawAudioFormat
+import com.ritim.ritimcraw.export.McrawAudioReader
+import com.ritim.ritimcraw.export.McrawExportAudioSources
+import com.ritim.ritimcraw.export.McrawPcmCache
+import com.ritim.ritimcraw.export.RoutedExportAudioSources
 import com.ritim.ritimcraw.export.PcmSourcePool
 import com.ritim.ritimcraw.export.TimelineAudioMix
 import kotlin.math.PI
@@ -82,8 +87,12 @@ class PreviewExportParityTest {
 
     private class Result(val previewPlanPlaced: List<String>, val preview: ShortArray, val export: ShortArray)
 
-    private fun both(p: TimelineProject, audio: AudioProject = AudioProject()): Result {
-        val sources = Sources()
+    private fun both(
+        p: TimelineProject,
+        audio: AudioProject = AudioProject(),
+        newSources: () -> ExportAudioSources = { Sources() },
+    ): Result {
+        val sources = newSources()
         // Export: the WP 4.2 planner, tracks from the project's own flags (the default).
         val prep = AudioExportPlanner.prepare(p, audio, totalFrames = 60, fps = 30, sources = sources)
         val exportPcm = ArrayList<Short>()
@@ -95,9 +104,12 @@ class PreviewExportParityTest {
             is AudioExportPrep.VideoOnly -> null
         }
         // Preview: the WP 4.4 mix over its own pool, rendered in the feeder's 512-frame blocks.
-        val previewSources = Sources()
-        val pool = PcmSourcePool(3, { previewSources.probe(it) }, { previewSources.open(it) })
-        val mix = PreviewMix.build(PreviewMixInput(p, audio), { previewSources.probe(it) }, pool)
+        val previewSources = newSources()
+        // The engine's wiring: the pool opens through the real-time door (WP 4.8).
+        val pool = PcmSourcePool(3, { previewSources.probe(it) }, { previewSources.openRealtime(it) })
+        val mix = PreviewMix.build(
+            PreviewMixInput(p, audio), { previewSources.probe(it) }, pool, prefetch = { previewSources.prefetch(it) },
+        )
         if (exportPlan != null) assertEquals(exportPlan, mix.plan)
         val total = mix.endSample.toInt()
         val floats = FloatArray(512 * 2)
@@ -172,10 +184,110 @@ class PreviewExportParityTest {
         val states = TimelineAudioMix.trackStates(project(a1Muted = true, a2Solo = true))
         assertEquals(
             listOf(
+                // WP 4.8: the video track joins with its mute flag (its clips' own sound); never a solo.
+                TrackAudioState("v", 0f, muted = false, solo = false),
                 TrackAudioState("a1", 0f, muted = true, solo = false),
                 TrackAudioState("a2", 0f, muted = false, solo = true),
             ),
             states,
         )
+    }
+
+    // ------------------------------------------------------------------ WP 4.8
+
+    /** An unlinked video clip "vo" (s1, no audio half) on v + the independent ab (s2) on a2. */
+    private fun unlinkedProject(): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(
+                TimelineTrack("v", TrackKind.VIDEO, 0),
+                TimelineTrack("a2", TrackKind.AUDIO, 2),
+            ),
+            clips = listOf(
+                TimelineClip("vo", "v", "s1", FrameRange(0.0, 40.0), FrameRange(0.0, 40.0)),
+                TimelineClip("ab", "a2", "s2", FrameRange(5.0, 50.0), FrameRange(10.0, 55.0), kind = ClipKind.AUDIO),
+            ),
+        )
+
+    @Test
+    fun an_unlinked_video_clip_plays_its_own_sound_once_in_both() {
+        val r = both(unlinkedProject())
+        assertEquals(listOf("vo", "ab"), r.previewPlanPlaced)
+        assertArrayEquals(r.export, r.preview)
+        assertTrue(peak(r.preview, 0, 16_000) > 10_000)
+        // project(): va (s1) is LINKED to aa (s1) -> only aa plays. Before ab both carry the same single
+        // 0.45 sine — a double sound would be ~2x. A removed link keeps the unlinked clip silent.
+        val pair = both(project())
+        assertArrayEquals(pair.preview.copyOfRange(0, 16_000 * 2), r.preview.copyOfRange(0, 16_000 * 2))
+        val removed = both(unlinkedProject(), AudioProject(links = mapOf("s1" to AudioLinkRecord(AudioLinkState.REMOVED))))
+        assertEquals(listOf("ab"), removed.previewPlanPlaced)
+        assertEquals(0, peak(removed.preview, 0, 16_000))
+    }
+
+    /** "m1" = a .mcraw: 48 kHz stereo embedded audio, read whole through the native seam (a fake reader here). */
+    private class FakeMcrawReader : McrawAudioReader {
+        val format = McrawAudioFormat(48_000, 2)
+        val pcm = ShortArray(48_000 * 4 * 2) { i -> (0.4 * 32767 * sin(2 * PI * 300.0 * (i / 2) / 48_000)).toInt().toShort() }
+        override fun info(uri: String) = if (uri == "file:m1") format else null
+        override fun readAll(uri: String) = if (uri == "file:m1") pcm else null
+    }
+
+    private fun mcrawRouted(cache: McrawPcmCache): () -> ExportAudioSources = {
+        RoutedExportAudioSources(
+            isMcraw = { it == "m1" },
+            mcraw = McrawExportAudioSources(cache) { sid -> "file:$sid" },
+            other = Sources(),
+        )
+    }
+
+    /** A linked MCRAW pair (vm -> am) + an unlinked MCRAW clip vm2 + the 44.1 kHz independent ab. */
+    private fun mcrawProject(): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(
+                TimelineTrack("v", TrackKind.VIDEO, 0),
+                TimelineTrack("a1", TrackKind.AUDIO, 1),
+                TimelineTrack("a2", TrackKind.AUDIO, 2),
+            ),
+            clips = listOf(
+                TimelineClip("vm", "v", "m1", FrameRange(0.0, 30.0), FrameRange(0.0, 30.0), linkedAudioId = "am"),
+                TimelineClip("am", "a1", "m1", FrameRange(0.0, 30.0), FrameRange(0.0, 30.0)),
+                TimelineClip("vm2", "v", "m1", FrameRange(60.0, 90.0), FrameRange(30.0, 60.0)),
+                TimelineClip("ab", "a2", "s2", FrameRange(5.0, 50.0), FrameRange(10.0, 55.0), kind = ClipKind.AUDIO),
+            ),
+        )
+
+    @Test
+    fun mcraw_embedded_audio_mixes_identically_in_preview_and_export() {
+        // A resident cache (direct loader): the preview's real-time source reads at once, so the
+        // two sides must agree sample for sample (the loading window is the next test's subject).
+        val cache = McrawPcmCache(FakeMcrawReader(), { it.run() })
+        val r = both(mcrawProject(), newSources = mcrawRouted(cache))
+        assertEquals(listOf("am", "ab", "vm2"), r.previewPlanPlaced)
+        assertArrayEquals(r.export, r.preview)
+        assertTrue(peak(r.preview, 0, 16_000) > 10_000) // the MCRAW pair's sound (was silent before WP 4.8)
+        assertTrue(peak(r.preview, 88_000, 96_000) > 5_000) // after ab: only the unlinked MCRAW clip's own sound
+        assertEquals(1, cache.loadsStarted) // read once, shared by export and preview
+    }
+
+    @Test
+    fun a_loading_mcraw_source_is_silent_in_the_preview_and_joins_once_loaded() {
+        val queue = java.util.ArrayDeque<Runnable>()
+        val cache = McrawPcmCache(FakeMcrawReader(), { queue.add(it) })
+        val sources = mcrawRouted(cache)()
+        val pool = PcmSourcePool(3, { sources.probe(it) }, { sources.openRealtime(it) })
+        val mix = PreviewMix.build(
+            PreviewMixInput(mcrawProject(), AudioProject()), { sources.probe(it) }, pool, prefetch = { sources.prefetch(it) },
+        )
+        val out = FloatArray(512 * 2)
+        mix.reset()
+        mix.render(0, 512, out) // the look-ahead hint started the load; it has not landed
+        assertEquals(1, cache.loadsStarted)
+        assertEquals(0f, out.maxOf { kotlin.math.abs(it) }) // LOADING = silence, never a block on this thread
+        while (queue.isNotEmpty()) queue.poll()!!.run() // the loader thread lands the PCM
+        mix.render(512, 512, out)
+        assertTrue(out.maxOf { kotlin.math.abs(it) } > 0.1f) // JOINED from the next block on
+        assertTrue(pool.failedSources.isEmpty())
+        pool.close()
     }
 }
