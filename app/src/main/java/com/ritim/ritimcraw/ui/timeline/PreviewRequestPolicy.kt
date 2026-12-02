@@ -39,8 +39,12 @@ import kotlin.math.abs
  */
 class PreviewRequestPolicy(private val quietMs: Long = SETTLE_QUIET_MS) {
 
-    /** What to render: the source's clip identity + the source frame. */
-    data class Target(val sourceId: String, val sourceFrame: Int)
+    /**
+     * What to render: the source's clip identity + the source frame + (WP 5.3) the colour key — the
+     * clip/project grade's render-cache part (TimelinePreviewColor): a colour change is a new target, so
+     * a frame rendered with the old grade is never shown as current.
+     */
+    data class Target(val sourceId: String, val sourceFrame: Int, val colorKey: Int = 0)
 
     /**
      * The render tiers, cheapest first (the order is the quality order the

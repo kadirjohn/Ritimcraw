@@ -3346,6 +3346,9 @@ fun AppNav(
                     sources = sources,
                     metadata = stores.metadata,
                     audio = lease.audio,
+                    // WP 5.3: the preview renders each clip with the export's colour (same seams).
+                    gradeLibrary = gradeLibrary,
+                    lutPathFor = { id -> stores.luts.pathFor(id) },
                     // The preview's seams (the editor's sourceFdProvider /
                     // sourceMime pattern): a FRESH read-only fd per open
                     // and the content type for the MCRAW/ENCODED decision.
