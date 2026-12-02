@@ -1141,6 +1141,21 @@
     <string name="node_curve_r">Kırmızı</string>
     <string name="node_curve_g">Yeşil</string>
     <string name="node_curve_b">Mavi</string>
+    <string name="node_curve_rgb">RGB</string>
+    <string name="node_hsl_hue_hue_short">T/T</string>
+    <string name="node_hsl_hue_sat_short">T/D</string>
+    <string name="node_hsl_hue_lum_short">T/P</string>
+    <string name="node_hsl_lum_sat_short">P/D</string>
+    <string name="node_hsl_hue_hue">Ton – Ton</string>
+    <string name="node_hsl_hue_sat">Ton – Doygunluk</string>
+    <string name="node_hsl_hue_lum">Ton – Parlaklık</string>
+    <string name="node_hsl_lum_sat">Parlaklık – Doygunluk</string>
+    <string name="node_hsl_canvas_desc">%1$s eğrisi, nokta eklemek ya da taşımak için sürükleyin, silmek için noktaya çift dokunun, sıfırlamak için boş yere çift dokunun</string>
+    <string name="timeline_scope_luma">Luma</string>
+    <string name="timeline_scope_parade">Parade</string>
+    <string name="timeline_scope_vector">Vektör</string>
+    <string name="editor_scope_vectorscope">Vektörskop</string>
+    <string name="editor_scope_vector_caption">Önizleme · BT.709 · %75 hedefler</string>
     <string name="node_curve_reset">Eğriyi sıfırla</string>
     <string name="node_curve_canvas_desc">%1$s eğrisi, biçimlendirmek için noktaları sürükleyin, sıfırlamak için boş yere çift dokunun</string>
     <!-- F1-8d: node LUT sayfası (Türkçe metinler sahibin gözden geçirmesine açık) -->

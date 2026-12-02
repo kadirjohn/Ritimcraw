@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
+import com.ritim.ritimcraw.data.grade2.HslCurveKind
 import com.ritim.ritimcraw.data.grade2.NodeListOps
 import java.util.Locale
 
@@ -105,6 +106,7 @@ internal fun NodesBody(
         var tab by rememberSaveable { mutableStateOf(NodeTab.WHEELS) }
         var wheel by rememberSaveable { mutableStateOf(NodeWheelId.LIFT) }
         var curve by rememberSaveable { mutableStateOf(NodeCurveId.Y) }
+        var hslCurve by rememberSaveable { mutableStateOf<HslCurveKind?>(null) }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SegmentedChoice(
                 labels = listOf(
@@ -134,6 +136,8 @@ internal fun NodesBody(
                 onCurveSelect = { curve = it },
                 onNodeChange = { edit(it) },
                 onDragActiveChange = onDragActiveChange,
+                hsl = hslCurve,
+                onHslSelect = { hslCurve = it },
             )
             return@Column
         }

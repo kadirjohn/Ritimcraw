@@ -324,6 +324,42 @@ TEST_CASE("golden (e1): curves (Y + per-channel)") {
     golden::checkGolden("nodes_curves", img, kLinearTol);
 }
 
+TEST_CASE("golden (e5): WP 5.8 HSL curves - neutral is bit-identical, one graded case") {
+    // A node whose HSL curves are all on the 0.5 line is NEUTRAL: skipped,
+    // the frame is bit-identical (the "neutral = same bytes" contract).
+    {
+        GradeNode flat;
+        flat.hsl[kHslHueHue].points = {{0.1f, 0.5f}, {0.6f, 0.5f}};
+        flat.hsl[kHslLumSat].points = {{0.5f, 0.5f}};
+        CHECK_FALSE(flat.hasHsl());
+        CHECK(flat.isNeutral());
+        ImageF img = source();
+        const ImageF in = img;
+        REQUIRE(applyNodes(img, &flat, 1));
+        CHECK(img.rgb == in.rgb);
+        // ...and next to a live knob the flat curves change nothing either.
+        GradeNode a;
+        a.sat = 1.2f;
+        GradeNode b = a;
+        b.hsl[kHslHueSat].points = {{0.3f, 0.5f}};
+        ImageF ia = source(), ib = source();
+        REQUIRE(applyNodes(ia, &a, 1));
+        REQUIRE(applyNodes(ib, &b, 1));
+        CHECK(ia.rgb == ib.rgb);
+    }
+    // The graded case: all four curves live (periodic hue axes with a
+    // point near the wrap, a clamped Lum axis).
+    GradeNode n;
+    n.hsl[kHslHueHue].points = {{0.02f, 0.62f}, {0.33f, 0.42f}, {0.66f, 0.5f}};
+    n.hsl[kHslHueSat].points = {{0.0f, 0.5f}, {0.17f, 0.75f}, {0.5f, 0.3f}, {0.9f, 0.55f}};
+    n.hsl[kHslHueLum].points = {{0.08f, 0.6f}, {0.6f, 0.4f}};
+    n.hsl[kHslLumSat].points = {{0.0f, 0.2f}, {0.4f, 0.5f}, {1.0f, 0.35f}};
+    REQUIRE(n.hasHsl());
+    ImageF img = source();
+    REQUIRE(applyNodes(img, &n, 1));
+    golden::checkGolden("nodes_hsl_curves", img, kLinearTol);
+}
+
 TEST_CASE("golden (e2): node LUT through the managed binding (sRGB-encoded look)") {
     const Lut look = syntheticLook();
     GradeNode n;

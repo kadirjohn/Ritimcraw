@@ -2,6 +2,7 @@ package com.ritim.ritimcraw.engine
 
 import com.ritim.ritimcraw.data.grade2.ClipGradeV2
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
+import com.ritim.ritimcraw.data.grade2.HslCurveKind
 import com.ritim.ritimcraw.data.grade2.NodeCurveV2
 import com.ritim.ritimcraw.data.grade2.NodeWheelV2
 import com.ritim.ritimcraw.data.grade2.OutputTransformV2
@@ -54,7 +55,8 @@ import com.ritim.ritimcraw.data.grade2.OutputTransformV2
  *     with hasCurves=1:
  *     per node: [channelMask, then per PRESENT channel in Y,R,G,B
  *     order: pointCount, x0, y0, x1, y1, ...] — channelMask is the bit
- *     set of the NON-identity channels (Y=1, R=2, G=4, B=8); identity
+ *     set of the NON-identity channels (Y=1, R=2, G=4, B=8; WP 5.8 HSL
+ *     curves HueHue=16, HueSat=32, HueLum=64, LumSat=128, 1+ points); identity
  *     channels (the two-point [[0,0],[1,1]] default) SKIP the block
  *     (nodeCurveTable's identity output makes a skipped channel == an
  *     identity one), so [2] counts only the pairs actually carried.
@@ -111,6 +113,10 @@ object NodeChainWire {
     const val SLOT_OUT_GREY = 4
     const val SLOT_OUT_DISPLAY = 5
 
+    /** WP 5.8: the first HSL curve's mask bit (Y=1 R=2 G=4 B=8, then HueHue=16 … LumSat=128; NodeChainWire.h). */
+    const val HSL_MASK_BASE = 16
+    const val CURVE_MASK_MAX = 255
+
     /** The N1 caps (rawedit kMaxNodes; the LUT cap rides the refused leg). */
     const val MAX_NODES = 8
 
@@ -142,18 +148,22 @@ object NodeChainWire {
         // channel [count, pairs...]] in Y,R,G,B order; identity channels
         // skip (core's nodeCurveTable is the identity over 0..1 for them
         // either way).
-        data class Chan(val maskBit: Int, val label: String, val curve: NodeCurveV2)
+        // WP 5.8: the HSL curves ride the SAME block on mask bits 16..128 (HslCurveKind order), one or more
+        // points each; neutral ones skip, so a chain without HSL curves encodes byte-identically.
+        data class Chan(val maskBit: Int, val label: String, val curve: NodeCurveV2, val minPoints: Int = 2)
         val curveChannels = ArrayList<List<Chan>>(nodes.size)
         var pairTotal = 0
         for (n in nodes) {
             val chans = listOf(
                 Chan(1, "curveY", n.curveY), Chan(2, "curveR", n.curveR),
                 Chan(4, "curveG", n.curveG), Chan(8, "curveB", n.curveB),
-            ).filter { !it.curve.isIdentity() }
+            ).filter { !it.curve.isIdentity() } + HslCurveKind.entries
+                .filter { !n.hsl(it).isNeutral() }
+                .map { Chan(HSL_MASK_BASE shl it.ordinal, it.wireKey, NodeCurveV2(n.hsl(it).points), minPoints = 1) }
             curveChannels += chans
             for (c in chans) {
-                if (c.curve.points.size < 2 || c.curve.points.size > 64) {
-                    refuse("node chain wire: curve ${c.label} has ${c.curve.points.size} control points (min 2, max 64)")
+                if (c.curve.points.size < c.minPoints || c.curve.points.size > 64) {
+                    refuse("node chain wire: curve ${c.label} has ${c.curve.points.size} control points (min ${c.minPoints}, max 64)")
                 }
                 pairTotal += c.curve.points.size
             }
@@ -190,9 +200,7 @@ object NodeChainWire {
             wheel(SLOT_LOG_HI, n.logHi)
             out[b + SLOT_LOG_LOW] = n.logLow
             out[b + SLOT_LOG_HIGH] = n.logHigh
-            out[b + SLOT_HAS_CURVES] = if (n.curveY.isIdentity() && n.curveR.isIdentity() &&
-                n.curveG.isIdentity() && n.curveB.isIdentity()
-            ) 0.0f else 1.0f
+            out[b + SLOT_HAS_CURVES] = if (curveChannels[i].isEmpty()) 0.0f else 1.0f
             out[b + SLOT_HAS_LUT] = if (lutHandles[i] > 0) 1.0f else 0.0f
             out[b + SLOT_LUT_MIX] = n.lutMix.coerceIn(0f, 1f)
             out[b + SLOT_LUT_HANDLE] = lutHandles[i].toFloat()

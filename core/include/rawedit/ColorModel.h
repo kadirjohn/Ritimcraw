@@ -15,7 +15,7 @@
 //
 // The node math is a port of Klipp's GradeNode (engine/Grade.kt, N1 subset:
 // primaries, log wheels, curves, node LUT, mix/enable). Left out on purpose
-// (N2+, plan §3.3): HSL curves, qualifier, window, blur/pixelate/denoise,
+// (N2+, plan §3.3): qualifier, window, blur/pixelate/denoise,
 // density, film, node cache, input EI. Deviations from the Klipp port:
 //   * pivot default is the DI code of 18 % grey (0.336043...), not Klipp's
 //     camera-log 0.435; the log-wheel zone limits default to DI codes three
@@ -81,6 +81,50 @@ struct NodeCurve {
     }
 };
 
+// ---- HSL curves (WP 5.8, docs/HSL_CURVES_SCOPES.md) ----
+//
+// Four per-node curves keyed by hue or luminance: Hue vs Hue, Hue vs Sat,
+// Hue vs Lum, Lum vs Sat. Control points (x, y) in 0..1; y = 0.5 is the
+// neutral line, so an EMPTY curve (the default) and a curve whose points
+// all sit at 0.5 are both the identity. Hue axes are CIRCULAR (the spline
+// wraps 1.0 -> 0.0); the Lum axis is clamped (flat past the end points).
+//
+// They run in the node's DI working space AFTER the RGB/luma curves and
+// BEFORE the node LUT + mix. Every curve reads the SAME pre-HSL pixel
+// (hue, chroma, luma measured once), so the four are order-independent.
+// Math (opponent plane around the grey axis, mean m = (r+g+b)/3 kept):
+//   a = r - (g+b)/2, b = sqrt(3)/2 (g-b); hue = atan2(b, a) (red 0,
+//   yellow 1/6, green 1/3, cyan 1/2, blue 2/3, magenta 5/6), chroma
+//   rho = |(a,b)|, luma Y = Rec.709 weights (kNodeLuma), clamped 0..1.
+//   Hue vs Hue: rotate (a,b) by (y-0.5) * kHslHueRangeTurns turns.
+//   Hue vs Sat, Lum vs Sat: scale (a,b) by 2y (0 = grey, 1 = as is, 2x).
+//   Hue vs Lum: m += (y-0.5) * kHslLumRange * min(1, rho / kHslLumChroma)
+//   (greys, whose hue is undefined, never move).
+enum HslCurveKind : int {
+    kHslHueHue = 0,
+    kHslHueSat = 1,
+    kHslHueLum = 2,
+    kHslLumSat = 3,
+};
+constexpr int kHslCurveCount = 4;
+constexpr int kHslTableN = 256;
+constexpr float kHslHueRangeTurns = 0.5f;  // y 0..1 -> -90..+90 degrees
+constexpr float kHslLumRange = 0.3f;       // y 0..1 -> -0.15..+0.15 DI code
+constexpr float kHslLumChroma = 0.1f;      // chroma at which Hue vs Lum is full
+
+struct HslCurve {
+    std::vector<std::pair<float, float>> points;  // empty = neutral
+    bool isNeutral() const {
+        for (const auto& p : points)
+            if (p.second != 0.5f)
+                return false;
+        return true;
+    }
+};
+
+// Hue curves are periodic, Lum vs Sat is not.
+inline bool hslCurveIsPeriodic(int kind) { return kind != kHslLumSat; }
+
 // Log-wheel zone limits in DI code values: the codes of 18 % grey / 8 and
 // 18 % grey * 8 (+-3 stops), rounded to 3 decimals. DI(0.0225) = 0.1423...,
 // DI(1.44) = 0.5521... (test_color_model asserts the derivation).
@@ -98,6 +142,8 @@ struct GradeNode {
     float tint = 0.0f; // -1..1
     NodeCurve curveY, curveR, curveG, curveB;
     NodeWheel logShadow, logMid, logHi;
+    // WP 5.8: Hue-Hue, Hue-Sat, Hue-Lum, Lum-Sat (HslCurveKind order).
+    HslCurve hsl[kHslCurveCount];
     float logLow = kNodeLogLow;
     float logHigh = kNodeLogHigh;
     float mix = 1.0f;
@@ -118,6 +164,12 @@ struct GradeNode {
         return !(logShadow.isNeutral() && logMid.isNeutral() && logHi.isNeutral());
     }
     bool hasLut() const { return lut != nullptr && lutMix > 0.0001f; }
+    bool hasHsl() const {
+        for (const HslCurve& c : hsl)
+            if (!c.isNeutral())
+                return true;
+        return false;
+    }
     // A neutral node is the identity: applyNodes skips it entirely.
     bool isNeutral() const;
 };
@@ -158,6 +210,15 @@ std::vector<float> nodeLogCurve(float shadow, float mid, float high,
 // A composite table at any x: linear between entries, straight beyond.
 float nodeCurveSample(const float* table, float x);
 
+// WP 5.8: one HSL curve as a kHslTableN table of y values. Periodic
+// tables sample x = i / kHslTableN (wrapping); clamped ones x = i / (N-1).
+// Interpolation: cubic Hermite with Catmull-Rom tangents (non-uniform x),
+// result clamped to 0..1. An empty curve is the flat 0.5 line.
+std::vector<float> hslCurveTable(const HslCurve& c, bool periodic);
+// One DI pixel through the HSL block: [tables] holds kHslCurveCount *
+// kHslTableN values, [mask] the bit set (1 << kind) of the live curves.
+void applyHslDi(const float* tables, int mask, float di[3]);
+
 // One DI pixel through one node (the unit the shader ports). Returns
 // without change for a neutral node. di is in/out.
 void applyNodeDi(const GradeNode& node, float di[3]);
@@ -185,6 +246,12 @@ struct CompiledNode {
     // empty when the node has no curves/log wheels — the GPU's atlas row
     // and the CPU's applyCompiled consume the SAME bytes.
     std::vector<float> curves;
+    // WP 5.8: the HSL curve tables (kHslCurveCount * kHslTableN) and the
+    // live-curve bit set; empty / 0 when the node has no HSL curve. CPU
+    // only: the GPU doors refuse a chain with HSL curves (the caller then
+    // takes the CPU arm), so the NODES shader never sees these.
+    int hslMask = 0;
+    std::vector<float> hsl;
     // The node LUT's binding (compileLutBinding output), copy when active.
     CompiledLutBinding lutBinding{};
     float lutMix = 1.0f;

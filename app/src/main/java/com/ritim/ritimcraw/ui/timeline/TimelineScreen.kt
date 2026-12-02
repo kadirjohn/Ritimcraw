@@ -2309,6 +2309,11 @@ fun TimelineScreen(
                                 },
                             )
                         }
+                        // (WP 5.8) Light mode's corner scope (waveform / parade / vectorscope over the
+                        // published preview frame); off in Edit and while Frame mode owns the preview.
+                        if (isLight && framedSource == null) {
+                            TimelineScopeOverlay(frame = f, modifier = Modifier.align(Alignment.TopStart))
+                        }
                         if (f == null && displayProject.clips.isEmpty()) {
                             Text(
                                 stringResource(R.string.timeline_empty),
