@@ -1394,6 +1394,20 @@ fun AppNav(
             scope.launch { probeMetadata(rebound) }
         }
     }
+    // WP 7.1: `.ritimproj` export/import on the Projects screen (docs/PROJECT_ARCHIVE.md).
+    val projectArchiveHost = remember {
+        com.ritim.ritimcraw.ui.projects.AndroidProjectArchiveHost(
+            context = context,
+            library = com.ritim.ritimcraw.data.project2.StoreArchiveLibrary(
+                sources = stores.sources,
+                luts = stores.luts,
+                filmPacks = com.ritim.ritimcraw.film.FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)),
+                onChanged = { scope.launch { sources = stores.sources.all() } },
+            ),
+            appVersion = BuildConfig.VERSION_NAME,
+            posterFile = { id -> thumbnailStore.fileFor(id) },
+        )
+    }
     val exportQueuedText = stringResource(R.string.export_queued_snackbar)
     // Ask mode: ONE small non-blocking prompt after an import settles (a short quiet
     // period lets a whole batch land first). Only still-eligible, not-yet-built clips
@@ -4783,6 +4797,7 @@ fun AppNav(
                                 },
                                 relinkIo = relinkIo,
                                 sourceName = { id -> stores.sources.get(id)?.displayOrId },
+                                archiveHost = projectArchiveHost,
                             )
                             Destination.EXPORTS -> ExportsScreen(
                                 isActivePage = isActivePage,

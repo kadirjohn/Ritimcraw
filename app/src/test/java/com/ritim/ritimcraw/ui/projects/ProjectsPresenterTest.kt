@@ -147,7 +147,7 @@ class ProjectsPresenterTest {
         assertEquals("srcA", alpha.summary.posterSourceId)
         assertEquals(2_000L, alpha.summary.lengthMs) // 60 frames at 30 fps
         assertEquals(FrameRate(30, 1), alpha.summary.rate)
-        assertEquals(listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.DELETE), alpha.actions)
+        assertEquals(listOf(RowAction.RENAME, RowAction.DUPLICATE, RowAction.EXPORT_ARCHIVE, RowAction.DELETE), alpha.actions)
         assertTrue(p.projects().any { it.summary.id == copy })
     }
 

@@ -791,6 +791,26 @@ class SourceRepository(
     }
 
     /**
+     * WP 7.1 archive import: records a source the imported project uses but
+     * this device does not have, as a GONE placeholder ([uri] is a location
+     * that never exists), so the project opens with missing media and
+     * "Eksik medyayı bul" → [relink] can bind the real file by [fingerprint].
+     * A record with the same id is never replaced. Returns false then.
+     */
+    fun addMissingPlaceholder(id: String, fingerprint: String, kindName: String, displayName: String, uri: String): Boolean {
+        val sources = load()
+        if (sources.any { it.id == id }) return false
+        val (kind, raw) = SourceKind.fromWire(kindName.ifBlank { null })
+        write(
+            sources + MediaSource(
+                id = id, uri = uri, fingerprint = fingerprint, kind = kind, access = Access.GONE,
+                displayName = displayName, unknownKind = raw,
+            ),
+        )
+        return true
+    }
+
+    /**
      * Sets the clip's manual rotation delta (owner request 2026-11-11
      * section 5): the value is normalized through RotationState BEFORE it
      * is stored, so the record can never hold 360 or -90. Returns the
