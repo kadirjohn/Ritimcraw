@@ -1,7 +1,6 @@
 package com.ritim.ritimcraw.data.timeline
 
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -39,6 +38,13 @@ import kotlin.math.roundToInt
  * repeated sample. A placed clip whose source cannot be opened (the
  * [sources] lookup returns null) is silent and reported in
  * [MixBlock.missingSources] — the honesty gate's runtime twin.
+ *
+ * STATUS (WP 4.1, D15): this is the whole-PCM, Int16 REFERENCE and stays as
+ * the characterised baseline (its tests pin the old -3 dB stereo / no-alias
+ * conventions on purpose). New consumers use [StreamingAudioMixer]
+ * (docs/AUDIO_MIXER_CORE.md): bounded memory, band-limited resampling, D15
+ * channel conventions, track mute/solo, limiter. The cross-rate source
+ * position is the ONE shared formula, [AudioPlan.sourcePosition].
  */
 object AudioMixer {
 
@@ -141,7 +147,6 @@ object AudioMixer {
                 continue
             }
             val sameRate = src.rateHz == pl.mixRateHz
-            val ratio = src.rateHz.toDouble() / pl.mixRateHz
             val srcLo = maxOf(pl.sourceStartSample, 0L)
             val srcHi = minOf(pl.sourceEndSample, src.frameCount)
             for (k in lo until hi) {
@@ -156,18 +161,23 @@ object AudioMixer {
                     l = left(src, f)
                     r = right(src, f)
                 } else {
-                    val pos = pl.sourceStartSample + offset * ratio
+                    // The ONE position formula (AudioPlan.sourcePosition, WP 4.1):
+                    // the rational the streaming mixer and sourceSampleAtMixOffset share.
+                    val sp = AudioPlan.sourcePosition(
+                        pl.sourceStartSample, pl.sourceStartResidual,
+                        src.rateHz, pl.mixRateHz, offset,
+                    )
                     when (kernel) {
                         Kernel.NEAREST -> {
-                            val f = floor(pos + 0.5).toLong()
+                            val f = if (sp.frac >= 0.5) sp.index + 1 else sp.index
                             if (f < srcLo || f >= srcHi) continue
                             l = left(src, f)
                             r = right(src, f)
                         }
                         Kernel.LINEAR -> {
-                            val f0 = floor(pos).toLong()
+                            val f0 = sp.index
                             if (f0 < srcLo || f0 >= srcHi) continue
-                            val t = (pos - f0).toFloat()
+                            val t = sp.frac.toFloat()
                             // At the window's last sample the right
                             // neighbour would lie outside the trimmed
                             // source: hold the last in-window sample

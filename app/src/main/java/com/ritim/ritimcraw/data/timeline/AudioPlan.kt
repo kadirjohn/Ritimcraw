@@ -108,7 +108,28 @@ object AudioPlan {
         sourceEndSample = sampleAt(clip.sourceRange.end, sourceRateHz, projectFps),
         mixStartSample = sampleAt(clip.timelineRange.start, mixRateHz, projectFps),
         mixEndSample = sampleAt(clip.timelineRange.end, mixRateHz, projectFps),
+        sourceStartResidual =
+            exactSampleAt(clip.sourceRange.start, sourceRateHz, projectFps) -
+                sampleAt(clip.sourceRange.start, sourceRateHz, projectFps),
     )
+
+    /**
+     * The UNROUNDED twin of [sampleAt]: the same composition
+     * (exportStartMs, then ms * rate / 1000) stopping before the round.
+     * `sampleAt == round(exactSampleAt)` (pinned by test). It exists so the
+     * sub-sample part of a trimmed source start survives into
+     * [sourcePosition] (the streaming mixer's fractional read position), which
+     * is how the mixer and [sourceSampleAtMixOffset] stop disagreeing by up
+     * to one sample (inventory §7.4 G8).
+     */
+    fun exactSampleAt(projectFrames: Double, rateHz: Int, projectFps: Int): Double {
+        require(rateHz > 0) { "rate $rateHz must be > 0 (AUD-06: never assumed)" }
+        val ms = AudioTrackOps.exportStartMs(projectFrames, projectFps)
+            ?: throw IllegalArgumentException(
+                "project fps $projectFps is not a usable timebase",
+            )
+        return ms * rateHz / 1000.0
+    }
 
     /**
      * Within a placed clip: mix sample [mixOffset] (clip-local, 0 =
@@ -135,6 +156,58 @@ object AudioPlan {
     ): Long {
         val j = mixOffset.toDouble() * projectFps / placement.mixRateHz
         return sampleAt(clip.sourceRange.start + j, placement.sourceRateHz, projectFps)
+    }
+
+    /**
+     * THE CANONICAL FRACTIONAL READ POSITION (WP 4.1, D15): within a placed
+     * clip, mix sample [mixOffset] reads the source at
+     *
+     *     sourceStartSample + sourceStartResidual + mixOffset * sourceRate / mixRate
+     *
+     * i.e. exactly the real number [sourceSampleAtMixOffset] ROUNDS
+     * (|position - sourceSampleAtMixOffset| <= 0.5, pinned by test): both the
+     * AUD-06 timestamp rule, one formula. The offset term is an exact
+     * rational (Long arithmetic: quotient + remainder / mixRate, never a
+     * Double product of two large numbers), so the position is stable for
+     * absolute indices beyond 2^31 and any block cut reproduces it bit for
+     * bit. EQUAL RATES are the identity (index = start + offset, fraction 0):
+     * the residual is deliberately dropped there, which is what rounding does
+     * too, so passthrough stays sample-exact.
+     */
+    fun sourcePositionAtMixOffset(placement: AudioPlacement, mixOffset: Long): SourcePosition =
+        sourcePosition(
+            placement.sourceStartSample,
+            placement.sourceStartResidual,
+            placement.sourceRateHz,
+            placement.mixRateHz,
+            mixOffset,
+        )
+
+    /** [sourcePositionAtMixOffset] on raw numbers (the legacy mixer passes the SOURCE's own rate). */
+    fun sourcePosition(
+        sourceStartSample: Long,
+        sourceStartResidual: Double,
+        sourceRateHz: Int,
+        mixRateHz: Int,
+        mixOffset: Long,
+    ): SourcePosition {
+        require(sourceRateHz > 0 && mixRateHz > 0) { "rates must be > 0 (AUD-06)" }
+        if (sourceRateHz == mixRateHz) {
+            return SourcePosition(Math.addExact(sourceStartSample, mixOffset), 0.0)
+        }
+        val num = Math.multiplyExact(mixOffset, sourceRateHz.toLong())
+        val q = Math.floorDiv(num, mixRateHz.toLong())
+        val r = Math.floorMod(num, mixRateHz.toLong())
+        var index = Math.addExact(sourceStartSample, q)
+        var frac = r.toDouble() / mixRateHz + sourceStartResidual
+        if (frac < 0.0) {
+            index -= 1
+            frac += 1.0
+        } else if (frac >= 1.0) {
+            index += 1
+            frac -= 1.0
+        }
+        return SourcePosition(index, frac)
     }
 
     /**
@@ -329,6 +402,7 @@ object AudioPlan {
                     boundVideoId = boundVideoOf(project, clip.id)?.id,
                     placement = placement,
                     state = states(clip.id),
+                    trackId = clip.trackId,
                 ),
             )
         }
@@ -455,6 +529,12 @@ data class AudioPlacement(
     val mixStartSample: Long,
     /** End of the mix span (EXCLUSIVE), absolute. */
     val mixEndSample: Long,
+    /**
+     * The sub-sample part dropped when [sourceStartSample] was rounded
+     * (exact start minus rounded start, within +-0.5; 0 for hand-built
+     * placements). Only unequal-rate reads use it ([AudioPlan.sourcePosition]).
+     */
+    val sourceStartResidual: Double = 0.0,
 ) {
     val sourceSampleCount: Long get() = sourceEndSample - sourceStartSample
     val mixSampleCount: Long get() = mixEndSample - mixStartSample
@@ -475,6 +555,12 @@ data class PlacedClipAudio(
     val boundVideoId: String?,
     val placement: AudioPlacement,
     val state: ClipAudioState,
+    /**
+     * The timeline track this clip sits on — the join key for
+     * [TrackAudioState] (track gain / mute / solo, WP 4.1). Null for
+     * hand-built plans; such a clip follows the default track state.
+     */
+    val trackId: String? = null,
 )
 
 /** A clip the mix plan refused to guess about (the honesty gates). */
@@ -524,3 +610,14 @@ data class AudioMixPlan(
     /** Clips skipped with the honest reason each (their spans render silent). */
     val skips: List<AudioSkip>,
 )
+
+/**
+ * A fractional source position split into a whole sample [index] (Long: no
+ * Int overflow at any realistic length) and a fraction [frac] in [0, 1). The
+ * split keeps the sub-sample part at full Double precision however large the
+ * index is (a single Double would lose bits past ~2^40 samples).
+ */
+data class SourcePosition(val index: Long, val frac: Double) {
+    /** index + frac as one Double (display / small-range comparisons only). */
+    fun toDouble(): Double = index + frac
+}
