@@ -121,6 +121,10 @@ fun ColorPanel(
     // ---- F-05: the live LUT thumbnail grid's pixels (the screen's render
     // cache keyed by cube id; null keeps the Node LUT page's radio rows) ----
     lutThumbState: Map<String?, LutThumbPixels>? = null,
+    // ---- WP 6.6: the Film body (docs/FILM_PICKER.md): the screen's packs + the card frame source ----
+    filmShelf: FilmPackShelf? = null,
+    filmCards: FilmCardSource? = null,
+    filmHint: String? = null,
 ) {
     // The panel's routes, bound once to the state (the body below reads
     // them exactly as it read its old parameters).
@@ -203,6 +207,13 @@ fun ColorPanel(
             lutImportError = lutImportError,
             onImportLut = onImportLut,
             lutThumbs = lutThumbState,
+            modifier = modifier,
+        )
+        EditorCategories.COLOR_FILM -> FilmPanel(
+            state = state,
+            shelf = filmShelf,
+            cards = filmCards,
+            hint = filmHint,
             modifier = modifier,
         )
         EditorCategories.COLOR_LOOK -> ColorLookBody(
@@ -592,8 +603,9 @@ fun ColorSubTabRow(
     subTab: Int,
     showColorTools: Boolean,
     onSubTabChange: (Int) -> Unit,
+    /** WP 6.6: the owner's sub-tab list (the timeline project scope: Nodes + Film); default = the library's. */
+    visible: List<Int> = EditorCategories.visibleColorSubTabs(showColorTools),
 ) {
-    val visible = EditorCategories.visibleColorSubTabs(showColorTools)
     SecondaryTabRow(
         selectedTabIndex = visible.indexOf(subTab),
     ) {
@@ -602,6 +614,7 @@ fun ColorSubTabRow(
                 EditorCategories.COLOR_BALANCE -> R.string.editor_color_subtab_balance
                 EditorCategories.COLOR_WHEELS -> R.string.editor_color_subtab_wheels
                 EditorCategories.COLOR_NODES -> R.string.editor_color_subtab_nodes
+                EditorCategories.COLOR_FILM -> R.string.editor_color_subtab_film
                 else -> R.string.editor_color_subtab_look
             }
             Tab(

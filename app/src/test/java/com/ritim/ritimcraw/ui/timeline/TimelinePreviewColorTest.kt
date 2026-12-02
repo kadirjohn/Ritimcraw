@@ -23,7 +23,16 @@ import com.ritim.ritimcraw.data.timeline.TimelinePreviewPlan
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineTrack
 import com.ritim.ritimcraw.data.timeline.TrackKind
+import com.ritim.ritimcraw.data.grade2.FilmSpec
+import com.ritim.ritimcraw.data.timeline.ClipGradeRead
+import com.ritim.ritimcraw.data.timeline.ClipGradeSnapshotWire
 import com.ritim.ritimcraw.export.ExportJob
+import com.ritim.ritimcraw.export.FilmLutLookup
+import com.ritim.ritimcraw.export.FilmLutSource
+import com.ritim.ritimcraw.export.FilmRunTables
+import com.ritim.ritimcraw.export.FilmStageArgs
+import com.ritim.ritimcraw.film.FilmLut3D
+import com.ritim.ritimcraw.film.FilmTableDescriptor
 import com.ritim.ritimcraw.export.Mp4MediaWriter
 import com.ritim.ritimcraw.export.Mp4Session
 import com.ritim.ritimcraw.export.Mp4SessionInfo
@@ -132,9 +141,11 @@ class TimelinePreviewColorTest {
 
     private class Run(val calls: List<Call>, val stageWires: List<FloatArray?>)
 
-    private fun export(store: GradeStore, p: TimelineProject): Run {
+    private fun export(
+        store: GradeStore, p: TimelineProject,
+        stage: ProjectStageSession = Stage(), films: FilmLutSource = FilmLutSource.NONE,
+    ): Run {
         val session = Session()
-        val stage = Stage()
         val e = TimelineMp4Exporter(
             session = session,
             writerFactory = { Writer() },
@@ -149,11 +160,89 @@ class TimelinePreviewColorTest {
             encoderFacts = { emptyList() },
             apiLevel = { 34 },
             projectStage = stage,
+            filmLuts = films,
         )
         val job = ExportJob("j", "timeline", GradeK(), Target.MP4, State.QUEUED, timeline = TimelineRef.capture("T", p))
         val out = runBlocking { e.export(job, File(tmp.root, "t.mp4")) }
         assertEquals(out.detail, State.DONE, out.state)
-        return Run(session.calls, stage.wires)
+        return Run(session.calls, (stage as? Stage)?.wires.orEmpty())
+    }
+
+    /** WP 6.6: a film-aware stage — records clip-film handles and (project film handle, displayEncode). */
+    private class FilmStage : ProjectStageSession {
+        val clipFilms = ArrayList<Long>()
+        val calls = ArrayList<Pair<Long, Boolean>>()
+        private var next = 100L
+        override fun projectToDisplay(working: ShortArray, width: Int, height: Int, chainWire: FloatArray?): ByteArray? =
+            ByteArray(width * height * 3) { 77 }
+        override fun projectToDisplay(
+            working: ShortArray, width: Int, height: Int, chainWire: FloatArray?, film: FilmStageArgs?, displayEncode: Boolean,
+        ): ByteArray? {
+            calls += (film?.lutHandle ?: 0L) to displayEncode
+            return ByteArray(width * height * 3) { 77 }
+        }
+        override fun displayToWorking(rgb: ByteArray): ShortArray? = ShortArray(rgb.size)
+        override fun applyFilm(working: ShortArray, width: Int, height: Int, film: FilmStageArgs): Boolean {
+            clipFilms += film.lutHandle
+            return true
+        }
+        override fun loadFilmLut(lut: FilmLut3D): Long = ++next
+    }
+
+    private fun filmLut(): FilmLut3D {
+        val bytes = 2L * 2 * 2 * 3 * 2
+        val d = FilmTableDescriptor(
+            id = "t", size = 2, channels = 3, interpolation = FilmTableDescriptor.Interpolation.TETRAHEDRAL,
+            valueEncoding = FilmTableDescriptor.ValueEncoding.LOG2, shaper = FilmTableDescriptor.Shaper.DAVINCI_INTERMEDIATE,
+            offset = 0, storedLength = bytes, rawLength = bytes,
+            compression = FilmTableDescriptor.Compression.NONE, sha256 = "0".repeat(64),
+        )
+        return FilmLut3D(d, ShortArray(24))
+    }
+
+    /**
+     * WP 6.6 (docs/FILM_PICKER.md): the preview runs the export's films — a clip film makes the clip render
+     * its output-less working chain (the export's call, frame for frame), runs on the working frame, wins
+     * over the project film (D5) and gets the display-encode output; a colour key moves with the film.
+     */
+    @Test
+    fun the_preview_runs_the_exports_films_and_the_clip_film_wins() {
+        val store = store()
+        val base = project(store, ProjectGrade(film = FilmSpec("pack", "FR-B", strength = 0.7f)))
+        val clips = base.clips.map { c ->
+            val snap = (ClipGradeSnapshotWire.read(c.grade) as ClipGradeRead.Typed).snapshot
+            c.copy(grade = ClipGradeSnapshotWire.encode(snap.copy(film = FilmSpec("pack", "FR-A")), c.grade))
+        }
+        val p = base.copy(clips = clips)
+        val source = FilmLutSource { _, _ -> FilmLutLookup.Found(filmLut()) }
+
+        val run = export(store, p, FilmStage(), source)
+        val stage = FilmStage()
+        val films = FilmRunTables(source, stage) {}
+        val plan = TimelinePreviewPlan.build(p, sources, { 30.0 }, { 8 })
+        val c = TimelinePreviewColor.of(p, plan.entries, library(store), lutPathFor, films)
+        assertSameCalls(run.calls, (0 until 4).map { previewCall(c, it) })
+
+        val cc = c.clip("c1", "s1")
+        assertNotNull("the clip film runs", cc.film)
+        assertNotNull("the project film exists", c.projectFilm)
+        assertNull("D5: the clip film wins", cc.projectFilm)
+        assertTrue(cc.runsPass(c.stageWire))
+        val out = TimelinePreviewColor.applyStage(IntArray(16) { -1 }, 4, 4, c.stageWire, stage, cc.film, cc.projectFilm, 3)
+        assertNotNull(out)
+        assertEquals(listOf(cc.film!!.lutHandle), stage.clipFilms)
+        assertEquals(listOf(0L to true), stage.calls) // no project film, display encode only
+
+        // A film knob is a new render target (the colorKey), the card base is not.
+        val weaker = p.copy(
+            clips = p.clips.map { cl ->
+                val snap = (ClipGradeSnapshotWire.read(cl.grade) as ClipGradeRead.Typed).snapshot
+                cl.copy(grade = ClipGradeSnapshotWire.encode(snap.copy(film = snap.film!!.copy(strength = 0.5f)), cl.grade))
+            },
+        )
+        val c2 = TimelinePreviewColor.of(weaker, plan.entries, library(store), lutPathFor, films).clip("c1", "s1")
+        assertNotEquals(cc.key, c2.key)
+        assertEquals(cc.baseKey, c2.baseKey)
     }
 
     private fun preview(store: GradeStore, p: TimelineProject): TimelinePreviewColor {

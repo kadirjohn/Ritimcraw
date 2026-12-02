@@ -159,4 +159,19 @@ interface GradeEditorState {
 
     /** An output-transform edit. */
     fun editOutput(output: OutputTransformV2)
+
+    /**
+     * WP 6.6 (docs/FILM_PICKER.md): whether this scope owns a film (the clip snapshot's film, the project
+     * film, the library film). False = the Film sub-tab shows nothing editable.
+     */
+    val filmSupported: Boolean get() = false
+
+    /** The scope's film; null = none. */
+    val film: com.ritim.ritimcraw.data.grade2.FilmSpec? get() = null
+
+    /**
+     * A film edit: [merge] = one frame of a slider gesture (coalesces until [setDragActive] false, like the
+     * other value edits); false = a discrete step (a card pick, "No film", a reset).
+     */
+    fun editFilm(film: com.ritim.ritimcraw.data.grade2.FilmSpec?, merge: Boolean) {}
 }

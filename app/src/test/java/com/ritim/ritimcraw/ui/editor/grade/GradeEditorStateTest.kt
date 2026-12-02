@@ -59,7 +59,7 @@ class GradeEditorStateTest {
         assertTrue(p.visibleFrameSubTabs.isEmpty())
         // Balance, Look and Nodes stay: they run on every clip kind.
         assertEquals(
-            listOf(EditorCategories.COLOR_BALANCE, EditorCategories.COLOR_LOOK, EditorCategories.COLOR_NODES),
+            listOf(EditorCategories.COLOR_BALANCE, EditorCategories.COLOR_LOOK, EditorCategories.COLOR_NODES, EditorCategories.COLOR_FILM),
             p.visibleColorSubTabs,
         )
     }

@@ -104,7 +104,7 @@ class TimelineClipGradeEditorStateTest {
 
         val project = GradeEditorCapabilities.forProject()
         assertEquals(listOf(EditorCategories.COLOR), LightModeModel.tabs(project))
-        assertEquals(listOf(EditorCategories.COLOR_NODES), LightModeModel.colorSubTabs(project))
+        assertEquals(listOf(EditorCategories.COLOR_NODES, EditorCategories.COLOR_FILM), LightModeModel.colorSubTabs(project))
         val clip = GradeEditorCapabilities.forClip(SourcePath.MCRAW)
         assertEquals(EditorCategories.ALL, LightModeModel.tabs(clip))
         assertTrue(EditorCategories.FRAME in LightModeModel.tabs(clip))

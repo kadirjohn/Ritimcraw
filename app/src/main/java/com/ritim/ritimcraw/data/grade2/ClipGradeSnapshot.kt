@@ -17,6 +17,12 @@ import java.security.MessageDigest
 data class LibraryGrade(
     val grade: ClipGradeV2,
     val legacyRenderer: Int? = null,
+    /**
+     * WP 6.6: the source's LIBRARY film (docs/FILM_PICKER.md) — kept beside the record (LibraryFilmStore,
+     * the same FilmSpecWire value), never part of [grade] nor of its revision. A new clip snapshot starts
+     * with it; a refresh from the library keeps the clip's own film.
+     */
+    val film: FilmSpec? = null,
 )
 
 /**
@@ -63,6 +69,7 @@ data class ClipGradeSnapshot(
                 sourceGradeRevision = revisionOf(library.grade),
                 takenAtMs = nowMs,
                 legacyRenderer = library.legacyRenderer,
+                film = library.film,
             )
 
         /**

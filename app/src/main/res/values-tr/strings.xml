@@ -1454,4 +1454,25 @@
     <string name="timeline_export_missing_cancel">İptal</string>
     <string name="timeline_list_item">• %1$s</string>
     <string name="timeline_list_more">… +%1$d</string>
+    <!-- WP 6.6 film picker (docs/FILM_PICKER.md) -->
+    <string name="editor_color_subtab_film">Film</string>
+    <string name="film_none">Film yok</string>
+    <string name="film_import">Film paketi yükle</string>
+    <string name="film_add_pack">Paket ekle</string>
+    <string name="film_empty">Yüklü film paketi yok. Film verisi Ritimcraw ile gelmez — elinizdeki paket dosyasını yükleyin.</string>
+    <string name="film_strength">Güç</string>
+    <string name="film_exposure">Film pozlaması</string>
+    <string name="film_advanced">Gelişmiş</string>
+    <string name="film_grain">Gren</string>
+    <string name="film_grain_size">Gren boyu</string>
+    <string name="film_halation">Halasyon</string>
+    <string name="film_halation_radius">Halasyon yarıçapı</string>
+    <string name="film_diffusion">Difüzyon</string>
+    <string name="film_missing">Paket yüklü değil: %1$s / %2$s (filmsiz render edilir)</string>
+    <string name="film_imported">%1$s içe aktarıldı</string>
+    <string name="film_import_failed">Paket reddedildi: %1$s</string>
+    <string name="film_hint_clip">Klip filmi bu klipte proje filminin yerini alır.</string>
+    <string name="film_hint_project">Kendi filmi olan klipler proje filmini atlar.</string>
+    <string name="film_hint_library">Kütüphane filmi yeni timeline kliplerine kopyalanır; kütüphane önizlemesi ve kütüphane dışa aktarımı filmsiz render eder.</string>
+    <string name="film_unavailable">Bu renk ayarına burada film eklenemez.</string>
 </resources>

@@ -46,7 +46,7 @@ Film baskısı **ekran-referanslıdır**: film çalışan karede çıkış yaln�
 
 ## 6. GPU (önizleme)
 
-`GlesShaderSources.FILM_STAGE`: GLSL ES 3.00 geçişi (`sampler3D`, `texelFetch` ile elle tetrahedral, `exp2` sonra, DI karışımı; giriş/çıkış lineer 709, `uToDwg/uFromDwg`). Validator türü `FILM_STAGE`; `FilmStageShaderTest` shader'ın float transkripsiyonunu `FilmLut3D.sample` ile karşılaştırır (göreli < 2e-4). **Önizleme bağlantısı yok:** WP 5.3'ün önizleme yolu paralelde yazılıyor ve native split'i kullanmıyor; film önizlemesi **6.6'da bağlanacak** (bu geçiş + 3D doku yüklemesi). Bu WP'de export + masaüstü yolu tamdır.
+`GlesShaderSources.FILM_STAGE`: GLSL ES 3.00 geçişi (`sampler3D`, `texelFetch` ile elle tetrahedral, `exp2` sonra, DI karışımı; giriş/çıkış lineer 709, `uToDwg/uFromDwg`). Validator türü `FILM_STAGE`; `FilmStageShaderTest` shader'ın float transkripsiyonunu `FilmLut3D.sample` ile karşılaştırır (göreli < 2e-4). **Önizleme (WP 6.6):** timeline önizlemesi filmi 5.3'ün CPU split yolundan, export'un aynı native fonksiyonlarıyla çalıştırır (`docs/FILM_PICKER.md` §4); bu GL geçişleri hâlâ önizlemeye bağlı değil (oynatma kare düşürürse bağlanacak).
 
 ## 7. Testler
 

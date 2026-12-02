@@ -1494,9 +1494,11 @@ fun AppNav(
     // WP 5.1 (D14, docs/CLIP_GRADE_SNAPSHOT.md): the library a timeline clip's
     // grade snapshot is copied from — the source's FULL v2 library grade, and
     // the LUT files that exist (a missing one is reported and bypassed).
+    val libraryFilms = remember { com.ritim.ritimcraw.data.LibraryFilmStore.inFilesDir(context.filesDir) }
     val gradeLibrary = remember(stores) {
         com.ritim.ritimcraw.data.timeline.GradeLibrary.of(
-            gradeFor = { id -> stores.grades.libraryGrade(id) },
+            // WP 6.6: + the source's library film (a new clip snapshot starts with it).
+            gradeFor = { id -> stores.grades.libraryGrade(id).copy(film = libraryFilms.get(id)) },
             lutExists = { id -> stores.luts.pathFor(id) != null },
         )
     }

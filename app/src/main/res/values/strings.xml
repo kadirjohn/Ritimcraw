@@ -1467,4 +1467,25 @@
     <string name="timeline_export_missing_cancel">Cancel</string>
     <string name="timeline_list_item">• %1$s</string>
     <string name="timeline_list_more">… +%1$d</string>
+    <!-- WP 6.6 film picker (docs/FILM_PICKER.md) -->
+    <string name="editor_color_subtab_film">Film</string>
+    <string name="film_none">No film</string>
+    <string name="film_import">Load film pack</string>
+    <string name="film_add_pack">Add pack</string>
+    <string name="film_empty">No film pack installed. Film data does not ship with Ritimcraw — load a pack file you have.</string>
+    <string name="film_strength">Strength</string>
+    <string name="film_exposure">Film exposure</string>
+    <string name="film_advanced">Advanced</string>
+    <string name="film_grain">Grain</string>
+    <string name="film_grain_size">Grain size</string>
+    <string name="film_halation">Halation</string>
+    <string name="film_halation_radius">Halation radius</string>
+    <string name="film_diffusion">Diffusion</string>
+    <string name="film_missing">Pack not installed: %1$s / %2$s (rendered without the film)</string>
+    <string name="film_imported">Imported %1$s</string>
+    <string name="film_import_failed">Pack refused: %1$s</string>
+    <string name="film_hint_clip">A clip film replaces the project film on this clip.</string>
+    <string name="film_hint_project">Clips with their own film skip the project film.</string>
+    <string name="film_hint_library">The library film is copied to new timeline clips; the library preview and library export render without it.</string>
+    <string name="film_unavailable">This grade cannot take a film here.</string>
 </resources>
