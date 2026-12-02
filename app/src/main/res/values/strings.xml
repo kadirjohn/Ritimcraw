@@ -1377,4 +1377,20 @@
         <item quantity="other">%d could not be linked</item>
     </plurals>
     <string name="projects_action_find_media">Find missing media</string>
+    <!-- WP 5.5: timeline Edit | Light modes (docs/LIGHT_MODE.md) -->
+    <string name="timeline_mode_switch">Timeline mode</string>
+    <string name="timeline_mode_edit">Edit</string>
+    <string name="timeline_mode_light">Light</string>
+    <string name="light_scope_clip">Clip</string>
+    <string name="light_scope_project">Project</string>
+    <string name="light_target_project">Whole project</string>
+    <string name="light_node_indicator">Node %1$d / %2$d</string>
+    <string name="light_node_output">Output</string>
+    <string name="light_bypass_clips">Clip colours</string>
+    <string name="light_bypass_project">Project colour</string>
+    <string name="light_library_differs">Differs from Library</string>
+    <string name="light_library_refresh">Take Library colour</string>
+    <string name="light_read_only">This clip colour can\'t be edited here</string>
+    <string name="light_library_only">Manage LUTs in the Library clip editor</string>
+    <string name="light_frame_hint">Drag, pinch or rotate the preview to frame the clip</string>
 </resources>

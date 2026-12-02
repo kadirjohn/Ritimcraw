@@ -324,6 +324,9 @@ fun TimelineScreen(
     gradeLibrary: com.ritim.ritimcraw.data.timeline.GradeLibrary =
         com.ritim.ritimcraw.data.timeline.GradeLibrary.NEUTRAL,
     lutPathFor: (String?) -> String? = { null },
+    // WP 5.5: the library's imported LUTs for the Light mode's Look / node LUT lists (read-only here;
+    // import and management stay in the Library clip editor).
+    lutEntries: List<com.ritim.ritimcraw.data.LutInfo> = emptyList(),
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -359,6 +362,8 @@ fun TimelineScreen(
         var mediaTarget by remember { mutableStateOf<String?>(null) }
         // (WP 4.6) ONE undo order over timeline edits AND audio-row writes.
         val journal = remember(store) { EditJournal() }
+        // (WP 5.5 x 4.3) history.recordedSteps already put on the journal.
+        val journalSeenSteps = remember(store) { LongArray(1) }
         // (F4-1) The caption edit sheet: same session rule as the audio
         // sheet — NOT saveable; the saveable selection reopens it.
         var showCaptionSheet by remember { mutableStateOf(false) }
@@ -408,13 +413,18 @@ fun TimelineScreen(
             val beforeFps = history.project.output.rate
             val before = history.project
             project = history.apply(edit)
-            if (project !== before) journal.recordTimeline()
+            if (project !== before) {
+                journal.recordTimeline()
+                journalSeenSteps[0] = history.recordedSteps
+            }
             followFpsChange(beforeFps)
             canUndo = journal.canUndo
             canRedo = journal.canRedo
         }
 
         fun undo() {
+            // WP 5.5: a Light-mode drag's merged step closes before undo (docs/LIGHT_MODE.md).
+            history.closeMerge()
             val beforeFps = history.project.output.rate
             when (val e = journal.undo()) {
                 EditJournal.Entry.Timeline -> project = history.undo()
@@ -430,6 +440,7 @@ fun TimelineScreen(
         }
 
         fun redo() {
+            history.closeMerge()
             val beforeFps = history.project.output.rate
             when (val e = journal.redo()) {
                 EditJournal.Entry.Timeline -> project = history.redo()
@@ -525,6 +536,13 @@ fun TimelineScreen(
                 playhead = playheadFrame,
                 hasAudioPair = ::hasAudioPair,
                 newId = { TimelineIds.newId() },
+                // WP 5.5 (docs/CLIP_GRADE_SNAPSHOT.md §4): a video clip copies its source's
+                // library grade AT ADD TIME.
+                gradeSnapshotFor = { sourceId ->
+                    com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.snapshotValue(
+                        sourceId, gradeLibrary, System.currentTimeMillis(),
+                    )
+                },
                 sourceFps = { source -> metadata.get(source.id)?.fpsMeasured?.value },
                 targetTrackId = trackId,
             ) ?: return false
@@ -1832,6 +1850,199 @@ fun TimelineScreen(
             }
         }
 
+        // ---- (WP 5.5) Edit | Light modes (docs/LIGHT_MODE.md) ----
+        // Light = the library clip editor's grade panels (WP 5.4 components, as they
+        // are) under / beside the preview. Clip scope edits the selected clip's
+        // snapshot (TimelineClipGradeEditorState), project scope the project grade
+        // (ProjectGradeEditorState); both on THIS history (one undo stack). The mode,
+        // scope, tab and node selections are saveable; Edit keeps selection/playback.
+        var timelineModeName by rememberSaveable { mutableStateOf(TimelineMode.EDIT.name) }
+        val isLight = timelineModeName == TimelineMode.LIGHT.name
+        var lightScopeName by rememberSaveable { mutableStateOf(LightModeModel.Scope.CLIP.name) }
+        var lightTab by rememberSaveable { mutableStateOf(com.ritim.ritimcraw.ui.editor.EditorCategories.LIGHT) }
+        var lightColorSubTab by rememberSaveable { mutableStateOf(com.ritim.ritimcraw.ui.editor.EditorCategories.COLOR_BALANCE) }
+        var lightClipNode by rememberSaveable { mutableStateOf(0) }
+        var lightProjectNode by rememberSaveable { mutableStateOf(-1) }
+        val lightDragging = remember { BooleanArray(1) }
+        val lightClip = project.clip(selectedClipId ?: "")
+            ?.takeIf { com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(project, it) }
+        val lightScope = LightModeModel.effectiveScope(LightModeModel.Scope.valueOf(lightScopeName), lightClip != null)
+        fun onHistoryProject(p: TimelineProject) {
+            project = p
+            // A Light edit recorded a NEW history step (not a merge into the open one):
+            // put it on the screen's journal so undo/redo interleave with audio writes.
+            if (history.recordedSteps != journalSeenSteps[0]) {
+                journalSeenSteps[0] = history.recordedSteps
+                journal.recordTimeline()
+            }
+            canUndo = journal.canUndo
+            canRedo = journal.canRedo
+        }
+        val lightSourcePath = remember(lightClip?.sourceId, isLight) {
+            if (!isLight) return@remember com.ritim.ritimcraw.engine.SourcePath.ENCODED
+            lightClip?.sourceId?.let { id -> sources.firstOrNull { it.id == id } }
+                ?.let { SourcePathDecision.decideOrNull(it.kind, sourceMimeFor(it.id)) }
+                ?: com.ritim.ritimcraw.engine.SourcePath.ENCODED
+        }
+        val projectGradeState = remember(project) {
+            com.ritim.ritimcraw.ui.editor.grade.ProjectGradeEditorState(
+                projectId = TimelineProjectScopeId,
+                history = history,
+                onProject = ::onHistoryProject,
+                inheritedOutput = { p ->
+                    com.ritim.ritimcraw.data.timeline.ProjectGrades.inheritedOutput(
+                        p.clips.filter { com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(p, it) }
+                            .sortedBy { it.timelineRange.start }
+                            .map {
+                                com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.renderGrade(it, gradeLibrary).grade.output to
+                                    (it.timelineRange.end - it.timelineRange.start).toInt()
+                            },
+                    ).first
+                },
+            )
+        }
+        // ONE instance per (project, scope, clip, node): unchanged instances let the panels
+        // skip a playback-frame recomposition (strong skipping).
+        val lightState: com.ritim.ritimcraw.ui.editor.grade.GradeEditorState =
+            remember(project, lightScope, lightClip?.id, lightSourcePath, lightClipNode, lightProjectNode) {
+                val base: com.ritim.ritimcraw.ui.editor.grade.GradeEditorState =
+                    if (lightScope == LightModeModel.Scope.CLIP && lightClip != null) {
+                        com.ritim.ritimcraw.ui.editor.grade.TimelineClipGradeEditorState(
+                            projectId = TimelineProjectScopeId,
+                            clipId = lightClip.id,
+                            history = history,
+                            library = gradeLibrary,
+                            capabilities = com.ritim.ritimcraw.ui.editor.grade.GradeEditorCapabilities.forClip(lightSourcePath),
+                            selectedNode = lightClipNode,
+                            onSelectNode = { lightClipNode = it },
+                            onProject = ::onHistoryProject,
+                        )
+                    } else {
+                        projectGradeState
+                    }
+                object : com.ritim.ritimcraw.ui.editor.grade.GradeEditorState by base {
+                    override val selectedNode: Int
+                        get() = if (base === projectGradeState) lightProjectNode else base.selectedNode
+                    override fun selectNode(index: Int) {
+                        if (base === projectGradeState) lightProjectNode = index else base.selectNode(index)
+                    }
+                    override fun setDragActive(active: Boolean) {
+                        lightDragging[0] = active
+                        base.setDragActive(active)
+                    }
+                }
+            }
+        val lightClipRead = lightClip?.let { com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.read(it) }
+        val lightReadOnly = if (lightScope == LightModeModel.Scope.PROJECT) {
+            projectGradeState.readOnly
+        } else {
+            lightClipRead is com.ritim.ritimcraw.data.timeline.ClipGradeRead.Unreadable
+        }
+        val lightLibraryMatch = remember(lightClip?.grade, lightClip?.sourceId, isLight) {
+            if (!isLight || lightClip == null) null
+            else com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.libraryMatch(lightClip, gradeLibrary)
+        }
+        val lightNewer = (lightClipRead as? com.ritim.ritimcraw.data.timeline.ClipGradeRead.Unreadable)?.newer == true
+        // The 5.2 pause rule: a value-edit merge closes after 600 ms without a new
+        // frame (never while a finger is still down).
+        LaunchedEffect(project, isLight) {
+            if (!isLight) return@LaunchedEffect
+            kotlinx.coroutines.delay(LightSettleMs)
+            if (!lightDragging[0]) history.closeMerge()
+        }
+        // The Frame tab (clip scope) IS WP 3.4's Frame mode: gestures on the preview,
+        // its tools in the panel.
+        val lightFrame = isLight && lightScope == LightModeModel.Scope.CLIP &&
+            LightModeModel.sanitize(lightTab, LightModeModel.tabs(lightState.capabilities)) ==
+            com.ritim.ritimcraw.ui.editor.EditorCategories.FRAME
+        LaunchedEffect(lightFrame, lightClip?.id) {
+            if (lightFrame) {
+                lightClip?.let {
+                    isPlaying = false
+                    if (playheadFrame < it.timelineRange.start || playheadFrame >= it.timelineRange.end) {
+                        playheadFrame = it.timelineRange.start
+                    }
+                    frameMode = true
+                }
+            } else if (isLight) {
+                frameMode = false
+            }
+        }
+        fun setTimelineMode(mode: TimelineMode) {
+            if (mode == TimelineMode.EDIT) {
+                frameMode = false
+                history.closeMerge()
+            } else {
+                frameLive = null
+            }
+            timelineModeName = mode.name
+        }
+        // Back in Light returns to Edit (registered after Frame mode's: it wins).
+        BackHandler(enabled = isLight) { setTimelineMode(TimelineMode.EDIT) }
+        val libraryOnlyMessage = stringResource(R.string.light_library_only)
+        val clipTargetLabel = lightClip?.sourceId?.let { sourceNames[it] }
+        val projectTargetLabel = stringResource(R.string.light_target_project)
+        val lightPanel: @Composable (Modifier) -> Unit = { panelModifier ->
+            LightModePanel(
+                state = lightState,
+                scope = lightScope,
+                clipScopeAvailable = lightClip != null,
+                onScope = { lightScopeName = it.name },
+                targetLabel = if (lightScope == LightModeModel.Scope.CLIP) clipTargetLabel ?: "" else projectTargetLabel,
+                tab = lightTab,
+                onTab = { lightTab = it },
+                colorSubTab = lightColorSubTab,
+                onColorSubTab = { lightColorSubTab = it },
+                bypass = projectGradeState.bypass,
+                bypassEnabled = !projectGradeState.readOnly,
+                onBypass = projectGradeState::setBypass,
+                readOnly = lightReadOnly,
+                libraryDiffers = lightLibraryMatch != null && lightLibraryMatch != com.ritim.ritimcraw.data.grade2.LibraryMatch.SAME,
+                onRefreshFromLibrary = lightClip?.takeIf { !lightNewer && (lightLibraryMatch != null && lightLibraryMatch != com.ritim.ritimcraw.data.grade2.LibraryMatch.SAME || lightReadOnly) }?.let { clip ->
+                    {
+                        applyEdit(
+                            com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.refreshEdit(
+                                project, listOf(clip.id), gradeLibrary, System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                },
+                lutEntries = lutEntries,
+                onLibraryOnly = {
+                    android.widget.Toast.makeText(lockToastContext, libraryOnlyMessage, android.widget.Toast.LENGTH_SHORT).show()
+                },
+                sliderResetActions = remember(lightState) {
+                    com.ritim.ritimcraw.ui.editor.SliderResetActions(
+                        resetAll = {
+                            lightState.resetGrade(com.ritim.ritimcraw.ui.editor.SliderSteps.resetAll(lightState.grade))
+                        },
+                    )
+                },
+                frameBody = {
+                    val fc = frameClip
+                    if (fc != null) {
+                        FrameModeToolbar(
+                            mode = (frameLive ?: committedTransform(fc.id)).mode,
+                            onTool = { tool ->
+                                if (tool == FrameTool.DONE) {
+                                    lightTab = com.ritim.ritimcraw.ui.editor.EditorCategories.LIGHT
+                                } else {
+                                    runFrameTool(tool)
+                                }
+                            },
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.light_frame_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                },
+                modifier = panelModifier,
+            )
+        }
+
         // ONE bundle behind a State for the chrome (see TimelineChrome): rebuilt
         // every recomposition so the closures see fresh values; the chrome reads
         // .value only inside event handlers, so a playback-frame recomposition
@@ -1861,7 +2072,15 @@ fun TimelineScreen(
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                TimelineTopBar(actions = chromeActions)
+                TimelineTopBar(
+                    actions = chromeActions,
+                    center = {
+                        TimelineModeSwitch(
+                            mode = if (isLight) TimelineMode.LIGHT else TimelineMode.EDIT,
+                            onMode = ::setTimelineMode,
+                        )
+                    },
+                )
                 // ---- the preview region (see KDoc, PREVIEW): ON TOP ----
                 // The owner's timeline layout: preview at the top, the
                 // video+audio track rows at the bottom. This region
@@ -1874,253 +2093,279 @@ fun TimelineScreen(
                 // its ClipTransform through the same TransformMath the
                 // export samples — letterbox, pillarbox and the output
                 // crop now show here exactly as they encode (TL-P1).
-                Box(
-                    modifier = Modifier
-                        .weight(PreviewWeight)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clipToBounds()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val f = previewFrame
-                    val canvas = CanvasSize.of(displayProject.output) ?: FallbackCanvas
-                    val still = shownStill?.takeIf { stillAt != null && it.first == stillAt.sourceId }?.second
-                    val stillBitmap = still?.let { st ->
-                        gradedStill?.takeIf {
-                            it.first == stillAt?.sourceId && it.second == previewColor.stillKey && previewColor.stageWire != null
-                        }?.third ?: st.bitmap
-                    }
-                    ProjectCanvasPreview(
-                        frame = f,
-                        canvas = canvas,
-                        transform = frameLive?.takeIf { framedSource != null }
-                            ?: (clipAt?.clipId ?: stillAt?.clipId)
-                                ?.let { plan?.transformOf(it) } ?: ClipTransform.DEFAULT,
-                        metadataOrientationDeg = session?.orientationDeg ?: 0,
-                        contentDescription = stringResource(R.string.timeline_preview),
-                        modifier = Modifier.fillMaxSize(),
-                        still = stillBitmap,
-                        stillFrame = still?.let {
-                            StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
-                        },
-                        frameMode = framedSource != null,
-                        backgroundRgb = com.ritim.ritimcraw.data.timeline.TimelineOutputFields.backgroundRgb(displayProject.output),
+                val previewRegion: @Composable (Modifier) -> Unit = { regionModifier ->
+                    Box(
+                        modifier = regionModifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .clipToBounds()
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.
-                        if (framedSource != null && frameClip != null) {
-                            FrameModeCanvasOverlay(
-                                transform = frameLive ?: committedTransform(frameClip.id),
-                                source = framedSource,
-                                guides = frameGuides,
-                            )
+                        val f = previewFrame
+                        val canvas = CanvasSize.of(displayProject.output) ?: FallbackCanvas
+                        val still = shownStill?.takeIf { stillAt != null && it.first == stillAt.sourceId }?.second
+                        val stillBitmap = still?.let { st ->
+                            gradedStill?.takeIf {
+                                it.first == stillAt?.sourceId && it.second == previewColor.stillKey && previewColor.stageWire != null
+                            }?.third ?: st.bitmap
                         }
-                        // (F4-1) The caption overlay: the movie's cue track
-                        // at the playhead's frame, drawn OVER the canvas in
-                        // the UI layer (the GPU preview chain untouched).
-                        // It sits on the CANVAS — the frame the export
-                        // burns captions into — never on a letterbox bar
-                        // outside it. A frame with no visible cues
-                        // composes nothing.
-                        if (movieCues.isNotEmpty()) {
-                            CaptionPreviewOverlay(
-                                cues = movieCues,
-                                frame = captionFrame,
-                                fps = displayProject.output.rate,
-                                frameWidthPx = canvas.width,
-                                frameHeightPx = canvas.height,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                    // (WP 3.4) The Frame mode gesture layer over the whole preview region.
-                    if (framedSource != null && frameClip != null) {
-                        FrameModeGestureLayer(
-                            canvasAspect = canvas.aspect,
-                            onStart = {
-                                // FIT/FILL -> the identical CUSTOM placement: no jump.
-                                val base = com.ritim.ritimcraw.data.timeline.TransformMath.toCustom(
-                                    committedTransform(frameClip.id), framedSource,
-                                    frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
-                                )
-                                frameRaw[0] = base
-                                frameGuides = FrameModeMath.snap(
-                                    base, framedSource, frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
-                                ).guides
-                                frameLive = base
+                        ProjectCanvasPreview(
+                            frame = f,
+                            canvas = canvas,
+                            transform = frameLive?.takeIf { framedSource != null }
+                                ?: (clipAt?.clipId ?: stillAt?.clipId)
+                                    ?.let { plan?.transformOf(it) } ?: ClipTransform.DEFAULT,
+                            metadataOrientationDeg = session?.orientationDeg ?: 0,
+                            contentDescription = stringResource(R.string.timeline_preview),
+                            modifier = Modifier.fillMaxSize(),
+                            still = stillBitmap,
+                            stillFrame = still?.let {
+                                StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
                             },
-                            onGesture = { g ->
-                                val raw = frameRaw[0] ?: return@FrameModeGestureLayer
-                                val next = FrameModeMath.applyGesture(
-                                    raw, g.boxW, g.boxH, g.panX, g.panY, g.zoom, g.rotDeg, g.cx, g.cy,
-                                )
-                                frameRaw[0] = next
-                                val snapped = FrameModeMath.snap(
-                                    next, framedSource, frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
-                                )
-                                if (FrameModeMath.shouldTick(frameGuides, snapped.guides)) tick()
-                                frameGuides = snapped.guides
-                                frameLive = snapped.transform
-                            },
-                            onEnd = {
-                                frameLive?.let(::commitFrame)
-                                frameRaw[0] = null
-                                frameLive = null
-                                frameGuides = emptySet()
-                            },
-                        )
-                    }
-                    if (f == null && displayProject.clips.isEmpty()) {
-                        Text(
-                            stringResource(R.string.timeline_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // TL-M3: zoom-to-fit toggle, pinned to the preview's
-                    // top-end corner right above the ruler (the top bar
-                    // is already full on a 360dp phone).
-                    if (displayProject.clips.isNotEmpty()) {
-                        IconButton(
-                            onClick = ::toggleFit,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                            frameMode = framedSource != null,
+                            backgroundRgb = com.ritim.ritimcraw.data.timeline.TimelineOutputFields.backgroundRgb(displayProject.output),
                         ) {
-                            Icon(
-                                painterResource(R.drawable.ic_timeline_fit),
-                                contentDescription = stringResource(R.string.timeline_zoom_fit),
-                                tint = Color.White,
-                            )
-                        }
-                    }
-                }
-                // The transport row (TL-M4b): between the preview and the tracks.
-                TimelineTransportRow(
-                    isPlaying = isPlaying,
-                    canPlay = canPlay,
-                    hasClips = displayProject.clips.isNotEmpty(),
-                    canUndo = canUndo,
-                    canRedo = canRedo,
-                    compactTracks = compactTracks,
-                    actions = chromeActions,
-                )
-                if (displayProject.clips.isEmpty()) {
-                    Spacer(Modifier.height(16.dp))
-                } else {
-                    // ---- the tracks (see KDoc, PREVIEW): AT THE BOTTOM ----
-                    Row(
-                        modifier = Modifier
-                            .weight(TracksWeight)
-                            .fillMaxWidth(),
-                    ) {
-                        // The pinned track headers (WP 3.1, TrackHeader.kt): outside the
-                        // horizontal scroll; their audio section drives the shared vertical one.
-                        val headerVideoRows = TimelineTracks.videoRows(displayProject)
-                        val headerAudioRows = TimelineTracks.audioRows(displayProject)
-                        TrackHeaderColumn(
-                            videoRows = headerVideoRows,
-                            audioRows = headerAudioRows,
-                            rulerHeight = rulerHeight,
-                            laneHeight = laneHeight,
-                            audioScroll = audioScroll,
-                            audioWindow = TimelineTracks.visibleWindow(
-                                total = headerAudioRows.size,
-                                scrollPx = audioScroll.value.toFloat(),
-                                stridePx = laneStridePx,
-                                viewportPx = audioViewportPx.toFloat(),
-                            ),
-                            canAddAudio = TimelineTracks.canAdd(displayProject, TrackKind.AUDIO),
-                            onAudioViewport = { audioViewportPx = it },
-                            onToggle = ::toggleTrack,
-                            onOpenMenu = { row -> trackMenuKey = rowKey(row) },
-                            onAddAudio = ::addAudioTrack,
-                            modifier = Modifier
-                                .width(TrackHeaderWidth)
-                                .fillMaxHeight(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                        ) {
-                            TimelineSurface(
-                                project = displayProject,
-                                selectedClipId = selectedClipId,
-                                pxPerFrame = pxPerFrame,
-                                viewportPx = viewportWidthPx,
-                                rulerHeight = rulerHeight,
-                                laneHeight = laneHeight,
-                                playhead = playheadProvider,
-                                sourceNames = sourceNames,
-                                filmstripCache = filmstripCache,
-                                filmstripInFlight = filmstripInFlight,
-                                sourceThumbnailAt = sourceThumbnailAt,
-                                actions = surfaceActions,
-                                onViewportChanged = onViewportChanged,
-                                modifier = Modifier.fillMaxSize(),
-                                waveforms = waveforms,
-                                audioProject = audioProject,
-                                audioScroll = audioScroll,
-                            )
-                            // The round "+" at the last video clip's end: a
-                            // SIBLING overlay of the surface (never under its
-                            // gesture detector), same action as the toolbar's Add.
-                            val videoTrackId = displayProject.tracks
-                                .firstOrNull { it.kind == TrackKind.VIDEO }?.id
-                            if (videoTrackId != null) {
-                                TimelineAddButton(
-                                    endFrame = TimelineGeometry.appendStart(displayProject, videoTrackId),
-                                    videoLaneIndex = 0, // WP 3.1: the video row is always the top one
-                                    rulerHeight = rulerHeight,
-                                    laneHeight = laneHeight,
-                                    pxPerFrame = pxPerFrame,
-                                    playhead = playheadProvider,
-                                    actions = chromeActions,
+                            // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.
+                            if (framedSource != null && frameClip != null) {
+                                FrameModeCanvasOverlay(
+                                    transform = frameLive ?: committedTransform(frameClip.id),
+                                    source = framedSource,
+                                    guides = frameGuides,
+                                )
+                            }
+                            // (F4-1) The caption overlay: the movie's cue track
+                            // at the playhead's frame, drawn OVER the canvas in
+                            // the UI layer (the GPU preview chain untouched).
+                            // It sits on the CANVAS — the frame the export
+                            // burns captions into — never on a letterbox bar
+                            // outside it. A frame with no visible cues
+                            // composes nothing.
+                            if (movieCues.isNotEmpty()) {
+                                CaptionPreviewOverlay(
+                                    cues = movieCues,
+                                    frame = captionFrame,
+                                    fps = displayProject.output.rate,
+                                    frameWidthPx = canvas.width,
+                                    frameHeightPx = canvas.height,
                                     modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                        // (WP 3.4) The Frame mode gesture layer over the whole preview region.
+                        if (framedSource != null && frameClip != null) {
+                            FrameModeGestureLayer(
+                                canvasAspect = canvas.aspect,
+                                onStart = {
+                                    // FIT/FILL -> the identical CUSTOM placement: no jump.
+                                    val base = com.ritim.ritimcraw.data.timeline.TransformMath.toCustom(
+                                        committedTransform(frameClip.id), framedSource,
+                                        frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+                                    )
+                                    frameRaw[0] = base
+                                    frameGuides = FrameModeMath.snap(
+                                        base, framedSource, frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+                                    ).guides
+                                    frameLive = base
+                                },
+                                onGesture = { g ->
+                                    val raw = frameRaw[0] ?: return@FrameModeGestureLayer
+                                    val next = FrameModeMath.applyGesture(
+                                        raw, g.boxW, g.boxH, g.panX, g.panY, g.zoom, g.rotDeg, g.cx, g.cy,
+                                    )
+                                    frameRaw[0] = next
+                                    val snapped = FrameModeMath.snap(
+                                        next, framedSource, frameCanvas.width.toDouble(), frameCanvas.height.toDouble(),
+                                    )
+                                    if (FrameModeMath.shouldTick(frameGuides, snapped.guides)) tick()
+                                    frameGuides = snapped.guides
+                                    frameLive = snapped.transform
+                                },
+                                onEnd = {
+                                    frameLive?.let(::commitFrame)
+                                    frameRaw[0] = null
+                                    frameLive = null
+                                    frameGuides = emptySet()
+                                },
+                            )
+                        }
+                        if (f == null && displayProject.clips.isEmpty()) {
+                            Text(
+                                stringResource(R.string.timeline_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        // TL-M3: zoom-to-fit toggle, pinned to the preview's
+                        // top-end corner right above the ruler (the top bar
+                        // is already full on a 360dp phone).
+                        if (displayProject.clips.isNotEmpty()) {
+                            IconButton(
+                                onClick = ::toggleFit,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_timeline_fit),
+                                    contentDescription = stringResource(R.string.timeline_zoom_fit),
+                                    tint = Color.White,
                                 )
                             }
                         }
                     }
                 }
-                // The contextual toolbar (TL-M4b) — replaces the selected-clip
-                // operation row. Content = TimelineToolbarModel (nothing selected:
-                // Add / Fit; a clip: Split, Trim in/out, Duplicate, Remove,
-                // [Audio], Captions). The audio entry needs a selection with an
-                // audio half (an audio clip, or a video clip whose pair carries
-                // audio) — a video-only clip honestly offers nothing audio-shaped.
-                // The info line keeps its height (audit): select/deselect used to
-                // add/remove ~24dp and bounce the whole surface (lane hit-test
-                // included); with clips present the row is always reserved.
-                if (displayProject.clips.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = ClipInfoRowMinHeight),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
-                    }
-                }
-                if (frameClip != null) {
-                    // (WP 3.4) Frame mode's tools replace the clip toolbar.
-                    FrameModeToolbar(
-                        mode = (frameLive ?: committedTransform(frameClip.id)).mode,
-                        onTool = ::runFrameTool,
-                    )
-                } else {
-                    TimelineToolbar(
-                        selected = selected,
-                        hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
+                // The transport row (TL-M4b): between the preview and the tracks.
+                val transportRow: @Composable () -> Unit = {
+                    TimelineTransportRow(
+                        isPlaying = isPlaying,
+                        canPlay = canPlay,
                         hasClips = displayProject.clips.isNotEmpty(),
-                        playhead = playheadProvider,
+                        canUndo = canUndo,
+                        canRedo = canRedo,
+                        compactTracks = compactTracks,
                         actions = chromeActions,
-                        audioClip = selectedIsAudio,
-                        linked = selectedLinked,
-                        audioEditable = selectedAudioEditable,
-                        canMoveTrack = moveTargets.isNotEmpty(),
                     )
+                }
+                if (isLight) {
+                    // (WP 5.5) Light: the preview stays, the panel goes below / beside it
+                    // (short landscape: the whole screen, unless the Frame tab needs the preview).
+                    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+                    when (LightModeModel.layout(configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat(), lightFrame)) {
+                        LightModeModel.Layout.STACKED -> {
+                            previewRegion(Modifier.weight(LightPreviewWeight))
+                            transportRow()
+                            lightPanel(Modifier.weight(LightPanelWeight).fillMaxWidth())
+                        }
+                        LightModeModel.Layout.SIDE -> Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                previewRegion(Modifier.weight(1f))
+                                transportRow()
+                            }
+                            lightPanel(Modifier.width(LightSidePanelWidth).fillMaxHeight())
+                        }
+                        LightModeModel.Layout.FULL -> lightPanel(Modifier.weight(1f).fillMaxWidth())
+                    }
+                } else {
+                    previewRegion(Modifier.weight(PreviewWeight))
+                    transportRow()
+                    if (displayProject.clips.isEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                    } else {
+                        // ---- the tracks (see KDoc, PREVIEW): AT THE BOTTOM ----
+                        Row(
+                            modifier = Modifier
+                                .weight(TracksWeight)
+                                .fillMaxWidth(),
+                        ) {
+                            // The pinned track headers (WP 3.1, TrackHeader.kt): outside the
+                            // horizontal scroll; their audio section drives the shared vertical one.
+                            val headerVideoRows = TimelineTracks.videoRows(displayProject)
+                            val headerAudioRows = TimelineTracks.audioRows(displayProject)
+                            TrackHeaderColumn(
+                                videoRows = headerVideoRows,
+                                audioRows = headerAudioRows,
+                                rulerHeight = rulerHeight,
+                                laneHeight = laneHeight,
+                                audioScroll = audioScroll,
+                                audioWindow = TimelineTracks.visibleWindow(
+                                    total = headerAudioRows.size,
+                                    scrollPx = audioScroll.value.toFloat(),
+                                    stridePx = laneStridePx,
+                                    viewportPx = audioViewportPx.toFloat(),
+                                ),
+                                canAddAudio = TimelineTracks.canAdd(displayProject, TrackKind.AUDIO),
+                                onAudioViewport = { audioViewportPx = it },
+                                onToggle = ::toggleTrack,
+                                onOpenMenu = { row -> trackMenuKey = rowKey(row) },
+                                onAddAudio = ::addAudioTrack,
+                                modifier = Modifier
+                                    .width(TrackHeaderWidth)
+                                    .fillMaxHeight(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            ) {
+                                TimelineSurface(
+                                    project = displayProject,
+                                    selectedClipId = selectedClipId,
+                                    pxPerFrame = pxPerFrame,
+                                    viewportPx = viewportWidthPx,
+                                    rulerHeight = rulerHeight,
+                                    laneHeight = laneHeight,
+                                    playhead = playheadProvider,
+                                    sourceNames = sourceNames,
+                                    filmstripCache = filmstripCache,
+                                    filmstripInFlight = filmstripInFlight,
+                                    sourceThumbnailAt = sourceThumbnailAt,
+                                    actions = surfaceActions,
+                                    onViewportChanged = onViewportChanged,
+                                    modifier = Modifier.fillMaxSize(),
+                                    waveforms = waveforms,
+                                    audioProject = audioProject,
+                                    audioScroll = audioScroll,
+                                )
+                                // The round "+" at the last video clip's end: a
+                                // SIBLING overlay of the surface (never under its
+                                // gesture detector), same action as the toolbar's Add.
+                                val videoTrackId = displayProject.tracks
+                                    .firstOrNull { it.kind == TrackKind.VIDEO }?.id
+                                if (videoTrackId != null) {
+                                    TimelineAddButton(
+                                        endFrame = TimelineGeometry.appendStart(displayProject, videoTrackId),
+                                        videoLaneIndex = 0, // WP 3.1: the video row is always the top one
+                                        rulerHeight = rulerHeight,
+                                        laneHeight = laneHeight,
+                                        pxPerFrame = pxPerFrame,
+                                        playhead = playheadProvider,
+                                        actions = chromeActions,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // The contextual toolbar (TL-M4b) — replaces the selected-clip
+                    // operation row. Content = TimelineToolbarModel (nothing selected:
+                    // Add / Fit; a clip: Split, Trim in/out, Duplicate, Remove,
+                    // [Audio], Captions). The audio entry needs a selection with an
+                    // audio half (an audio clip, or a video clip whose pair carries
+                    // audio) — a video-only clip honestly offers nothing audio-shaped.
+                    // The info line keeps its height (audit): select/deselect used to
+                    // add/remove ~24dp and bounce the whole surface (lane hit-test
+                    // included); with clips present the row is always reserved.
+                    if (displayProject.clips.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = ClipInfoRowMinHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
+                        }
+                    }
+                    if (frameClip != null) {
+                        // (WP 3.4) Frame mode's tools replace the clip toolbar.
+                        FrameModeToolbar(
+                            mode = (frameLive ?: committedTransform(frameClip.id)).mode,
+                            onTool = ::runFrameTool,
+                        )
+                    } else {
+                        TimelineToolbar(
+                            selected = selected,
+                            hasAudioHalf = selectedAudioClipId != null && selectedSourceId != null,
+                            hasClips = displayProject.clips.isNotEmpty(),
+                            playhead = playheadProvider,
+                            actions = chromeActions,
+                            audioClip = selectedIsAudio,
+                            linked = selectedLinked,
+                            audioEditable = selectedAudioEditable,
+                            canMoveTrack = moveTargets.isNotEmpty(),
+                        )
+                    }
                 }
             }
         }
@@ -2372,6 +2617,18 @@ private const val SeekAnimationMs = 180
  * the default font scale.
  */
 private val ClipInfoRowMinHeight = 28.dp
+
+/** (WP 5.5) Light mode: the stacked split (preview : panel) and the side panel's width. */
+private const val LightPreviewWeight = 1f
+private const val LightPanelWeight = 1.35f
+private val LightSidePanelWidth = 380.dp
+
+/** (WP 5.5) The 5.2 pause rule: a merged value-edit step closes after this long without a frame. */
+private const val LightSettleMs = 600L
+
+/** (WP 5.5) The grade scopes' project id (one shared timeline in v1). */
+private const val TimelineProjectScopeId = "timeline"
+
 
 // ---------------------------------------------------------------------------
 // Track header + lane + clip blocks (TL-03)

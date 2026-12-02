@@ -128,6 +128,8 @@ private val AddButtonGap = 12.dp
 internal fun TimelineTopBar(
     actions: State<ChromeActions>,
     modifier: Modifier = Modifier,
+    // WP 5.5: the `Edit | Light` selector, centred between back and Export.
+    center: @Composable () -> Unit = {},
 ) {
     Row(
         modifier = modifier
@@ -142,7 +144,7 @@ internal fun TimelineTopBar(
                 contentDescription = stringResource(R.string.timeline_back),
             )
         }
-        Box(modifier = Modifier.weight(1f))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { center() }
         val exportName = stringResource(R.string.timeline_export)
         // The pill: onSurface fill with the surface colour as its text — white
         // on black in the fixed dark editor scheme. The visible word is the

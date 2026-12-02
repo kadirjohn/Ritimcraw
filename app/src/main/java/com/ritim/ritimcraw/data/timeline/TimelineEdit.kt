@@ -725,6 +725,14 @@ class TimelineHistory(initial: TimelineProject) {
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
     /**
+     * Monotonic count of NEW recorded steps (a merge into the newest step does not count). Lets a caller
+     * that interleaves this history with other undo sources (the screen's EditJournal) notice that an
+     * editor state object recorded a step through [apply] / [applyMerging].
+     */
+    var recordedSteps: Long = 0L
+        private set
+
+    /**
      * Applies [edit] to the current project and records it. The
      * inverse is built against the PRE-edit project (see the
      * TimelineEdit KDoc) — captured here, before the apply. A no-op
@@ -740,6 +748,7 @@ class TimelineHistory(initial: TimelineProject) {
         redoStack.clear()
         steps.addLast(Step(edit, edit.inverse(before)))
         while (steps.size > MAX_STEPS) steps.removeFirst()
+        recordedSteps++
         current = applied
         return current
     }
@@ -759,6 +768,7 @@ class TimelineHistory(initial: TimelineProject) {
             redoStack.clear()
             steps.addLast(Step(edit, edit.inverse(before), mergeKey))
             while (steps.size > MAX_STEPS) steps.removeFirst()
+            recordedSteps++
             current = applied
             return current
         }
