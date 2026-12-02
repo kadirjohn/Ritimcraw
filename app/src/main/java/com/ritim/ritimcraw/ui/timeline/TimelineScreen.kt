@@ -72,6 +72,8 @@ import com.ritim.ritimcraw.data.timeline.StageFrame
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineHistory
+import com.ritim.ritimcraw.data.timeline.TimelineTrack
+import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import com.ritim.ritimcraw.data.timeline.TimelineIds
 import com.ritim.ritimcraw.data.timeline.TimelineOps
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
@@ -355,6 +357,15 @@ fun TimelineScreen(
         // same session rule — NOT saveable; every choice is already one
         // committed history edit.
         var showSettingsSheet by remember { mutableStateOf(false) }
+        // (WP 3.1) The track menu (RitimSheet): the row's key (track id or "virtual:N"),
+        // same session rule — NOT saveable; every action is already one history edit.
+        var trackMenuKey by remember { mutableStateOf<String?>(null) }
+        // (WP 3.1) The audio section's vertical scroll: ONE state shared by the header
+        // column and the lanes (docs/TRACKS.md §4).
+        val audioScroll = rememberScrollState()
+        var audioViewportPx by remember { mutableStateOf(0) }
+        val lockToastContext = androidx.compose.ui.platform.LocalContext.current
+        val lockedMessage = stringResource(R.string.timeline_track_locked_refused, "%s")
         // The CURRENT audio state, reloaded from the store after every
         // audio write so the sheet always renders the record on disk
         // (the sheet's honesty rule). One state write per action.
@@ -371,7 +382,20 @@ fun TimelineScreen(
             }
         }
 
+        /** (WP 3.1) The lock rule's UI feedback: a short toast naming the track. */
+        fun tellLocked(track: TimelineTrack) {
+            val name = track.name ?: TimelineTracks.rows(history.project)
+                .firstOrNull { (it as? TimelineTracks.Row.Real)?.track?.id == track.id }
+                ?.let { TimelineTracks.shortLabel(it) } ?: track.id
+            android.widget.Toast.makeText(lockToastContext, lockedMessage.replace("%s", name), android.widget.Toast.LENGTH_SHORT).show()
+        }
+
         fun applyEdit(edit: TimelineEdit) {
+            // WP 3.1: an edit touching a clip on a LOCKED track is refused (pure rule).
+            TimelineTracks.lockedTrackFor(history.project, edit)?.let {
+                tellLocked(it)
+                return
+            }
             val beforeFps = history.project.output.fps
             project = history.apply(edit)
             followFpsChange(beforeFps)
@@ -612,7 +636,15 @@ fun TimelineScreen(
             }
         }
 
+        /** True (and the toast shown) when [clipId] sits on a locked track. */
+        fun refuseLocked(clipId: String): Boolean {
+            val t = project.clip(clipId)?.let { project.track(it.trackId) }?.takeIf { it.locked } ?: return false
+            tellLocked(t)
+            return true
+        }
+
         fun moveStart(clipId: String, fingerX: Float) {
+            if (refuseLocked(clipId)) return
             isPlaying = false
             cancelMotion()
             gestureStart("m:$clipId", TimelineOps.snapCandidates(project))
@@ -634,6 +666,7 @@ fun TimelineScreen(
         }
 
         fun trimStart(clipId: String, edge: TrimEdge) {
+            if (refuseLocked(clipId)) return
             isPlaying = false
             cancelMotion()
             gestureStart("t:$clipId:${edge.name}", emptyList())
@@ -895,12 +928,22 @@ fun TimelineScreen(
         val minTouchWidthPx = with(density) { TimelineGestures.MIN_TOUCH_WIDTH_DP.dp.toPx() }
         val rulerHeightPx = with(density) { rulerHeight.toPx() }
         val laneStridePx = with(density) { (laneHeight + LaneSpacing).toPx() }
+        val laneSpacingPx = with(density) { LaneSpacing.toPx() }
         fun hitTest(x: Float, y: Float): TimelineGestures.Target {
             if (y < rulerHeightPx) return TimelineGestures.Target(TimelineGestures.Hit.RULER)
             val shown = liveProject()
-            val tracks = timelineTracks(shown)
-            val lane = ((y - rulerHeightPx) / laneStridePx).toInt()
-            val track = tracks.getOrNull(lane)
+            // WP 3.1: fixed video rows, then the audio rows under the shared vertical scroll.
+            val videoRows = TimelineTracks.videoRows(shown)
+            val audioRows = TimelineTracks.audioRows(shown)
+            val index = TimelineTracks.rowIndexAt(
+                y = y - rulerHeightPx - laneSpacingPx,
+                videoCount = videoRows.size,
+                audioCount = audioRows.size,
+                stridePx = laneStridePx,
+                audioScrollPx = audioScroll.value.toFloat(),
+                audioViewportPx = audioViewportPx.toFloat(),
+            )
+            val track = ((videoRows + audioRows).getOrNull(index) as? TimelineTracks.Row.Real)?.track
                 ?: return TimelineGestures.Target(TimelineGestures.Hit.EMPTY)
             return TimelineGestures.targetAt(
                 clips = TimelineGeometry.trackClips(shown, track.id),
@@ -1460,6 +1503,48 @@ fun TimelineScreen(
 
         // The toolbar's tools, each the pre-M4b action it replaces (or the new
         // trim-to-playhead). The enabled state is the model's; this just runs.
+        // ---- (WP 3.1) track header actions (docs/TRACKS.md) ----
+        fun rowKey(row: TimelineTracks.Row): String = when (row) {
+            is TimelineTracks.Row.Real -> row.track.id
+            is TimelineTracks.Row.Virtual -> "virtual:${row.ordinal}"
+        }
+
+        /**
+         * Applies [build] to [row]'s track as ONE history step. A virtual audio row is
+         * made real first (its AddTrack edits ride in the same Batch — undo removes both).
+         */
+        fun onRow(row: TimelineTracks.Row, build: (trackId: String) -> TimelineEdit) {
+            when (row) {
+                is TimelineTracks.Row.Real -> applyEdit(build(row.track.id))
+                is TimelineTracks.Row.Virtual -> {
+                    val (adds, id) = TimelineTracks.materialize(project, row.ordinal) { TimelineIds.newId("a") }
+                    if (id == null) return
+                    applyEdit(TimelineEdit.Batch(adds + build(id)))
+                    if (trackMenuKey == rowKey(row)) trackMenuKey = id
+                }
+            }
+        }
+
+        /** The header's eye (video: hidden) / speaker (audio: muted) toggle. */
+        fun toggleTrack(row: TimelineTracks.Row) {
+            val t = (row as? TimelineTracks.Row.Real)?.track
+            if (row.kind == TrackKind.VIDEO) {
+                onRow(row) { id -> TimelineEdit.SetTrackFlags(id, hidden = !(t?.hidden ?: false)) }
+            } else {
+                onRow(row) { id -> TimelineEdit.SetTrackFlags(id, muted = !(t?.muted ?: false)) }
+            }
+        }
+
+        /** "+ audio track": the next row (virtual or new) becomes real; the section scrolls to it. */
+        fun addAudioTrack() {
+            if (!TimelineTracks.canAdd(project, TrackKind.AUDIO)) return
+            applyEdit(TimelineEdit.AddTrack(TimelineTracks.newTrack(project, TrackKind.AUDIO, TimelineIds.newId("a"))))
+            motionScope.launch {
+                androidx.compose.runtime.withFrameNanos { }
+                audioScroll.animateScrollTo(audioScroll.maxValue)
+            }
+        }
+
         fun runTool(action: TimelineToolbarModel.Action) {
             val sel = project.clip(selectedClipId ?: "")
             when (action) {
@@ -1613,20 +1698,31 @@ fun TimelineScreen(
                             .weight(TracksWeight)
                             .fillMaxWidth(),
                     ) {
-                        // The pinned track headers, outside the scroll —
-                        // the standard editing-timeline layout: headers
-                        // stay put while the lanes scroll under them.
-                        Column(
+                        // The pinned track headers (WP 3.1, TrackHeader.kt): outside the
+                        // horizontal scroll; their audio section drives the shared vertical one.
+                        val headerVideoRows = TimelineTracks.videoRows(displayProject)
+                        val headerAudioRows = TimelineTracks.audioRows(displayProject)
+                        TrackHeaderColumn(
+                            videoRows = headerVideoRows,
+                            audioRows = headerAudioRows,
+                            rulerHeight = rulerHeight,
+                            laneHeight = laneHeight,
+                            audioScroll = audioScroll,
+                            audioWindow = TimelineTracks.visibleWindow(
+                                total = headerAudioRows.size,
+                                scrollPx = audioScroll.value.toFloat(),
+                                stridePx = laneStridePx,
+                                viewportPx = audioViewportPx.toFloat(),
+                            ),
+                            canAddAudio = TimelineTracks.canAdd(displayProject, TrackKind.AUDIO),
+                            onAudioViewport = { audioViewportPx = it },
+                            onToggle = ::toggleTrack,
+                            onOpenMenu = { row -> trackMenuKey = rowKey(row) },
+                            onAddAudio = ::addAudioTrack,
                             modifier = Modifier
                                 .width(TrackHeaderWidth)
                                 .fillMaxHeight(),
-                            verticalArrangement = Arrangement.spacedBy(LaneSpacing),
-                        ) {
-                            Spacer(Modifier.height(rulerHeight))
-                            timelineTracks(displayProject).forEach { track ->
-                                TrackHeader(kind = track.kind, laneHeight = laneHeight)
-                            }
-                        }
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1649,6 +1745,7 @@ fun TimelineScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 waveforms = waveforms,
                                 audioProject = audioProject,
+                                audioScroll = audioScroll,
                             )
                             // The round "+" at the last video clip's end: a
                             // SIBLING overlay of the surface (never under its
@@ -1658,8 +1755,7 @@ fun TimelineScreen(
                             if (videoTrackId != null) {
                                 TimelineAddButton(
                                     endFrame = TimelineGeometry.appendStart(displayProject, videoTrackId),
-                                    videoLaneIndex = timelineTracks(displayProject)
-                                        .indexOfFirst { it.kind == TrackKind.VIDEO },
+                                    videoLaneIndex = 0, // WP 3.1: the video row is always the top one
                                     rulerHeight = rulerHeight,
                                     laneHeight = laneHeight,
                                     pxPerFrame = pxPerFrame,
@@ -1702,6 +1798,30 @@ fun TimelineScreen(
         // (TL-P1) The project settings sheet: each choice is ONE history edit
         // (SetOutput, or Retime for the fps — duration-preserving), so a
         // single undo reverts it; null = nothing would change.
+        // (WP 3.1) The track menu: rename / solo / lock / move / delete.
+        val menuRow = trackMenuKey?.let { k -> TimelineTracks.rows(project).firstOrNull { rowKey(it) == k } }
+        if (menuRow != null) {
+            val menuTrack = (menuRow as? TimelineTracks.Row.Real)?.track
+            val sameKind = TimelineTracks.ofKind(project, menuRow.kind)
+            val pos = sameKind.indexOfFirst { it.id == menuTrack?.id }
+            TrackMenuSheet(
+                label = menuTrack?.name ?: TimelineTracks.shortLabel(menuRow),
+                currentName = menuTrack?.name ?: "",
+                solo = menuTrack?.solo == true,
+                locked = menuTrack?.locked == true,
+                showSolo = menuRow.kind == TrackKind.AUDIO,
+                canMoveUp = pos > 0,
+                canMoveDown = pos >= 0 && pos < sameKind.size - 1,
+                canDelete = menuTrack != null && !menuTrack.locked &&
+                    !(menuRow.kind == TrackKind.VIDEO && sameKind.size <= 1),
+                onRename = { n -> onRow(menuRow) { id -> TimelineEdit.RenameTrack(id, n) } },
+                onSolo = { on -> onRow(menuRow) { id -> TimelineEdit.SetTrackFlags(id, solo = on) } },
+                onLock = { on -> onRow(menuRow) { id -> TimelineEdit.SetTrackFlags(id, locked = on) } },
+                onMove = { up -> menuTrack?.let { applyEdit(TimelineEdit.ReorderTrack(it.id, pos + if (up) -1 else 1)) } },
+                onDelete = { menuTrack?.let { applyEdit(TimelineEdit.DeleteTrack(it.id)) } },
+                onDismiss = { trackMenuKey = null },
+            )
+        }
         if (showSettingsSheet) {
             TimelineSettingsSheet(
                 output = project.output,
@@ -1910,9 +2030,6 @@ private const val SeekAnimationMs = 180
  */
 private val ClipInfoRowMinHeight = 28.dp
 
-/** The pinned track header column's width. */
-private val TrackHeaderWidth = 88.dp
-
 /** The audio track's id, or null when the project has no audio track. */
 private fun audioTrackIdOf(project: TimelineProject): String? =
     project.tracks.firstOrNull { it.kind == TrackKind.AUDIO }?.id
@@ -1920,37 +2037,6 @@ private fun audioTrackIdOf(project: TimelineProject): String? =
 // ---------------------------------------------------------------------------
 // Track header + lane + clip blocks (TL-03)
 // ---------------------------------------------------------------------------
-
-/** The pinned track header: kind icon + label, fixed size. */
-@Composable
-private fun TrackHeader(kind: TrackKind, laneHeight: Dp) {
-    val (iconRes, labelRes) = when (kind) {
-        TrackKind.VIDEO -> R.drawable.ic_track_video to R.string.timeline_track_video
-        TrackKind.AUDIO -> R.drawable.ic_track_audio to R.string.timeline_track_audio
-        TrackKind.TEXT -> R.drawable.ic_track_video to R.string.timeline_track_video
-    }
-    Row(
-        modifier = Modifier
-            .width(TrackHeaderWidth)
-            .height(laneHeight)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = stringResource(labelRes),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = stringResource(labelRes),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
-}
 
 /**
  * The in-flight gesture's bookkeeping (see TimelineScreen KDoc,

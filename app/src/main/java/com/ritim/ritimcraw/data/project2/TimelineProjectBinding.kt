@@ -8,6 +8,8 @@ import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineReadOnly
 import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TimelineWire
+import com.ritim.ritimcraw.data.timeline.TimelineIds
+import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -403,7 +405,9 @@ internal class TimelineProjectBinding(
         when (val c = TimelineBindingPolicy.chooseDefault(repo.list(), (lastOpened.get() as? LastOpened.Project)?.id)) {
             is TimelineBindingPolicy.DefaultChoice.Open -> c.id
             TimelineBindingPolicy.DefaultChoice.Create -> {
-                val sections = mapOf(TIMELINE_SECTION to TimelineWire.encodeSection(TimelineStore.defaultProject()))
+                // WP 3.1: a created project carries the default 3 real audio tracks (docs/TRACKS.md).
+                val fresh = TimelineTracks.withDefaultAudioTracks(TimelineStore.defaultProject()) { TimelineIds.newId("a") }
+                val sections = mapOf(TIMELINE_SECTION to TimelineWire.encodeSection(fresh))
                 try {
                     repo.createWithId(ProjectId.of(TimelineBindingPolicy.DEFAULT_PROJECT_ID), ProjectDocumentCodec.DEFAULT_NAME, sections).id
                 } catch (e: ProjectError.AlreadyExists) {

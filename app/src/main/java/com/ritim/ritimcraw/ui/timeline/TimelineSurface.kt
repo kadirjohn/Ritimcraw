@@ -2,6 +2,9 @@ package com.ritim.ritimcraw.ui.timeline
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -80,6 +83,7 @@ import com.ritim.ritimcraw.data.audio.WaveformMapping
 import com.ritim.ritimcraw.data.timeline.ClipAudioState
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOps
+import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TrackKind
@@ -319,10 +323,14 @@ internal fun TimelineSurface(
     // audio rows whose gain scales them / whose mute dims them.
     waveforms: TimelineWaveforms = TimelineWaveforms.None,
     audioProject: AudioProject = AudioProject(),
+    // WP 3.1: the audio section's vertical scroll, SHARED with the header column
+    // (the header column takes the swipe; the lanes only follow).
+    audioScroll: ScrollState = rememberScrollState(),
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
-    val tracks = remember(project) { timelineTracks(project) }
+    val videoRows = remember(project) { TimelineTracks.videoRows(project) }
+    val audioRows = remember(project) { TimelineTracks.audioRows(project) }
     val scrollLabel = stringResource(R.string.timeline_scroll)
     // The total readout yields to the playhead timecode when a big font makes
     // the two collide (F8). Measured widths of the real strings; tnum digits
@@ -358,13 +366,17 @@ internal fun TimelineSurface(
                     .fillMaxWidth()
                     .height(rulerHeight),
             )
-            tracks.forEach { track ->
-                key(track.id) {
+            @Composable
+            fun lane(row: TimelineTracks.Row) {
+                val track = (row as? TimelineTracks.Row.Real)?.track
+                val dimmed = track != null &&
+                    ((row.kind == TrackKind.VIDEO && track.hidden) || (row.kind == TrackKind.AUDIO && track.muted))
+                key(track?.id ?: "virtual-${row.ordinal}") {
                     TimelineTrackLane(
-                        clips = remember(project, track.id) {
-                            TimelineGeometry.trackClips(project, track.id)
+                        clips = remember(project, track?.id) {
+                            track?.let { TimelineGeometry.trackClips(project, it.id) } ?: emptyList()
                         },
-                        trackKind = track.kind,
+                        trackKind = row.kind,
                         pxPerFrame = pxPerFrame,
                         viewportPx = viewportPx,
                         laneHeight = laneHeight,
@@ -378,9 +390,22 @@ internal fun TimelineSurface(
                         actions = actions,
                         waveforms = waveforms,
                         audioProject = audioProject,
+                        dimmed = dimmed,
                     )
                 }
             }
+            // WP 3.1: video rows fixed at the top; the audio rows scroll vertically with
+            // the header column (same ScrollState, input taken only by the header column).
+            videoRows.forEach { lane(it) }
+            Box(Modifier.weight(1f, fill = false).audioSection(laneHeight)) {
+                Column(
+                    Modifier.verticalScroll(audioScroll, enabled = false),
+                    verticalArrangement = Arrangement.spacedBy(LaneSpacing),
+                ) {
+                    audioRows.forEach { lane(it) }
+                }
+            }
+            Spacer(Modifier.height(AddTrackRowHeight))
         }
         // The playhead read-out + the pinned total duration, in the ruler
         // band: real Text (readable by screen readers), centred on / pinned
@@ -873,6 +898,7 @@ private fun TimelineTrackLane(
     actions: State<SurfaceActions>,
     waveforms: TimelineWaveforms,
     audioProject: AudioProject,
+    dimmed: Boolean = false,
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
@@ -890,7 +916,9 @@ private fun TimelineTrackLane(
         modifier = Modifier
             .fillMaxWidth()
             .height(laneHeight)
-            .clipToBounds(),
+            .clipToBounds()
+            // WP 3.1: a hidden video / muted audio track reads dimmed.
+            .graphicsLayer { alpha = if (dimmed) 0.4f else 1f },
     ) {
         composed.forEach { clip ->
             key(clip.id) {

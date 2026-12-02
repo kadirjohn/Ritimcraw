@@ -16,6 +16,7 @@ import com.ritim.ritimcraw.data.project2.Suggestion
 import com.ritim.ritimcraw.data.timeline.FrameRate
 import com.ritim.ritimcraw.data.timeline.TimelineOutputFields
 import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import com.ritim.ritimcraw.data.timeline.TimelineWire
 import com.ritim.ritimcraw.ui.timeline.MediaPanelPlanner
 import com.ritim.ritimcraw.ui.timeline.MediaPanelType
@@ -301,7 +302,8 @@ object CreateProjectRules {
             output,
             form.stillDurationUs.coerceIn(TimelineOutputFields.MIN_STILL_DURATION_US, TimelineOutputFields.MAX_STILL_DURATION_US),
         )
-        var project = TimelineWire.defaultProject().copy(output = output)
+        // WP 3.1: a new project starts with the default 3 real audio tracks (docs/TRACKS.md).
+        var project = TimelineTracks.withDefaultAudioTracks(TimelineWire.defaultProject().copy(output = output)) { newId() }
         if (form.mode == CreateMode.FROM_VIDEO) {
             if (source == null || source.id != form.sourceId) return CreatePlan.SourceUnavailable
             val add = MediaPanelPlanner.plan(

@@ -467,6 +467,110 @@ sealed interface TimelineEdit {
         override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
     }
 
+    // -------------------------------------------------------------
+    // WP 3.1: track operations (docs/TRACKS.md, rules in TimelineTracks)
+    // -------------------------------------------------------------
+
+    /**
+     * Adds an empty track (caller-minted id, see [TimelineTracks.newTrack]). Refused
+     * (no-op) when the id exists or the kind's limit is reached. Undo removes it.
+     */
+    data class AddTrack(val track: TimelineTrack) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            if (project.track(track.id) != null || !TimelineTracks.canAdd(project, track.kind)) project
+            else TimelineOps.addTrack(project, track)
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RemoveEmptyTrack(track.id)
+    }
+
+    /** Removes a track that holds no clips. Internal to [AddTrack.inverse]. */
+    data class RemoveEmptyTrack(val trackId: String) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            if (project.track(trackId) == null || project.clips.any { it.trackId == trackId }) project
+            else project.copy(tracks = project.tracks.filterNot { it.id == trackId })
+
+        override fun inverse(project: TimelineProject): TimelineEdit = NoOp
+    }
+
+    /**
+     * Deletes a track WITH its clips. Refused when the track is locked or is the last
+     * VIDEO track. Undo puts the exact pre-delete project back (track, clips, order).
+     */
+    data class DeleteTrack(val trackId: String) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val t = project.track(trackId) ?: return project
+            if (t.locked) return project
+            if (t.kind == TrackKind.VIDEO && project.tracks.count { it.kind == TrackKind.VIDEO } <= 1) return project
+            return TimelineOps.deleteTrack(project, trackId)
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /** Sets a track's flags; a null argument keeps that flag. Undo restores the old four. */
+    data class SetTrackFlags(
+        val trackId: String,
+        val muted: Boolean? = null,
+        val hidden: Boolean? = null,
+        val solo: Boolean? = null,
+        val locked: Boolean? = null,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val t = project.track(trackId) ?: return project
+            val n = t.copy(
+                muted = muted ?: t.muted,
+                hidden = hidden ?: t.hidden,
+                solo = solo ?: t.solo,
+                locked = locked ?: t.locked,
+            )
+            if (n == t) return project
+            return project.copy(tracks = project.tracks.map { if (it.id == trackId) n else it })
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val t = project.track(trackId) ?: return NoOp
+            return SetTrackFlags(trackId, t.muted, t.hidden, t.solo, t.locked)
+        }
+    }
+
+    /** Renames a track ([TimelineTracks.normalizeName]; blank = the generated label). */
+    data class RenameTrack(val trackId: String, val name: String?) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val t = project.track(trackId) ?: return project
+            val n = TimelineTracks.normalizeName(name)
+            if (n == t.name) return project
+            return project.copy(tracks = project.tracks.map { if (it.id == trackId) t.copy(name = n) else it })
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val t = project.track(trackId) ?: return NoOp
+            return RenameTrack(trackId, t.name)
+        }
+    }
+
+    /**
+     * Moves a track to 0-based [position] among the tracks of its OWN kind (A2 above A1…).
+     * The index slots that kind occupies are reused, so other kinds keep their places.
+     */
+    data class ReorderTrack(val trackId: String, val position: Int) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val t = project.track(trackId) ?: return project
+            val same = TimelineTracks.ofKind(project, t.kind)
+            val from = same.indexOfFirst { it.id == trackId }
+            val to = position.coerceIn(0, same.size - 1)
+            if (from == to) return project
+            val order = same.toMutableList().apply { add(to, removeAt(from)) }
+            val slots = same.map { it.index }
+            val newIndex = order.mapIndexed { i, tr -> tr.id to slots[i] }.toMap()
+            return project.copy(tracks = project.tracks.map { tr -> newIndex[tr.id]?.let { tr.copy(index = it) } ?: tr })
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val t = project.track(trackId) ?: return NoOp
+            return ReorderTrack(trackId, TimelineTracks.ofKind(project, t.kind).indexOfFirst { it.id == trackId })
+        }
+    }
+
     /** The null transaction: an inverse with nothing to undo. */
     data object NoOp : TimelineEdit {
         override fun apply(project: TimelineProject) = project
