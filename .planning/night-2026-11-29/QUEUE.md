@@ -260,3 +260,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **Entegrasyon kapısı 5db88063: 5579 / 0.**
 **WP 4.5 ✅ (03-12):** W4.5 35365407 → merge **46828010**; 5556/0 (worker). **W6.1** (masaüstü film referansı) açıldı — D13: referans kaynak/çıktılar ~/.ritimcraw-dev/film-ref/ (repo dışı), repoda yalnız araçlar + koruma testi. Çalışanlar W3.3, W2.3, W6.1.
 **WP 3.3+3.5 ✅ (03-12):** W3.3 87187ea2 → merge **31c6d7e7**; 5525/0 (worker). Sapmalar kabul: eksik transform = FILL (bugünkü export aspectFill; FIT önizleme TL-P1 hatasıydı), ortak olan geometri fonksiyonu (GL CANVAS_TRANSFORM bağlanmadı → 5.2/5.3). Gate10 (46828010) EXIT 0. **W3.2** (still) açıldı; çalışanlar W2.3, W6.1, W3.2.
+**Entegrasyon kapısı 31c6d7e7 (4.5+3.3 sonrası): 5677 / 0.**
