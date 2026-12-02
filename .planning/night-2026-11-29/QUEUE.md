@@ -287,3 +287,4 @@ Faz 0 başladı: W0A (WP 0.1+0.2+0.4+0.5: envanter, anonim fixture, lisans envan
 **WP 7.4 ✅ (3 Aralık):** W7.4 9cae8e94 → merge **854b74fd**; test düzeltmesi 014ed653 (ProjectsPresenterTest FIND_MEDIA yarışı); entegrasyon EXIT 0. **W5.8** (HSL eğrileri + scope'lar) açıldı; çalışanlar W6.4, W1.6, W5.8. Kalan: 6.6, HLG/PQ, 7.2, 7.6.
 **WP 6.4 + 1.6 ✅ (3 Aralık):** W6.4 255afe52 → merge **a2963622**; W1.6 14cc192f → merge **2abf49f4**. Android EXIT 0, masaüstü 54 SUCCESS. **WP 5.9 eklendi** (HLG/PQ teslim) ve W5.9 açıldı; çalışanlar W5.8, W5.9. 6.6 5.8 bitince (ColorPanel ortak), sonra 7.2, 7.6.
 **WP 5.8 + 5.9 ✅ (3 Aralık):** merge fecd3c42 + b538ce31; gate EXIT 0 / masaüstü 54. Sahip: denetimi azalt → build yalnız çakışmada + sonda. Son işler W6.6 + W7.2 açıldı.
+**WP 7.2 ✅ (3 Aralık):** W7.2 9e6bfdfa → merge **fa94fee4** (çakışmasız, build yok). Son iş W6.6.
