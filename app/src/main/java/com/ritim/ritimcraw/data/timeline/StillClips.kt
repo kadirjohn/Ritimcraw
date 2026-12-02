@@ -52,7 +52,11 @@ object StillClips {
      * [seconds] on [output]'s frame grid: rounded to whole frames at the
      * EXACT rate (29.97 → 90 frames for 3 s), never less than 1 frame.
      */
-    fun defaultDurationFrames(output: TimelineOutput, seconds: Double = DEFAULT_SECONDS): Double {
+    fun defaultDurationFrames(
+        output: TimelineOutput,
+        // WP 2.4: the project's "image duration" setting (output.stillDurationUs, 3 s default)
+        seconds: Double = TimelineOutputFields.stillDurationUs(output) / 1_000_000.0,
+    ): Double {
         val rate = output.rate.value
         val s = if (seconds.isFinite() && seconds > 0.0) seconds else DEFAULT_SECONDS
         return max(1L, (s * rate).roundToLong()).toDouble()

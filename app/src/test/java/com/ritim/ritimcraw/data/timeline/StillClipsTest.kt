@@ -353,4 +353,11 @@ class StillClipsTest {
         assertEquals(0, lru.size)
         assertEquals(0L, lru.totalBytes)
     }
+
+    @Test
+    fun the_project_image_duration_setting_drives_the_default_still_length() {
+        val out = TimelineOutputFields.withStillDuration(TimelineOutput(fps = 30), 5_000_000L)
+        assertEquals(150.0, StillClips.defaultDurationFrames(out), 0.0)
+        assertEquals(90.0, StillClips.defaultDurationFrames(TimelineOutput(fps = 30)), 0.0)
+    }
 }
