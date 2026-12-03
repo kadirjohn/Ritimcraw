@@ -60,4 +60,33 @@ class TimelineTracksTest {
         assertNull(TimelineTracks.lockedTrackFor(locked, TimelineEdit.SetTrackFlags("a2", muted = true)))
         assertNull(TimelineTracks.lockedTrackFor(locked, TimelineEdit.MoveClip("cv", 5.0)))
     }
+
+    @Test
+    fun video_tracks_cap_at_four_and_a_video_drag_drops_only_on_another_video_row() {
+        // WP 3.2: up to MAX_VIDEO_TRACKS (4) video tracks; the fifth add is refused.
+        var p = project
+        for (i in 2..TimelineTracks.MAX_VIDEO_TRACKS) {
+            p = TimelineEdit.AddTrack(TimelineTracks.newTrack(p, TrackKind.VIDEO, "v$i")).apply(p)
+        }
+        assertEquals(4, TimelineTracks.ofKind(p, TrackKind.VIDEO).size)
+        assertSame(p, TimelineEdit.AddTrack(TimelineTracks.newTrack(p, TrackKind.VIDEO, "v5")).apply(p))
+        // Rows show the highest layer on top: V4 first, V1 last (right above the audio rows).
+        assertEquals(listOf("v4", "v3", "v2", "v"), TimelineTracks.videoRows(p).map { (it as TimelineTracks.Row.Real).track.id })
+        assertEquals("v2", TimelineTracks.videoTrackAbove(p, "v")?.id)
+
+        // Drop target: another video row takes the clip; an audio row / no row / a locked row keep its track.
+        assertEquals("v3", TimelineTracks.dropTrack(p, "cv", p.track("v3")))
+        assertEquals("v", TimelineTracks.dropTrack(p, "cv", p.track("a1")))
+        assertEquals("v", TimelineTracks.dropTrack(p, "cv", null))
+        val lockedV3 = TimelineEdit.SetTrackFlags("v3", locked = true).apply(p)
+        assertEquals("v", TimelineTracks.dropTrack(lockedV3, "cv", lockedV3.track("v3")))
+        // An audio clip never changes track by the drag (its own sheet does that).
+        assertEquals("a2", TimelineTracks.dropTrack(p, "ca", p.track("v3")))
+
+        // The drag's edit: same position on another track is still a move; nothing changed = no edit.
+        val cv = p.clip("cv")!!
+        val moved = com.ritim.ritimcraw.ui.timeline.TimelineGeometry.moveEdit(cv, 0.0, "v3")!!.apply(p)
+        assertEquals("v3", moved.clip("cv")?.trackId)
+        assertNull(com.ritim.ritimcraw.ui.timeline.TimelineGeometry.moveEdit(cv, 0.0, "v"))
+    }
 }

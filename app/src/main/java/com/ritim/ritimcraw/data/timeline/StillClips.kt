@@ -123,9 +123,12 @@ object StillClips {
         playheadFrame: Double,
         newId: String = TimelineIds.newId(),
         durationFrames: Double = defaultDurationFrames(project.output),
+        /** WP 3.2: the video track to place on (null = V1). */
+        targetTrackId: String? = null,
     ): TimelineEdit.AddStill? {
         if (!canPlaceAsStill(source.kind)) return null
-        val trackId = project.tracks.firstOrNull { it.kind == TrackKind.VIDEO }?.id ?: return null
+        val trackId = targetTrackId?.takeIf { project.track(it)?.kind == TrackKind.VIDEO }
+            ?: TimelineTracks.primaryVideo(project)?.id ?: return null
         val duration = max(1.0, Math.round(durationFrames).toDouble())
         val start = placementStart(project, trackId, playheadFrame, duration)
         return TimelineEdit.AddStill(newStill(newId, trackId, source.id, start, duration))

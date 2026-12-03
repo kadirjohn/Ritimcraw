@@ -177,6 +177,38 @@ object FrameModeMath {
         mode = ClipTransform.Mode.FILL, anchor = NormPoint.CENTER, position = NormPoint.ZERO, scale = 1.0,
     )
 
+    /** WP 3.2: the four picture-in-picture corners of Frame mode's shortcuts. */
+    enum class PipCorner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
+
+    /** PiP size: a third of the FIT size (CUSTOM scale). */
+    const val PIP_SCALE = 0.33
+
+    /** PiP margin from the canvas edges, in canvas widths / heights. */
+    const val PIP_MARGIN = 0.04
+
+    /**
+     * WP 3.2 PiP shortcut: CUSTOM, [PIP_SCALE] of fit, the content's [corner] pinned
+     * [PIP_MARGIN] in from that canvas corner. The anchor is the content corner that
+     * faces the canvas corner (flips mirror about the anchor, so a flipped axis takes
+     * the opposite content edge); rotation is reset so the corner sits flush. Crop,
+     * flips and the orientation override are kept.
+     */
+    fun pip(t: ClipTransform, corner: PipCorner): ClipTransform {
+        val right = corner == PipCorner.TOP_RIGHT || corner == PipCorner.BOTTOM_RIGHT
+        val bottom = corner == PipCorner.BOTTOM_LEFT || corner == PipCorner.BOTTOM_RIGHT
+        val edge = 0.5 - PIP_MARGIN
+        return t.copy(
+            mode = ClipTransform.Mode.CUSTOM,
+            anchor = NormPoint(if (right != t.flipX) 1.0 else 0.0, if (bottom != t.flipY) 1.0 else 0.0),
+            position = NormPoint(if (right) edge else -edge, if (bottom) edge else -edge),
+            scale = PIP_SCALE,
+            rotationDeg = 0.0,
+        )
+    }
+
+    /** WP 3.2 "Tam ekran": back from a PiP to the automatic full-canvas FILL. */
+    fun fullScreen(t: ClipTransform) = fill(t)
+
     /** A quarter turn clockwise (FIT/FILL re-fit the turned content by themselves). */
     fun rotate90(t: ClipTransform) = t.copy(rotationDeg = ClipTransform.wrapDegrees(t.rotationDeg + 90.0))
 

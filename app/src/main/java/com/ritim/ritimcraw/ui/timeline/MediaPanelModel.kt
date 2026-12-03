@@ -13,6 +13,7 @@ import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.ui.components.RitimSheetLayout
 import com.ritim.ritimcraw.ui.components.RitimSheetSize
@@ -360,6 +361,11 @@ object MediaPanelPlanner {
          * (earliest free start at/after the playhead there). Null = any audio track.
          */
         targetTrackId: String? = null,
+        /**
+         * WP 3.2 "Seçili şeride ekle / Üst şeride ekle": VIDEO and IMAGE go to THIS video
+         * track at the playhead (the first free span at/after it). Null = V1, appended.
+         */
+        videoTrackId: String? = null,
     ): MediaAddPlan? {
         if (!type.addable) return null
         val sources = picked.filter { type.matches(it.kind) && it.access == Access.OK }
@@ -369,14 +375,28 @@ object MediaPanelPlanner {
         var current = project
         when (type) {
             MediaPanelType.VIDEO -> {
-                val videoTrackId = project.tracks.firstOrNull { it.kind == TrackKind.VIDEO }?.id ?: return null
-                val audioTrackId = project.tracks.firstOrNull { it.kind == TrackKind.AUDIO }?.id
+                val chosen = videoTrackId?.takeIf { project.track(it)?.kind == TrackKind.VIDEO }
+                val trackId = chosen ?: TimelineTracks.primaryVideo(project)?.id ?: return null
+                val audioTracks = TimelineTracks.ofKind(project, TrackKind.AUDIO)
+                var from = playhead.coerceAtLeast(0.0)
                 for (s in sources) {
-                    val start = TimelineGeometry.appendStart(current, videoTrackId)
                     val duration = TimelineGeometry.addDuration(s.frameCount, sourceFps(s), s.durationUs, project.output.rate)
+                    val start = if (chosen != null) {
+                        firstFit(current, trackId, from, duration)
+                    } else {
+                        TimelineGeometry.appendStart(current, trackId)
+                    }
+                    // The audio half: the first audio track free over the span (an
+                    // appended clip keeps the old rule: the first audio track).
+                    val audioTrackId = if (chosen != null) {
+                        (audioTracks.firstOrNull { firstFit(current, it.id, start, duration) == start } ?: audioTracks.firstOrNull())?.id
+                    } else {
+                        project.tracks.firstOrNull { it.kind == TrackKind.AUDIO }?.id
+                    }
+                    from = start + duration
                     val clip = TimelineClip(
                         id = newId(),
-                        trackId = videoTrackId,
+                        trackId = trackId,
                         sourceId = s.id,
                         sourceRange = FrameRange(0.0, duration),
                         timelineRange = FrameRange(start, start + duration),
@@ -441,7 +461,7 @@ object MediaPanelPlanner {
                 // span is taken, like the video add).
                 var from = playhead
                 for (s in sources) {
-                    val edit = StillClips.addStillEdit(current, s, from, newId()) ?: continue
+                    val edit = StillClips.addStillEdit(current, s, from, newId(), targetTrackId = videoTrackId) ?: continue
                     current = edit.apply(current)
                     edits.add(edit)
                     placed.add(edit.clip)
@@ -476,6 +496,33 @@ object MediaPanelPlanner {
      * The earliest start ≥ [from] on [trackId] where a [duration]-long clip
      * overlaps nothing (half-open ranges: touching edges do not overlap).
      */
+    /**
+     * WP 3.2: the video track a [placement] lands on for a selection on [selectedTrackId]
+     * (a video track), plus the edits that must run first (a new track above when the
+     * selected one is the top track and the cap allows). Null track = not possible.
+     */
+    fun placementTrack(
+        project: TimelineProject,
+        selectedTrackId: String,
+        placement: MediaTrackPlacement,
+        newTrackId: () -> String,
+    ): Pair<List<TimelineEdit>, String?> {
+        if (project.track(selectedTrackId)?.kind != TrackKind.VIDEO) return emptyList<TimelineEdit>() to null
+        return when (placement) {
+            MediaTrackPlacement.SELECTED_TRACK -> emptyList<TimelineEdit>() to selectedTrackId
+            MediaTrackPlacement.TRACK_ABOVE -> {
+                TimelineTracks.videoTrackAbove(project, selectedTrackId)?.let { return emptyList<TimelineEdit>() to it.id }
+                if (!TimelineTracks.canAdd(project, TrackKind.VIDEO)) return emptyList<TimelineEdit>() to null
+                val t = TimelineTracks.newTrack(project, TrackKind.VIDEO, newTrackId())
+                listOf<TimelineEdit>(TimelineEdit.AddTrack(t)) to t.id
+            }
+        }
+    }
+
+    /** WP 3.2: whether "add to the track above" can land for a selection on [selectedTrackId]. */
+    fun canPlaceAbove(project: TimelineProject, selectedTrackId: String): Boolean =
+        TimelineTracks.videoTrackAbove(project, selectedTrackId) != null || TimelineTracks.canAdd(project, TrackKind.VIDEO)
+
     fun firstFit(project: TimelineProject, trackId: String, from: Double, duration: Double): Double {
         var start = from
         for (c in project.clips.filter { it.trackId == trackId }.sortedBy { it.timelineRange.start }) {
@@ -508,3 +555,6 @@ object MediaPanelLayout {
         return (sheet - chrome).coerceAtLeast(MIN_LIST_DP)
     }
 }
+
+/** WP 3.2: where the media panel puts VIDEO / IMAGE when a video clip is selected. */
+enum class MediaTrackPlacement { SELECTED_TRACK, TRACK_ABOVE }

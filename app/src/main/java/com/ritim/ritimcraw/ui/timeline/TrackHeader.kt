@@ -128,6 +128,17 @@ internal fun TrackHeaderColumn(
     }
 }
 
+/** A row's shown name: the user's name, else "Video 2" for video rows (WP 3.2), else "A2". */
+@Composable
+internal fun trackLabel(row: TimelineTracks.Row): String {
+    val name = (row as? TimelineTracks.Row.Real)?.track?.name
+    return when {
+        name != null -> name
+        row.kind == TrackKind.VIDEO -> stringResource(R.string.timeline_track_video_n, row.ordinal)
+        else -> TimelineTracks.shortLabel(row)
+    }
+}
+
 /** The audio section's size rule, shared by the header column and the lane column. */
 internal fun Modifier.audioSection(laneHeight: Dp): Modifier = this
     .heightIn(max = laneHeight * TimelineTracks.DEFAULT_AUDIO_TRACKS + LaneSpacing * (TimelineTracks.DEFAULT_AUDIO_TRACKS - 1))
@@ -148,7 +159,7 @@ private fun TrackHeaderRow(
     onOpenMenu: (TimelineTracks.Row) -> Unit,
 ) {
     val track = (row as? TimelineTracks.Row.Real)?.track
-    val label = track?.name ?: TimelineTracks.shortLabel(row)
+    val label = trackLabel(row)
     val isVideo = row.kind == TrackKind.VIDEO
     val off = if (isVideo) track?.hidden == true else track?.muted == true
     val locked = track?.locked == true
@@ -258,6 +269,9 @@ internal fun TrackMenuSheet(
     onDismiss: () -> Unit,
     /** WP 4.6: audio rows — "Add audio" opens the media panel's Audio filter for this track. */
     onAddAudio: (() -> Unit)? = null,
+    /** WP 3.2: video rows — "Add video track" (null = hidden; disabled at the cap). */
+    onAddVideoTrack: (() -> Unit)? = null,
+    canAddVideoTrack: Boolean = false,
 ) {
     val nav = rememberRitimSheetNav()
     var name by rememberSaveable { mutableStateOf(currentName) }
@@ -293,6 +307,8 @@ internal fun TrackMenuSheet(
                 onSolo = onSolo, onLock = onLock, onMove = onMove,
                 onDelete = { onDelete(); onDismiss() },
                 onAddAudio = onAddAudio?.let { add -> { add(); onDismiss() } },
+                onAddVideoTrack = onAddVideoTrack?.let { add -> { add(); onDismiss() } },
+                canAddVideoTrack = canAddVideoTrack,
             )
         }
     }
@@ -314,9 +330,14 @@ private fun ColumnScope.MenuBody(
     onMove: (up: Boolean) -> Unit,
     onDelete: () -> Unit,
     onAddAudio: (() -> Unit)? = null,
+    onAddVideoTrack: (() -> Unit)? = null,
+    canAddVideoTrack: Boolean = false,
 ) {
     if (onAddAudio != null) {
         MenuRow(stringResource(R.string.timeline_track_add_audio_clip), enabled = true, onClick = onAddAudio)
+    }
+    if (onAddVideoTrack != null) {
+        MenuRow(stringResource(R.string.timeline_track_add_video), enabled = canAddVideoTrack, onClick = onAddVideoTrack)
     }
     MenuRow(stringResource(R.string.timeline_track_rename), enabled = true, onClick = onRenamePage)
     if (showSolo) SwitchRow(stringResource(R.string.timeline_track_solo), solo, onSolo)
