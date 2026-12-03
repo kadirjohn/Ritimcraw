@@ -108,6 +108,15 @@ struct Capabilities {
     // see the probe). 0 = the axis query failed or the context is pre-3.1.
     std::vector<int> maxWorkGroupCount = {0, 0, 0};  // GL_MAX_COMPUTE_WORK_GROUP_COUNT[x/y/z]
     std::vector<int> maxWorkGroupSize = {0, 0, 0};   // GL_MAX_COMPUTE_WORK_GROUP_SIZE[x/y/z]
+    // WP 0.3 (DeviceCapabilityProfile) — additive fields, read in the SAME
+    // throwaway context; the 6-value nativeGlesProbe door never reads them,
+    // so its output is unchanged. Advertised-only flags: an extension in
+    // the string is what the driver CLAIMS, not a completeness test.
+    std::string vendor = "";         // glGetString(GL_VENDOR)
+    std::string eglExtensions = "";  // eglQueryString(display, EGL_EXTENSIONS)
+    bool halfFloatFboOk = false;     // GL_EXT_color_buffer_half_float advertised
+    bool nativeClientBufferOk = false;  // EGL_ANDROID_get_native_client_buffer advertised
+    bool recordableOk = false;       // EGL_ANDROID_recordable advertised
 };
 
 // One-shot probe on the calling thread: creates the context, reads the

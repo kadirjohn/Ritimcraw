@@ -971,6 +971,10 @@
     <string name="settings_codec_measure_empty">Bu cihazda ölçülebilir kodlayıcı yok</string>
     <string name="settings_codec_measure_already_running">Bir ölçüm zaten çalışıyor</string>
     <string name="settings_codec_measure_section">Codec ölçümü</string>
+    <string name="settings_capability_section">Yetenek profili</string>
+    <string name="settings_capability_not_measured">Henüz ölçülmedi</string>
+    <string name="settings_capability_decoders_none">Eşzamanlı çözücü: ölçülmedi (önizleme %1$d varsayar)</string>
+    <string name="settings_capability_no_gl">Bu cihazda GL bağlamı yok (yalnız CPU yolları)</string>
     <string name="settings_codec_measure_summary_drift">VBR sapması: ortanca %1$s%% · en yüksek %2$s%%</string>
     <string name="settings_codec_measure_summary_uncapped">Tavan üstü bitrate kabulü: %2$d denemeden %1$d</string>
     <string name="settings_codec_measure_summary_rejected">Configure redleri: %1$d / %2$d</string>

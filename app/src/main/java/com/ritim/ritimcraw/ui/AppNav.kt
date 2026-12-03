@@ -125,6 +125,8 @@ import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.engine.ClipThumbnails
 import com.ritim.ritimcraw.engine.CodecMeasurer
 import com.ritim.ritimcraw.engine.CodecProbe
+import com.ritim.ritimcraw.engine.DeviceCapabilityProfile
+import com.ritim.ritimcraw.engine.DeviceCapabilityProfiles
 import com.ritim.ritimcraw.engine.ExportAbSweep
 import com.ritim.ritimcraw.engine.FolderThumbnails
 import com.ritim.ritimcraw.engine.GradeParitySweep
@@ -1225,6 +1227,20 @@ fun AppNav(
     // The runner's own busy flag, not the UI-local `measuring`: it survives an
     // Activity recreate (see CodecMeasurer.runningFlow).
     val codecMeasureRunning by CodecMeasurer.runningFlow.collectAsState()
+    // WP 0.3: the device capability profile (files/device/capability.json).
+    // Loaded / measured off the main thread only when the Device report
+    // opens (one throwaway GL context the first time on a build); never on
+    // a render or decode path.
+    var capabilityProfile by remember {
+        mutableStateOf<DeviceCapabilityProfile?>(DeviceCapabilityProfiles.cached())
+    }
+    LaunchedEffect(deviceReportOpen) {
+        if (deviceReportOpen) {
+            capabilityProfile = withContext(Dispatchers.IO) {
+                runCatching { DeviceCapabilityProfiles.ensure(context) }.getOrNull()
+            } ?: capabilityProfile
+        }
+    }
     var codecMeasureReport by remember {
         mutableStateOf(codecMeasureStore.latest(Build.FINGERPRINT ?: ""))
     }
@@ -3352,6 +3368,7 @@ fun AppNav(
                     // then never renders). The JSON copy rides the SAME
                     // clipboard + snackbar seam as the codec report copy.
                     measureReport = codecMeasureReport,
+                    capabilityProfile = capabilityProfile,
                     onCopyMeasureJson = { text ->
                         clipboardManager.setText(AnnotatedString(text))
                         scope.launch {
