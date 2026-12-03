@@ -26,6 +26,8 @@ class StillExporter(
     private val jpegWriter: SdrJpegWriter = BitmapJpegWriter,
     private val ultraHdr: UltraHdrWriter = UltraHdrWriter(),
     private val lutPathFor: (String?) -> String? = { null },
+    /** (WP 11.3) Opens the ML denoiser of a job whose [ExportJob.mlDenoise] is set; null fails such a job honestly. */
+    private val mlDenoiser: com.ritim.ritimcraw.ml.MlDenoiseOpener? = null,
 ) {
     suspend fun export(
         job: ExportJob,
@@ -43,7 +45,7 @@ class StillExporter(
                 settings.hdr
             }
         }
-        val rendition = service.renderOnEngine(sourceFor(job, sourceFd), hdr, sdr = true).getOrThrow()
+        val rendition = service.renderOnEngine(withMl(job, sourceFor(job, sourceFd)), hdr, sdr = true).getOrThrow()
         withContext(Dispatchers.Default) {
             when (settings.format) {
                 StillFormat.JPEG -> jpegWriter.write(rendition, settings.quality, out)
@@ -57,6 +59,34 @@ class StillExporter(
     } catch (e: Throwable) {
         ExportStaging.discard(ExportStaging.partial(out))
         job.copy(state = State.FAILED, detail = e.message)
+    }
+
+    /**
+     * (WP 11.3) [source] with the job's ML noise reduction on its WORKING frame (before the one output
+     * transform), so the SDR and the HDR rendition carry the same denoised pixels. No setting = [source].
+     */
+    private fun withMl(job: ExportJob, source: StillWorkingSource): StillWorkingSource {
+        val ml = job.mlDenoise?.takeIf { !it.isIdentity } ?: return source
+        val opener = mlDenoiser ?: fail("no ML runtime is wired in this build", "turn off ML noise reduction and export again")
+        return StillWorkingSource { stage ->
+            val frame = source.render(stage)
+            try {
+                val engine = try {
+                    opener.open(ml.modelId)
+                } catch (e: Throwable) {
+                    fail("ML noise reduction could not start (${e.message})", "check Settings → AI models or turn it off")
+                }
+                engine.use {
+                    if (!it.denoiseWorking16(frame.working, frame.width, frame.height, ml.strength)) {
+                        fail("ML noise reduction failed (${it.lastError()})", "turn off ML noise reduction and export again")
+                    }
+                }
+                frame
+            } catch (e: Throwable) {
+                frame.close()
+                throw e
+            }
+        }
     }
 
     /** The job's working-frame source: the library clip's frame with the job's grade snapshot. */

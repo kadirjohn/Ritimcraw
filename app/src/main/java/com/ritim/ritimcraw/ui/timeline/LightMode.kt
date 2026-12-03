@@ -166,6 +166,8 @@ internal fun LightModePanel(
     /** WP 6.5: imported DCP camera profiles + clip camera model for per-clip selection. */
     cameraProfileEntries: List<com.ritim.ritimcraw.data.CameraProfileInfo> = emptyList(),
     clipCameraModel: String? = null,
+    /** WP 11.3 (c): opens the one-shot ML preview sheet (null = no chip). */
+    onMlPreview: (() -> Unit)? = null,
 ) {
     val caps = state.capabilities
     val tabs = LightModeModel.tabs(caps)
@@ -249,6 +251,13 @@ internal fun LightModePanel(
                 onClick = { onBypass(bypass.copy(project = !bypass.project)) },
                 label = { Text(stringResource(R.string.light_bypass_project), maxLines = 1) },
             )
+            if (onMlPreview != null) {
+                FilterChip(
+                    selected = false,
+                    onClick = onMlPreview,
+                    label = { Text(stringResource(R.string.ml_preview), maxLines = 1) },
+                )
+            }
         }
         if (scope == LightModeModel.Scope.CLIP && (libraryDiffers || readOnly)) {
             Row(

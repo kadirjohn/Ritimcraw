@@ -82,6 +82,14 @@ object PhotoExportModel {
         PhotoExportFormat.STACKED_DNG -> setOf(PhotoExportOption.STACK)
     }
 
+    /**
+     * (WP 11.3) Whether [format] offers ML noise reduction: only the developed formats the still job renders
+     * from a working frame (JPEG, Ultra HDR). A RAW DNG / stacked DNG stays RAW; PNG runs the older photo
+     * job, which has no working frame.
+     */
+    fun mlDenoise(format: PhotoExportFormat): Boolean =
+        format == PhotoExportFormat.JPEG || format == PhotoExportFormat.ULTRA_HDR
+
     /** The first enabled format when [current] is missing or disabled (e.g. after a rotation to a lower API). */
     fun resolve(current: PhotoExportFormat, entries: List<Entry>): PhotoExportFormat =
         entries.firstOrNull { it.format == current && it.enabled }?.format
@@ -95,6 +103,8 @@ data class PhotoExportRequest(
     val separate: Boolean = false,
     val hdr: HdrDelivery = HdrDelivery.HLG,
     val quality: Int = PhotoExportModel.DEFAULT_QUALITY,
+    /** (WP 11.3) ML noise reduction for the still job; null = off (ignored by formats that do not offer it). */
+    val mlDenoise: com.ritim.ritimcraw.ml.MlDenoiseSettings? = null,
 ) {
     /** The still-job snapshot for the JPEG formats; null for the formats other jobs carry. */
     fun stillSettings(): StillExportSettings? = when (format) {

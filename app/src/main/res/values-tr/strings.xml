@@ -1867,4 +1867,26 @@
     <string name="title_color_blue">Mavi</string>
     <string name="title_color_cyan">Camgöbeği</string>
     <string name="title_color_green">Yeşil</string>
+    <!-- WP 11.3: ML gürültü azaltma kullanım noktaları -->
+    <string name="ml_nr_title">ML gürültü azaltma</string>
+    <string name="ml_nr_strength">Güç %%%1$d</string>
+    <string name="ml_nr_no_model">Kullanmak için Ayarlar → Yapay zekâ modelleri bölümünden bir model indirin.</string>
+    <string name="ml_nr_still_hint">Fotoğraf yazılmadan önce bu cihazda çalışır. Dışa aktarma yavaşlar.</string>
+    <string name="ml_nr_stack_note">Birleşik DNG RAW kalır: karelerin birleştirilmesi onun gürültü azaltmasıdır. ML gürültü azaltma geliştirilmiş fotoğraflar (JPEG, Ultra HDR JPEG) için sunulur.</string>
+    <string name="ml_nr_quality_mode">Kalite modu: ML gürültü azaltma (yavaş)</string>
+    <string name="ml_nr_quality_hint">Deneysel. Zaman çizelgesi dışa aktarmalarına uygulanır ve onları çok yavaşlatır.</string>
+    <string name="ml_nr_scope_all">Tüm klipler</string>
+    <string name="ml_nr_scope_selected">Yalnız seçili klip</string>
+    <string name="ml_nr_scope_selected_hint">Dışa Aktar\'a dokunduğunuzda zaman çizelgesinde seçili olan klip.</string>
+    <string name="ml_preview">ML önizleme</string>
+    <string name="ml_preview_title">ML gürültü azaltma önizlemesi</string>
+    <string name="ml_preview_hint">Oynatma imlecindeki karenin ortasından 512 × 512 bir alan, tam çözünürlükte bir kez işlenir. Canlı değildir: bir değişiklikten sonra yeniden çalıştırın.</string>
+    <string name="ml_preview_run">Önizlemeyi çalıştır</string>
+    <string name="ml_preview_running">İşleniyor…</string>
+    <string name="ml_preview_before">Önce</string>
+    <string name="ml_preview_after">Sonra</string>
+    <string name="ml_preview_failed">Önizleme başarısız: %1$s</string>
+    <string name="ml_preview_backend">%1$s üzerinde işlendi</string>
+    <string name="exports_report_ml">ML gürültü azaltma: %1$s, %2$s işlem devredildi</string>
+    <string name="exports_report_ml_note">ML gürültü azaltma: %1$s</string>
 </resources>

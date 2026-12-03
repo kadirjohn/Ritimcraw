@@ -3598,6 +3598,36 @@ class NativeSource private constructor(
 
         internal fun jniGlesDcpParityLastError(): String? = nativeGlesDcpParityLastError()
 
+        // ---- WP 11.3: ML noise reduction (jni_ml.cpp; wrapper: MlDenoiseNative) ----
+        @JvmStatic private external fun nativeMlCreate(path: String, preferGpu: Boolean, tileW: Int, tileH: Int, fp16: Boolean): Long
+        @JvmStatic private external fun nativeMlLastError(): String?
+        @JvmStatic private external fun nativeMlInfo(handle: Long): IntArray?
+        @JvmStatic private external fun nativeMlDenoiseWorking16(handle: Long, codes: ShortArray, w: Int, h: Int, strength: Float): Boolean
+        @JvmStatic private external fun nativeMlDenoiseRgb888(handle: Long, rgb: ByteArray, w: Int, h: Int, strength: Float): Boolean
+        @JvmStatic private external fun nativeMlDenoiseFloat(
+            handle: Long, input: FloatArray, w: Int, h: Int, strength: Float, out: FloatArray,
+        ): Boolean
+        @JvmStatic private external fun nativeMlRelease(handle: Long)
+
+        internal fun jniMlCreate(path: String, preferGpu: Boolean, tileW: Int, tileH: Int, fp16: Boolean): Long =
+            if (!nativeAvailable) 0L else nativeMlCreate(path, preferGpu, tileW, tileH, fp16)
+
+        internal fun jniMlLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else nativeMlLastError()
+
+        internal fun jniMlInfo(handle: Long): IntArray? = nativeMlInfo(handle)
+
+        internal fun jniMlDenoiseWorking16(handle: Long, codes: ShortArray, w: Int, h: Int, strength: Float): Boolean =
+            nativeMlDenoiseWorking16(handle, codes, w, h, strength)
+
+        internal fun jniMlDenoiseRgb888(handle: Long, rgb: ByteArray, w: Int, h: Int, strength: Float): Boolean =
+            nativeMlDenoiseRgb888(handle, rgb, w, h, strength)
+
+        internal fun jniMlDenoiseFloat(handle: Long, input: FloatArray, w: Int, h: Int, strength: Float, out: FloatArray): Boolean =
+            nativeMlDenoiseFloat(handle, input, w, h, strength, out)
+
+        internal fun jniMlRelease(handle: Long) = nativeMlRelease(handle)
+
         // ---- WP 6.5: DCP camera profile probe + native handle registry (jni_dcp.cpp) ----
         @JvmStatic private external fun nativeDcpProbeBytes(bytes: ByteArray): Array<String>?
         @JvmStatic private external fun nativeDcpProbe(path: String): Array<String>?

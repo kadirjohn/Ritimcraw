@@ -138,6 +138,8 @@ endif()
 # reports Unsupported.
 set(RITIM_LITERT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/litert)
 target_sources(rawedit_jni PRIVATE ml/MlDenoiser.cpp)
+# jni_ml.cpp is WP 11.3: the JNI door (create / denoise Working16, RGB888, float / info / release).
+target_sources(rawedit_jni PRIVATE jni_ml.cpp)
 if(EXISTS ${RITIM_LITERT_DIR}/include/litert/c/litert_compiled_model.h
         AND EXISTS ${RITIM_LITERT_DIR}/jni/${ANDROID_ABI}/libLiteRt.so)
     add_library(litert_c_api INTERFACE IMPORTED)

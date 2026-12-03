@@ -64,6 +64,10 @@ internal fun PhotoExportSheet(
     var hdr by rememberSaveable { mutableStateOf(HdrDelivery.HLG) }
     var quality by rememberSaveable { mutableFloatStateOf(PhotoExportModel.DEFAULT_QUALITY.toFloat()) }
     val options = PhotoExportModel.options(format)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val mlModelId = rememberMlModelId()
+    var mlOn by rememberSaveable { mutableStateOf(false) }
+    var mlStrength by rememberSaveable { mutableFloatStateOf(com.ritim.ritimcraw.ml.MlDenoisePrefs.load(context).strength) }
 
     RitimSheet(
         title = stringResource(R.string.editor_frame_picker_title),
@@ -164,13 +168,38 @@ internal fun PhotoExportSheet(
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = qualityLabel },
                 )
             }
+            if (PhotoExportModel.mlDenoise(format)) {
+                Spacer(Modifier.height(12.dp))
+                MlDenoiseControls(
+                    title = stringResource(R.string.ml_nr_title),
+                    hint = stringResource(R.string.ml_nr_still_hint),
+                    on = mlOn,
+                    onOn = { mlOn = it },
+                    strength = mlStrength,
+                    onStrength = { mlStrength = it },
+                    modelReady = mlModelId != null,
+                )
+            } else if (format == PhotoExportFormat.STACKED_DNG) {
+                Text(
+                    stringResource(R.string.ml_nr_stack_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = {
                     if (PhotoExportOption.STACK in options) {
                         onCleanFrame(frameIndex)
                     } else {
-                        onExport(frameIndex, PhotoExportRequest(format, separate, hdr, quality.roundToInt()))
+                        val ml = mlModelId?.takeIf { mlOn && PhotoExportModel.mlDenoise(format) }?.let { id ->
+                            com.ritim.ritimcraw.ml.MlDenoisePrefs.save(
+                                context, com.ritim.ritimcraw.ml.MlDenoisePrefs.load(context).copy(strength = mlStrength),
+                            )
+                            com.ritim.ritimcraw.ml.MlDenoiseSettings(mlStrength, id)
+                        }
+                        onExport(frameIndex, PhotoExportRequest(format, separate, hdr, quality.roundToInt(), ml))
                     }
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

@@ -197,6 +197,11 @@ data class ExportJob(
     /** WP 9.4 still (JPEG / Ultra HDR JPEG) marker + snapshot; null = not a still job. Target stays PHOTO. */
     val still: StillExportSettings? = null,
     /**
+     * WP 11.3 ML noise reduction snapshot (still jobs: the whole frame; timeline jobs: the POST_CLIP
+     * quality mode on the selected clips). Null = off — every job without it is byte-identical.
+     */
+    val mlDenoise: com.ritim.ritimcraw.ml.MlDenoiseSettings? = null,
+    /**
      * F1-6 (color model v2): the snapshot record's v2 node chain wire,
      * decoded at parse time (IN MEMORY ONLY — the persisted record is
      * [snapshot]'s own wire bytes; this field never renders). Null = a

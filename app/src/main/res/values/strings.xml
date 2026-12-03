@@ -1880,4 +1880,26 @@
     <string name="title_color_blue">Blue</string>
     <string name="title_color_cyan">Cyan</string>
     <string name="title_color_green">Green</string>
+    <!-- WP 11.3: ML noise reduction use points -->
+    <string name="ml_nr_title">ML noise reduction</string>
+    <string name="ml_nr_strength">Strength %1$d%%</string>
+    <string name="ml_nr_no_model">Download a model in Settings → AI models to use this.</string>
+    <string name="ml_nr_still_hint">Runs on this device before the photo is written. Slower export.</string>
+    <string name="ml_nr_stack_note">The stacked DNG stays RAW: merging the frames is its noise reduction. ML noise reduction is offered for developed photos (JPEG, Ultra HDR JPEG).</string>
+    <string name="ml_nr_quality_mode">Quality mode: ML noise reduction (slow)</string>
+    <string name="ml_nr_quality_hint">Experimental. Applies to timeline exports and makes them much slower.</string>
+    <string name="ml_nr_scope_all">All clips</string>
+    <string name="ml_nr_scope_selected">Selected clip only</string>
+    <string name="ml_nr_scope_selected_hint">The clip selected on the timeline when you tap Export.</string>
+    <string name="ml_preview">ML preview</string>
+    <string name="ml_preview_title">ML noise reduction preview</string>
+    <string name="ml_preview_hint">A 512 × 512 area from the centre of the frame at the playhead, processed once at full resolution. Not live: run again after a change.</string>
+    <string name="ml_preview_run">Run preview</string>
+    <string name="ml_preview_running">Processing…</string>
+    <string name="ml_preview_before">Before</string>
+    <string name="ml_preview_after">After</string>
+    <string name="ml_preview_failed">Preview failed: %1$s</string>
+    <string name="ml_preview_backend">Processed on %1$s</string>
+    <string name="exports_report_ml">ML noise reduction: %1$s, %2$s ops delegated</string>
+    <string name="exports_report_ml_note">ML noise reduction: %1$s</string>
 </resources>

@@ -352,7 +352,12 @@ fun TimelineScreen(
     proxyStatusFor: (String) -> com.ritim.ritimcraw.proxy.ProxyStatus = { com.ritim.ritimcraw.proxy.ProxyStatus.None },
     onCreateProxy: ((sourceId: String) -> Unit)? = null,
     onBack: () -> Unit,
-    onExportTimeline: (TimelineProject) -> Unit = {},
+    onExportTimeline: (TimelineProject, selectedClipId: String?) -> Unit = { _, _ -> },
+    /**
+     * WP 11.3 (c): Light mode's one-shot ML preview — (project, output frame, strength, model id) -> the
+     * centred full-resolution crop before / after. Null = no "ML preview" chip.
+     */
+    mlPreview: (suspend (TimelineProject, Int, Float, String) -> Result<com.ritim.ritimcraw.ml.MlPreviewResult>)? = null,
 ) {
     RitimTheme(editor = true) {
         // ---- state holder (see KDoc) ----
@@ -2667,8 +2672,16 @@ fun TimelineScreen(
         val libraryOnlyMessage = stringResource(R.string.light_library_only)
         val clipTargetLabel = lightClip?.sourceId?.let { sourceNames[it] }
         val projectTargetLabel = stringResource(R.string.light_target_project)
+        var mlPreviewOpen by remember { mutableStateOf(false) }
+        if (mlPreviewOpen && mlPreview != null) {
+            MlPreviewSheet(
+                run = { strength, modelId -> mlPreview(project, playheadFrame.toInt(), strength, modelId) },
+                onDismiss = { mlPreviewOpen = false },
+            )
+        }
         val lightPanel: @Composable (Modifier) -> Unit = { panelModifier ->
             LightModePanel(
+                onMlPreview = if (mlPreview != null) ({ mlPreviewOpen = true }) else null,
                 filmShelf = filmShelf,
                 filmCards = filmCardBase?.let { (key, base) ->
                     remember(key, previewColor, lightScope) {
@@ -2761,7 +2774,7 @@ fun TimelineScreen(
         val relinkHost = folderHost?.relink
         fun requestExport() {
             val missing = OfflineMedia.missingSources(project, mediaOffline)
-            if (missing.isEmpty()) onExportTimeline(project) else exportMissing = missing
+            if (missing.isEmpty()) onExportTimeline(project, selectedClipId) else exportMissing = missing
         }
 
         // ONE bundle behind a State for the chrome (see TimelineChrome): rebuilt
@@ -3303,7 +3316,7 @@ fun TimelineScreen(
                 names = ids.map { sourceNames[it] ?: it },
                 onExportAnyway = {
                     exportMissing = null
-                    onExportTimeline(project)
+                    onExportTimeline(project, selectedClipId)
                 },
                 onFind = relinkHost?.let { { exportMissing = null; relinkIds = ids } },
                 onDismiss = { exportMissing = null },

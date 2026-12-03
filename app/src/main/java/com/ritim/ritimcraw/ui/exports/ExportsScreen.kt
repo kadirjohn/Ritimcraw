@@ -1164,6 +1164,21 @@ private fun ExportReportBlock(r: ExportReport) {
                 )
             }
         }
+        // WP 11.3: the ML quality mode's backend + delegated ops, or why it left frames as they were.
+        if (r.mlBackend != null || r.mlNote != null) {
+            val ops = if (r.mlDelegatedOps != null && r.mlTotalOps != null) "${r.mlDelegatedOps}/${r.mlTotalOps}" else "?"
+            Text(
+                buildString {
+                    if (r.mlBackend != null) append(stringResource(R.string.exports_report_ml, r.mlBackend.uppercase(), ops))
+                    if (r.mlNote != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(stringResource(R.string.exports_report_ml_note, r.mlNote))
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

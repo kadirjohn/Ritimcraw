@@ -402,7 +402,48 @@ private fun MainList(
                 }
             }
         }
+        if (tab == ExportSheetState.Tab.MP4 && plan != null) {
+            HorizontalDivider(Modifier.padding(top = 4.dp))
+            MlQualityModeSection()
+        }
         if (tab != ExportSheetState.Tab.MP4) targetDetail()
+    }
+}
+
+/**
+ * WP 11.3 (b): "Quality mode: ML noise reduction (slow)" — default off, labelled experimental. Remembered in
+ * [com.ritim.ritimcraw.ml.MlDenoisePrefs]; the timeline export snapshots it at enqueue (the timeline reuses
+ * this sheet's settings). Görsel doğrulanmadı.
+ */
+@Composable
+private fun MlQualityModeSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var prefs by remember { mutableStateOf(com.ritim.ritimcraw.ml.MlDenoisePrefs.load(context)) }
+    fun set(p: com.ritim.ritimcraw.ml.MlDenoisePrefs) {
+        prefs = p
+        com.ritim.ritimcraw.ml.MlDenoisePrefs.save(context, p)
+    }
+    val ready = rememberMlModelId() != null
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        MlDenoiseControls(
+            title = stringResource(R.string.ml_nr_quality_mode),
+            hint = stringResource(R.string.ml_nr_quality_hint),
+            on = prefs.videoEnabled,
+            onOn = { set(prefs.copy(videoEnabled = it)) },
+            strength = prefs.strength,
+            onStrength = { set(prefs.copy(strength = it)) },
+            modelReady = ready,
+        )
+        if (ready && prefs.videoEnabled) {
+            OptionRow(
+                stringResource(R.string.ml_nr_scope_all), null,
+                selected = !prefs.selectedClipOnly, enabled = true,
+            ) { set(prefs.copy(selectedClipOnly = false)) }
+            OptionRow(
+                stringResource(R.string.ml_nr_scope_selected), stringResource(R.string.ml_nr_scope_selected_hint),
+                selected = prefs.selectedClipOnly, enabled = true,
+            ) { set(prefs.copy(selectedClipOnly = true)) }
+        }
     }
 }
 
