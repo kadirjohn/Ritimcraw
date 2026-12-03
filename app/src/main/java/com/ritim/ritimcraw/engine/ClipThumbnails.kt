@@ -143,11 +143,13 @@ class ClipThumbnails(
                 SourcePath.MCRAW -> generateMcraw(clip)
                 SourcePath.ENCODED -> generateEncoded(clip)
             }
+            // WP 7.6: a DNG sequence develops its first frame through the
+            // RAW path (its index fd opens the sequence natively).
+            SourceKind.DNG_SEQUENCE -> generateMcraw(clip)
             SourceKind.IMAGE -> generateImage(clip)
             // Audio shows a glyph (a real waveform is WP 4.5's); an unknown
             // kind is never opened.
-            // kind is never opened; a DNG sequence's thumbnail is WP 7.6's.
-            SourceKind.AUDIO, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> Unit
+            SourceKind.AUDIO, SourceKind.UNKNOWN -> Unit
         }
     }
 

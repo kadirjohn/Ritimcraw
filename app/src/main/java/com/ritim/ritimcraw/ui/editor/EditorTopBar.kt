@@ -197,6 +197,9 @@ fun EditorTopBar(
     proxyMenuVisible: Boolean = false,
     onCreateProxy: () -> Unit = {},
     onDeleteProxy: () -> Unit = {},
+    // WP 7.6: source-kind settings shown in the clip info sheet (a DNG
+    // sequence's missing-frame policy, timecode, paired WAV); null = none.
+    sourceSettings: (@Composable () -> Unit)? = null,
 ) {
     var exportSheetOpen by remember { mutableStateOf(false) }
     var infoSheetOpen by remember { mutableStateOf(false) }
@@ -310,6 +313,7 @@ fun EditorTopBar(
                 infoSheetOpen = false
                 onDeleteProxy()
             },
+            sourceSettings = sourceSettings,
             onDismiss = { infoSheetOpen = false },
         )
     }
@@ -1099,6 +1103,7 @@ private fun ClipInfoSheet(
     proxyStatus: com.ritim.ritimcraw.proxy.ProxyStatus,
     onCreateProxy: () -> Unit,
     onDeleteProxy: () -> Unit,
+    sourceSettings: (@Composable () -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     var saveDialogOpen by remember { mutableStateOf(false) }
@@ -1120,6 +1125,7 @@ private fun ClipInfoSheet(
                 value = info.originalName,
             )
         }
+        sourceSettings?.invoke()
         ListItem(
             headlineContent = { Text(stringResource(R.string.editor_rename_clip)) },
             supportingContent = { Text(stringResource(R.string.editor_rename_clip_detail)) },

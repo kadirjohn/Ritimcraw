@@ -101,6 +101,8 @@ class MediaPanelFolderHost(
     val generateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
     /** WP 2.6: an offline row's "Yeniden bağla" opens the relink sheet through this; null = action hidden. */
     val relink: com.ritim.ritimcraw.ui.relink.RelinkPanelHost? = null,
+    /** WP 7.6: the "DNG sequence (folder)" import (Video panel's Folder tab); null = hidden. */
+    val importDngSequence: (() -> Unit)? = null,
 )
 
 /** A file the WP 2.2 import gate refused; [message] is the localized reason. */
@@ -274,6 +276,7 @@ internal fun MediaPanelHost(
             }
         },
         onChooseFolder = { folderPicker.launch(null) },
+        onImportDngSequence = folderHost?.importDngSequence?.takeIf { type == MediaPanelType.VIDEO },
         onAdd = {
             val byId = sources.associateBy { it.id }
             val picked = selection.ids.mapNotNull { byId[it] }
@@ -373,6 +376,7 @@ private fun MediaPanelSheet(
     canPlaceAbove: Boolean = false,
     placement: MediaTrackPlacement? = null,
     onPlacement: (MediaTrackPlacement?) -> Unit = {},
+    onImportDngSequence: (() -> Unit)? = null,
 ) {
     val thumbCache = rememberAddClipThumbCache()
     // TL-S2 (kept from the old picker): ask for each missing thumbnail ONE AT
@@ -512,6 +516,7 @@ private fun MediaPanelSheet(
                 folderLabel = folderLabel,
                 onOpenFolder = onOpenFolder,
                 onChooseFolder = onChooseFolder,
+                onImportDngSequence = onImportDngSequence,
             )
         }
     }
@@ -628,6 +633,7 @@ private fun FolderTab(
     folderLabel: String?,
     onOpenFolder: () -> Unit,
     onChooseFolder: () -> Unit,
+    onImportDngSequence: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -654,6 +660,13 @@ private fun FolderTab(
         } else {
             Button(onClick = onOpenFolder, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.media_panel_folder_choose))
+            }
+        }
+        // WP 7.6: a DNG / CinemaDNG folder imports as ONE sequence source
+        // (it lands in the Library, then lists here).
+        if (onImportDngSequence != null) {
+            OutlinedButton(onClick = onImportDngSequence, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.library_import_dng_sequence))
             }
         }
     }

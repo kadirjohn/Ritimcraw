@@ -284,6 +284,8 @@ fun LibraryScreen(
     // browser's ONE end-of-batch message.
     onImportFromFolder: (uri: String, kind: SourceKind, editedName: String?) -> Result<MediaSource> = { _, _, _ -> Result.failure(UnsupportedOperationException()) },
     onImportManyFromFolder: (docs: List<VideoTree.VideoDocument>) -> BulkImportOutcome = { BulkImportOutcome(0, it.size, null) },
+    // WP 7.6: the toolbar's "DNG sequence (folder)" entry (null = hidden).
+    onImportDngSequence: (() -> Unit)? = null,
     // Pre-import first-frame previews (owner request 2026-11-15): the
     // browser's cells read the document-keyed folder namespace through
     // [folderPreviewAt] and generate a missing one through
@@ -376,6 +378,7 @@ fun LibraryScreen(
             onRenameClip = onRenameClip,
             onImportFromFolder = onImportFromFolder,
             onImportManyFromFolder = onImportManyFromFolder,
+            onImportDngSequence = onImportDngSequence,
             folderPreviewAt = folderPreviewAt,
             onGenerateFolderPreview = onGenerateFolderPreview,
             onDeleteFromDisk = onDeleteFromDisk,
@@ -418,6 +421,7 @@ private fun LibraryScreenContent(
     onRenameClip: (id: String, name: String) -> Boolean,
     onImportFromFolder: (uri: String, kind: SourceKind, editedName: String?) -> Result<MediaSource>,
     onImportManyFromFolder: (docs: List<VideoTree.VideoDocument>) -> BulkImportOutcome,
+    onImportDngSequence: (() -> Unit)?,
     folderPreviewAt: (uri: String) -> String?,
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
     onDeleteFromDisk: (targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome,
@@ -812,6 +816,7 @@ private fun LibraryScreenContent(
                         FolderFlow.browserTree(rememberedFolder)?.let { folderUri = it }
                             ?: folderPicker.launch(null)
                     },
+                    onImportDngSequence = onImportDngSequence,
                 )
             }
         }
@@ -1236,6 +1241,7 @@ private fun LibraryToolbar(
     onViewModeToggle: (LibraryViewMode) -> Unit,
     onImport: () -> Unit,
     onOpenFolder: () -> Unit,
+    onImportDngSequence: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -1320,6 +1326,16 @@ private fun LibraryToolbar(
                 contentDescription = stringResource(R.string.library_import_folder),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        // WP 7.6: DNG / CinemaDNG sequence from a folder.
+        if (onImportDngSequence != null) {
+            IconButton(onClick = onImportDngSequence) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_raw_clip),
+                    contentDescription = stringResource(R.string.library_import_dng_sequence),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

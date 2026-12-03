@@ -63,12 +63,34 @@ class AndroidUriResolver(
         // surfaces as SecurityException, a deleted/moved document (or an
         // unmounted storage) as any other failure or an empty answer.
         // Never an openInputStream here: the pass must stay cheap.
+        // WP 7.6: a DNG sequence's uri is its app-private index file; the
+        // frames live under the index's SAF tree, which decides the state.
+        if (uri.startsWith("file:")) return probeDngIndex(uri)
         return try {
             val answered = resolver.query(
                 Uri.parse(uri),
                 arrayOf(OpenableColumns.SIZE),
                 null, null, null,
             )?.use { cursor -> cursor.moveToFirst() } ?: false
+            if (answered) DocumentProbe.AVAILABLE else DocumentProbe.GONE
+        } catch (e: SecurityException) {
+            DocumentProbe.PERMISSION
+        } catch (e: Exception) {
+            DocumentProbe.GONE
+        }
+    }
+
+    /** Index present + the tree's root answers = AVAILABLE; a lost tree grant = PERMISSION. */
+    private fun probeDngIndex(uri: String): DocumentProbe {
+        val path = Uri.parse(uri).path ?: return DocumentProbe.GONE
+        val tree = DngSequenceIndex.peekTreeUri(java.io.File(path)) ?: return DocumentProbe.GONE
+        return try {
+            val t = Uri.parse(tree)
+            val root = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                t, android.provider.DocumentsContract.getTreeDocumentId(t),
+            )
+            val answered = resolver.query(root, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { it.moveToFirst() } ?: false
             if (answered) DocumentProbe.AVAILABLE else DocumentProbe.GONE
         } catch (e: SecurityException) {
             DocumentProbe.PERMISSION

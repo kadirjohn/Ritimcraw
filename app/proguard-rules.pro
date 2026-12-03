@@ -62,6 +62,13 @@
     public int openFrame(int);
 }
 
+# WP 7.6: every fd clip open in the bridge calls DngClipOpener
+# .requestForIndexFd(I) by name and reads DngOpenRequest's fields by name.
+-keepclassmembers class com.ritim.ritimcraw.engine.DngClipOpener {
+    public com.ritim.ritimcraw.engine.DngOpenRequest requestForIndexFd(int);
+}
+-keep class com.ritim.ritimcraw.engine.DngOpenRequest { *; }
+
 # Manifest-referenced entry points (export foreground service + app class):
 # aapt keep rules already cover these, but the service is startService'd
 # through an explicit Intent (ExportForegroundService.kt:391) — its class

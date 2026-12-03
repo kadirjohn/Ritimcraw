@@ -104,6 +104,26 @@ data class DngSequenceIndex(
         return out
     }
 
+    /**
+     * The sequence's library identity (WP 7.6): SHA-256 over the tree and
+     * every frame's number, document id, size and mtime. Independent of the
+     * fps / gap-policy settings, so changing those keeps the source id.
+     */
+    fun identityFingerprint(): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update("dngseq\n$treeUri\n".toByteArray(Charsets.UTF_8))
+        for (e in entries) md.update("${e.frameNumber}|${e.docId}|${e.size}|${e.mtimeMs}\n".toByteArray(Charsets.UTF_8))
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** The clip's frame count on its timeline: the slot span for HOLD / BLACK, the files for SKIP. */
+    val timelineFrames: Int
+        get() = slotToFile().size.takeIf { it > 0 } ?: entries.size
+
+    /** rawedit::CfaPattern order as the record's text ("RGGB" ...). */
+    val cfaName: String
+        get() = when (cfa) { 0 -> "RGGB"; 1 -> "GRBG"; 2 -> "GBRG"; 3 -> "BGGR"; else -> "" }
+
     fun encode(): ByteArray {
         val pool = ByteArrayOutputStream()
         val offsets = IntArray(entries.size)
@@ -172,6 +192,26 @@ data class DngSequenceIndex(
                 file.delete()
                 check(tmp.renameTo(file)) { "cannot write ${file.path}" }
             }
+        }
+
+        /**
+         * The tree uri from the header alone (WP 7.6: the cheap status
+         * probe reads a few hundred bytes, never the entry table); null when
+         * absent or not an index.
+         */
+        fun peekTreeUri(file: File): String? = try {
+            java.io.DataInputStream(file.inputStream().buffered()).use { inp ->
+                val m = ByteArray(4)
+                inp.readFully(m)
+                if (!m.contentEquals(MAGIC)) return null
+                inp.readUnsignedShort()
+                val n = inp.readUnsignedShort()
+                val b = ByteArray(n)
+                inp.readFully(b)
+                String(b, Charsets.UTF_8)
+            }
+        } catch (_: java.io.IOException) {
+            null
         }
 
         /** The stored index, or null when absent or corrupt (the caller re-indexes). */

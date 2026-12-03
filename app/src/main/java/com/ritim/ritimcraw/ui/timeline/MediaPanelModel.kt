@@ -302,6 +302,25 @@ object MediaPanelStage {
         MediaPanelType.entries.firstOrNull { it.name == stage }
 }
 
+/**
+ * WP 7.5: a DNG sequence's paired WAV (an AUDIO source) and its sync —
+ * placed as the video clip's LINKED audio half at the timecode offset.
+ */
+data class PairedAudio(val source: MediaSource, val sync: com.ritim.ritimcraw.engine.DngWavSync)
+
+/** WP 7.5: reads a DNG sequence's paired WAV from its sidecar (sources/<id>/dngseq.meta). */
+object DngAudioPairs {
+    fun of(filesDir: java.io.File, source: MediaSource, sources: List<MediaSource>): PairedAudio? {
+        if (source.kind != SourceKind.DNG_SEQUENCE) return null
+        val meta = com.ritim.ritimcraw.data.DngSequenceMeta.read(
+            com.ritim.ritimcraw.data.DngSequenceMeta.fileFor(filesDir, source.id),
+        )
+        if (!meta.hasWav) return null
+        val wav = sources.firstOrNull { it.id == meta.wavSourceId && it.kind == SourceKind.AUDIO } ?: return null
+        return PairedAudio(wav, com.ritim.ritimcraw.engine.DngWavSync(meta.wavOffsetSeconds, meta.wavFromBwf))
+    }
+}
+
 /** The result of a planned add: ONE recorded edit, and the clip to select after it. */
 data class MediaAddPlan(
     val edit: TimelineEdit,
@@ -366,6 +385,8 @@ object MediaPanelPlanner {
          * track at the playhead (the first free span at/after it). Null = V1, appended.
          */
         videoTrackId: String? = null,
+        /** WP 7.5: a DNG sequence's paired WAV (null = none; the metadata pair rule then applies). */
+        pairedAudio: (MediaSource) -> PairedAudio? = { null },
     ): MediaAddPlan? {
         if (!type.addable) return null
         val sources = picked.filter { type.matches(it.kind) && it.access == Access.OK }
@@ -402,7 +423,21 @@ object MediaPanelPlanner {
                         timelineRange = FrameRange(start, start + duration),
                         grade = gradeSnapshotFor?.invoke(s.id),
                     )
-                    val edit = if (audioTrackId != null && hasAudioPair(s)) {
+                    val paired = if (audioTrackId != null) pairedAudio(s) else null
+                    val placement = paired?.sync?.placement(clip.timelineRange, paired.source.durationUs, project.output.rate)
+                    val edit = if (audioTrackId != null && paired != null && placement != null) {
+                        TimelineEdit.AddClipPair(
+                            video = clip,
+                            audio = TimelineClip(
+                                id = newId(),
+                                trackId = audioTrackId,
+                                sourceId = paired.source.id,
+                                sourceRange = placement.sourceRange,
+                                timelineRange = placement.timelineRange,
+                                kind = ClipKind.AUDIO,
+                            ),
+                        )
+                    } else if (audioTrackId != null && hasAudioPair(s)) {
                         TimelineEdit.AddClipPair(
                             video = clip,
                             audio = TimelineClip(

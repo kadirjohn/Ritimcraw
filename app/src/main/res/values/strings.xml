@@ -1673,4 +1673,42 @@
         <item quantity="one">Preview at lower resolution (%1$d layer)</item>
         <item quantity="other">Preview at lower resolution (%1$d layers)</item>
     </plurals>
+    <!-- WP 7.5 / 7.6: DNG sequence import, timecode + WAV pairing, source settings -->
+    <string name="library_import_dng_sequence">DNG sequence (folder)</string>
+    <string name="dng_import_title">DNG sequence</string>
+    <string name="dng_import_failed">Import failed: %1$s</string>
+    <string name="dng_import_action">Import</string>
+    <string name="dng_import_done">Done</string>
+    <string name="dng_import_indexing">Indexing the folder… %1$d of %2$d sequences</string>
+    <string name="dng_import_writing">Writing the index…</string>
+    <string name="dng_import_none">No DNG sequence in this folder. A sequence is numbered frames such as clip_000001.dng.</string>
+    <string name="dng_import_fps_ask">The frames carry no frame rate. Choose one:</string>
+    <string name="dng_import_imported">%1$s was added to the Library.</string>
+    <string name="dng_import_checking">Checking frames… %1$d of %2$d. The clip can already be used.</string>
+    <string name="dng_import_bad_frames">%1$d frames are unreadable or differ in size or format; they play as missing frames.</string>
+    <string name="dng_import_check_ok">All frames checked.</string>
+    <string name="dng_import_frames">%1$d frames</string>
+    <string name="dng_import_fps_unknown">frame rate not set</string>
+    <string name="dng_import_missing">%1$d missing frames</string>
+    <string name="dng_import_wav">Audio: %1$s</string>
+    <string name="dng_import_unsupported">Not supported (%1$s): %2$s</string>
+    <string name="dng_import_inconsistent">Frames differ in size or format (%1$s); cannot import as one clip.</string>
+    <string name="dng_wav_synced">Audio %1$s synced from timecode (offset %2$s s).</string>
+    <string name="dng_wav_verify_sync">Audio %1$s has no timecode; it starts with the first frame. Verify sync.</string>
+    <string name="dng_gap_policy_title">Missing frames</string>
+    <string name="dng_gap_hold">Hold</string>
+    <string name="dng_gap_black">Black</string>
+    <string name="dng_gap_skip">Skip</string>
+    <string name="dng_gap_policy_hint">Hold repeats the previous frame, Black shows black, Skip plays the present frames back to back.</string>
+    <string name="dng_compression_none">Uncompressed</string>
+    <string name="dng_compression_lj92">Lossless JPEG</string>
+    <string name="dng_compression_other">Other compression</string>
+    <string name="dng_settings_index_missing">The sequence index is missing. Import the folder again.</string>
+    <string name="dng_settings_frames_missing">%1$d (%2$d missing)</string>
+    <string name="dng_settings_compression">Compression</string>
+    <string name="dng_settings_timecode">Start timecode</string>
+    <string name="dng_settings_reel">Reel</string>
+    <string name="dng_settings_wav_synced">Paired audio synced from timecode (offset %1$s s).</string>
+    <string name="dng_settings_wav_verify">Paired audio has no timecode; it starts with the first frame. Verify sync.</string>
+    <string name="dng_settings_reopen">Saved. Applies the next time the clip opens.</string>
 </resources>
