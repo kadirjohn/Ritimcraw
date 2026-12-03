@@ -58,6 +58,8 @@ class UpdateChecker(
             CheckResult.Error(e.message ?: "update check failed")
         } catch (e: java.io.IOException) {
             CheckResult.Error("network: ${e.javaClass.simpleName}")
+        } catch (e: SecurityException) {
+            CheckResult.Error("network: ${e.javaClass.simpleName}")
         }
     }
 

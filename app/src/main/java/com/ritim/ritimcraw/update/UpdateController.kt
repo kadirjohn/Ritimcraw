@@ -136,6 +136,11 @@ class UpdateController private constructor(context: Context) {
             } catch (e: java.io.IOException) {
                 stateFlow.value = UpdateFlow.DownloadFailed(release, "network: ${e.javaClass.simpleName}")
                 return@launch
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                stateFlow.value = UpdateFlow.DownloadFailed(release, "error: ${e.javaClass.simpleName}")
+                return@launch
             }
             stateFlow.value = UpdateFlow.Verifying(release)
             val verdict = withContext(Dispatchers.IO) { updater.verify(apk, release.manifest) }

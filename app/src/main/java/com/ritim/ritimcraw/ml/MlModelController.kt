@@ -77,6 +77,11 @@ class MlModelController private constructor(context: Context) {
     fun download(id: String) {
         val entry = MlModelCatalog.byId(id) ?: return
         if (stateFlow.value[id]?.busy == true) return
+        if (!entry.published) {
+            // Placeholder catalog pin: no package exists yet, do not hit the network.
+            set(id, MlModelState.Failed("model not published yet"))
+            return
+        }
         set(id, MlModelState.Downloading(0L))
         jobs[id] = scope.launch {
             val rmlp = File(File(app.cacheDir, "ml"), id + MlModelCatalog.PACKAGE_EXTENSION)
@@ -96,6 +101,9 @@ class MlModelController private constructor(context: Context) {
                 MlModelState.Failed(e.message ?: "")
             } catch (e: java.io.IOException) {
                 MlModelState.Failed("network: ${e.javaClass.simpleName}")
+            } catch (e: Exception) {
+                // e.g. SecurityException from the network stack: fail, never crash.
+                MlModelState.Failed("error: ${e.javaClass.simpleName}")
             } finally {
                 withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { rmlp.delete() }
             }
