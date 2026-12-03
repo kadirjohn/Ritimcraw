@@ -496,6 +496,7 @@ object AudioPlan {
         mixRateHz: Int = DEFAULT_MIX_RATE_HZ,
         linkState: (String) -> AudioLinkState = { AudioLinkState.ATTACHED },
         videoOwnAudio: Boolean = false,
+        sourceChannels: (String) -> Int? = { null },
     ): AudioMixPlan {
         require(mixRateHz > 0) { "mix rate $mixRateHz must be > 0" }
         require(project.output.fps > 0) { "project fps ${project.output.fps} is not a usable timebase" }
@@ -519,6 +520,13 @@ object AudioPlan {
                 val vsid = clip.sourceId ?: continue
                 if (linkState(vsid) != AudioLinkState.ATTACHED) continue
                 val vrate = sourceRateHz(vsid)?.takeIf { it > 0 } ?: continue
+                val vmap = ClipTimeMapWire.decode(clip.timeMap)
+                if (vmap != null) {
+                    retimedEntry(clip, vsid, vmap, mixRateHz, fps, sourceChannels(vsid), skips)?.let { (pl, spec) ->
+                        placed.add(PlacedClipAudio(clip.id, vsid, clip.id, pl, states(clip.id), clip.trackId, spec))
+                    }
+                    continue
+                }
                 val vpl = placementOf(clip, vrate, mixRateHz, fps)
                 if (vpl.mixSampleCount <= 0L || vpl.sourceSampleCount <= 0L) continue
                 placed.add(
@@ -547,6 +555,16 @@ object AudioPlan {
                 skips.add(AudioSkip(clip.id, sid, AudioSkip.Reason.RATE_UNKNOWN))
                 continue
             }
+            val map = ClipTimeMapWire.decode(clip.timeMap)
+            if (map != null) {
+                // WP 4.3: a retimed clip plays its rendered cache (identity mapping).
+                retimedEntry(clip, sid, map, mixRateHz, fps, sourceChannels(sid), skips)?.let { (pl, spec) ->
+                    placed.add(
+                        PlacedClipAudio(clip.id, sid, boundVideoOf(project, clip.id)?.id, pl, states(clip.id), clip.trackId, spec),
+                    )
+                }
+                continue
+            }
             val placement = placementOf(clip, rate, mixRateHz, fps)
             if (placement.mixSampleCount <= 0L || placement.sourceSampleCount <= 0L) {
                 continue // rounds empty: contributes nothing, honestly
@@ -566,6 +584,46 @@ object AudioPlan {
     }
 
     /**
+     * WP 4.3: the placement of a RETIMED clip (a readable time map): its sound is
+     * the rendered retime cache ([RetimeAudio], D6), read with the IDENTITY mapping —
+     * source rate = mix rate, cache sample i = clip-local mix sample i, so the
+     * window is `[0, N_total)`. MUTE (the user's choice) and a PRESERVE_PITCH speed
+     * outside 0.25x..4x (the D6 fallback, said in the warnings) place nothing and
+     * record the honest skip. Clips without a time map never come here.
+     */
+    private fun retimedEntry(
+        clip: TimelineClip,
+        sourceId: String,
+        map: ClipTimeMap,
+        mixRateHz: Int,
+        fps: FrameRate,
+        channels: Int?,
+        skips: MutableList<AudioSkip>,
+    ): Pair<AudioPlacement, RetimeSpec>? {
+        when {
+            map.audio == AudioRetime.MUTE -> {
+                skips.add(AudioSkip(clip.id, sourceId, AudioSkip.Reason.RETIME_MUTED))
+                return null
+            }
+            RetimeAudio.algoFor(map) == RetimeAudio.ALGO_MUTE -> {
+                skips.add(AudioSkip(clip.id, sourceId, AudioSkip.Reason.RETIME_SPEED_UNSUPPORTED))
+                return null
+            }
+        }
+        val spec = RetimeAudio.spec(clip, sourceId, map, fps, mixRateHz, channels ?: 2)
+        val placement = AudioPlacement(
+            sourceRateHz = mixRateHz,
+            mixRateHz = mixRateHz,
+            sourceStartSample = 0L,
+            sourceEndSample = spec.totalSamples,
+            mixStartSample = sampleAt(clip.timelineRange.start, mixRateHz, fps),
+            mixEndSample = sampleAt(clip.timelineRange.end, mixRateHz, fps),
+        )
+        if (placement.mixSampleCount <= 0L || spec.totalSamples <= 0L) return null
+        return placement to spec
+    }
+
+    /**
      * The WIRED form of [mixPlan]: the per-clip states and the link gate
      * both read the persisted [audio] project (ClipAudioState.of on its
      * rows, AudioProject.link for the gate) — the one join a preview
@@ -578,6 +636,7 @@ object AudioPlan {
         sourceRateHz: (String) -> Int?,
         mixRateHz: Int = DEFAULT_MIX_RATE_HZ,
         videoOwnAudio: Boolean = false,
+        sourceChannels: (String) -> Int? = { null },
     ): AudioMixPlan = mixPlan(
         project = project,
         states = { id -> ClipAudioState.of(audio.clip(id)) },
@@ -585,6 +644,7 @@ object AudioPlan {
         mixRateHz = mixRateHz,
         linkState = { sid -> audio.link(sid).state },
         videoOwnAudio = videoOwnAudio,
+        sourceChannels = sourceChannels,
     )
 }
 
@@ -750,6 +810,13 @@ data class PlacedClipAudio(
      * hand-built plans; such a clip follows the default track state.
      */
     val trackId: String? = null,
+    /**
+     * WP 4.3: set on a RETIMED clip — its sound is the retime cache of this spec
+     * (the mixer reads `RetimeAudioCache.lookup(retime.key)`, not [sourceId]);
+     * [placement] is then the identity window `[0, N_total)` at the mix rate.
+     * Null for every clip without a time map (the mix is byte-identical).
+     */
+    val retime: RetimeSpec? = null,
 )
 
 /** A clip the mix plan refused to guess about (the honesty gates). */
@@ -777,6 +844,16 @@ data class AudioSkip(
          * audio never resurrects in the mix (QA-13).
          */
         LINK_NOT_ATTACHED,
+
+        /** WP 4.3: a retimed clip whose audio mode is MUTE (the user's choice): silent, no cache. */
+        RETIME_MUTED,
+
+        /**
+         * WP 4.3 (D6): a PRESERVE_PITCH retimed clip with a speed outside 0.25x..4x:
+         * pitch-kept stretching is not offered there, the clip falls back to MUTE and
+         * the warnings say so.
+         */
+        RETIME_SPEED_UNSUPPORTED,
     }
 }
 

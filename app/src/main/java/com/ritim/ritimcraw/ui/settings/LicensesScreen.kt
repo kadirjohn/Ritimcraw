@@ -66,6 +66,7 @@ val LicenseEntries: List<LicenseEntry> = listOf(
     LicenseEntry("Guava, Kotlin, kotlinx-coroutines", "Apache-2.0", "", "", "LICENSE"),
     LicenseEntry("Material Symbols", "Apache-2.0", "Google", "github.com/google/material-design-icons", "LICENSE"),
     LicenseEntry("Inter 4.1 (variable font, glyph outline)", "OFL-1.1", "Copyright (c) 2016 The Inter Project Authors", "github.com/rsms/inter", "licenses/OFL-1.1.txt"),
+    LicenseEntry("Sonic (float adaptation)", "Apache-2.0", "Copyright 2010, 2011 Bill Cox", "github.com/waywardgeek/sonic", "third_party/sonic/LICENSE"),
 )
 
 /** One installed film pack's license record, as the Licenses page shows it (WP 7.4). */

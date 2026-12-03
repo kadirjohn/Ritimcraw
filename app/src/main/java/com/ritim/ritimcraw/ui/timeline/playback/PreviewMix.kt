@@ -2,11 +2,14 @@ package com.ritim.ritimcraw.ui.timeline.playback
 
 import com.ritim.ritimcraw.data.audio.AudioProject
 import com.ritim.ritimcraw.data.timeline.AudioMixPlan
+import com.ritim.ritimcraw.data.timeline.PcmBlockSource
+import com.ritim.ritimcraw.data.timeline.RetimeAudioCache
 import com.ritim.ritimcraw.data.timeline.StreamingAudioMixer
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.export.AudioTrackInfo
 import com.ritim.ritimcraw.export.PcmSourcePool
 import com.ritim.ritimcraw.export.TimelineAudioMix
+import kotlinx.coroutines.Job
 
 /** What the preview mixes: the COMMITTED project + the persisted audio project (links, clip rows, master). */
 data class PreviewMixInput(
@@ -26,7 +29,15 @@ class PreviewMix(
     val warnings: List<String>,
     /** WP 4.8: the look-ahead hint (see [PREFETCH_AHEAD_SECONDS]); non-blocking. */
     private val prefetch: (String) -> Unit = {},
+    /** WP 4.3: the background renders of this mix's retimed clips (empty = none needed). */
+    private val retimeRenders: List<Job> = emptyList(),
 ) : PreviewMixSource {
+
+    /**
+     * WP 4.3 "ses hazırlanıyor": a retimed clip's audio is still rendering (that clip
+     * plays silent until its cache lands; the mixer picks it up on the next block).
+     */
+    val preparingAudio: Boolean get() = retimeRenders.any { it.isActive }
 
     override val mixRateHz: Int get() = plan.mixRateHz
     override val endSample: Long get() = plan.totalMixSamples
@@ -87,6 +98,10 @@ class PreviewMix(
             pool: PcmSourcePool,
             maxBlockFrames: Int = PreviewFeederCore.BLOCK_FRAMES,
             prefetch: (String) -> Unit = {},
+            /** WP 4.3: the project's retimed-audio cache (null = retimed clips stay silent). */
+            retime: RetimeAudioCache? = null,
+            /** WP 4.3: opens a source for a background retime render (its own decoder; closed after). */
+            openForRetime: (String) -> PcmBlockSource? = { null },
         ): PreviewMix {
             val plan = TimelineAudioMix.plan(input.project, input.audio, probe)
             val mixer = TimelineAudioMix.mixer(
@@ -95,8 +110,15 @@ class PreviewMix(
                 tracks = TimelineAudioMix.trackStates(input.project),
                 audio = input.audio,
                 maxBlockFrames = maxBlockFrames,
+                retime = retime,
             )
-            return PreviewMix(plan, mixer, TimelineAudioMix.skipWarnings(plan), prefetch)
+            // A missing cache renders in the background; the clip is silent meanwhile.
+            val renders = if (retime == null) emptyList() else plan.placed.mapNotNull { p ->
+                val spec = p.retime ?: return@mapNotNull null
+                if (retime.lookup(spec.key) != null) null
+                else retime.ensure(spec.key, TimelineAudioMix.retimeJob(spec, openForRetime))
+            }
+            return PreviewMix(plan, mixer, TimelineAudioMix.skipWarnings(plan), prefetch, renders)
         }
     }
 }

@@ -1,10 +1,15 @@
 package com.ritim.ritimcraw.ui.timeline.playback
 
+import com.ritim.ritimcraw.data.timeline.PcmBlockSource
+import com.ritim.ritimcraw.data.timeline.RetimeAudioCache
 import com.ritim.ritimcraw.export.ExportAudioSources
 import com.ritim.ritimcraw.export.PcmSourcePool
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * The timeline's real-time preview audio (WP 4.4, docs/PREVIEW_AUDIO.md): ONE feeder
@@ -33,7 +38,14 @@ class PreviewAudioEngine(
     private val onFeederThread: () -> Unit = {},
     private val maxOpenDecoders: Int = 3,
     private val nanoTime: () -> Long = System::nanoTime,
+    /** WP 4.3: the project's retimed-audio cache (created on the feeder thread); null = none. */
+    private val retimeCache: () -> RetimeAudioCache? = { null },
 ) {
+
+    private val preparing = MutableStateFlow(false)
+
+    /** WP 4.3: true while a retimed clip's audio is still rendering (the "preparing audio" badge). */
+    val preparingAudio: StateFlow<Boolean> = preparing.asStateFlow()
 
     private val commands = LinkedBlockingQueue<Command>()
     private val threadStarted = AtomicBoolean(false)
@@ -125,6 +137,22 @@ class PreviewAudioEngine(
         private var input: PreviewMixInput? = null
         private var mix: PreviewMix? = null
         private val reportedMissing = HashSet<String>()
+        private var retime: RetimeAudioCache? = null
+
+        /** [sid] on a fresh provider, both closed by the retime cache after its render. */
+        private fun openOwned(sid: String): PcmBlockSource? {
+            val prov = try { sources() } catch (_: Throwable) { return null }
+            val src = try { prov.open(sid) } catch (_: Throwable) {
+                runCatching { prov.close() }
+                return null
+            }
+            return object : PcmBlockSource by src, AutoCloseable {
+                override fun close() {
+                    runCatching { src.close() }
+                    runCatching { prov.close() }
+                }
+            }
+        }
 
         fun handle(cmd: Command) {
             when (cmd) {
@@ -150,6 +178,8 @@ class PreviewAudioEngine(
 
         fun step(): Long {
             val wait = core.step()
+            val prep = mix?.preparingAudio == true
+            if (preparing.value != prep) preparing.value = prep
             mix?.missingClips?.let { missing ->
                 if (missing.size > reportedMissing.size) {
                     for (id in missing) if (reportedMissing.add(id)) log("preview audio: clip $id has no readable source — silent")
@@ -170,7 +200,12 @@ class PreviewAudioEngine(
                     factory = { prov.openRealtime(it) },
                     onWarning = log,
                 ).also { pool = it }
-                PreviewMix.build(next, { prov.probe(it) }, p, prefetch = { prov.prefetch(it) })
+                PreviewMix.build(
+                    next, { prov.probe(it) }, p, prefetch = { prov.prefetch(it) },
+                    retime = retime ?: retimeCache().also { retime = it },
+                    // A retime render opens its own provider + decoder (closed together after).
+                    openForRetime = { sid -> openOwned(sid) },
+                )
             } catch (t: Throwable) {
                 log("preview audio: the mix could not be built (${t.message ?: t.javaClass.simpleName}) — silent")
                 null

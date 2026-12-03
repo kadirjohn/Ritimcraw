@@ -50,11 +50,18 @@ class MixDiagnostics {
     /** Clip ids whose rate pair exceeds [PolyphaseKernel.MAX_DECIMATION] (rendered silent). */
     val unsupportedRates: MutableSet<String> = LinkedHashSet()
 
+    /**
+     * WP 4.3: retimed clip ids whose audio cache is not rendered yet — silent for
+     * now and retried every block (the preview's "preparing audio"); not a failure.
+     */
+    val retimePending: MutableSet<String> = LinkedHashSet()
+
     fun clear() {
         missingSources.clear()
         unsupportedLayouts.clear()
         rateMismatches.clear()
         unsupportedRates.clear()
+        retimePending.clear()
     }
 
     val isClean: Boolean
@@ -142,6 +149,8 @@ class StreamingAudioMixer(
     private val dither: DitherMode = DitherMode.OFF,
     private val ditherSeed: Long = 0x5DEECE66DL,
     val maxBlockFrames: Int = 4096,
+    /** WP 4.3: a retimed clip's rendered cache ([RetimeAudioCache.lookup]); null = not ready yet. */
+    private val retimeSources: (RetimeKey) -> PcmBlockSource? = { null },
 ) {
     init {
         require(maxBlockFrames > 0) { "maxBlockFrames must be > 0" }
@@ -299,7 +308,8 @@ class StreamingAudioMixer(
             if (v == null) {
                 v = openVoice(i)
                 if (v == null) {
-                    failed[i] = true
+                    // A retimed clip whose cache is still rendering retries next block.
+                    if (placed[i].retime == null || placed[i].clipId !in diagnostics.retimePending) failed[i] = true
                     continue
                 }
                 voices[i] = v
@@ -311,11 +321,14 @@ class StreamingAudioMixer(
     private fun openVoice(i: Int): Voice? {
         val clip = placed[i]
         val pl = clip.placement
-        val src = sources(clip.sourceId)
+        val rt = clip.retime
+        val src = if (rt != null) retimeSources(rt.key) else sources(clip.sourceId)
         if (src == null) {
-            diagnostics.missingSources.add(clip.clipId)
+            if (rt != null) diagnostics.retimePending.add(clip.clipId)
+            else diagnostics.missingSources.add(clip.clipId)
             return null
         }
+        if (rt != null) diagnostics.retimePending.remove(clip.clipId)
         if (src.sampleRateHz != pl.sourceRateHz) {
             diagnostics.rateMismatches.add(clip.clipId)
             return null

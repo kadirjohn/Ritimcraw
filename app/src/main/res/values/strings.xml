@@ -786,6 +786,7 @@
     <string name="timeline_play">Play timeline</string>
     <string name="timeline_pause">Pause timeline</string>
     <string name="timeline_preview">Timeline preview</string>
+    <string name="timeline_audio_preparing">Preparing audio…</string>
     <string name="timeline_filmstrip">Clip preview frames</string>
     <string name="timeline_zoom_fit">Zoom to fit</string>
     <string name="timeline_trim_start">Trim start</string>

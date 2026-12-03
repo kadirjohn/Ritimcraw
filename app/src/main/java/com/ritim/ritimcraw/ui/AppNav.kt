@@ -673,6 +673,10 @@ fun AppNav(
                     }
                 },
                 audioProject = { stores.audio.load() },
+                // (WP 4.3) The job's project retime cache (shared with the preview).
+                retimeCacheFor = { pid ->
+                    com.ritim.ritimcraw.data.timeline.FileRetimeAudioCache.forDir(retimeCacheDirFor(context, pid))
+                },
                 // (WP 3.2) Still clips: the IMAGE source decoded once per export
                 // run, upright (EXIF applied in the decode), covering the canvas.
                 stillFor = { sourceId, w, h ->
@@ -3435,6 +3439,8 @@ fun AppNav(
                     sources = sources,
                     metadata = stores.metadata,
                     audio = lease.audio,
+                    // WP 4.3: retimed audio renders into projects/<pid>/cache/retime.
+                    retimeCacheDir = retimeCacheDirFor(context, lease.projectId),
                     // WP 5.3: the preview renders each clip with the export's colour (same seams).
                     gradeLibrary = gradeLibrary,
                     lutPathFor = { id -> stores.luts.pathFor(id) },
@@ -5369,3 +5375,11 @@ private fun updatesHint(controller: com.ritim.ritimcraw.update.UpdateController)
         ?.let { stringResource(R.string.settings_updates_hint_last, it) }
         ?: stringResource(R.string.settings_updates_hint_never)
 }
+
+/**
+ * WP 4.3: the retimed-audio cache folder of [projectId] (`projects/<pid>/cache/retime`);
+ * a project-less (legacy) timeline uses the app cache instead.
+ */
+internal fun retimeCacheDirFor(context: android.content.Context, projectId: String?): java.io.File =
+    if (projectId != null) com.ritim.ritimcraw.data.timeline.FileRetimeAudioCache.dirFor(context.filesDir, projectId)
+    else java.io.File(context.cacheDir, "retime-audio")
