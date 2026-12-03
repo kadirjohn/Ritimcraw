@@ -241,16 +241,29 @@ TEST_CASE("dng_sequence_tiled_12bit_leading_gap_and_unsupported_rejection") {
     REQUIRE(prodFrame.isOk());
     CHECK(*prodFrame.value == img16.samples);
 
-    // Unsupported compression (LJ92 before WP 7.2) returns Unsupported cleanly.
+    // LJ92 (Compression 7) decodes through the default DngReader (WP 7.2).
     DngFixtureSpec ljFx;
     ljFx.compression = 7;
     ljFx.tiled = true;
     ljFx.tileWidth = 16;
     ljFx.tileHeight = 16;
     const std::string ljPath = files.addBytes(buildCfaDngFixture(img, ljFx), "lj92");
-    auto badRes = Source::openDngSequence(
+    auto ljRes = Source::openDngSequence(
         std::make_unique<PathFrameProvider>(
             std::vector<std::string>{ljPath}, std::vector<int64_t>{0}),
+        defaultSpec);
+    REQUIRE(ljRes.isOk());
+    auto ljFrame = (*ljRes.value)->readFrame(0);
+    REQUIRE(ljFrame.isOk());
+    CHECK(*ljFrame.value == img.samples);
+
+    // Unsupported compression (lossy JPEG, 34892) returns Unsupported cleanly.
+    DngFixtureSpec lossyFx;
+    lossyFx.compression = 34892;
+    const std::string lossyPath = files.addBytes(buildCfaDngFixture(img, lossyFx), "lossy");
+    auto badRes = Source::openDngSequence(
+        std::make_unique<PathFrameProvider>(
+            std::vector<std::string>{lossyPath}, std::vector<int64_t>{0}),
         defaultSpec);
     CHECK_FALSE(badRes.isOk());
     CHECK(badRes.code == ErrorCode::Unsupported);

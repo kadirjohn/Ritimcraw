@@ -67,6 +67,16 @@ struct FrameInfo {
     // capture + 0.5*exposure (+ 0.5*readout, which the container does not
     // carry — a constant the optical sync absorbs). -1 = absent.
     int64_t exposureNs = -1;
+    // kDngWarn* bits (DNG sequence frames, feature-expansion WP 7.2): a
+    // feature of the file that v1 reads but does not apply. 0 = none
+    // (always 0 for MCRAW).
+    uint32_t dngWarnings = 0;
+};
+
+// FrameInfo::dngWarnings bits.
+enum : uint32_t {
+    // OpcodeList1/2/3 present; v1 does not apply them (lens/gain-map fixes).
+    kDngWarnOpcodeListsIgnored = 1u << 0,
 };
 
 struct AudioInfo {
