@@ -1364,7 +1364,7 @@ private fun ClipInfoSheet(
         ListItem(
             headlineContent = { Text(stringResource(R.string.editor_frame_picker_title)) },
             supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_photo_clip))
+                Text(stringResource(R.string.photo_export_entry_detail))
             },
             modifier = Modifier.clickable { onDevelopFrame() },
         )

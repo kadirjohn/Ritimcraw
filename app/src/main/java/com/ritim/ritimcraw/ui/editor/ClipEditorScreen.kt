@@ -1095,7 +1095,9 @@ fun ClipEditorScreen(
     // CURRENT grade snapshot, separate = true starts a FRESH neutral
     // develop (the clip's own grade is untouched). Default no-op keeps
     // every existing caller working.
-    onDevelopPhoto: (frameIndex: Int, separate: Boolean) -> Unit = { _, _ -> },
+    // WP 9.4: the sheet is now the photo export sheet — the request carries
+    // the format (JPEG / Ultra HDR / PNG / DNG) and its options.
+    onExportPhoto: (frameIndex: Int, request: com.ritim.ritimcraw.export.PhotoExportRequest) -> Unit = { _, _ -> },
     // ---- Clean frame (stack, WP 10.3) ----
     // Queues the stacked-DNG job for the 0-based reference frame and
     // returns its export-job id (null = not queued). [stackJobFor] reads
@@ -6653,25 +6655,21 @@ fun ClipEditorScreen(
         }
     }
 
-    // ---- Frame Picker sheet (RAW-11) ----
+    // ---- Photo export sheet (RAW-11 Frame Picker -> WP 9.4) ----
     // Opened from the clip-info sheet's "Develop frame" row, composed at
-    // the screen root so it overlays the whole editor (the same placement
-    // as the top bar's own export/info sheets). The sheet shows the
-    // transport's CURRENT frame — a 1-BASED display number (frame 1 is the
-    // first frame; the job itself carries the 0-based index, which is what
-    // the native renderFrame takes) — plus its timecode, and offers the
-    // two develop modes: the clip's current grade, or a fresh neutral
-    // develop that leaves the clip's grade untouched. Each tap dismisses
-    // the sheet first, then hands the choice to the caller's enqueue.
+    // the screen root so it overlays the whole editor. The sheet picks the
+    // format and its options for the transport's CURRENT frame; Export
+    // dismisses it first, then hands the request to the caller's enqueue.
     if (framePickerOpen) {
-        FramePickerSheet(
+        PhotoExportSheet(
             frameIndex = positionFrame,
             elapsedUs = elapsedUs,
             fps = clipInfo.fps,
             totalUs = totalUs,
-            onDevelopPhoto = { frameIndex, separate ->
+            apiLevel = android.os.Build.VERSION.SDK_INT,
+            onExport = { frameIndex, request ->
                 framePickerOpen = false
-                onDevelopPhoto(frameIndex, separate)
+                onExportPhoto(frameIndex, request)
             },
             onCleanFrame = { frameIndex ->
                 framePickerOpen = false
@@ -6785,85 +6783,6 @@ fun ClipEditorScreen(
     }
     }
 }
-
-/**
- * The Frame Picker sheet (RAW-11): "Develop frame" over the transport's
- * current position. ExportSheet style — a ModalBottomSheet with a
- * titleSmall title, the frame + timecode readout (tnum so the digits stay
- * tabular, same as the transport strip), and one clickable ListItem per
- * develop mode. The two modes:
- *
- *  - "Photo: use clip grade" — develops this frame with the clip's CURRENT
- *    grade snapshot (exactly what the preview shows).
- *  - "Photo: separate develop" — starts a FRESH neutral grade for this
- *    frame; the clip's own grade is untouched (the job carries its own
- *    snapshot, so later clip edits never change the photo's develop).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FramePickerSheet(
-    frameIndex: Int,
-    elapsedUs: Long,
-    fps: Float,
-    totalUs: Long,
-    onDevelopPhoto: (frameIndex: Int, separate: Boolean) -> Unit,
-    onCleanFrame: (frameIndex: Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Text(
-            stringResource(R.string.editor_frame_picker_title),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        // Frame number + timecode: the display number is 1-BASED (frame 1
-        // is the first frame — the count a photographer reads off a
-        // clip), while the callback hands the 0-BASED index the render
-        // pipeline takes. The timecode matches the transport strip's
-        // ADAPTIVE format (owner request 2026-11-11b section 7: both
-        // readouts agree on every shared field) — same elapsed
-        // microseconds, same nominal fps (falls back to 24 for an
-        // underivable rate), same 2/3/4 field count from the clip's
-        // total. [totalUs] is passed in (the sheet's caller owns it).
-        Text(
-            text = stringResource(
-                R.string.editor_frame_picker_frame,
-                frameIndex + 1,
-                Format.adaptiveTimecode(
-                    elapsedUs,
-                    Format.nominalFps(fps),
-                    Format.fieldsFor(totalUs),
-                ),
-            ),
-            style = MaterialTheme.typography.labelMedium.merge(Tnum),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.editor_frame_picker_photo_clip)) },
-            supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_photo_clip_detail))
-            },
-            modifier = Modifier.clickable { onDevelopPhoto(frameIndex, false) },
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.editor_frame_picker_photo_separate)) },
-            supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_photo_separate_detail))
-            },
-            modifier = Modifier.clickable { onDevelopPhoto(frameIndex, true) },
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.editor_frame_picker_stack)) },
-            supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_stack_detail))
-            },
-            modifier = Modifier.clickable { onCleanFrame(frameIndex) },
-        )
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
 
 /**
  * The LUT interpretation sheet (owner request 2026-11-13): the dialog

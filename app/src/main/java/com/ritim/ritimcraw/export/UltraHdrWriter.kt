@@ -175,16 +175,7 @@ class UltraHdrWriter(private val apiLevel: Int = android.os.Build.VERSION.SDK_IN
         try {
             val ok = FileOutputStream(partial).use { hdrImage.compressToJpegR(sdrImage, quality.coerceIn(0, 100), it) }
             if (!ok) fail("encode", "the platform Ultra HDR encoder refused the frame")
-            val (date, offset) = UltraHdrLayout.exifDate(takenAtMs)
-            ExifInterface(partial.absolutePath).apply {
-                setAttribute(ExifInterface.TAG_ORIENTATION, UltraHdrLayout.exifOrientation(rendition.orientationDeg).toString())
-                setAttribute(ExifInterface.TAG_DATETIME, date)
-                setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, date)
-                setAttribute(ExifInterface.TAG_OFFSET_TIME, offset)
-                setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
-                setAttribute(ExifInterface.TAG_SOFTWARE, "Ritimcraw")
-                saveAttributes()
-            }
+            StillExif.write(partial, rendition.orientationDeg, takenAtMs)
             if (!ExportStaging.finalize(partial, out)) fail(PhotoExportErrors.STAGE_FINALIZE, "the finished photo could not be moved")
         } catch (e: Throwable) {
             ExportStaging.discard(partial)
@@ -195,4 +186,20 @@ class UltraHdrWriter(private val apiLevel: Int = android.os.Build.VERSION.SDK_IN
 
     private fun fail(stage: String, cause: String, detail: String? = null): Nothing =
         throw IllegalStateException(PhotoExportErrors.kotlinMessage(stage, cause, "check free space and retry", detail))
+}
+
+/** The still writers' shared EXIF block: orientation, date (+ offset), Software = "Ritimcraw". */
+internal object StillExif {
+    fun write(file: File, orientationDeg: Int, takenAtMs: Long) {
+        val (date, offset) = UltraHdrLayout.exifDate(takenAtMs)
+        ExifInterface(file.absolutePath).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, UltraHdrLayout.exifOrientation(orientationDeg).toString())
+            setAttribute(ExifInterface.TAG_DATETIME, date)
+            setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, date)
+            setAttribute(ExifInterface.TAG_OFFSET_TIME, offset)
+            setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
+            setAttribute(ExifInterface.TAG_SOFTWARE, "Ritimcraw")
+            saveAttributes()
+        }
+    }
 }
