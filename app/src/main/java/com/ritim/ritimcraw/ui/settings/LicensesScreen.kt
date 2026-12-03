@@ -68,6 +68,7 @@ val LicenseEntries: List<LicenseEntry> = listOf(
     LicenseEntry("Inter 4.1 (variable font, glyph outline)", "OFL-1.1", "Copyright (c) 2016 The Inter Project Authors", "github.com/rsms/inter", "licenses/OFL-1.1.txt"),
     LicenseEntry("Sonic (float adaptation)", "Apache-2.0", "Copyright 2010, 2011 Bill Cox", "github.com/waywardgeek/sonic", "third_party/sonic/LICENSE"),
     LicenseEntry("FFmpeg 8.0.4 (minimal build)", "LGPL-2.1-or-later", "The FFmpeg developers; libavcodec, libavformat, libavutil (ProRes export)", "ffmpeg.org", "third_party/ffmpeg-min/LICENSE.LGPL"),
+    LicenseEntry("LiteRT 2.4.1 runtime (prebuilt)", "Apache-2.0", "Google LLC; includes TensorFlow Lite, XNNPACK (BSD), Abseil, FlatBuffers (ML noise reduction)", "github.com/google-ai-edge/LiteRT", "third_party/litert/LICENSE"),
 )
 
 /** One installed film pack's license record, as the Licenses page shows it (WP 7.4). */

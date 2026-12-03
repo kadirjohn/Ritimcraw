@@ -99,3 +99,27 @@ else()
     target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_FFMPEG=0)
     message(STATUS "Ritimcraw: no FFmpeg libraries for ${ANDROID_ABI} - ProRes export off")
 endif()
+
+# LiteRT 2.4.1 (feature-expansion WP 11.1, D12): ML noise reduction runtime,
+# prebuilt and unmodified in third_party/litert (see its BUILD_INFO.txt).
+# Only the C API headers are compiled against (an INTERFACE imported target);
+# ml/MlDenoiser.cpp opens libLiteRt.so with dlopen on first ML use, so
+# librawedit_jni.so has no link-time dependency on it and the app never loads
+# it unless ML is used. The two .so files reach the APK as jniLibs
+# (app/build.gradle.kts). Optional per ABI like FFmpeg: without the headers or
+# the runtime for ANDROID_ABI, RITIM_HAVE_LITERT is 0 and MlDenoiser::create
+# reports Unsupported.
+set(RITIM_LITERT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/litert)
+target_sources(rawedit_jni PRIVATE ml/MlDenoiser.cpp)
+if(EXISTS ${RITIM_LITERT_DIR}/include/litert/c/litert_compiled_model.h
+        AND EXISTS ${RITIM_LITERT_DIR}/jni/${ANDROID_ABI}/libLiteRt.so)
+    add_library(litert_c_api INTERFACE IMPORTED)
+    set_target_properties(litert_c_api PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES ${RITIM_LITERT_DIR}/include)
+    target_link_libraries(rawedit_jni PRIVATE litert_c_api dl)
+    target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_LITERT=1)
+    message(STATUS "Ritimcraw: LiteRT (ML noise reduction) available for ${ANDROID_ABI}")
+else()
+    target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_LITERT=0)
+    message(STATUS "Ritimcraw: no LiteRT for ${ANDROID_ABI} - ML noise reduction off")
+endif()
