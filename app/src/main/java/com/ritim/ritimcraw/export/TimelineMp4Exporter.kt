@@ -16,6 +16,10 @@ import com.ritim.ritimcraw.data.timeline.SourceFrame
 import com.ritim.ritimcraw.data.timeline.SourceOrientation
 import com.ritim.ritimcraw.data.timeline.StageFrame
 import com.ritim.ritimcraw.data.timeline.TimelineExportPlan
+import com.ritim.ritimcraw.data.timeline.RenderPath
+import com.ritim.ritimcraw.data.timeline.RenderPathSelector
+import com.ritim.ritimcraw.data.timeline.TimelineRenderPlan
+import com.ritim.ritimcraw.data.timeline.TimelineSourceFacts
 import com.ritim.ritimcraw.data.timeline.TransformMath
 import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots
@@ -242,6 +246,14 @@ class TimelineMp4Exporter(
      * D13). A film whose pack/pair is missing is skipped with a report note; the default has no packs.
      */
     private val filmLuts: FilmLutSource = FilmLutSource.NONE,
+    /**
+     * (WP 1.3, plan D2) The layered compositor for a LAYERED project ([RenderPathSelector]): created on the
+     * export engine thread, closed at the end of the run. A LEGACY project never calls it. JVM tests inject a
+     * fake; the default is the native GLES TimelineCompositor (RGBA32F accumulation when the device has it).
+     */
+    private val layerCompositorFactory: (canvasW: Int, canvasH: Int, maxSlots: Int) -> LayerCompositor = { w, h, n ->
+        NativeLayerCompositor(com.ritim.ritimcraw.engine.NativeCompositor.create(w, h, n, preferFloat32 = true))
+    },
 ) {
 
     /**
@@ -412,6 +424,20 @@ class TimelineMp4Exporter(
                 "size=${plan.width}x${plan.height} entries=${plan.entries.size} " +
                 "skips=${plan.skips.size} audioSkipped=${plan.audioSkipped}"
         )
+        // (WP 1.3, plan D2) A LAYERED project (a second video layer, a solo...) renders through the layered
+        // executor; LEGACY (every single-layer project) keeps the walk below untouched, byte for byte.
+        val layeredPlan: TimelineRenderPlan? = if (RenderPathSelector.select(project) == RenderPath.LAYERED) {
+            TimelineRenderPlan.build(project, TimelineSourceFacts(sources(), fpsMeasured, frameCount))
+        } else {
+            null
+        }
+        if (layeredPlan != null) {
+            stageLog?.invoke(
+                "timeline layered: runs=${layeredPlan.runs.size} " +
+                    "maxLayers=${layeredPlan.runs.maxOfOrNull { it.layers.size } ?: 0} " +
+                    "skips=${layeredPlan.skips.size} — layered compositor"
+            )
+        }
         for (s in plan.skips) {
             stageLog?.invoke(
                 "timeline skip: clip=${s.clipId} source=${s.sourceId} reason=${s.reason}"
@@ -421,7 +447,8 @@ class TimelineMp4Exporter(
         // (WP 5.9) An HDR delivery always runs the stage: its ONE output must be the delivery's.
         val hdr = delivery != HdrDelivery.NONE
         val stagePlan: ProjectStagePlan? =
-            TimelineColorParams.stagePlan(project, plan.entries, gradeLibrary(), lutPathFor, force = hdr)
+            if (layeredPlan != null) TimelineColorParams.layeredStagePlan(project, layeredPlan, gradeLibrary(), lutPathFor)
+            else TimelineColorParams.stagePlan(project, plan.entries, gradeLibrary(), lutPathFor, force = hdr)
         if (hdr) {
             if (stagePlan == null) throw IllegalStateException(kotlinMessage("plan", "the HDR project stage could not be planned", "retry the export"))
             val how = when {
@@ -651,7 +678,41 @@ class TimelineMp4Exporter(
             try {
                 var done = 0
                 onProgress?.invoke(0, plan.totalFrames)
-                for (entry in plan.entries) {
+                if (layeredPlan != null) {
+                    // (WP 1.3) The layered walk: every output frame composed by the executor, then the same
+                    // caption / YUV / P010 tail as the walk below. A failed frame is black (logged).
+                    val sp = stagePlan ?: throw IllegalStateException(
+                        kotlinMessage("plan", "the layered project stage could not be planned", "retry the export"),
+                    )
+                    val layered = openLayered(
+                        layeredPlan, project, library, films, stabAnalyses,
+                        LayeredOutput(sp.chainWire, projectFilm, delivery),
+                    )
+                    try {
+                        for (i in 0 until plan.totalFrames) {
+                            when (val o = layered.renderOutputFrame(done)) {
+                                is LayeredFrameOutcome.Hdr -> writeHdr(o.rgb16, done)
+                                is LayeredFrameOutcome.Sdr -> {
+                                    val burn = captionBurnIn
+                                    if (burn != null && projectCues.isNotEmpty()) {
+                                        burn(o.rgb, plan.width, plan.height, done, plan.rate, projectCues)
+                                    }
+                                    val conv = convertFrame(effectiveConverter, o.rgb, plan.width, plan.height)
+                                    writer.writeVideoFrame(pts(done, plan.rate), conv.i420)
+                                }
+                                is LayeredFrameOutcome.Failed -> {
+                                    stageLog?.invoke("timeline layered: frame=$done ${o.reason} — black")
+                                    writeBlack(done)
+                                }
+                            }
+                            done++
+                            onProgress?.invoke(done, plan.totalFrames)
+                        }
+                    } finally {
+                        layered.close()
+                    }
+                }
+                for (entry in if (layeredPlan != null) emptyList() else plan.entries) {
                     when (entry) {
                         is TimelineExportPlan.Entry.Black -> {
                             if (hdr) {
@@ -1033,6 +1094,192 @@ class TimelineMp4Exporter(
                 audioSession?.close()
                 films.close()
             }
+        }
+    }
+
+    /** (WP 1.3) One layered export run: the executor plus what it owns (closed together). */
+    private class LayeredRun(
+        private val executor: LayeredFrameExecutor,
+        private val compositor: LayerCompositor,
+        private val sessions: LayerSourceSessions,
+    ) : AutoCloseable {
+        fun renderOutputFrame(i: Int): LayeredFrameOutcome = executor.renderOutputFrame(i)
+        override fun close() {
+            try {
+                compositor.close()
+            } finally {
+                sessions.close()
+            }
+        }
+    }
+
+    /**
+     * (WP 1.3) Opens the layered executor for [plan] on the engine thread. A compositor that cannot start
+     * fails the export honestly (nothing could be drawn); every later per-layer failure is transparent.
+     */
+    private fun openLayered(
+        plan: TimelineRenderPlan,
+        project: com.ritim.ritimcraw.data.timeline.TimelineProject,
+        library: GradeLibrary,
+        films: FilmRunTables,
+        stabAnalyses: Map<String, String?>,
+        output: LayeredOutput,
+    ): LayeredRun {
+        val slots = LayeredFrameExecutor.slotsNeeded(plan)
+        val compositor = try {
+            layerCompositorFactory(plan.width, plan.height, slots)
+        } catch (e: Throwable) {
+            throw IllegalStateException(
+                kotlinMessage(
+                    "compositor",
+                    "the layered compositor could not start on this device",
+                    "retry the export; a project with one video layer exports without it",
+                    e.message,
+                ),
+            )
+        }
+        val sessions = ExportLayerSessions(project, library, films, stabAnalyses, plan.width, plan.height)
+        val post: ((ShortArray) -> Unit)? = if (renderGraph.compositeStages.any { !it.isIdentity }) {
+            { canvas -> renderGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height)) }
+        } else {
+            null
+        }
+        val executor = LayeredFrameExecutor(
+            plan = plan,
+            sessions = sessions,
+            compositor = compositor,
+            stage = projectStage,
+            output = output,
+            graphics = null, // WP 1.5 / 5.x: the title graphics pass
+            frameCache = LayerFrameCache(),
+            log = stageLog,
+            postComposite = post,
+        )
+        return LayeredRun(executor, compositor, sessions)
+    }
+
+    /**
+     * (WP 1.3) The layered export's sources: the legacy walk's open-once cache (remembered failures), the
+     * clip's own render inputs in the WORKING space, the exposure lane, the image-stab gate, the clip film
+     * and POST_CLIP — every clip layer as Working16 in its coded buffer size. Stills decode once per source
+     * (display codes -> working through the inverse OETF). A null return = transparent layer.
+     */
+    private inner class ExportLayerSessions(
+        private val project: com.ritim.ritimcraw.data.timeline.TimelineProject,
+        private val library: GradeLibrary,
+        private val films: FilmRunTables,
+        private val stabAnalyses: Map<String, String?>,
+        private val canvasW: Int,
+        private val canvasH: Int,
+    ) : LayerSourceSessions {
+        private val handles = HashMap<String, Long>()
+        private val geometry = HashMap<String, Mp4SessionInfo>()
+        private val inputs = HashMap<String, ClipRenderInputs>()
+        private val stabArgs = HashMap<String, String?>()
+        private val stabFailed = HashSet<String>()
+        private val filmFailed = HashSet<String>()
+        private val sourcePts = HashMap<String, LongArray>()
+        private val stills = HashMap<String, com.ritim.ritimcraw.data.timeline.StillRaster?>()
+
+        override fun develop(clipId: String, sourceId: String, sourceFrame: Int, outputFrame: Int): LayerFrame? {
+            val handle = openCached(handles, geometry, sourceId) ?: return null
+            val info = geometry[sourceId] ?: return null
+            if (clipId in stabFailed) return null
+            val inp = inputs.getOrPut(clipId) {
+                clipRenderInputs(project.clip(clipId), clipId, sourceId, library, true, films)
+            }
+            val grade = inp.gradeK
+            if (!stabArgs.containsKey(clipId)) {
+                var arg: String? = null
+                if (com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED &&
+                    grade.stabilization &&
+                    grade.stabilizationEngine == com.ritim.ritimcraw.engine.StabilizationGate.ENGINE_IMAGE
+                ) {
+                    val analysis = stabAnalyses[sourceId]
+                    val code = if (analysis == null) 1 else session.loadImageStab(handle, analysis)
+                    if (code == 0 && analysis != null) {
+                        arg = com.ritim.ritimcraw.engine.WarpResolver.imageArg()
+                    } else {
+                        stabFailed.add(clipId)
+                        stageLog?.invoke(
+                            "timeline stab: source=$sourceId the image analysis is not ready (code $code) " +
+                                "— layer clip=$clipId is transparent",
+                        )
+                        return null
+                    }
+                }
+                stabArgs[clipId] = arg
+            }
+            val lane = inp.render.grade.develop.exposureKeys
+            val frameGrade = if (ExposureKeyframeUi.laneIsNeutral(lane)) {
+                grade
+            } else {
+                val lanePts = sourcePts.getOrPut(sourceId) { LongArray(info.frameCount) { session.framePts(handle, it) } }
+                ExposureKeyframeUi.gradeAtFrame(grade, lane, sourceFrame, lanePts)
+            }
+            val w = renderWorking(handle, sourceFrame, frameGrade, inp.lutPath, stabArgs[clipId], inp, clipId)
+            if (w == null) {
+                stageLog?.invoke(
+                    "timeline render: clip=$clipId frame=$sourceFrame failed code=${session.code()} " +
+                        "stage=${session.stage()} — transparent layer",
+                )
+                return null
+            }
+            if (w.size != info.width * info.height * 3) {
+                stageLog?.invoke("timeline render: clip=$clipId working frame does not match ${info.width}x${info.height}")
+                return null
+            }
+            var filmed = false
+            val film = inp.film
+            if (film != null && clipId !in filmFailed) {
+                if (projectStage.applyFilm(w, info.width, info.height, film, outputFrame)) {
+                    filmed = true
+                } else {
+                    filmFailed.add(clipId)
+                    stageLog?.invoke("timeline film: clip=$clipId the film stage failed — rendered without it")
+                }
+            }
+            if (renderGraph.postClip(clipId).any { !it.isIdentity }) {
+                renderGraph.runPostClip(clipId, StageFrame.Working16(w, info.width, info.height))
+            }
+            return LayerFrame(
+                w, info.width, info.height,
+                SourceFrame(
+                    width = info.width,
+                    height = info.height,
+                    applied = SourceOrientation.IDENTITY,
+                    metadata = SourceOrientation.fromDegrees(info.orientationDeg),
+                ),
+                filmed,
+            )
+        }
+
+        override fun still(clipId: String, sourceId: String): LayerFrame? {
+            val raster = if (stills.containsKey(sourceId)) {
+                stills[sourceId]
+            } else {
+                val decoded = try {
+                    stillFor?.invoke(sourceId, canvasW, canvasH)
+                } catch (e: Throwable) {
+                    null
+                }
+                stills[sourceId] = decoded
+                if (decoded == null) {
+                    stageLog?.invoke("timeline still: source=$sourceId could not be decoded — transparent layer")
+                }
+                decoded
+            } ?: return null
+            val n = raster.width * raster.height * 3
+            val rgb = raster.rgb.copyOf(n)
+            if (renderGraph.postClip(clipId).any { !it.isIdentity }) {
+                renderGraph.runPostClip(clipId, StageFrame.Rgb888(rgb, raster.width, raster.height))
+            }
+            val working = projectStage.displayToWorking(rgb) ?: return null
+            return LayerFrame(working, raster.width, raster.height, raster.sourceFrame)
+        }
+
+        override fun close() {
+            for (h in handles.values) if (h > 0L) session.close(h)
         }
     }
 
