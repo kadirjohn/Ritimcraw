@@ -3353,5 +3353,72 @@ class NativeSource private constructor(
 
         /** Last-error detail from the engine thread (thread-local in the bridge). */
         internal fun previewLastError(): String? = nativeLastError()
+
+        // ---- WP 1.2: the layered compositor (jni_compositor.cpp; wrapper: NativeCompositor) ----
+        // Single-thread contract: every call on a handle from the thread that created it.
+
+        @JvmStatic private external fun nativeCompositorCreate(
+            canvasW: Int, canvasH: Int, maxSlots: Int, preferFloat32: Boolean,
+        ): Long
+        @JvmStatic private external fun nativeCompositorIsFloat32(handle: Long): Boolean
+        @JvmStatic private external fun nativeCompositorUpload(
+            handle: Long, slot: Int, codes: ShortArray, w: Int, h: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorBegin(handle: Long, r: Float, g: Float, b: Float): Boolean
+        @JvmStatic private external fun nativeCompositorDrawLayer(
+            handle: Long, slot: Int, placement: FloatArray, opacity: Float, mode: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorDrawTransition(
+            handle: Long, type: Int, p: Float, params: FloatArray?,
+            aSlot: Int, aPlacement: FloatArray?, bSlot: Int, bPlacement: FloatArray?,
+            opacity: Float, mode: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorDrawBlendPair(
+            handle: Long, aSlot: Int, bSlot: Int, w: Float, placement: FloatArray, opacity: Float, mode: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorReadWorking16(handle: Long, out: ShortArray): Boolean
+        @JvmStatic private external fun nativeCompositorReadArgb(handle: Long, out: IntArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeCompositorDestroy(handle: Long)
+        @JvmStatic private external fun nativeCompositorLastError(): String?
+
+        private fun requireNative() {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+        }
+
+        internal fun jniCompositorCreate(canvasW: Int, canvasH: Int, maxSlots: Int, preferFloat32: Boolean): Long {
+            requireNative()
+            return nativeCompositorCreate(canvasW, canvasH, maxSlots, preferFloat32)
+        }
+
+        internal fun jniCompositorIsFloat32(handle: Long): Boolean = nativeCompositorIsFloat32(handle)
+
+        internal fun jniCompositorUpload(handle: Long, slot: Int, codes: ShortArray, w: Int, h: Int): Boolean =
+            nativeCompositorUpload(handle, slot, codes, w, h)
+
+        internal fun jniCompositorBegin(handle: Long, r: Float, g: Float, b: Float): Boolean =
+            nativeCompositorBegin(handle, r, g, b)
+
+        internal fun jniCompositorDrawLayer(handle: Long, slot: Int, placement: FloatArray, opacity: Float, mode: Int): Boolean =
+            nativeCompositorDrawLayer(handle, slot, placement, opacity, mode)
+
+        internal fun jniCompositorDrawTransition(
+            handle: Long, type: Int, p: Float, params: FloatArray?,
+            aSlot: Int, aPlacement: FloatArray?, bSlot: Int, bPlacement: FloatArray?,
+            opacity: Float, mode: Int,
+        ): Boolean = nativeCompositorDrawTransition(handle, type, p, params, aSlot, aPlacement, bSlot, bPlacement, opacity, mode)
+
+        internal fun jniCompositorDrawBlendPair(
+            handle: Long, aSlot: Int, bSlot: Int, w: Float, placement: FloatArray, opacity: Float, mode: Int,
+        ): Boolean = nativeCompositorDrawBlendPair(handle, aSlot, bSlot, w, placement, opacity, mode)
+
+        internal fun jniCompositorReadWorking16(handle: Long, out: ShortArray): Boolean =
+            nativeCompositorReadWorking16(handle, out)
+
+        internal fun jniCompositorReadArgb(handle: Long, out: IntArray, w: Int, h: Int): Boolean =
+            nativeCompositorReadArgb(handle, out, w, h)
+
+        internal fun jniCompositorDestroy(handle: Long) = nativeCompositorDestroy(handle)
+
+        internal fun jniCompositorLastError(): String? = if (nativeAvailable) nativeCompositorLastError() else null
     }
 }
