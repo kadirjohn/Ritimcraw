@@ -6,6 +6,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -281,7 +282,7 @@ internal class SurfaceActions(
     val onScrubStart: () -> Unit,
     val onScrub: (dxPx: Float) -> Unit,
     val onScrubEnd: (velocityPxPerSec: Float) -> Unit,
-    val onMoveDrag: (clipId: String, fingerX: Float) -> Unit,
+    val onMoveDrag: (clipId: String, fingerX: Float, fingerY: Float) -> Unit,
     val onTrimStart: (clipId: String, edge: TrimEdge) -> Unit,
     val onTrimDrag: (clipId: String, edge: TrimEdge, dxPx: Float) -> Unit,
     val onGestureEnd: (token: String) -> Unit,
@@ -357,6 +358,8 @@ internal fun TimelineSurface(
     offline: Map<String, ClipOffline> = emptyMap(),
     // WP 2.3: the selected transition chip (its edge handles show).
     selectedTransitionId: String? = null,
+    // WP 3.2: the video track a running move drag drops onto (outlined), or null.
+    dropTrackId: String? = null,
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
@@ -435,6 +438,7 @@ internal fun TimelineSurface(
                             null
                         },
                         selectedTransitionId = selectedTransitionId,
+                        dropTarget = track != null && track.id == dropTrackId,
                     )
                 }
             }
@@ -731,7 +735,7 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                     change.consume()
                 }
                 TimelineGestures.Action.MoveClip -> {
-                    actions.value.onMoveDrag(target.clipId ?: "", change.position.x)
+                    actions.value.onMoveDrag(target.clipId ?: "", change.position.x, change.position.y)
                     change.consume()
                 }
                 is TimelineGestures.Action.Trim -> {
@@ -968,8 +972,10 @@ private fun TimelineTrackLane(
     offline: Map<String, ClipOffline> = emptyMap(),
     transitions: LaneTransitions? = null,
     selectedTransitionId: String? = null,
+    dropTarget: Boolean = false,
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
+    val dropColor = MaterialTheme.colorScheme.primary
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
     val bucket by remember(stepFrames) {
         derivedStateOf { TimelineViewport.windowBucket(playhead(), stepFrames) }
@@ -987,7 +993,9 @@ private fun TimelineTrackLane(
             .height(laneHeight)
             .clipToBounds()
             // WP 3.1: a hidden video / muted audio track reads dimmed.
-            .graphicsLayer { alpha = if (dimmed) 0.4f else 1f },
+            .graphicsLayer { alpha = if (dimmed) 0.4f else 1f }
+            // WP 3.2: the drop target row of a move drag is outlined.
+            .then(if (dropTarget) Modifier.border(2.dp, dropColor, RoundedCornerShape(4.dp)) else Modifier),
     ) {
         composed.forEach { clip ->
             key(clip.id) {

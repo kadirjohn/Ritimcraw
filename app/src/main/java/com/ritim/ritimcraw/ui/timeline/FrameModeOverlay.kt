@@ -207,7 +207,12 @@ internal fun FrameModeCanvasOverlay(
 private val UncoveredWarning = Color(0xFFFFB300)
 
 /** Frame mode's bottom tools (replaces the clip toolbar while Frame mode is on). */
-internal enum class FrameTool { DONE, FIT, FILL, ROTATE_90, FLIP_H, FLIP_V, RESET, ORIGINAL, VALUES }
+internal enum class FrameTool {
+    DONE, FIT, FILL,
+    /** WP 3.2: PiP corner shortcuts and the way back to full screen. */
+    PIP_TOP_LEFT, PIP_TOP_RIGHT, PIP_BOTTOM_LEFT, PIP_BOTTOM_RIGHT, FULL_SCREEN,
+    ROTATE_90, FLIP_H, FLIP_V, RESET, ORIGINAL, VALUES,
+}
 
 /**
  * WP 3.4: the Frame mode toolbar — the clip toolbar's shape (64dp row of
@@ -243,7 +248,8 @@ internal fun FrameModeToolbar(
                 ) {
                     // The label is the accessible name ONCE (on the icon); the visible word is not re-read.
                     val label = stringResource(frameToolLabel(tool))
-                    Icon(frameToolIcon(tool), contentDescription = label, tint = color, modifier = Modifier.size(24.dp))
+                    val description = frameToolDescription(tool)?.let { stringResource(it) } ?: label
+                    Icon(frameToolIcon(tool), contentDescription = description, tint = color, modifier = Modifier.size(24.dp))
                     Text(
                         text = label,
                         modifier = Modifier.clearAndSetSemantics {},
@@ -262,6 +268,11 @@ private fun frameToolLabel(tool: FrameTool): Int = when (tool) {
     FrameTool.DONE -> R.string.timeline_frame_done
     FrameTool.FIT -> R.string.timeline_frame_fit
     FrameTool.FILL -> R.string.timeline_frame_fill
+    FrameTool.PIP_TOP_LEFT -> R.string.timeline_frame_pip_tl
+    FrameTool.PIP_TOP_RIGHT -> R.string.timeline_frame_pip_tr
+    FrameTool.PIP_BOTTOM_LEFT -> R.string.timeline_frame_pip_bl
+    FrameTool.PIP_BOTTOM_RIGHT -> R.string.timeline_frame_pip_br
+    FrameTool.FULL_SCREEN -> R.string.timeline_frame_full_screen
     FrameTool.ROTATE_90 -> R.string.timeline_frame_rotate_90
     FrameTool.FLIP_H -> R.string.timeline_frame_flip_h
     FrameTool.FLIP_V -> R.string.timeline_frame_flip_v
@@ -270,11 +281,25 @@ private fun frameToolLabel(tool: FrameTool): Int = when (tool) {
     FrameTool.VALUES -> R.string.timeline_frame_values
 }
 
+/** The accessible name when the short label alone is not enough (WP 3.2 PiP corners). */
+private fun frameToolDescription(tool: FrameTool): Int? = when (tool) {
+    FrameTool.PIP_TOP_LEFT -> R.string.timeline_frame_pip_tl_desc
+    FrameTool.PIP_TOP_RIGHT -> R.string.timeline_frame_pip_tr_desc
+    FrameTool.PIP_BOTTOM_LEFT -> R.string.timeline_frame_pip_bl_desc
+    FrameTool.PIP_BOTTOM_RIGHT -> R.string.timeline_frame_pip_br_desc
+    else -> null
+}
+
 @Composable
 private fun frameToolIcon(tool: FrameTool): Painter = when (tool) {
     FrameTool.DONE -> rememberVectorPainter(Icons.Filled.Check)
     FrameTool.FIT -> painterResource(R.drawable.ic_frame_fit)
     FrameTool.FILL -> painterResource(R.drawable.ic_frame_fill)
+    FrameTool.PIP_TOP_LEFT -> painterResource(R.drawable.ic_frame_pip_tl)
+    FrameTool.PIP_TOP_RIGHT -> painterResource(R.drawable.ic_frame_pip_tr)
+    FrameTool.PIP_BOTTOM_LEFT -> painterResource(R.drawable.ic_frame_pip_bl)
+    FrameTool.PIP_BOTTOM_RIGHT -> painterResource(R.drawable.ic_frame_pip_br)
+    FrameTool.FULL_SCREEN -> painterResource(R.drawable.ic_frame_full_screen)
     FrameTool.ROTATE_90 -> painterResource(R.drawable.ic_frame_rotate_90)
     FrameTool.FLIP_H -> painterResource(R.drawable.ic_frame_flip_h)
     FrameTool.FLIP_V -> painterResource(R.drawable.ic_frame_flip_v)

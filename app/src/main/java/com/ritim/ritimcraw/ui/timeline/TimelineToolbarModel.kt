@@ -40,6 +40,8 @@ object TimelineToolbarModel {
         MOVE_TRACK,
         /** WP 5.6: the colour copy / paste sheet (a graded video clip). */
         COLOR,
+        /** WP 3.2: the "Opacity and blend" sheet (a picture clip on a video track). */
+        COMPOSITE,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -69,6 +71,8 @@ object TimelineToolbarModel {
         val canMoveTrack: Boolean = false,
         /** WP 5.6: the selection carries a grade snapshot (colour copy / paste). */
         val canColor: Boolean = false,
+        /** WP 3.2: the selection is a picture clip on a video track (opacity / blend). */
+        val canComposite: Boolean = false,
     )
 
     /** The toolbar's items for [state], in display order. */
@@ -114,6 +118,7 @@ object TimelineToolbarModel {
             add(Item(Action.DUPLICATE, enabled = true))
             add(Item(Action.REMOVE, enabled = true))
             if (state.canFrame) add(Item(Action.FRAME, enabled = true))
+            if (state.canComposite) add(Item(Action.COMPOSITE, enabled = true))
             if (state.canColor) add(Item(Action.COLOR, enabled = true))
             if (state.hasAudioHalf) add(Item(Action.AUDIO, enabled = true))
             if (state.linked) add(Item(Action.DETACH, enabled = true))

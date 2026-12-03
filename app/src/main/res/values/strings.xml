@@ -1637,4 +1637,36 @@
     <string name="timeline_a11y_transition_shorter">Decrease duration</string>
     <string name="timeline_a11y_transition_remove">Remove transition</string>
     <string name="timeline_a11y_transition_after">Add transition after this clip</string>
+    <!-- WP 3.2 multiple video tracks -->
+    <string name="timeline_track_video_n">Video %1$d</string>
+    <string name="timeline_track_add_video">Add video track</string>
+    <string name="media_panel_add_selected_track">Add to selected track</string>
+    <string name="media_panel_add_track_above">Add to track above</string>
+    <string name="timeline_frame_pip_tl">Top left</string>
+    <string name="timeline_frame_pip_tr">Top right</string>
+    <string name="timeline_frame_pip_bl">Bottom left</string>
+    <string name="timeline_frame_pip_br">Bottom right</string>
+    <string name="timeline_frame_pip_tl_desc">Picture in picture, top left</string>
+    <string name="timeline_frame_pip_tr_desc">Picture in picture, top right</string>
+    <string name="timeline_frame_pip_bl_desc">Picture in picture, bottom left</string>
+    <string name="timeline_frame_pip_br_desc">Picture in picture, bottom right</string>
+    <string name="timeline_frame_full_screen">Full screen</string>
+    <string name="timeline_tool_composite">Blend</string>
+    <string name="timeline_composite_title">Opacity and blend</string>
+    <string name="timeline_composite_opacity">Opacity</string>
+    <string name="timeline_composite_percent">%1$d%%</string>
+    <string name="timeline_composite_blend">Blend mode</string>
+    <string name="timeline_composite_reset">Reset</string>
+    <string name="blend_normal">Normal</string>
+    <string name="blend_add">Add</string>
+    <string name="blend_multiply">Multiply</string>
+    <string name="blend_screen">Screen</string>
+    <string name="blend_overlay">Overlay</string>
+    <string name="blend_soft_light">Soft light</string>
+    <string name="blend_difference">Difference</string>
+    <string name="blend_luminosity">Luminosity</string>
+    <plurals name="timeline_layer_budget">
+        <item quantity="one">Preview at lower resolution (%1$d layer)</item>
+        <item quantity="other">Preview at lower resolution (%1$d layers)</item>
+    </plurals>
 </resources>

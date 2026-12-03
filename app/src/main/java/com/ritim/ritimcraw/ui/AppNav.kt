@@ -2508,8 +2508,7 @@ fun AppNav(
             return@launch
         }
         val project = lease.timeline.load()
-        val trackId = project.tracks
-            .firstOrNull { it.kind == TrackKind.VIDEO }?.id
+        val trackId = com.ritim.ritimcraw.data.timeline.TimelineTracks.primaryVideo(project)?.id
         if (trackId == null) {
             timelineBinding.releaseLater(lease)
             return@launch

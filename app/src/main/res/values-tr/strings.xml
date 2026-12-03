@@ -1624,4 +1624,36 @@
     <string name="timeline_a11y_transition_shorter">Süreyi azalt</string>
     <string name="timeline_a11y_transition_remove">Geçişi kaldır</string>
     <string name="timeline_a11y_transition_after">Bu klipten sonra geçiş ekle</string>
+    <!-- WP 3.2 çoklu video şeridi -->
+    <string name="timeline_track_video_n">Video %1$d</string>
+    <string name="timeline_track_add_video">Video şeridi ekle</string>
+    <string name="media_panel_add_selected_track">Seçili şeride ekle</string>
+    <string name="media_panel_add_track_above">Üst şeride ekle</string>
+    <string name="timeline_frame_pip_tl">Sol üst</string>
+    <string name="timeline_frame_pip_tr">Sağ üst</string>
+    <string name="timeline_frame_pip_bl">Sol alt</string>
+    <string name="timeline_frame_pip_br">Sağ alt</string>
+    <string name="timeline_frame_pip_tl_desc">Resim içinde resim, sol üst</string>
+    <string name="timeline_frame_pip_tr_desc">Resim içinde resim, sağ üst</string>
+    <string name="timeline_frame_pip_bl_desc">Resim içinde resim, sol alt</string>
+    <string name="timeline_frame_pip_br_desc">Resim içinde resim, sağ alt</string>
+    <string name="timeline_frame_full_screen">Tam ekran</string>
+    <string name="timeline_tool_composite">Karışım</string>
+    <string name="timeline_composite_title">Opaklık ve karışım</string>
+    <string name="timeline_composite_opacity">Opaklık</string>
+    <string name="timeline_composite_percent">%%%1$d</string>
+    <string name="timeline_composite_blend">Karışım modu</string>
+    <string name="timeline_composite_reset">Sıfırla</string>
+    <string name="blend_normal">Normal</string>
+    <string name="blend_add">Ekle</string>
+    <string name="blend_multiply">Çarp</string>
+    <string name="blend_screen">Ekran</string>
+    <string name="blend_overlay">Bindirme</string>
+    <string name="blend_soft_light">Yumuşak ışık</string>
+    <string name="blend_difference">Fark</string>
+    <string name="blend_luminosity">Parlaklık</string>
+    <plurals name="timeline_layer_budget">
+        <item quantity="one">Önizleme düşük çözünürlükte (%1$d katman)</item>
+        <item quantity="other">Önizleme düşük çözünürlükte (%1$d katman)</item>
+    </plurals>
 </resources>

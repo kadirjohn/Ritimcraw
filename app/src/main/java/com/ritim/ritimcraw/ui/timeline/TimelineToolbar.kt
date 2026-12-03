@@ -83,10 +83,12 @@ internal fun TimelineToolbar(
     canMoveTrack: Boolean = false,
     // WP 5.6: the colour copy / paste tool.
     canColor: Boolean = false,
+    // WP 3.2: the opacity / blend tool.
+    canComposite: Boolean = false,
     // WP 7.2: the Settings tool is the settings sheet's opener (focus returns to it).
     settingsTrigger: RitimSheetTrigger? = null,
 ) {
-    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack, canColor) {
+    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack, canColor, canComposite) {
         derivedStateOf {
             TimelineToolbarModel.items(
                 TimelineToolbarModel.State(
@@ -100,6 +102,7 @@ internal fun TimelineToolbar(
                     audioEditable = audioEditable,
                     canMoveTrack = canMoveTrack,
                     canColor = canColor,
+                    canComposite = canComposite,
                 ),
             )
         }
@@ -222,6 +225,7 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.REPLACE_SOURCE -> R.string.timeline_tool_replace
     Action.MOVE_TRACK -> R.string.timeline_tool_move_track
     Action.COLOR -> R.string.timeline_tool_color
+    Action.COMPOSITE -> R.string.timeline_tool_composite
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -245,6 +249,7 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.REPLACE_SOURCE -> R.string.timeline_audio_replace_desc
     Action.MOVE_TRACK -> R.string.timeline_audio_move_desc
     Action.COLOR -> R.string.color_copy_title
+    Action.COMPOSITE -> R.string.timeline_composite_title
 }
 
 @Composable
@@ -268,6 +273,7 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.REPLACE_SOURCE -> rememberVectorPainter(AudioGlyphs.replace)
     Action.MOVE_TRACK -> rememberVectorPainter(AudioGlyphs.moveTrack)
     Action.COLOR -> painterResource(R.drawable.ic_editor_nav_color)
+    Action.COMPOSITE -> painterResource(R.drawable.ic_composite)
 }
 
 /** WP 4.6: the audio clip tools' 24-unit stroke glyphs (icons-core has no audio set). */

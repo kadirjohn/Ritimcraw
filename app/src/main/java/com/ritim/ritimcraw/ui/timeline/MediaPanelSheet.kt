@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -131,6 +134,12 @@ internal fun MediaPanelHost(
     // WP 2.4: the create-project sheet's "start from video" — ONE pick
     // (a tap replaces the selection), titled and confirmed as a choice.
     single: Boolean = false,
+    // WP 3.2: a video clip is selected — VIDEO / IMAGE may go to its track or the one
+    // above ([MediaTrackPlacement]); null choice = the default (appended to V1).
+    placementOffered: Boolean = false,
+    canPlaceAbove: Boolean = false,
+    placement: MediaTrackPlacement? = null,
+    onPlacement: (MediaTrackPlacement?) -> Unit = {},
 ) {
     val type = MediaPanelStage.typeOf(stage)
     val typeKey = type?.name
@@ -246,6 +255,10 @@ internal fun MediaPanelHost(
         onToggle = { selection = if (single) selection.only(it) else selection.toggle(it) },
         onRelink = if (relinkHost != null) ({ relinkFor = it.id }) else null,
         single = single,
+        placementOffered = placementOffered && !single && type != MediaPanelType.AUDIO,
+        canPlaceAbove = canPlaceAbove,
+        placement = placement,
+        onPlacement = onPlacement,
         thumbnailAt = thumbnailAt,
         thumbnailRevision = thumbnailRevision,
         requestThumbnail = requestThumbnail,
@@ -356,6 +369,10 @@ private fun MediaPanelSheet(
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
     single: Boolean = false,
+    placementOffered: Boolean = false,
+    canPlaceAbove: Boolean = false,
+    placement: MediaTrackPlacement? = null,
+    onPlacement: (MediaTrackPlacement?) -> Unit = {},
 ) {
     val thumbCache = rememberAddClipThumbCache()
     // TL-S2 (kept from the old picker): ask for each missing thumbnail ONE AT
@@ -418,6 +435,34 @@ private fun MediaPanelSheet(
             }
         },
     ) {
+        if (placementOffered) {
+            // WP 3.2: "Add to selected track" / "Add to track above" (tap again = default).
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                FilterChip(
+                    selected = placement == MediaTrackPlacement.SELECTED_TRACK,
+                    onClick = {
+                        onPlacement(MediaTrackPlacement.SELECTED_TRACK.takeIf { placement != it })
+                    },
+                    label = { Text(stringResource(R.string.media_panel_add_selected_track), maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+                FilterChip(
+                    selected = placement == MediaTrackPlacement.TRACK_ABOVE,
+                    enabled = canPlaceAbove,
+                    onClick = {
+                        onPlacement(MediaTrackPlacement.TRACK_ABOVE.takeIf { placement != it })
+                    },
+                    label = { Text(stringResource(R.string.media_panel_add_track_above), maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+        }
         if (folderAvailable) {
             AppSegmentedControl(
                 options = listOf(

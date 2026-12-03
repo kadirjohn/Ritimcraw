@@ -168,9 +168,13 @@ object TimelineGeometry {
     fun moveEdit(
         clip: TimelineClip,
         newTimelineStart: Double,
-    ): TimelineEdit? =
-        if (newTimelineStart == clip.timelineRange.start) null
-        else TimelineEdit.MoveClip(clip.id, newTimelineStart)
+        /** WP 3.2: the drop track (null or the clip's own = same track). */
+        newTrackId: String? = null,
+    ): TimelineEdit? {
+        val track = newTrackId?.takeIf { it != clip.trackId }
+        return if (newTimelineStart == clip.timelineRange.start && track == null) null
+        else TimelineEdit.MoveClip(clip.id, newTimelineStart, track)
+    }
 
     /**
      * The edit a trim drag commits (TL-04) — or null when there is

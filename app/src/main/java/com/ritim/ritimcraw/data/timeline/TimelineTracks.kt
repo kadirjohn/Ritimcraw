@@ -3,12 +3,13 @@ package com.ritim.ritimcraw.data.timeline
 /**
  * WP 3.1 track rules (docs/TRACKS.md) — pure, no Android.
  *
- *  - LIMITS: at most [MAX_AUDIO_TRACKS] audio tracks, [MAX_VIDEO_TRACKS] video track
- *    (the export/preview plan walks every VIDEO track as ONE layer — "earlier clip wins",
- *    no compositing — so a second video track would only hide clips; it stays 1 until a
- *    real multi-layer composite exists), [MAX_TEXT_TRACKS] text track (captions live on
- *    clips; the text track has no lane). A project already above a limit (hand edited)
- *    is shown as is; only adding is refused.
+ *  - LIMITS: at most [MAX_AUDIO_TRACKS] audio tracks, [MAX_VIDEO_TRACKS] video tracks
+ *    (WP 3.2, plan Q12: the layered compositor stacks them, index ascending = bottom to
+ *    top), [MAX_TEXT_TRACKS] text track (captions live on clips; the text track has no
+ *    lane). A project already above a limit (hand edited) is shown as is; only adding is
+ *    refused.
+ *  - VIDEO ROWS (WP 3.2): shown TOP = highest layer, so V1 (the primary track, lowest
+ *    index) sits right above the audio section and "the track above" is the row above.
  *  - DEFAULT AUDIO: a project is CREATED with [DEFAULT_AUDIO_TRACKS] real audio tracks
  *    ([withDefaultAudioTracks]). Older/migrated projects are NOT rewritten on open: the
  *    header column shows VIRTUAL audio rows up to the default ([rows]); a virtual row
@@ -21,7 +22,7 @@ package com.ritim.ritimcraw.data.timeline
 object TimelineTracks {
 
     const val MAX_AUDIO_TRACKS = 8
-    const val MAX_VIDEO_TRACKS = 1
+    const val MAX_VIDEO_TRACKS = 4
     const val MAX_TEXT_TRACKS = 1
     const val DEFAULT_AUDIO_TRACKS = 3
 
@@ -75,9 +76,52 @@ object TimelineTracks {
         }
     }
 
-    /** The video rows (top, fixed) of [project]. */
+    /**
+     * The video rows (top, fixed) of [project], in DISPLAY order: the highest layer first,
+     * V1 last (WP 3.2). Ordinals stay bottom-up (V1 = lowest index).
+     */
     fun videoRows(project: TimelineProject): List<Row> =
-        ofKind(project, TrackKind.VIDEO).mapIndexed { i, t -> Row.Real(t, i + 1) }
+        ofKind(project, TrackKind.VIDEO).mapIndexed { i, t -> Row.Real(t, i + 1) }.asReversed()
+
+    /** V1: the lowest-index video track (the default target of adds), or null. */
+    fun primaryVideo(project: TimelineProject): TimelineTrack? = ofKind(project, TrackKind.VIDEO).firstOrNull()
+
+    /** The video track stacked right above [trackId] (next higher index), or null. */
+    fun videoTrackAbove(project: TimelineProject, trackId: String): TimelineTrack? {
+        val video = ofKind(project, TrackKind.VIDEO)
+        val i = video.indexOfFirst { it.id == trackId }
+        return if (i < 0) null else video.getOrNull(i + 1)
+    }
+
+    /**
+     * WP 3.2 drag between video tracks: the track a MOVE drag of [clipId] drops it on when
+     * the finger is over [rowTrack] (null = no real row there). Only a video clip moves,
+     * only onto ANOTHER, unlocked VIDEO track; anything else keeps the clip's own track
+     * (returned as is), so a drag over the audio rows never changes the track.
+     */
+    fun dropTrack(project: TimelineProject, clipId: String, rowTrack: TimelineTrack?): String? {
+        val clip = project.clip(clipId) ?: return null
+        val own = project.track(clip.trackId) ?: return clip.trackId
+        if (own.kind != TrackKind.VIDEO || rowTrack == null) return own.id
+        if (rowTrack.kind != TrackKind.VIDEO || rowTrack.locked) return own.id
+        return rowTrack.id
+    }
+
+    /**
+     * WP 3.2 layer budget chip: how many rendered video layers hold a decoded clip at
+     * timeline frame [frame] (stills are not decoder sessions and do not count).
+     */
+    fun activeVideoLayers(project: TimelineProject, frame: Double): Int {
+        val rendered = TimelineRenderPlan.renderedVideoTracks(project).map { it.id }.toSet()
+        return project.clips
+            .filter {
+                it.trackId in rendered && it.sourceId != null && !StillClips.isStill(it) &&
+                    frame >= it.timelineRange.start && frame < it.timelineRange.end
+            }
+            .map { it.trackId }
+            .toSet()
+            .size
+    }
 
     /** The audio rows (the scrolling section): real tracks, then virtual rows up to the default. */
     fun audioRows(project: TimelineProject): List<Row> {
@@ -86,7 +130,7 @@ object TimelineTracks {
         return real + virtual
     }
 
-    /** Every row top to bottom: video first, then audio. */
+    /** Every row top to bottom: video (highest layer first), then audio. */
     fun rows(project: TimelineProject): List<Row> = videoRows(project) + audioRows(project)
 
     /** "V1" / "A2" — the short generated label (the UI shows [TimelineTrack.name] when set). */
@@ -186,7 +230,7 @@ object TimelineTracks {
     /**
      * The row under a y inside the lane area (below the ruler): video rows are fixed at
      * the top, audio rows scroll by [audioScrollPx] inside a viewport of [audioViewportPx].
-     * Returns the index into [rows] order, or -1 for no row.
+     * Returns the index into [rows] (display) order, or -1 for no row.
      */
     fun rowIndexAt(
         y: Float,

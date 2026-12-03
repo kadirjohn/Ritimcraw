@@ -397,6 +397,8 @@ fun TimelineScreen(
         // (WP 4.6) What the media panel's pick is FOR: null = a normal add,
         // "replace:<clipId>" = Kaynağı değiştir, "track:<id>" / "vtrack:<n>" = Ses ekle.
         var mediaTarget by remember { mutableStateOf<String?>(null) }
+        // WP 3.2: the media panel's video-track placement (null = appended to V1).
+        var mediaPlacement by remember { mutableStateOf<MediaTrackPlacement?>(null) }
         // (WP 4.6) ONE undo order over timeline edits AND audio-row writes.
         val journal = remember(store) { EditJournal() }
         // (WP 5.5 x 4.3) history.recordedSteps already put on the journal.
@@ -580,6 +582,19 @@ fun TimelineScreen(
                 adds = a
                 trackId = id ?: return false
             }
+            // (WP 3.2) Seçili şeride / üst şeride ekle: VIDEO / IMAGE on the selected clip's
+            // video track or the one above it (a new top track rides the same undo step).
+            var videoTrackId: String? = null
+            val placement = mediaPlacement
+            val selectedVideoTrack = project.clip(selectedClipId ?: "")?.trackId
+                ?.takeIf { project.track(it)?.kind == TrackKind.VIDEO }
+            if (placement != null && selectedVideoTrack != null && type != MediaPanelType.AUDIO) {
+                val (a, id) = MediaPanelPlanner.placementTrack(project, selectedVideoTrack, placement) {
+                    TimelineIds.newId("v")
+                }
+                adds = adds + a
+                videoTrackId = id ?: return false
+            }
             val base = adds.fold(project) { p, e -> e.apply(p) }
             val plan = MediaPanelPlanner.plan(
                 project = base,
@@ -597,6 +612,7 @@ fun TimelineScreen(
                 },
                 sourceFps = { source -> metadata.get(source.id)?.fpsMeasured?.value },
                 targetTrackId = trackId,
+                videoTrackId = videoTrackId,
             ) ?: return false
             applyEdit(if (adds.isEmpty()) plan.edit else TimelineEdit.Batch(adds + plan.edit))
             selectedClipId = plan.selectClipId
@@ -666,6 +682,11 @@ fun TimelineScreen(
         // The one edit the drop will commit (computed on the last
         // drag frame; the drop commits it).
         var pendingEdit by remember { mutableStateOf<TimelineEdit?>(null) }
+        // WP 3.2: the video track a running move drag would drop the clip on (another
+        // video row under the finger), highlighted on the surface; null = its own track.
+        var dropTrackId by remember { mutableStateOf<String?>(null) }
+        // WP 3.2: the real track row under a surface y (bound below, next to the hit test).
+        var trackAtY: (Float) -> com.ritim.ritimcraw.data.timeline.TimelineTrack? = { null }
 
         // ---- TL-M3/M4a: zoom + the centre-fixed playhead (see KDoc) ----
         // dp per frame, saveable (rotation + process death keep the
@@ -754,7 +775,14 @@ fun TimelineScreen(
             )
             if (TimelineHaptics.shouldTick(drag.lastSnap, landed)) tick()
             drag.lastSnap = landed
-            val edit = TimelineGeometry.moveEdit(clip, start)
+            // WP 3.2: a video clip dragged over another video row drops onto that track.
+            val rowTrack = if (drag.fingerY.isNaN()) null else trackAtY(drag.fingerY)
+            val newTrack = TimelineTracks.dropTrack(project, clipId, rowTrack)?.takeIf { it != clip.trackId }
+            if (newTrack != dropTrackId) {
+                if (newTrack != null) tick()
+                dropTrackId = newTrack
+            }
+            val edit = TimelineGeometry.moveEdit(clip, start, newTrack)
             pendingEdit = edit
             dragPreview = edit?.apply(project) ?: project
         }
@@ -823,9 +851,10 @@ fun TimelineScreen(
             motion.autoScroll = motionScope.launch { autoScrollWhileMoving(clipId) }
         }
 
-        fun moveDragTo(clipId: String, fingerX: Float) {
+        fun moveDragTo(clipId: String, fingerX: Float, fingerY: Float) {
             if (drag.token != "m:$clipId") return
             drag.fingerX = fingerX
+            drag.fingerY = fingerY
             updateMove(clipId)
         }
 
@@ -862,6 +891,7 @@ fun TimelineScreen(
             pendingEdit?.let { applyEdit(it) }
             pendingEdit = null
             dragPreview = null
+            dropTrackId = null
             drag.reset()
         }
 
@@ -870,6 +900,7 @@ fun TimelineScreen(
             if (drag.token != token) return
             pendingEdit = null
             dragPreview = null
+            dropTrackId = null
             drag.reset()
         }
 
@@ -1139,9 +1170,9 @@ fun TimelineScreen(
         val rulerHeightPx = with(density) { rulerHeight.toPx() }
         val laneStridePx = with(density) { (laneHeight + LaneSpacing).toPx() }
         val laneSpacingPx = with(density) { LaneSpacing.toPx() }
-        fun hitTest(x: Float, y: Float): TimelineGestures.Target {
-            if (y < rulerHeightPx) return TimelineGestures.Target(TimelineGestures.Hit.RULER)
-            val shown = liveProject()
+        /** The real track row under surface [y] of [shown] (null: ruler, virtual or no row). */
+        fun rowTrackAt(shown: TimelineProject, y: Float): com.ritim.ritimcraw.data.timeline.TimelineTrack? {
+            if (y < rulerHeightPx) return null
             // WP 3.1: fixed video rows, then the audio rows under the shared vertical scroll.
             val videoRows = TimelineTracks.videoRows(shown)
             val audioRows = TimelineTracks.audioRows(shown)
@@ -1153,7 +1184,14 @@ fun TimelineScreen(
                 audioScrollPx = audioScroll.value.toFloat(),
                 audioViewportPx = audioViewportPx.toFloat(),
             )
-            val track = ((videoRows + audioRows).getOrNull(index) as? TimelineTracks.Row.Real)?.track
+            return ((videoRows + audioRows).getOrNull(index) as? TimelineTracks.Row.Real)?.track
+        }
+        // WP 3.2: rows come from the COMMITTED project (the preview moves the clip itself).
+        trackAtY = { y -> rowTrackAt(project, y) }
+        fun hitTest(x: Float, y: Float): TimelineGestures.Target {
+            if (y < rulerHeightPx) return TimelineGestures.Target(TimelineGestures.Hit.RULER)
+            val shown = liveProject()
+            val track = rowTrackAt(shown, y)
                 ?: return TimelineGestures.Target(TimelineGestures.Hit.EMPTY)
             val clips = TimelineGeometry.trackClips(shown, track.id)
             val px = currentPxPerFrame()
@@ -1276,9 +1314,9 @@ fun TimelineScreen(
                 onScrubStart = ::scrubStart,
                 onScrub = ::scrubBy,
                 onScrubEnd = ::scrubEnd,
-                onMoveDrag = { id, x ->
+                onMoveDrag = { id, x, y ->
                     if (edgeArm.slot != null && kotlin.math.abs(x - edgeArm.downX) > touchSlopPx) edgeArm.slot = null
-                    moveDragTo(id, x)
+                    moveDragTo(id, x, y)
                 },
                 onTrimStart = ::trimStart,
                 onTrimDrag = ::trimDrag,
@@ -2242,6 +2280,12 @@ fun TimelineScreen(
             }
         }
 
+        /** WP 3.2: "+ video track": a new empty video track stacked above every other one. */
+        fun addVideoTrack() {
+            if (!TimelineTracks.canAdd(project, TrackKind.VIDEO)) return
+            applyEdit(TimelineEdit.AddTrack(TimelineTracks.newTrack(project, TrackKind.VIDEO, TimelineIds.newId("v"))))
+        }
+
         // ---- (WP 3.4) Frame mode: pan / pinch / rotate the selected picture clip ----
         // FrameModeMath holds the rules, FrameModeOverlay.kt the gesture layer,
         // overlay, toolbar and values sheet. A drag shows a LIVE transform
@@ -2292,6 +2336,11 @@ fun TimelineScreen(
                 FrameTool.DONE -> frameMode = false
                 FrameTool.FIT -> commitFrame(FrameModeMath.fit(t))
                 FrameTool.FILL -> commitFrame(FrameModeMath.fill(t))
+                FrameTool.PIP_TOP_LEFT -> commitFrame(FrameModeMath.pip(t, FrameModeMath.PipCorner.TOP_LEFT))
+                FrameTool.PIP_TOP_RIGHT -> commitFrame(FrameModeMath.pip(t, FrameModeMath.PipCorner.TOP_RIGHT))
+                FrameTool.PIP_BOTTOM_LEFT -> commitFrame(FrameModeMath.pip(t, FrameModeMath.PipCorner.BOTTOM_LEFT))
+                FrameTool.PIP_BOTTOM_RIGHT -> commitFrame(FrameModeMath.pip(t, FrameModeMath.PipCorner.BOTTOM_RIGHT))
+                FrameTool.FULL_SCREEN -> commitFrame(FrameModeMath.fullScreen(t))
                 FrameTool.ROTATE_90 -> commitFrame(FrameModeMath.rotate90(t))
                 FrameTool.FLIP_H -> commitFrame(FrameModeMath.flipHorizontal(t))
                 FrameTool.FLIP_V -> commitFrame(FrameModeMath.flipVertical(t))
@@ -2306,6 +2355,8 @@ fun TimelineScreen(
         // Every paste is ONE journal step: a Batch on the history, plus the sound rows
         // folded into it when the Sound scope is on.
         var showColorSheet by remember { mutableStateOf(false) }
+        // (WP 3.2) The "Opacity and blend" sheet's clip (null = closed).
+        var compositeClipId by remember { mutableStateOf<String?>(null) }
         var pasteScopes by remember { mutableStateOf(com.ritim.ritimcraw.data.timeline.GradePasteScope.DEFAULT) }
         var clipboardRevision by remember { mutableStateOf(0) }
         val copiedMessage = stringResource(R.string.color_copied)
@@ -2382,6 +2433,14 @@ fun TimelineScreen(
                 }
                 TimelineToolbarModel.Action.MOVE_TRACK -> showMoveTrack = true
                 TimelineToolbarModel.Action.COLOR -> showColorSheet = true
+                TimelineToolbarModel.Action.COMPOSITE -> sel?.let {
+                    // The preview must show the clip (live preview): park the playhead inside it.
+                    isPlaying = false
+                    if (playheadFrame < it.timelineRange.start || playheadFrame >= it.timelineRange.end) {
+                        playheadFrame = it.timelineRange.start
+                    }
+                    compositeClipId = it.id
+                }
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
                 TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
                 TimelineToolbarModel.Action.FRAME -> sel?.let {
@@ -2810,6 +2869,20 @@ fun TimelineScreen(
                         if (isLight && framedSource == null) {
                             TimelineScopeOverlay(frame = f, modifier = Modifier.align(Alignment.TopStart))
                         }
+                        // (WP 3.2) Layer budget: more active video layers at the playhead than the
+                        // measured decoder budget -> the layered preview drops its tier (LayeredTierPolicy);
+                        // say so. The export is unaffected (its own allocator, WP 3.3).
+                        val activeLayers = remember(displayProject, playheadFrame.toLong()) {
+                            TimelineTracks.activeVideoLayers(displayProject, playheadFrame)
+                        }
+                        if (activeLayers > LayerBudget.previewConcurrentDecoders && !(isLight && framedSource == null)) {
+                            LayerBudgetChip(
+                                layers = activeLayers,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp),
+                            )
+                        }
                         if (f == null && displayProject.clips.isEmpty()) {
                             Text(
                                 stringResource(R.string.timeline_empty),
@@ -2930,16 +3003,17 @@ fun TimelineScreen(
                                     audioScroll = audioScroll,
                                     offline = clipLooks,
                                     selectedTransitionId = selectedTransitionId,
+                                    dropTrackId = dropTrackId,
                                 )
                                 // The round "+" at the last video clip's end: a
                                 // SIBLING overlay of the surface (never under its
                                 // gesture detector), same action as the toolbar's Add.
-                                val videoTrackId = displayProject.tracks
-                                    .firstOrNull { it.kind == TrackKind.VIDEO }?.id
+                                val videoTrackId = TimelineTracks.primaryVideo(displayProject)?.id
                                 if (videoTrackId != null) {
                                     TimelineAddButton(
                                         endFrame = TimelineGeometry.appendStart(displayProject, videoTrackId),
-                                        videoLaneIndex = 0, // WP 3.1: the video row is always the top one
+                                        // WP 3.2: V1 is the LAST video row (higher layers stack above it).
+                                        videoLaneIndex = headerVideoRows.size - 1,
                                         rulerHeight = rulerHeight,
                                         laneHeight = laneHeight,
                                         pxPerFrame = pxPerFrame,
@@ -2989,6 +3063,8 @@ fun TimelineScreen(
                             canMoveTrack = moveTargets.isNotEmpty(),
                             canColor = selected != null &&
                                 com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(displayProject, selected),
+                            canComposite = selected != null && FrameModeMath.canFrame(selected) &&
+                                displayProject.track(selected.trackId)?.kind == TrackKind.VIDEO,
                             settingsTrigger = settingsTrigger,
                         )
                     }
@@ -3004,20 +3080,22 @@ fun TimelineScreen(
             val menuTrack = (menuRow as? TimelineTracks.Row.Real)?.track
             val sameKind = TimelineTracks.ofKind(project, menuRow.kind)
             val pos = sameKind.indexOfFirst { it.id == menuTrack?.id }
+            // WP 3.2: video rows show the highest layer on top, so "up" = a higher index.
+            val upStep = if (menuRow.kind == TrackKind.VIDEO) 1 else -1
             TrackMenuSheet(
-                label = menuTrack?.name ?: TimelineTracks.shortLabel(menuRow),
+                label = trackLabel(menuRow),
                 currentName = menuTrack?.name ?: "",
                 solo = menuTrack?.solo == true,
                 locked = menuTrack?.locked == true,
                 showSolo = menuRow.kind == TrackKind.AUDIO,
-                canMoveUp = pos > 0,
-                canMoveDown = pos >= 0 && pos < sameKind.size - 1,
+                canMoveUp = pos >= 0 && pos + upStep in sameKind.indices,
+                canMoveDown = pos >= 0 && pos - upStep in sameKind.indices,
                 canDelete = menuTrack != null && !menuTrack.locked &&
                     !(menuRow.kind == TrackKind.VIDEO && sameKind.size <= 1),
                 onRename = { n -> onRow(menuRow) { id -> TimelineEdit.RenameTrack(id, n) } },
                 onSolo = { on -> onRow(menuRow) { id -> TimelineEdit.SetTrackFlags(id, solo = on) } },
                 onLock = { on -> onRow(menuRow) { id -> TimelineEdit.SetTrackFlags(id, locked = on) } },
-                onMove = { up -> menuTrack?.let { applyEdit(TimelineEdit.ReorderTrack(it.id, pos + if (up) -1 else 1)) } },
+                onMove = { up -> menuTrack?.let { applyEdit(TimelineEdit.ReorderTrack(it.id, pos + if (up) upStep else -upStep)) } },
                 onDelete = { menuTrack?.let { applyEdit(TimelineEdit.DeleteTrack(it.id)) } },
                 onDismiss = { trackMenuKey = null },
                 // (WP 4.6) Ses ekle: the Audio panel, placed on THIS track at the playhead.
@@ -3032,6 +3110,9 @@ fun TimelineScreen(
                 } else {
                     null
                 },
+                // (WP 3.2) Video rows: add a video track (stacked on top), like "+ audio track".
+                onAddVideoTrack = if (menuRow.kind == TrackKind.VIDEO) ::addVideoTrack else null,
+                canAddVideoTrack = TimelineTracks.canAdd(project, TrackKind.VIDEO),
             )
         }
         // (WP 3.4) Frame mode's numeric entry: one undo step on Apply.
@@ -3061,6 +3142,8 @@ fun TimelineScreen(
         }
         // WP 2.3: the media panel (type picker -> Tall panel -> folder
         // takeover). "In project" = the COMMITTED project's sources.
+        val mediaSelectedVideoTrack = project.clip(selectedClipId ?: "")?.trackId
+            ?.takeIf { project.track(it)?.kind == TrackKind.VIDEO }
         MediaPanelHost(
             stage = mediaStage,
             onStage = { mediaStage = it },
@@ -3073,8 +3156,18 @@ fun TimelineScreen(
             folderHost = folderHost,
             onAdd = ::addMedia,
             single = mediaTarget?.startsWith("replace:") == true,
+            placementOffered = mediaSelectedVideoTrack != null && mediaTarget == null,
+            canPlaceAbove = mediaSelectedVideoTrack != null &&
+                MediaPanelPlanner.canPlaceAbove(project, mediaSelectedVideoTrack),
+            placement = mediaPlacement,
+            onPlacement = { mediaPlacement = it },
         )
-        LaunchedEffect(mediaStage) { if (mediaStage == null) mediaTarget = null }
+        LaunchedEffect(mediaStage) {
+            if (mediaStage == null) {
+                mediaTarget = null
+                mediaPlacement = null
+            }
+        }
         // ---- WP 1.6 sheets: export's missing list, the read report, the banner's relink ----
         exportMissing?.let { ids ->
             ExportMissingSheet(
@@ -3227,6 +3320,31 @@ fun TimelineScreen(
             )
         } else if (showColorSheet) {
             showColorSheet = false
+        }
+        // (WP 3.2) Opacity and blend: every change is applied at once (the preview renders
+        // the committed project = live) and MERGED into one history step per visit.
+        val compositeClip = compositeClipId?.let { project.clip(it) }
+        if (compositeClip != null) {
+            androidx.compose.runtime.key(compositeClip.id) {
+                CompositingSheet(
+                    value = com.ritim.ritimcraw.data.timeline.ClipCompositingWire.decode(compositeClip.compositing),
+                    onChange = { c ->
+                        val edit = TimelineEdit.SetClipCompositing(
+                            compositeClip.id,
+                            com.ritim.ritimcraw.data.timeline.ClipCompositingWire.encode(c, compositeClip.compositing),
+                        )
+                        // A clip property: editable on a locked track too (docs/TRACKS.md).
+                        onHistoryProject(history.applyMerging(edit, "composite:${compositeClip.id}"))
+                    },
+                    onDismiss = {
+                        history.closeMerge()
+                        compositeClipId = null
+                    },
+                )
+            }
+        } else if (compositeClipId != null) {
+            history.closeMerge()
+            compositeClipId = null
         }
         if (showMoveTrack && selectedIsAudio && selected != null) {
             val clip = selected
@@ -3416,6 +3534,9 @@ private class DragGestureState {
     var fingerX: Float = 0f
     var downFrame: Double = 0.0
 
+    /** WP 3.2: the finger's y in surface px (NaN until the first drag event = own track). */
+    var fingerY: Float = Float.NaN
+
     /**
      * MOVE drags (TL-M4a follow-up F5): the COMMITTED project's length and the
      * viewport's width in frames, frozen at the long press — the bound of the
@@ -3440,6 +3561,7 @@ private class DragGestureState {
         this.candidates = candidates
         accumulatedPx = 0f
         fingerX = 0f
+        fingerY = Float.NaN
         downFrame = 0.0
         committedLength = 0.0
         viewportFrames = 0.0
@@ -3450,6 +3572,7 @@ private class DragGestureState {
         token = null
         accumulatedPx = 0f
         fingerX = 0f
+        fingerY = Float.NaN
         downFrame = 0.0
         committedLength = 0.0
         viewportFrames = 0.0
@@ -3482,4 +3605,21 @@ private class ScrubGestureState {
     var raw: Double = 0.0
     var last: Double? = null
     var edges: List<Double> = emptyList()
+}
+
+/** WP 3.2: the preview's small "Preview at lower resolution (3 layers)" chip (read by TalkBack). */
+@Composable
+private fun LayerBudgetChip(layers: Int, modifier: Modifier = Modifier) {
+    androidx.compose.material3.Surface(
+        modifier = modifier,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+    ) {
+        Text(
+            text = androidx.compose.ui.res.pluralStringResource(R.plurals.timeline_layer_budget, layers, layers),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
 }
