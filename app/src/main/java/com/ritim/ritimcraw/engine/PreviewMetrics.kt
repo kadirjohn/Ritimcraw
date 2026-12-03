@@ -372,6 +372,21 @@ object PreviewMetrics {
                         "(${NativeSource.previewLastError() ?: "no detail"})"
                 }
             }
+
+            // Leg 4e (feature-expansion WP 1.2): the layered compositor's
+            // parity — CompositorParity drives the native TimelineCompositor
+            // and its CPU twin on one fixed 48x32 scene (no clip involved).
+            // Appended after every existing line (append-only block); needs
+            // RGBA32F accumulation, so the floatFbo gate applies.
+            if (!probe.contextOk || !probe.floatFboOk) {
+                lines += GpuParityRules.skippedCompositorLine(
+                    if (!probe.contextOk) "no gles context" else "no EXT_color_buffer_float",
+                )
+            } else {
+                val (comp, detail) = CompositorParity.run()
+                lines += GpuParityRules.compositorParityLine(comp)
+                lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(comp, detail))
+            }
         } catch (e: IllegalStateException) {
             lines += "probe: native unavailable (${e.message})"
         } finally {

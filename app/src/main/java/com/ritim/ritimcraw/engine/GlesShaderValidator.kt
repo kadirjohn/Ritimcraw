@@ -135,6 +135,18 @@ object GlesShaderValidator {
 
         /** FILM_BLUR - GLSL ES 3.00 fragment, the WP 6.4 separable Gaussian of halation/diffusion. */
         FILM_BLUR("#version 300 es"),
+
+        /** COMPOSITOR_LAYER - GLSL ES 3.00 fragment, the layered composite's placement sample (cpp/gles/CompositorShaders.h). */
+        COMPOSITOR_LAYER("#version 300 es"),
+
+        /** COMPOSITOR_TRANSITION - GLSL ES 3.00 fragment, the two-sided transition mix (CROSSFADE in WP 1.2). */
+        COMPOSITOR_TRANSITION("#version 300 es"),
+
+        /** COMPOSITOR_BLEND - GLSL ES 3.00 fragment, layer over the ping-pong accumulation (8 modes). */
+        COMPOSITOR_BLEND("#version 300 es"),
+
+        /** COMPOSITOR_STORE - GLSL ES 3.10 fragment (SSBO write), the Working16 re-encode readback. */
+        COMPOSITOR_STORE("#version 310 es"),
     }
 
     /**
@@ -208,6 +220,10 @@ object GlesShaderValidator {
             Kind.FILM_STAGE -> filmStageProblems(stripped, out)
             Kind.FILM_GRAIN -> requireAll(stripped, out, FILM_GRAIN_CONTRACT)
             Kind.FILM_BLUR -> requireAll(stripped, out, FILM_BLUR_CONTRACT)
+            Kind.COMPOSITOR_LAYER -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_LAYER_CONTRACT)
+            Kind.COMPOSITOR_TRANSITION -> requireAll(stripped, out, COMPOSITOR_TRANSITION_CONTRACT)
+            Kind.COMPOSITOR_BLEND -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_BLEND_CONTRACT)
+            Kind.COMPOSITOR_STORE -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_STORE_CONTRACT)
         }
         return out
     }
@@ -2583,6 +2599,79 @@ object GlesShaderValidator {
             if (!s.contains(text)) out += "missing `$text` ($why)"
         }
     }
+
+    /**
+     * WP 1.2 layered compositor contracts (app/src/main/cpp/gles/CompositorShaders.h). The uniform names
+     * are TimelineCompositor.cpp's glGetUniformLocation lookups; the math lines are the ones the CPU twin
+     * LayerCompositorRef mirrors. The DI constants are Color.cpp's pinned set (CompositorShadersTest also
+     * asserts them against the C++ sources).
+     */
+    private val COMPOSITOR_DI_CONTRACT = listOf(
+        "const float kDiA = 0.0075;" to "Color.cpp kDiA",
+        "const float kDiB = 7.0;" to "Color.cpp kDiB",
+        "const float kDiC = 0.07329248;" to "Color.cpp kDiC",
+        "const float kDiM = 10.44426855;" to "Color.cpp kDiM",
+        "const float kDiLinCut = 0.00262409;" to "Color.cpp kDiLinCut",
+        "const float kDiLogCut = 0.02740668;" to "Color.cpp kDiLogCut",
+        "const float kWorkingDiMin = -0.25;" to "ProjectStage.h kWorkingDiMin",
+        "const float kWorkingDiMax = 1.75;" to "ProjectStage.h kWorkingDiMax",
+        "return x <= kDiLinCut ? x * kDiM : kDiC * (log2(x + kDiA) + kDiB);" to "the DI encode",
+        "return c <= kDiLogCut ? c / kDiM : exp2(c / kDiC - kDiB) - kDiA;" to "the DI decode",
+    )
+
+    private val COMPOSITOR_LAYER_CONTRACT = listOf(
+        "uniform highp usampler2D uSrc;" to "the RGB16UI Working16 slot on unit 0",
+        "uniform mat3 uM;" to "canvasToSource, row-major (transpose = GL_TRUE)",
+        "uniform vec4 uClip;" to "the placement's sourceClip",
+        "uniform ivec4 uSpan;" to "the clip's inclusive pixel span",
+        "uniform int uBlack;" to "the black (null) side of an edge transition",
+        "vec3 p = uM * vec3(gl_FragCoord.xy, 1.0);" to "the pixel-center tap",
+        "p.x < uClip.x || p.x >= uClip.z || p.y < uClip.y || p.y >= uClip.w" to "the half-open clip test",
+        "oCol = vec4(0.0, 0.0, 0.0, 0.0);" to "transparent outside the clip",
+        "float fx = clamp(p.x - 0.5, float(uSpan.x), float(uSpan.z));" to "the x span clamp",
+        "float fy = clamp(p.y - 0.5, float(uSpan.y), float(uSpan.w));" to "the y span clamp",
+        "int x1 = x0 + 1 <= uSpan.z ? x0 + 1 : x0;" to "the x edge clamp",
+        "int y1 = y0 + 1 <= uSpan.w ? y0 + 1 : y0;" to "the y edge clamp",
+        "vec3 p00 = vec3(texelFetch(uSrc, ivec2(x0, y0), 0).rgb);" to "manual bilinear by texelFetch",
+        "vec3 code = top + (bot - top) * ay;" to "bilinear on the codes",
+        "vec3 di = kWorkingDiMin + code * ((kWorkingDiMax - kWorkingDiMin) / 65535.0);" to "decodeWorkingDi16",
+        "oCol = vec4(diDecode3(di), 1.0);" to "DI -> DWG linear, alpha 1",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val COMPOSITOR_TRANSITION_CONTRACT = listOf(
+        "uniform highp sampler2D uA;" to "side A on unit 0",
+        "uniform highp sampler2D uB;" to "side B on unit 1",
+        "uniform int uType;" to "the transition type",
+        "uniform float uP;" to "the eased progress",
+        "oCol = a + (b - a) * uP;" to "CROSSFADE: premultiplied linear mix",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val COMPOSITOR_BLEND_CONTRACT = listOf(
+        "uniform highp sampler2D uLayer;" to "the layer on unit 0",
+        "uniform highp sampler2D uBackdrop;" to "the accumulation on unit 1",
+        "uniform float uOpacity;" to "the layer opacity",
+        "uniform int uMode;" to "rc::BlendMode",
+        "const vec3 kDwgY = vec3(0.27411851, 0.87363190, -0.14775041);" to "Luminosity (DWG): Color.cpp kMDwgToXyz Y row",
+        "oCol = vec4(cs + (1.0 - as) * b.rgb, as + (1.0 - as) * b.a);" to "Normal: premultiplied source-over",
+        "mixed = bc + sc;" to "Add in scene linear",
+        "vec3 lb = clamp(diEncode3(bc), 0.0, 1.0);" to "backdrop to DI-log 0..1",
+        "vec3 ls = clamp(diEncode3(sc), 0.0, 1.0);" to "source to DI-log 0..1",
+        "mixed = diDecode3(blendLog(uMode, lb, ls));" to "di-log-v1 artistic blend",
+        "vec3 co = (1.0 - as) * b.rgb + as * (1.0 - b.a) * sc + as * b.a * mixed;" to "the W3C general compositing",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val COMPOSITOR_STORE_CONTRACT = listOf(
+        "uniform highp sampler2D uAccum;" to "the accumulation on unit 0",
+        "uniform ivec2 uSize;" to "the canvas size",
+        "layout(std430, binding = 0) writeonly buffer OutBuf { uint px[]; };" to "the SSBO the C++ maps (binding 0)",
+        "float c = (di - kWorkingDiMin) / (kWorkingDiMax - kWorkingDiMin) * 65535.0 + 0.5;" to "encodeWorkingDi16",
+        "px[base + 0] = workingCode(di.r) | (workingCode(di.g) << 16);" to "r | g << 16",
+        "px[base + 1] = workingCode(di.b);" to "b",
+        "out vec4 oCol;" to "the throwaway color output",
+    )
 
     /**
      * FILM_GRAIN's contract (WP 6.4) — rawedit::filmGrainPixel bit-exact in its uint hash: lowbias32, the

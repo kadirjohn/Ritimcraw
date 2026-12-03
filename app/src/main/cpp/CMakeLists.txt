@@ -57,6 +57,9 @@ target_sources(rawedit_jni PRIVATE gles/GpuDevelopPipeline.cpp)
 # gles/EncodedYuvPass.cpp (+ jni_encoded_yuv.cpp) is E0b-2: the GPU twin of developEncoded's first stage,
 # headless, proven against the CPU oracle by an instrumentation test. Android-only like the rest of gles/.
 target_sources(rawedit_jni PRIVATE gles/EncodedYuvPass.cpp jni_encoded_yuv.cpp jni_proxy_yuv.cpp)
+# gles/TimelineCompositor.cpp (+ jni_compositor.cpp) is feature-expansion WP 1.2: the layered composite's
+# own pbuffer context and passes (shader text: gles/CompositorShaders.h). Android-only like the rest of gles/.
+target_sources(rawedit_jni PRIVATE gles/TimelineCompositor.cpp jni_compositor.cpp)
 # log is the Android log library: the bridge's debug-gated "ritim-stab"
 # stabilization measurement line (__android_log_print, audit fix
 # 2026-11-12) needs it. Release builds never call it (the flag stays
