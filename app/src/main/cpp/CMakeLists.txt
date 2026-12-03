@@ -63,6 +63,9 @@ target_sources(rawedit_jni PRIVATE gles/TimelineCompositor.cpp jni_compositor.cp
 # jni_dcp.cpp is feature-expansion WP 6.4: the GpuParity dcpParity case (GPU develop with a DCP profile
 # vs developCpu with Grade::dcp). Same Android-only rule as GlesPipeline.cpp.
 target_sources(rawedit_jni PRIVATE jni_dcp.cpp)
+# jni_graphics.cpp is feature-expansion WP 1.5: the CPU graphics-over pass on delivery frames
+# (core GraphicsOver.h). Pure CPU, no GL.
+target_sources(rawedit_jni PRIVATE jni_graphics.cpp)
 # log is the Android log library: the bridge's debug-gated "ritim-stab"
 # stabilization measurement line (__android_log_print, audit fix
 # 2026-11-12) needs it. Release builds never call it (the flag stays

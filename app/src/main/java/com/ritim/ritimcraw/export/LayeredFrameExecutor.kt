@@ -87,8 +87,9 @@ class NativeLayerCompositor(private val c: NativeCompositor) : LayerCompositor {
 }
 
 /**
- * F2 title graphics over the delivery signal (WP 1.5 / 5.x implement it: display-linear,
- * after the output transform, plan D4). Placeholder interface; the exporter passes null.
+ * F2 title graphics over the delivery signal (display-linear, after the output transform,
+ * plan D4). The native implementation is [NativeGraphicsOverStage] (WP 1.5); the exporter
+ * passes null until titles exist (WP 5.3).
  */
 interface GraphicsOverStage {
     fun applySdr(rgb: ByteArray, width: Int, height: Int, outputFrame: Int)
