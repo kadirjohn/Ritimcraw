@@ -77,6 +77,17 @@ import com.ritim.ritimcraw.data.timeline.TimelineIds
 import com.ritim.ritimcraw.data.timeline.TimelineOps
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
 import com.ritim.ritimcraw.data.timeline.TimelinePreviewPlan
+import com.ritim.ritimcraw.data.timeline.RenderPath
+import com.ritim.ritimcraw.data.timeline.RenderPathSelector
+import com.ritim.ritimcraw.data.timeline.TimelineRenderPlan
+import com.ritim.ritimcraw.data.timeline.TimelineSourceFacts
+import com.ritim.ritimcraw.engine.DeviceCapabilityProfiles
+import com.ritim.ritimcraw.engine.LayerBudget
+import com.ritim.ritimcraw.engine.LayeredPreviewExecutor
+import com.ritim.ritimcraw.engine.LayeredTierPolicy
+import com.ritim.ritimcraw.engine.PreviewPreRoll
+import com.ritim.ritimcraw.engine.PreviewSessionPool
+import com.ritim.ritimcraw.export.LayeredOutput
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TrackKind
@@ -88,6 +99,7 @@ import com.ritim.ritimcraw.engine.PreviewTiers
 import com.ritim.ritimcraw.export.NativeProjectStage
 import com.ritim.ritimcraw.engine.PtsTimeline
 import com.ritim.ritimcraw.engine.SourcePathDecision
+import com.ritim.ritimcraw.engine.SourcePath
 import com.ritim.ritimcraw.engine.DecodedStill
 import com.ritim.ritimcraw.engine.StillImageDecoder
 import com.ritim.ritimcraw.data.timeline.StillCacheKey
@@ -1245,14 +1257,31 @@ fun TimelineScreen(
         // the preview region black and leaves the tracks editable.
         val plan = remember(project, sources) {
             runCatching {
-                TimelinePreviewPlan.build(
-                    project = project,
-                    sources = sources.associateBy { it.id },
-                    fpsMeasured = { id -> metadata.get(id)?.fpsMeasured?.value },
-                    frameCount = { id -> metadata.get(id)?.frameCount?.value },
-                )
+                // (WP 1.4, plan D2) A LAYERED project previews through its render plan (the export's own
+                // layered recipe); every other project keeps the legacy plan, untouched.
+                if (RenderPathSelector.select(project) == RenderPath.LAYERED) {
+                    TimelinePreviewPlan.fromRenderPlan(
+                        TimelineRenderPlan.build(
+                            project,
+                            TimelineSourceFacts(
+                                sources.associateBy { it.id },
+                                fpsMeasured = { id -> metadata.get(id)?.fpsMeasured?.value },
+                                frameCount = { id -> metadata.get(id)?.frameCount?.value },
+                            ),
+                        ),
+                    )
+                } else {
+                    TimelinePreviewPlan.build(
+                        project = project,
+                        sources = sources.associateBy { it.id },
+                        fpsMeasured = { id -> metadata.get(id)?.fpsMeasured?.value },
+                        frameCount = { id -> metadata.get(id)?.frameCount?.value },
+                    )
+                }
             }.getOrNull()
         }
+        // (WP 1.4) Non-null only for a LAYERED project: the preview's LAYERED render target.
+        val layeredPlan = plan?.renderPlan
         val pts = remember(plan) { plan?.ptsUs() }
 
         // (WP 5.3) The preview's COLOUR, per committed project (the plan's rule): each clip's render
@@ -1267,7 +1296,11 @@ fun TimelineScreen(
         }
         val previewColor = remember(plan, project, previewFilms) {
             plan?.let { pl ->
-                runCatching { TimelinePreviewColor.of(project, pl.entries, gradeLibrary, lutPathFor, previewFilms) }
+                runCatching {
+                    val rp = pl.renderPlan
+                    if (rp != null) TimelinePreviewColor.ofLayered(project, rp, gradeLibrary, lutPathFor, previewFilms)
+                    else TimelinePreviewColor.of(project, pl.entries, gradeLibrary, lutPathFor, previewFilms)
+                }
                     .onFailure { android.util.Log.w(PreviewColorLogTag, "preview colour unavailable", it) }
                     .getOrNull()
             } ?: TimelinePreviewColor.NEUTRAL
@@ -1404,10 +1437,101 @@ fun TimelineScreen(
             return if (graded != null) pf.copy(argb = graded) else pf
         }
 
+        // ---- (WP 1.4) the LAYERED render target ----
+        // A LAYERED project (RenderPathSelector, re-evaluated with every committed project) composes
+        // each preview frame like the layered export: a session POOL (one session per source, LRU,
+        // capacity from the device's decoder budget), the export's LayeredFrameExecutor on the
+        // compositor's own thread, the project stage on the composite. The frame arrives placed:
+        // the canvas preview draws it with the identity placement. LEGACY projects never build any
+        // of this (every object below is null), so they preview exactly as before.
+        val layeredContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val currentLayeredSources by rememberUpdatedState(sources)
+        val isLayered = layeredPlan != null
+        val layeredPool = remember(isLayered) {
+            if (!isLayered) null else PreviewSessionPool(
+                capacity = LayerBudget.previewSessions,
+                opener = { id ->
+                    val source = currentLayeredSources.firstOrNull { it.id == id }
+                    if (source == null) null else PreviewSessions.open(
+                        path = SourcePathDecision.decide(source.kind, sourceMimeFor(id)),
+                        fdProvider = { sourceFdFor(id) },
+                        engine = PreviewRenderer.previewEngine,
+                    ).getOrNull()
+                },
+                // WP 0.3's decoder-concurrency probe, at the moment no layered decoder is open: one
+                // encoded source the pool used (a no-op when that stream shape is already measured).
+                onDrained = { ids ->
+                    val encoded = ids.firstOrNull { id ->
+                        val src = currentLayeredSources.firstOrNull { it.id == id }
+                        src != null && SourcePathDecision.decide(src.kind, sourceMimeFor(id)) == SourcePath.ENCODED
+                    }
+                    if (encoded != null) {
+                        DeviceCapabilityProfiles.requestDecoderProbe(layeredContext, openFd = {
+                            sourceFdFor(encoded).takeIf { it >= 0 }?.let { android.os.ParcelFileDescriptor.adoptFd(it) }
+                        })
+                    }
+                },
+            )
+        }
+        DisposableEffect(layeredPool) { onDispose { layeredPool?.close() } }
+        LaunchedEffect(layeredPool, sources) { layeredPool?.forgetFailures() }
+        val layeredExec = remember(isLayered) {
+            if (!isLayered) null else LayeredPreviewExecutor(
+                stage = NativeProjectStage,
+                log = { line -> android.util.Log.w(PreviewColorLogTag, line) },
+            )
+        }
+        DisposableEffect(layeredExec) { onDispose { layeredExec?.close() } }
+        val layeredScene = remember(layeredExec, layeredPool, layeredPlan, previewColor) {
+            val ex = layeredExec
+            val pool = layeredPool
+            val rp = layeredPlan
+            val scene = if (ex == null || pool == null || rp == null) null else LayeredPreviewExecutor.Scene(
+                plan = rp,
+                output = LayeredOutput(previewColor.stageWire, previewColor.projectFilm),
+                sources = LayeredPreviewSources(
+                    pool = pool,
+                    color = previewColor,
+                    stage = NativeProjectStage,
+                    postClip = { id, pf -> postClip(id, pf) },
+                    stillFor = { id ->
+                        val source = currentLayeredSources.firstOrNull { it.id == id }
+                        if (source == null) null else {
+                            val (tw, th) = StillDecode.previewTarget(stillCanvas.width, stillCanvas.height, PreviewTiers.PAUSED_MAX_DIM)
+                            stillDecoder.decodeCached(StillCacheKey(id, source.fingerprint, tw, th)) { sourceFdFor(id) }
+                        }
+                    },
+                ),
+                colorKey = layeredColorKey(rp, previewColor),
+            )
+            // Set at once (not in an effect): the pump's first render already sees this scene.
+            ex?.setScene(scene)
+            scene
+        }
+        // Per-source decode cost (LayeredTierPolicy) and pre-roll lead (PreviewPreRoll).
+        fun layeredSourcePath(id: String): SourcePath? =
+            currentLayeredSources.firstOrNull { it.id == id }?.let { SourcePathDecision.decideOrNull(it.kind, sourceMimeFor(id)) }
+        val layeredCost: (String) -> LayeredTierPolicy.SourceCost = { id ->
+            when (layeredSourcePath(id)) {
+                SourcePath.MCRAW -> LayeredTierPolicy.SourceCost.MCRAW
+                SourcePath.ENCODED -> LayeredTierPolicy.SourceCost.ENCODED
+                null -> LayeredTierPolicy.SourceCost.STILL
+            }
+        }
+
         val currentOutputFrame by rememberUpdatedState(plan?.outputFrameOf(playheadFrame) ?: 0)
 
         /** Renders one plan position at [maxDim] (the loop's tick). */
-        suspend fun renderPlanFrame(outputFrame: Int, maxDim: Int) {
+        suspend fun renderPlanFrame(
+            outputFrame: Int,
+            maxDim: Int,
+            layeredClass: PreviewTiers.RenderClass = PreviewTiers.RenderClass.PLAYBACK,
+        ) {
+            // (WP 1.4) LAYERED: the composed frame (a failed frame keeps the last one on screen).
+            layeredExec?.let { ex ->
+                ex.render(outputFrame, maxDim, layeredClass)?.let { previewFrame = it }
+                return
+            }
             val at = plan?.atOutputFrame(outputFrame) ?: return
             when (val f = at.frame) {
                 is TimelinePreviewPlan.Frame.Black -> previewFrame = null
@@ -1444,8 +1568,11 @@ fun TimelineScreen(
         // a boundary re-keys this effect before the open spends
         // anything. A gap (null id) keeps no session — the plan's black
         // answer covers it.
-        LaunchedEffect(clipAt?.sourceId) {
-            val id = clipAt?.sourceId
+        // (WP 1.4) A LAYERED project opens its sessions through the layered pool instead: the
+        // single legacy session stays closed there (no decoder spent twice on one source).
+        val legacySourceId = if (layeredPlan == null) clipAt?.sourceId else null
+        LaunchedEffect(legacySourceId) {
+            val id = legacySourceId
             val mySeq = ++openSeq[0]
             if (sessionSourceId != null && sessionSourceId != id) {
                 session?.close()
@@ -1506,8 +1633,13 @@ fun TimelineScreen(
         // result — see PreviewRequestPolicy. Black answers black at once; a
         // frame whose session is not open yet waits (the pump is re-keyed
         // by the session, the request effect re-fires on the open).
-        val previewPump = remember(session) {
-            session?.let { s ->
+        val previewPump = remember(session, layeredExec) {
+            // (WP 1.4) The pump's render target: LAYERED (the composed output frame) or LEGACY (today's).
+            if (layeredExec != null) TimelinePreviewPump(
+                clockMs = { System.nanoTime() / 1_000_000L },
+                render = { t, tier -> layeredExec.render(t.sourceFrame, tier.maxDim, tier.renderClass) },
+                publish = { previewFrame = it },
+            ) else session?.let { s ->
                 TimelinePreviewPump(
                     clockMs = { System.nanoTime() / 1_000_000L },
                     render = { t, tier ->
@@ -1518,11 +1650,16 @@ fun TimelineScreen(
             }
         }
         LaunchedEffect(previewPump) { previewPump?.run() }
-        LaunchedEffect(previewPump, sessionSourceId, clipAt, isPlaying, previewColor) {
+        // (WP 1.4) The LAYERED target: the output frame under the playhead, keyed by the scene's colour.
+        val layeredTarget = layeredScene?.let {
+            PreviewRequestPolicy.Target(TimelinePreviewPump.LAYERED_TARGET_ID, currentOutputFrame, it.colorKey)
+        }
+        LaunchedEffect(previewPump, sessionSourceId, clipAt, isPlaying, previewColor, layeredTarget) {
             val pump = previewPump
             when {
                 // Playback owns the screen: drop the target and any in-flight scrub result.
                 isPlaying -> pump?.hold()
+                layeredTarget != null -> pump?.request(layeredTarget)
                 clipAt == null -> {
                     if (pump != null) pump.request(null) else previewFrame = null
                 }
@@ -1613,21 +1750,61 @@ fun TimelineScreen(
             val clock = audioEngine.clock
             var lastRendered = -1
             var ended = false
+            // (WP 1.4) LAYERED only: the tier ladder + the next run's pre-roll (null for LEGACY).
+            val rp = pl.renderPlan
+            val pool = layeredPool
+            val preRoll = if (rp == null || pool == null) null else PreviewPreRoll(
+                plan = rp,
+                leadMsFor = { id ->
+                    PreviewPreRoll.preRollMs(
+                        mcraw = layeredSourcePath(id) == SourcePath.MCRAW,
+                        gopFrames = null, // not known before the open: one-second GOP assumed
+                        fps = metadata.get(id)?.fpsMeasured?.value ?: rp.rate.value,
+                    )
+                },
+                isOpen = pool::isOpen,
+            )
+            val decoderBudget = LayerBudget.previewConcurrentDecoders
             try {
                 while (isPlaying) {
                     val positionUs = clock.positionUs()
                     val idx = TimelinePlayback.frameAt(p, positionUs)
-                    if (idx >= 0 && idx != lastRendered) {
+                    val lt = rp?.let {
+                        LayeredTierPolicy.tier(
+                            playing = true,
+                            cost = LayeredTierPolicy.cost(it.runAt(idx), layeredCost),
+                            budget = decoderBudget,
+                            pausedMaxDim = PreviewTiers.PAUSED_MAX_DIM,
+                        )
+                    }
+                    val stride = lt?.frameStride ?: 1
+                    if (idx >= 0 && idx != lastRendered &&
+                        (stride <= 1 || lastRendered < 0 || kotlin.math.abs(idx - lastRendered) >= stride)
+                    ) {
                         playheadFrame = pl.playheadOf(idx)
-                        renderPlanFrame(idx, PreviewTiers.PLAYBACK_MAX_DIM)
+                        renderPlanFrame(idx, lt?.maxDim ?: PreviewTiers.PLAYBACK_MAX_DIM)
                         lastRendered = idx
+                    }
+                    if (preRoll != null && pool != null) {
+                        for (w in preRoll.poll(clock.positionUs())) {
+                            // Open + one discarded render: the decoder is warm at the boundary.
+                            launch {
+                                val s = pool.acquire(w.sourceId) ?: return@launch
+                                val cc = currentColor.clip(w.clipId, w.sourceId)
+                                s.renderCached(
+                                    w.sourceFrame, cc.grade, lt?.maxDim ?: LayeredTierPolicy.PLAYBACK_MAX_DIM,
+                                    lutPath = cc.lutPath, renderClass = PreviewTiers.RenderClass.PLAYBACK,
+                                    chainWire = cc.chainWire,
+                                )
+                            }
+                        }
                     }
                     if (TimelinePlayback.reachedEnd(p, idx)) {
                         ended = true
                         audioEngine.stop()
                         isPlaying = false
                         playheadFrame = pl.playheadOf(p.size - 1)
-                        renderPlanFrame(p.size - 1, PreviewTiers.PAUSED_MAX_DIM)
+                        renderPlanFrame(p.size - 1, PreviewTiers.PAUSED_MAX_DIM, PreviewTiers.RenderClass.SETTLE)
                         break
                     }
                     delay(TimelinePlayback.delayMs(p, idx, positionUs))
@@ -2308,20 +2485,24 @@ fun TimelineScreen(
                                 it.first == stillAt?.sourceId && it.second == previewColor.stillKey && previewColor.stillRunsPass
                             }?.third ?: st.bitmap
                         }
+                        // (WP 1.4) A LAYERED frame is the composed canvas: placement, orientation and
+                        // stills are already in it, so it draws with the identity placement (the
+                        // canvas-sized frame under FILL), no still, no overflow ghost.
+                        val layeredFrame = layeredExec != null
                         ProjectCanvasPreview(
                             frame = f,
                             canvas = canvas,
-                            transform = frameLive?.takeIf { framedSource != null }
+                            transform = if (layeredFrame) ClipTransform.DEFAULT else frameLive?.takeIf { framedSource != null }
                                 ?: (clipAt?.clipId ?: stillAt?.clipId)
                                     ?.let { plan?.transformOf(it) } ?: ClipTransform.DEFAULT,
-                            metadataOrientationDeg = session?.orientationDeg ?: 0,
+                            metadataOrientationDeg = if (layeredFrame) 0 else session?.orientationDeg ?: 0,
                             contentDescription = stringResource(R.string.timeline_preview),
                             modifier = Modifier.fillMaxSize(),
-                            still = stillBitmap,
-                            stillFrame = still?.let {
+                            still = if (layeredFrame) null else stillBitmap,
+                            stillFrame = if (layeredFrame) null else still?.let {
                                 StillClips.sourceFrame(it.bitmap.width, it.bitmap.height, it.exifOrientation)
                             },
-                            frameMode = framedSource != null,
+                            frameMode = framedSource != null && !layeredFrame,
                             backgroundRgb = com.ritim.ritimcraw.data.timeline.TimelineOutputFields.backgroundRgb(displayProject.output),
                         ) {
                             // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.

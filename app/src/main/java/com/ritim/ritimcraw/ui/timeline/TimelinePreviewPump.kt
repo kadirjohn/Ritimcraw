@@ -19,6 +19,11 @@ import kotlin.coroutines.coroutineContext
  *
  * Android-free: the clock, the render and the paint are injected, so the
  * queue/policy is JVM-tested with a slow, counting fake render.
+ *
+ * (WP 1.4) TWO RENDER TARGETS behind [render], chosen by the screen with every committed
+ * project (RenderPathSelector): LEGACY — today's single-session clip render, the target is
+ * (source, source frame); LAYERED — the composed project frame (LayeredPreviewExecutor), the
+ * target is ([LAYERED_TARGET_ID], output frame, scene colour key). The queue/policy is the same.
  */
 class TimelinePreviewPump(
     private val clockMs: () -> Long,
@@ -39,6 +44,11 @@ class TimelinePreviewPump(
     fun hold() {
         policy.hold()
         wake.trySend(Unit)
+    }
+
+    companion object {
+        /** (WP 1.4) The LAYERED target's source id: its frame index is the OUTPUT frame. */
+        const val LAYERED_TARGET_ID = "\u0000layered"
     }
 
     /** The consumer loop; runs until cancelled. */

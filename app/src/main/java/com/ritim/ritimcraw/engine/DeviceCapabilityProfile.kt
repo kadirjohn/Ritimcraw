@@ -292,6 +292,16 @@ object LayerBudget {
     /** The same, from the process-wide cached profile. */
     val previewConcurrentDecoders: Int
         get() = previewConcurrentDecoders(DeviceCapabilityProfiles.cached())
+
+    /**
+     * WP 1.4: the layered preview's session-pool capacity — the decoder budget plus one slot
+     * for the pre-rolled next run (3 without a measurement, the plan's default).
+     */
+    fun previewSessions(profile: DeviceCapabilityProfile?): Int = previewConcurrentDecoders(profile) + 1
+
+    /** The same, from the process-wide cached profile. */
+    val previewSessions: Int
+        get() = previewSessions(DeviceCapabilityProfiles.cached())
 }
 
 /**

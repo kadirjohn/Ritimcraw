@@ -10,6 +10,7 @@ import com.ritim.ritimcraw.data.timeline.ProjectGrades
 import com.ritim.ritimcraw.data.timeline.ProjectStagePlan
 import com.ritim.ritimcraw.data.timeline.TimelineExportPlan
 import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.TimelineRenderPlan
 import com.ritim.ritimcraw.engine.NodeChainWire
 import com.ritim.ritimcraw.export.ClipRenderInputs
 import com.ritim.ritimcraw.export.FilmRunTables
@@ -67,7 +68,10 @@ internal class TimelinePreviewColor(
     /** True when the preview runs the project stage on its frames. */
     val runsStage: Boolean get() = stageWire != null
 
-    fun clip(clipId: String, sourceId: String): PreviewClipColor = memo.getOrPut(clipId) {
+    // (WP 1.4) Synchronized: the layered preview thread resolves its layers' colour too.
+    fun clip(clipId: String, sourceId: String): PreviewClipColor = synchronized(memo) { clipLocked(clipId, sourceId) }
+
+    private fun clipLocked(clipId: String, sourceId: String): PreviewClipColor = memo.getOrPut(clipId) {
         val stageKey = 31 * (stageWire?.contentHashCode() ?: 0) + filmKey(projectFilm)
         if (bypass.clips) {
             // "Clip colours off": the neutral develop, no LUT, no chain, no clip film (the pre-5.3 look).
@@ -130,8 +134,32 @@ internal class TimelinePreviewColor(
             lutPathFor: (String?) -> String?,
             films: FilmRunTables? = null,
         ): TimelinePreviewColor {
-            val bypass = ProjectGrades.gradeOf(project).bypass
             val stage = TimelineColorParams.stagePlan(project, entries, library, lutPathFor)
+            return ofStage(project, stage, library, lutPathFor, films)
+        }
+
+        /**
+         * (WP 1.4) The LAYERED preview's colour: the layered export's own stage plan
+         * ([TimelineColorParams.layeredStagePlan] — it always runs, the compositor speaks working codes),
+         * so every layer renders its output-less working chain and the ONE output is the project's.
+         */
+        fun ofLayered(
+            project: TimelineProject,
+            plan: TimelineRenderPlan,
+            library: GradeLibrary,
+            lutPathFor: (String?) -> String?,
+            films: FilmRunTables? = null,
+        ): TimelinePreviewColor =
+            ofStage(project, TimelineColorParams.layeredStagePlan(project, plan, library, lutPathFor), library, lutPathFor, films)
+
+        private fun ofStage(
+            project: TimelineProject,
+            stage: ProjectStagePlan?,
+            library: GradeLibrary,
+            lutPathFor: (String?) -> String?,
+            films: FilmRunTables?,
+        ): TimelinePreviewColor {
+            val bypass = ProjectGrades.gradeOf(project).bypass
             val wire = when {
                 stage == null -> null
                 bypass.project -> outputOnlyWire(stage.output)
