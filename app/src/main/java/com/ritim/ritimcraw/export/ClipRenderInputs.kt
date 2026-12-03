@@ -6,11 +6,13 @@ import com.ritim.ritimcraw.data.grade2.toGradeKLenient
 import com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots
 import com.ritim.ritimcraw.data.timeline.ClipRenderGrade
 import com.ritim.ritimcraw.data.timeline.GradeLibrary
+import com.ritim.ritimcraw.data.timeline.LayerTrack
 import com.ritim.ritimcraw.data.timeline.ProjectGrades
 import com.ritim.ritimcraw.data.timeline.ProjectStagePlan
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineExportPlan
 import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.TimelineRenderPlan
 
 /** (WP 5.1) What one clip's frames are rendered with (resolved once per clip). */
 internal class ClipRenderInputs(
@@ -116,5 +118,34 @@ internal object TimelineColorParams {
         },
         lutExists = { id -> lutPathFor(id) != null },
         force = force,
+    )
+
+    /**
+     * (WP 1.3) The project stage of a LAYERED render: always runs (the compositor speaks Working16, so the
+     * ONE output transform is the project's), the inherited output weighted over every drawn layer's frames.
+     */
+    fun layeredStagePlan(
+        project: TimelineProject,
+        plan: TimelineRenderPlan,
+        library: GradeLibrary,
+        lutPathFor: (String?) -> String?,
+    ): ProjectStagePlan? = ProjectGrades.renderPlan(
+        project,
+        clipOutputs = {
+            val frames = LinkedHashMap<String, Int>()
+            fun add(l: LayerTrack?, n: Int) {
+                when (l) {
+                    is LayerTrack.Clip -> frames[l.clipId] = (frames[l.clipId] ?: 0) + n
+                    is LayerTrack.Transition -> { add(l.a, n); add(l.b, n) }
+                    else -> {}
+                }
+            }
+            for (run in plan.runs) for (l in run.layers) add(l, run.frameCount)
+            frames.mapNotNull { (id, n) ->
+                project.clip(id)?.let { ClipGradeSnapshots.renderGrade(it, library).grade.output to n }
+            }
+        },
+        lutExists = { id -> lutPathFor(id) != null },
+        force = true,
     )
 }
