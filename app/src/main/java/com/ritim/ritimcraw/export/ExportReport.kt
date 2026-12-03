@@ -242,6 +242,7 @@ object ExportText {
         "video/hevc" -> "HEVC"
         "video/av01" -> "AV1"
         "video/apv" -> "APV"
+        "video/x-prores-internal" -> "ProRes"
         else -> mime
     }
 

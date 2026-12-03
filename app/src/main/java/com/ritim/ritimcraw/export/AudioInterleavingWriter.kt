@@ -29,6 +29,16 @@ internal class AudioInterleavingWriter(
         inner.writeVideoFrame10(ptsUs, yuv10)
     }
 
+    override fun writeVideoFrameRgb(ptsUs: Long, rgb: ByteArray, width: Int, height: Int): Boolean {
+        feeder.feedUntil(ptsUs + leadUs)
+        return inner.writeVideoFrameRgb(ptsUs, rgb, width, height)
+    }
+
+    override fun writeVideoFrameRgb16(ptsUs: Long, rgb16: ShortArray, width: Int, height: Int): Boolean {
+        feeder.feedUntil(ptsUs + leadUs)
+        return inner.writeVideoFrameRgb16(ptsUs, rgb16, width, height)
+    }
+
     override fun finish(): Boolean {
         feeder.feedRemaining()
         return inner.finish()

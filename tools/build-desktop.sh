@@ -103,6 +103,10 @@ CORE_OBJS+=("$BUILD/core_AudioReshape.o")
 # Everything else keeps the default (FMA where the target allows).
 "$CXX" "${FLAGS[@]}" -ffp-contract=off "${INCLUDES[@]}" -c "$ROOT/core/src/Yuv.cpp" -o "$BUILD/core_Yuv.o"
 CORE_OBJS+=("$BUILD/core_Yuv.o")
+# Yuv422.cpp (WP 8.2, ProRes): the NEON and scalar rows must produce the same
+# 10-bit samples, so the float multiply-adds stay unfused (Yuv.cpp precedent).
+"$CXX" "${FLAGS[@]}" -ffp-contract=off "${INCLUDES[@]}" -c "$ROOT/core/src/Yuv422.cpp" -o "$BUILD/core_Yuv422.o"
+CORE_OBJS+=("$BUILD/core_Yuv422.o")
 # OrientationEstimate.cpp (in the core list) links against vqf, so every
 # core consumer needs it — mirrors core/CMakeLists.txt's
 # target_link_libraries(rawedit PUBLIC ... vqf).
@@ -332,6 +336,9 @@ echo "== building tests =="
 # the test must round exactly like the Kotlin float ops.
 "$CXX" "${FLAGS[@]}" -ffp-contract=off "${INCLUDES[@]}" "$ROOT/core/tests/test_yuv.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_yuv"
+# test_yuv422: WP 8.2 ProRes 10-bit 4:2:2 / 4:4:4 converter (grey ramp, BT.2020).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_yuv422.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_yuv422"
 # test_color: managed LUT color model (gamuts, transfers, CAT, compiled
 # bindings, evaluateManagedLut) on synthetic fixtures — no cwd needs.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_color.cpp" \
@@ -528,6 +535,8 @@ echo "== running test_raw_diagnostics =="
 "$BUILD/test_raw_diagnostics"
 echo "== running test_yuv =="
 "$BUILD/test_yuv"
+echo "== running test_yuv422 =="
+"$BUILD/test_yuv422"
 echo "== running test_color =="
 "$BUILD/test_color"
 echo "== running test_color_model =="

@@ -66,6 +66,10 @@ target_sources(rawedit_jni PRIVATE jni_dcp.cpp)
 # jni_graphics.cpp is feature-expansion WP 1.5: the CPU graphics-over pass on delivery frames
 # (core GraphicsOver.h). Pure CPU, no GL.
 target_sources(rawedit_jni PRIVATE jni_graphics.cpp)
+# jni_prores.cpp + prores/ProResEncoder.cpp are feature-expansion WP 8.2: the ProRes .mov writer (prores_ks +
+# PCM through the minimal FFmpeg below, a custom fd AVIOContext) and the core Yuv422 doors. Without FFmpeg
+# for the ABI they compile to "unavailable" stubs (RITIM_HAVE_FFMPEG=0).
+target_sources(rawedit_jni PRIVATE jni_prores.cpp prores/ProResEncoder.cpp)
 # log is the Android log library: the bridge's debug-gated "ritim-stab"
 # stabilization measurement line (__android_log_print, audit fix
 # 2026-11-12) needs it. Release builds never call it (the flag stays
@@ -80,8 +84,8 @@ target_link_libraries(rawedit_jni PRIVATE rawedit log android EGL GLESv3)
 # muxer, built by tools/build-ffmpeg-android.sh into third_party/ffmpeg-min
 # (see its BUILD_INFO.txt). Linked statically; optional per ABI: when the
 # libraries for ANDROID_ABI are absent the library builds without FFmpeg and
-# RITIM_HAVE_FFMPEG is 0 (ProRes export off). Until WP 8.2's ProRes writer
-# references FFmpeg symbols the linker pulls no archive member into the .so.
+# RITIM_HAVE_FFMPEG is 0 (ProRes export off; prores/ProResEncoder.cpp then
+# builds its stubs and NativeSource.proResAvailable() reports false).
 set(RITIM_FFMPEG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/ffmpeg-min)
 set(RITIM_FFMPEG_LIBDIR ${RITIM_FFMPEG_DIR}/lib/${ANDROID_ABI})
 if(EXISTS ${RITIM_FFMPEG_LIBDIR}/libavformat.a AND EXISTS ${RITIM_FFMPEG_LIBDIR}/libavcodec.a

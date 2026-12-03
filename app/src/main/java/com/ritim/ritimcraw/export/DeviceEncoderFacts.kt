@@ -24,7 +24,7 @@ object DeviceEncoderFacts {
     private fun load(): List<EncoderFacts> = runCatching {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val byName = list.codecInfos.filter { it.isEncoder }.associateBy { it.name }
-        val wanted = ExportCodec.entries.map { it.mime }.toSet()
+        val wanted = ExportCodec.entries.filter { it != ExportCodec.PRORES }.map { it.mime }.toSet()
         CodecProbe.probe()
             .filter { it.isEncoder == true && it.mime in wanted }
             .mapNotNull { r ->

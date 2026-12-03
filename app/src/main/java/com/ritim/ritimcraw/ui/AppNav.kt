@@ -2932,7 +2932,7 @@ fun AppNav(
                 File(exportDir, name),
             ),
         )
-        val mime = MediaPublish.placement(job.sourceId, job.target, job.outputName).mime
+        val mime = MediaPublish.placement(job.sourceId, job.target, job.fileName).mime
         when (open) {
             is ExportOpen.Open.Store -> viewExport(Uri.parse(open.uri), mime, job)
             is ExportOpen.Open.Internal -> {
@@ -3605,7 +3605,7 @@ fun AppNav(
                                 snapshot = GradeK(),
                                 target = Target.MP4,
                                 state = State.QUEUED,
-                                outputName = ExportQueue.displayOutputName(title, Target.MP4),
+                                outputName = ExportQueue.displayOutputName(title, Target.MP4, exportSettings),
                                 // R1.8: the row records its project (null on the legacy path).
                                 timeline = TimelineRef.capture(title, queued, lease.projectId),
                                 // (E1) the timeline has no export sheet yet: it
@@ -3904,7 +3904,7 @@ fun AppNav(
                                     // <sourceId>-<target> name, not capture
                                     // "<id>.dng".
                                     outputName = display?.takeIf { it.isNotBlank() }
-                                        ?.let { ExportQueue.displayOutputName(it, target) },
+                                        ?.let { ExportQueue.displayOutputName(it, target, exportSettings.takeIf { target == Target.MP4 }) },
                                     // Manual rotation snapshot at queue time
                                     // (§5, the grade-snapshot rule): a later
                                     // rotate tap must not change an in-flight

@@ -315,6 +315,7 @@ object ExportPlanner {
         encoders: List<EncoderFacts>,
         context: ExportContext,
     ): ExportPlan {
+        if (settings.codec == ExportCodec.PRORES) return resolveProRes(settings, input, context)
         val issues = ArrayList<ExportIssue>()
         var eff = settings
         var colorTags: ExportColorTags = ExportColorTags.SDR
@@ -565,6 +566,60 @@ object ExportPlanner {
             width = input.width,
             height = input.height,
             audioKbps = audio,
+            issues = issues,
+            colorTags = colorTags,
+        )
+    }
+
+    /**
+     * (WP 8.2, plan D10) ProRes resolves without MediaCodec facts: one software encoder (prores_ks, the
+     * minimal FFmpeg), always 10-bit, all-intra, the rate set by the profile ([ProResRates], the
+     * estimate the plan's bitrate carries — clamped to Int; the size estimate itself is
+     * [ProResRates.estimateBytes]). HLG / HDR10 need the 16-bit delivery frame
+     * ([ExportContext.tenBitPathAvailable]: the timeline's HDR path); without it the range is SDR with
+     * the usual issue. Whether this build HAS FFmpeg is the writer's start-time check
+     * (NativeSource.jniProResAvailable); the sheet asks it before offering ProRes (WP 8.4).
+     */
+    private fun resolveProRes(settings: ExportSettings, input: ExportInput, context: ExportContext): ExportPlan {
+        val issues = ArrayList<ExportIssue>()
+        var eff = settings
+        val profile = ProResProfile.of(eff.profile) ?: run {
+            if (eff.profile != null) {
+                val fix = eff.copy(profile = null)
+                issues += ExportIssue(ExportIssue.Kind.PROFILE_UNSUPPORTED, ExportIssue.Severity.WARNING, listOf(eff.profile.toString()), fix)
+                eff = fix
+            }
+            ProResProfile.DEFAULT
+        }
+        val colorTags: ExportColorTags = when (eff.dynamicRange) {
+            ExportDynamicRange.SDR -> ExportColorTags.SDR
+            ExportDynamicRange.HLG -> if (context.tenBitPathAvailable) ExportColorTags.Hlg else null
+            ExportDynamicRange.HDR10 -> if (context.tenBitPathAvailable) ExportColorTags.Pq else null
+            ExportDynamicRange.DV -> null
+        } ?: run {
+            val fix = eff.copy(dynamicRange = ExportDynamicRange.SDR)
+            issues += ExportIssue(ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE, ExportIssue.Severity.WARNING, listOf(eff.dynamicRange.name), fix)
+            eff = fix
+            ExportColorTags.SDR
+        }
+        eff = eff.copy(bitDepth = 10, keyframe = KeyframeInterval.ALL_INTRA)
+        val bps = (ProResRates.videoMbps(profile, input.width, input.height, input.fps) * 1_000_000.0)
+            .coerceAtMost(Int.MAX_VALUE.toDouble()).roundToInt()
+        return ExportPlan(
+            requested = settings,
+            effective = eff,
+            encoderName = ProResMediaWriter.ENCODER_NAME,
+            encoderHardware = false,
+            mime = ExportCodec.PRORES.mime,
+            profile = profile.id,
+            bitDepth = 10,
+            bitrateBps = bps,
+            keyframeIntervalSec = 0f,
+            fps = input.fps,
+            width = input.width,
+            height = input.height,
+            // The PCM track (48 kHz stereo 24-bit) in kb/s: what the size estimate adds.
+            audioKbps = (ProResRates.pcmBitsPerSecond(48_000, 2) / 1000).toInt(),
             issues = issues,
             colorTags = colorTags,
         )

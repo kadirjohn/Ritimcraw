@@ -67,7 +67,8 @@ object MediaPublish {
                 Target.LINEAR -> "Pictures/ritiMCRAW"
             },
             mime = when (target) {
-                Target.MP4 -> "video/mp4"
+                // (WP 8.2) A ProRes export is a QuickTime movie (.mov).
+                Target.MP4 -> if ((outputName ?: "").endsWith(".mov", ignoreCase = true)) "video/quicktime" else "video/mp4"
                 Target.DNG -> "image/x-adobe-dng"
                 Target.PHOTO -> "image/png"
                 Target.LINEAR -> "image/x-adobe-dng"

@@ -22,8 +22,18 @@ enum class ExportCodec(val mime: String, val relativeBitrate: Double) {
 
     /** HEVC: the same quality at roughly 60 % of AVC's bitrate. */
     HEVC("video/hevc", 0.6),
-    // Later packages append AV1, APV, DV (E3) and PRORES (E4) here: the
-    // enum is persisted by NAME, so new constants are additive.
+
+    /**
+     * (WP 8.2, plan D10) Apple ProRes through the minimal LGPL FFmpeg (prores_ks), never MediaCodec.
+     * The MIME is an internal tag only (no MediaCodec encoder carries it): the planner resolves ProRes
+     * itself ([ExportPlanner]), the exporters pick [ProResMediaWriter], and the file is a .mov
+     * (MediaStore `video/quicktime`, [MediaPublish]). The settings' `profile` carries the
+     * [ProResProfile] id; the bitrate controls do not apply (the profile sets the rate).
+     * [relativeBitrate] only keeps the shared bitrate-table math defined; the size estimate is
+     * [ProResRates].
+     */
+    PRORES("video/x-prores-internal", 1.0),
+    // Later packages append AV1, APV and DV here: the enum is persisted by NAME, so new constants are additive.
 }
 
 /**
