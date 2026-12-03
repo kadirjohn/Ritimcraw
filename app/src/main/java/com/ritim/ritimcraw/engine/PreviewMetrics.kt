@@ -387,6 +387,20 @@ object PreviewMetrics {
                 lines += GpuParityRules.compositorParityLine(comp)
                 lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(comp, detail))
             }
+
+            // Leg 4f (feature-expansion WP 6.4): the DCP develop parity — the
+            // GPU chain's DCP_BLOCK vs developCpu with a profile, on one fixed
+            // synthetic frame + profile (no clip involved). Append-only; the
+            // develop chain's RGBA32F intermediates need the floatFbo gate.
+            if (!probe.contextOk || !probe.floatFboOk) {
+                lines += GpuParityRules.skippedDcpLine(
+                    if (!probe.contextOk) "no gles context" else "no EXT_color_buffer_float",
+                )
+            } else {
+                val (dcp, detail) = DcpParity.run()
+                lines += GpuParityRules.dcpParityLine(dcp)
+                lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(dcp, detail))
+            }
         } catch (e: IllegalStateException) {
             lines += "probe: native unavailable (${e.message})"
         } finally {

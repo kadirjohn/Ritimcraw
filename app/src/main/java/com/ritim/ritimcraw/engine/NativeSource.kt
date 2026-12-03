@@ -3381,6 +3381,18 @@ class NativeSource private constructor(
         @JvmStatic private external fun nativeCompositorDestroy(handle: Long)
         @JvmStatic private external fun nativeCompositorLastError(): String?
 
+        // ---- WP 6.4: the dcpParity case (jni_dcp.cpp; wrapper: DcpParity) ----
+        @JvmStatic private external fun nativeGlesDcpParity(sources: Array<String>): DoubleArray?
+        @JvmStatic private external fun nativeGlesDcpParityLastError(): String?
+
+        /** [ran, maxDiffLsb, mismatchCount, samples] (GlesParityResult.fromArray); null = JNI contract failure. */
+        internal fun jniGlesDcpParity(sources: Array<String>): DoubleArray? {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeGlesDcpParity(sources)
+        }
+
+        internal fun jniGlesDcpParityLastError(): String? = nativeGlesDcpParityLastError()
+
         private fun requireNative() {
             if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
         }

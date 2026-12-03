@@ -280,6 +280,8 @@ object GlesShaderValidator {
 
     private fun developFragmentProblems(s: String, out: MutableList<String>) {
         checkNoGlitter(s, "fused", out)
+        // The frozen parity harness keeps its device-proven text: no DCP block (WP 6.4).
+        if (s.contains("uDcpOn")) out += "the DCP block leaked into the fused parity pass"
         // The uniforms the pipeline looks up and sets. Names double as the
         // C++ lookup contract. Honest split: the gles/GlesPipeline.cpp parity
         // harness binds the stage 1-6 + uExposure/uTonemap/uOetf entries
@@ -389,6 +391,7 @@ object GlesShaderValidator {
     }
 
     private fun recoveryCompositeProblems(s: String, out: MutableList<String>) {
+        dcpProblems(s, out)
         recoveryRequire(s, out, "uniform highp sampler2D uSrc;", "the recovery PRE output on unit 1")
         for ((i, u) in listOf("uL0", "uL1", "uL2", "uL3").withIndex())
             recoveryRequire(s, out, "uniform highp sampler2DArray $u;", "block level $i on unit ${12 + i}")
@@ -414,6 +417,49 @@ object GlesShaderValidator {
         // A dynamic index into a sampler array is invalid on Adreno ES 3.00: every level is one
         // constant uniform, never indexed.
         if (Regex("""uL\d?\s*\[""").containsMatchIn(s)) out += "dynamic sampler array indexing is banned (Adreno ES 3.00)"
+    }
+
+    /**
+     * WP 6.4 DCP_BLOCK contract (GlesShaderSources kDcpBlock/kDcpHelpers): the uniform names are
+     * GpuDevelopPipeline.cpp's glGetUniformLocation lookups, the constants are rawedit's GPU layout
+     * (core/include/rawedit/Dcp.h kDcpGpu*), the math lines are rawedit::applyDcpCameraToWorking's order.
+     */
+    private val DCP_CONTRACT = listOf(
+        "uniform int uDcpOn;" to "the profile gate (0 = today's path)",
+        "uniform mat3 uDcpCamToProPhoto;" to "camera -> ProPhoto, transpose=GL_TRUE",
+        "uniform mat3 uDcpProPhotoToWorking;" to "ProPhoto -> working, transpose=GL_TRUE",
+        "uniform float uDcpEvGain;" to "2^BaselineExposureOffset",
+        "uniform int uDcpFlags;" to "table/look/tone bits",
+        "uniform ivec3 uDcpHsDims;" to "HueSatMap dims",
+        "uniform int uDcpHsEncoding;" to "HueSatMap value encoding",
+        "uniform ivec3 uDcpLookDims;" to "LookTable dims",
+        "uniform int uDcpLookEncoding;" to "LookTable value encoding",
+        "uniform int uDcpToneSize;" to "tone LUT entries",
+        "uniform highp sampler3D uHueSat;" to "HueSatMap texture, unit 2",
+        "uniform highp sampler3D uLook;" to "LookTable texture, unit 4",
+        "uniform highp sampler3D uToneLut;" to "tone LUT texture, unit 6",
+        "const int kDcpHuePad = ${GlesShaderSources.DCP_HUE_PAD};" to "rawedit::kDcpGpuHuePad",
+        "const float kDcpTexelCenter = ${GlesShaderSources.DCP_TEXEL_CENTER};" to "rawedit::kDcpGpuTexelCenter",
+        "const int kDcpToneRow = ${GlesShaderSources.DCP_TONE_ROW_WIDTH};" to "rawedit::kDcpGpuToneRowWidth",
+        "return vec3((hS + kDcpTexelCenter) / float(dims.x + kDcpHuePad)," to "u: hue-padded texel centres",
+        "(sS + kDcpTexelCenter) / float(dims.y)," to "v: saturation texel centres",
+        "(vS + kDcpTexelCenter) / float(dims.z));" to "w: value texel centres",
+        "s = min(s * e.y, max(s, 1.0));" to "SDK saturation scale",
+        "ivec3(i % kDcpToneRow, i / kDcpToneRow, 0)" to "tone entry i at (i % W, i / W)",
+        "vec3 p = uDcpCamToProPhoto * cam;" to "camera -> ProPhoto first",
+        "if ((uDcpFlags & 1) != 0) p = dcpHsvMap(p, 0);\n    p *= uDcpEvGain;\n" +
+            "    if ((uDcpFlags & 2) != 0) p = dcpHsvMap(p, 1);\n    if ((uDcpFlags & 4) != 0) p = dcpTone(p);\n" +
+            "    return uDcpProPhotoToWorking * p;" to
+            "the CPU order: HueSatMap -> gain -> look -> tone -> working",
+        "if (uDcpOn == 1) {" to "the application gate",
+    )
+
+    private fun dcpProblems(s: String, out: MutableList<String>) {
+        requireAll(s, out, DCP_CONTRACT)
+        // The profile replaces stage 6: its application follows the camera-matrix block.
+        val cam = s.indexOf("uCam2rgb * ")
+        val dcp = s.indexOf("if (uDcpOn == 1) {")
+        if (cam >= 0 && dcp >= 0 && dcp < cam) out += "the DCP application must follow the camera-matrix block"
     }
 
     /** Stages 1-6's uniform declarations (the PRE pass set; the fused pass's own text). */
@@ -1321,6 +1367,7 @@ object GlesShaderValidator {
      */
     private fun developFragmentPreProblems(s: String, out: MutableList<String>) {
         checkNoGlitter(s, "PRE", out)
+        dcpProblems(s, out)
         for (u in kDevelopPreUniformDecls) {
             if (!s.contains(u)) {
                 out += "missing `$u` (the C++ session sets it)"

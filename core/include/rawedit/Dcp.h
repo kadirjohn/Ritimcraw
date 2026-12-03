@@ -330,4 +330,46 @@ private:
     std::list<std::pair<Key, std::shared_ptr<const DcpRenderParams>>> entries_; // MRU first
 };
 
+// ---- GPU texture layout (WP 6.4, the GPU develop twin) ----
+//
+// The ONE source of the texture-coordinate constants. The GLSL DCP block
+// (app GlesShaderSources.kt, DCP_* constants) prints the same values and
+// the app test DcpShaderTest reads these three lines to lock them; the
+// native uploads (GpuDevelopPipeline) pack with the functions below.
+//
+// HSV tables (HueSatMap, LookTable) ride an RGBA16F 3D texture, texel =
+// (hueShiftDeg, satScale, valScale, 0): width hueDiv + kDcpGpuHuePad (the
+// hue-0 column copied after the last one, so the hardware trilinear
+// crosses the hue wrap seam with no wrap mode), height satDiv, depth
+// valDiv (1 when the table has no value axis). GL_LINEAR + CLAMP_TO_EDGE.
+// A table position (hS, sS, vS) — applyHueSatMapProPhoto's scaled indices
+// — samples at
+//   u = (hS + kDcpGpuTexelCenter) / (hueDiv + kDcpGpuHuePad)
+//   v = (sS + kDcpGpuTexelCenter) / satDiv
+//   w = (vS + kDcpGpuTexelCenter) / valDiv
+// i.e. on texel centres, so GL_LINEAR's weights are the CPU's fractions.
+constexpr int kDcpGpuHuePad = 1;
+constexpr float kDcpGpuTexelCenter = 0.5f;
+// The tone LUT (kDcpToneLutSize entries) rides an R32F texture
+// kDcpGpuToneRowWidth texels wide, read with texelFetch and interpolated
+// in-shader exactly like applyRgbTone: entry i sits at (i % W, i / W).
+constexpr int kDcpGpuToneRowWidth = 64;
+
+struct DcpGpuTexture {
+    int width = 0, height = 0, depth = 0;
+    int channels = 0;          // 4 (HSV tables) or 1 (tone LUT)
+    std::vector<float> texels; // x fastest, then y, then z
+    bool empty() const { return texels.empty(); }
+};
+
+// Empty when applyHueSatMapProPhoto would skip the table (empty, satDiv < 2,
+// valDiv < 1, short data).
+DcpGpuTexture dcpGpuPackHsvTable(const HsvTable&);
+// Empty when applyRgbTone would skip the LUT (fewer than 2 entries).
+DcpGpuTexture dcpGpuPackToneLut(const std::vector<float>& toneLut);
+// The shader's texture coordinate (the formula above) for HSV h in [0, 6),
+// the lookup saturation sLook = min(s, 1) and the lookup value vLook (the
+// clamped, possibly sRGB-encoded V) — the CPU reference of the GLSL text.
+void dcpGpuHsvCoord(const HsvTable&, float h, float sLook, float vLook, float uvw[3]);
+
 } // namespace rawedit
