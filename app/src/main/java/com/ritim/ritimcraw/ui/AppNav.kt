@@ -569,6 +569,11 @@ fun AppNav(
                 pngWriter = BitmapPngWriter(),
                 lutPathFor = { id -> stores.luts.pathFor(id) },
             ),
+            // WP 9.4: the still arm — JPEG / Ultra HDR JPEG through the
+            // still rendition service (same LUT resolution as the photo arm).
+            still = com.ritim.ritimcraw.export.StillExporter(
+                lutPathFor = { id -> stores.luts.pathFor(id) },
+            ),
             // Timeline export (TL-EX): the timeline arm — walks the
             // queued project snapshot clip by clip (trims/splits/order,
             // black for gaps and skipped clips, frame-nearest fps
@@ -4000,17 +4005,21 @@ fun AppNav(
                             queueKick += 1
                             enqueueFeedback()
                         },
-                        // ---- Frame Picker (RAW-11) ----
-                        // Develops the transport's CURRENT frame as a photo
-                        // (PNG) through the SAME serial queue. The grade
-                        // snapshot is taken at queue time, exactly like
-                        // onExport: separate = false carries the clip's
-                        // CURRENT grade (the photo matches the preview),
-                        // separate = true carries a FRESH neutral grade
-                        // (the clip's own grade is untouched). The frame
-                        // index is the editor's 0-based transport position.
-                        onDevelopPhoto = { frameIndex, separate ->
+                        // ---- Photo export sheet (RAW-11 Frame Picker -> WP 9.4) ----
+                        // Exports the transport's CURRENT frame through the
+                        // SAME serial queue in the sheet's format. The grade
+                        // snapshot is taken at queue time: separate = false
+                        // carries the clip's CURRENT grade (the photo matches
+                        // the preview), separate = true a FRESH neutral grade.
+                        // PNG = the RAW-11 photo job; JPEG / Ultra HDR = a
+                        // PHOTO job with the still marker (StillExporter);
+                        // DNG = the single-frame DNG job at this frame.
+                        onExportPhoto = { frameIndex, request ->
                             val display = stores.sources.get(r.sourceId)?.displayName
+                            val dng = request.format == com.ritim.ritimcraw.export.PhotoExportFormat.DNG
+                            val separate = request.separate && !dng
+                            val still = request.stillSettings()
+                            val target = if (dng) Target.DNG else Target.PHOTO
                             val v2Snapshot = if (separate) null else stores.grades.getV2(r.sourceId)
                                 ?.takeIf { com.ritim.ritimcraw.export.ExportStore.chainWireFor(it) != null }
                             stores.exports.add(
@@ -4021,23 +4030,23 @@ fun AppNav(
                                         stores.grades.get(r.sourceId),
                                         separate,
                                     ),
-                                    target = Target.PHOTO,
+                                    target = target,
                                     state = State.QUEUED,
                                     frameIndex = frameIndex,
                                     outputName = display?.takeIf { it.isNotBlank() }
-                                        ?.let { ExportQueue.displayOutputName(it, Target.PHOTO) },
+                                        ?.let { ExportQueue.displayOutputName(it, target, still = still) },
                                     // Manual rotation snapshot at queue time
                                     // (§5, the grade-snapshot rule).
                                     manualRotationDeg = manualRotation,
                                     // Render backend snapshot at queue time
                                     // (GPU deliverable F, §10) — the photo
-                                    // develop path renders on the CPU
-                                    // reference regardless; the snapshot
-                                    // keeps the job's record honest about
-                                    // what the picker held.
+                                    // paths render on the CPU reference
+                                    // regardless; the snapshot keeps the
+                                    // job's record honest.
                                     renderBackend = renderBackend,
                                     snapshotChainWire = com.ritim.ritimcraw.export.ExportStore.chainWireFor(v2Snapshot),
                                     snapshotV2 = v2Snapshot,
+                                    still = still,
                                 )
                             )
                             exportJobs = stores.exports.all()

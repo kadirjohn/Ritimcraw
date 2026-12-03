@@ -55,7 +55,7 @@ class RitimSheetSourceGuardTest {
             // Library editor (clip editor) sheets: the export panel keeps its own
             // anchored/paged layout and the editor sheets sit on the colour tabs
             // owned by other work packages; not migrated in WP 2.1.
-            "ClipEditorScreen.kt" to 2,
+            "ClipEditorScreen.kt" to 1,
             "EditorTopBar.kt" to 3,
         )
         val found = mutableMapOf<String, Int>()

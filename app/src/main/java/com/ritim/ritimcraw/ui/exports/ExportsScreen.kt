@@ -870,7 +870,11 @@ private fun ExportJobCard(
                             R.string.exports_format_cinema_dng
                         } else when (job.target) {
                             Target.DNG -> R.string.exports_format_dng
-                            Target.PHOTO -> R.string.exports_format_photo
+                            Target.PHOTO -> when (job.still?.format) {
+                                com.ritim.ritimcraw.export.StillFormat.JPEG -> R.string.exports_format_jpeg
+                                com.ritim.ritimcraw.export.StillFormat.ULTRA_HDR -> R.string.exports_format_ultra_hdr
+                                null -> R.string.exports_format_photo
+                            }
                             Target.MP4 -> R.string.exports_format_mp4
                             Target.LINEAR -> R.string.exports_format_dng_linear
                         }
@@ -980,7 +984,11 @@ private fun DoneJobCard(
                                     R.string.exports_format_cinema_dng
                                 } else when (job.target) {
                                     Target.DNG -> R.string.exports_format_dng
-                                    Target.PHOTO -> R.string.exports_format_photo
+                                    Target.PHOTO -> when (job.still?.format) {
+                                        com.ritim.ritimcraw.export.StillFormat.JPEG -> R.string.exports_format_jpeg
+                                        com.ritim.ritimcraw.export.StillFormat.ULTRA_HDR -> R.string.exports_format_ultra_hdr
+                                        null -> R.string.exports_format_photo
+                                    }
                                     Target.MP4 -> R.string.exports_format_mp4
                                     Target.LINEAR -> R.string.exports_format_dng_linear
                                 }
