@@ -27,8 +27,8 @@ fun interface GraphicsSpriteSource {
  * sprites composite in display light after the output transform, graphics white at
  * BT.2408 reference white (PQ signal [pqWhite], HLG signal [hlgWhite]; SDR 1.0).
  *
- * Unused by default: the exporter still passes null until titles exist (WP 5.3), so
- * delivery bytes are unchanged. A refused native call (sizes do not match) skips that
+ * Created only for a plan with titles (WP 5.3, [TitleGraphicsSource]); every other export
+ * passes null, so its delivery bytes are unchanged. A refused native call (sizes do not match) skips that
  * sprite and leaves the frame as it was.
  */
 class NativeGraphicsOverStage(
