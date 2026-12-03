@@ -1154,6 +1154,10 @@ class TimelineMp4Exporter(
         films: FilmRunTables,
         stabAnalyses: Map<String, String?>,
         output: LayeredOutput,
+        /** (WP 9.1) The stage the executor ends at (a still captures its working frame there). */
+        stage: ProjectStageSession = projectStage,
+        /** (WP 9.1) False = no title graphics pass (a still capture has no delivery frame to draw on). */
+        titles: Boolean = true,
     ): LayeredRun {
         val slots = LayeredFrameExecutor.slotsNeeded(plan)
         val compositor = try {
@@ -1190,10 +1194,10 @@ class TimelineMp4Exporter(
             plan = plan,
             sessions = sessions,
             compositor = compositor,
-            stage = projectStage,
+            stage = stage,
             output = output,
             // (WP 5.3) The title graphics pass: only a plan with titles gets one (no titles = null, untouched).
-            graphics = titleRasterizer?.takeIf { plan.titles.isNotEmpty() }?.let { r ->
+            graphics = titleRasterizer?.takeIf { titles && plan.titles.isNotEmpty() }?.let { r ->
                 NativeGraphicsOverStage(output.delivery, TitleGraphicsSource(plan, r, stageLog))
             },
             frameCache = LayerFrameCache(),
@@ -1201,6 +1205,70 @@ class TimelineMp4Exporter(
             postComposite = post,
         )
         return LayeredRun(executor, compositor, sessions)
+    }
+
+    /**
+     * WP 9.1 (docs/FEATURE_EXPANSION_PLAN.md, [StillRenditionService]): output frame [outputFrame] of the
+     * timeline snapshot [ref] as ONE working frame plus the arguments of its project stage. The layered
+     * executor's own walk (develop, clip chain, clip film, POST_CLIP, compositor, POST_COMPOSITE) runs and is
+     * stopped at the project stage ([StillStageCapture]), so the still's SDR and HDR renditions are both
+     * produced from this one frame. Every project goes through the layered executor here — LEGACY
+     * ([RenderPathSelector]) is the byte-identity guard of the movie export, and a single-layer plan is the
+     * executor's one-layer case. Titles and captions are not drawn on stills (no delivery frame exists at
+     * the capture point). Engine thread only (the [export] contract); the frame owns the run's film tables
+     * until it is closed.
+     */
+    internal fun renderStillWorking(
+        ref: TimelineRef,
+        outputFrame: Int,
+        stabAnalyses: Map<String, String?> = emptyMap(),
+    ): StillWorkingFrame {
+        val project = try {
+            TimelineStore.parseTimeline(ref.projectJson)
+        } catch (e: IllegalArgumentException) {
+            throw IllegalStateException(
+                kotlinMessage("plan", "the timeline snapshot could not be read", "export the still again from the timeline", e.message),
+            )
+        }
+        val plan = TimelineRenderPlan.build(project, TimelineSourceFacts(sources(), fpsMeasured, frameCount))
+        if (plan.totalFrames <= 0) {
+            throw IllegalStateException(
+                kotlinMessage("plan", "the timeline resolves to zero frames (no video clips)", "place a clip on the video track, then retry"),
+            )
+        }
+        val i = outputFrame.coerceIn(0, plan.totalFrames - 1)
+        stageLog?.invoke("timeline still: frame=$i path=${RenderPathSelector.select(project)} — layered executor, stopped at the project stage")
+        val library = gradeLibrary()
+        val sp = TimelineColorParams.layeredStagePlan(project, plan, library, lutPathFor)
+            ?: throw IllegalStateException(kotlinMessage("plan", "the still's project stage could not be planned", "retry the export"))
+        sp.notes.forEach { stageLog?.invoke("timeline still $it") }
+        val films = FilmRunTables(filmLuts, projectStage) { note -> stageLog?.invoke("timeline still $note") }
+        try {
+            val capture = StillStageCapture(projectStage)
+            val layered = openLayered(
+                plan, project, library, films, stabAnalyses,
+                LayeredOutput(sp.chainWire, sp.film?.let { films.args(it) }, HdrDelivery.NONE),
+                stage = capture, titles = false,
+            )
+            val outcome = try {
+                layered.renderOutputFrame(i)
+            } finally {
+                layered.close()
+            }
+            val got = capture.captured
+            if (outcome is LayeredFrameOutcome.Failed || got == null) {
+                val why = (outcome as? LayeredFrameOutcome.Failed)?.reason ?: "the project stage was not reached"
+                throw IllegalStateException(kotlinMessage("compose", "output frame $i could not be composed ($why)", "retry the export"))
+            }
+            return StillWorkingFrame(
+                got.working, plan.width, plan.height, got.chainWire, got.film, got.displayEncode, got.frameIndex,
+                orientationDeg = 0,
+                onClose = { films.close() },
+            )
+        } catch (e: Throwable) {
+            films.close()
+            throw e
+        }
     }
 
     /**
