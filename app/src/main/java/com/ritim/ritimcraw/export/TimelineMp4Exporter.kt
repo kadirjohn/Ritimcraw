@@ -230,7 +230,7 @@ class TimelineMp4Exporter(
      * default is the EMPTY graph — no stage runs, the frames are
      * byte-identical to before (the timeline preview walks the same graph).
      */
-    private val renderGraph: RenderGraph = RenderGraph.IDENTITY,
+    renderGraph: RenderGraph = RenderGraph.IDENTITY,
     /**
      * (WP 3.2) The STILL decode seam: an IMAGE source decoded UPRIGHT (EXIF
      * applied once, docs/STILL_CLIPS.md) and sized to cover the export canvas
@@ -281,7 +281,22 @@ class TimelineMp4Exporter(
     private val decoderAllocator: DecoderAllocator = DecoderAllocator(),
     /** (WP 8.2) The writer of a job whose settings pick [ExportCodec.PRORES] (the .mov writer). */
     private val proResWriterFactory: () -> Mp4MediaWriter = { ProResMediaWriter() },
+    /**
+     * (WP 11.3) Opens the ML denoiser of a job whose [ExportJob.mlDenoise] is set: the quality mode's
+     * [com.ritim.ritimcraw.ml.MlDenoiseStage] goes FIRST in the POST_CLIP slot of the selected clips for that
+     * run only. Null (JVM default) = the mode cannot run; the report says so and the frames are unchanged.
+     */
+    private val mlDenoiser: com.ritim.ritimcraw.ml.MlDenoiseOpener? = null,
 ) {
+
+    /** The constructor's graph: every run without the ML quality mode walks exactly this. */
+    private val baseGraph: RenderGraph = renderGraph
+
+    /**
+     * The graph of the run in progress — [baseGraph], or [baseGraph] + the job's ML stage. Set and reset
+     * INSIDE the engine-thread block of [export], so a still render queued behind it never sees a job's stage.
+     */
+    @Volatile private var activeGraph: RenderGraph = renderGraph
 
     /**
      * Exports the job's timeline as an MP4 at [out]. Returns the updated
@@ -341,10 +356,14 @@ class TimelineMp4Exporter(
                 stabAnalyses[sourceId] = imageAnalysisFor(sourceId)
             }
         }
+        // (WP 11.3) The ML quality mode: one stage per run, opened lazily on the engine thread.
+        val mlSettings = job.mlDenoise?.takeIf { !it.isIdentity }
+        val mlStage = if (mlSettings == null) null else mlDenoiser?.let { com.ritim.ritimcraw.ml.MlDenoiseStage(it, mlSettings) }
         val startedNs = System.nanoTime()
         val outcome: Result<Unit> = suspendCoroutine { cont ->
             try {
                 engine.execute {
+                    activeGraph = com.ritim.ritimcraw.ml.MlDenoiseStage.graph(baseGraph, mlSettings, mlStage)
                     val res = try {
                         while (true) {
                             try {
@@ -378,6 +397,9 @@ class TimelineMp4Exporter(
                     } catch (e: Throwable) {
                         ExportStaging.discard(partial)
                         Result.failure<Unit>(e)
+                    } finally {
+                        activeGraph = baseGraph
+                        mlStage?.close()
                     }
                     cont.resume(res)
                 }
@@ -401,11 +423,19 @@ class TimelineMp4Exporter(
                 job.copy(
                     state = State.DONE,
                     detail = out.name,
-                    report = run?.plan?.let { ExportReport.from(it, run, out.length().takeIf { n -> n > 0 }, wallMs) },
+                    report = run?.plan?.let { ExportReport.from(it, run, out.length().takeIf { n -> n > 0 }, wallMs) }
+                        ?.let { r -> if (mlSettings == null) r else withMl(r, mlStage) },
                 )
             },
             onFailure = { e -> job.copy(state = State.FAILED, detail = e.message) },
         )
+    }
+
+    /** (WP 11.3) [r] with the ML quality mode's record: backend + delegated ops, or why it did not run. */
+    private fun withMl(r: ExportReport, stage: com.ritim.ritimcraw.ml.MlDenoiseStage?): ExportReport {
+        if (stage == null) return r.copy(mlNote = "no ML runtime is wired in this build")
+        val ml = stage.run() ?: return r.copy(mlNote = "no frame reached the selected clips")
+        return r.copy(mlBackend = ml.backend, mlDelegatedOps = ml.delegatedOps, mlTotalOps = ml.totalOps, mlNote = ml.note)
     }
 
     /** One whole-pipeline attempt: plan, walk, encode, finish, release. */
@@ -897,7 +927,7 @@ class TimelineMp4Exporter(
                             }
                             // (WP 3.5) Skip the stage plumbing entirely for the
                             // empty graph (no per-frame wrapper either).
-                            val stagesActive = !renderGraph.isIdentityFor(entry.clipId)
+                            val stagesActive = !activeGraph.isIdentityFor(entry.clipId)
                             for (f in entry.sourceFrames) {
                                 if (stabFailed) {
                                     // The entry's frames render black: the
@@ -933,8 +963,9 @@ class TimelineMp4Exporter(
                                             stageLog?.invoke("timeline film: clip=${entry.clipId} the film stage failed — rendered without it")
                                         }
                                         if (w != null && stagesActive) {
-                                            renderGraph.runPostClip(
-                                                entry.clipId, StageFrame.Working16(w, gi?.width ?: 0, gi?.height ?: 0),
+                                            activeGraph.runPostClip(
+                                                entry.clipId,
+                                                StageFrame.Working16(w, dims?.first ?: gi?.width ?: 0, dims?.second ?: gi?.height ?: 0),
                                             )
                                         }
                                         lastFrame = if (w == null) -1 else f
@@ -950,8 +981,8 @@ class TimelineMp4Exporter(
                                             working, placement.bufferWidth, placement.bufferHeight,
                                             placement, canvas, plan.width, plan.height, projectStage.blackCode,
                                         )
-                                        if (stagesActive && renderGraph.compositeStages.any { !it.isIdentity }) {
-                                            renderGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height))
+                                        if (stagesActive && activeGraph.compositeStages.any { !it.isIdentity }) {
+                                            activeGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height))
                                         }
                                         true
                                     }
@@ -1036,7 +1067,7 @@ class TimelineMp4Exporter(
                                         // POST_CLIP: once per DECODED frame (the
                                         // cached buffer below already carries it).
                                         val gi = geometry[entry.sourceId]
-                                        renderGraph.runPostClip(
+                                        activeGraph.runPostClip(
                                             entry.clipId,
                                             StageFrame.Rgb888(rendered, gi?.width ?: 0, gi?.height ?: 0),
                                         )
@@ -1063,12 +1094,12 @@ class TimelineMp4Exporter(
                                     )
                                     buf
                                 }
-                                val scaled = if (stagesActive && renderGraph.compositeStages.any { !it.isIdentity }) {
+                                val scaled = if (stagesActive && activeGraph.compositeStages.any { !it.isIdentity }) {
                                     // POST_COMPOSITE mutates in place: never the
                                     // cached decode (the fill seam's same-size
                                     // fast path can hand the input back).
                                     val target = if (composed === rgb) composed.copyOf() else composed
-                                    renderGraph.runPostComposite(StageFrame.Rgb888(target, plan.width, plan.height))
+                                    activeGraph.runPostComposite(StageFrame.Rgb888(target, plan.width, plan.height))
                                     target
                                 } else {
                                     composed
@@ -1185,8 +1216,8 @@ class TimelineMp4Exporter(
         val sessions = ExportLayerSessions(
             project, library, films, stabAnalyses, plan.width, plan.height, isEnc, streamOf, allocation,
         )
-        val post: ((ShortArray) -> Unit)? = if (renderGraph.compositeStages.any { !it.isIdentity }) {
-            { canvas -> renderGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height)) }
+        val post: ((ShortArray) -> Unit)? = if (activeGraph.compositeStages.any { !it.isIdentity }) {
+            { canvas -> activeGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height)) }
         } else {
             null
         }
@@ -1406,8 +1437,8 @@ class TimelineMp4Exporter(
                     stageLog?.invoke("timeline film: clip=$clipId the film stage failed — rendered without it")
                 }
             }
-            if (renderGraph.postClip(clipId).any { !it.isIdentity }) {
-                renderGraph.runPostClip(clipId, StageFrame.Working16(w, info.width, info.height))
+            if (activeGraph.postClip(clipId).any { !it.isIdentity }) {
+                activeGraph.runPostClip(clipId, StageFrame.Working16(w, info.width, info.height))
             }
             return LayerFrame(
                 w, info.width, info.height,
@@ -1438,8 +1469,8 @@ class TimelineMp4Exporter(
             } ?: return null
             val n = raster.width * raster.height * 3
             val rgb = raster.rgb.copyOf(n)
-            if (renderGraph.postClip(clipId).any { !it.isIdentity }) {
-                renderGraph.runPostClip(clipId, StageFrame.Rgb888(rgb, raster.width, raster.height))
+            if (activeGraph.postClip(clipId).any { !it.isIdentity }) {
+                activeGraph.runPostClip(clipId, StageFrame.Rgb888(rgb, raster.width, raster.height))
             }
             val working = projectStage.displayToWorking(rgb) ?: return null
             return LayerFrame(working, raster.width, raster.height, raster.sourceFrame)
@@ -1618,10 +1649,10 @@ class TimelineMp4Exporter(
             }
             return done
         }
-        val clipStagesActive = renderGraph.postClip(entry.clipId).any { !it.isIdentity }
+        val clipStagesActive = activeGraph.postClip(entry.clipId).any { !it.isIdentity }
         val base = if (clipStagesActive) raster.rgb.copyOf() else raster.rgb
         if (clipStagesActive) {
-            renderGraph.runPostClip(entry.clipId, StageFrame.Rgb888(base, raster.width, raster.height))
+            activeGraph.runPostClip(entry.clipId, StageFrame.Rgb888(base, raster.width, raster.height))
         }
         val placement = TransformMath.place(
             transforms[entry.clipId] ?: ClipTransform.DEFAULT,
@@ -1633,8 +1664,8 @@ class TimelineMp4Exporter(
         CanvasCompositor.composeRgb888(
             base, raster.width, raster.height, placement, composed, plan.width, plan.height, plan.backgroundRgb,
         )
-        if (renderGraph.compositeStages.any { !it.isIdentity }) {
-            renderGraph.runPostComposite(StageFrame.Rgb888(composed, plan.width, plan.height))
+        if (activeGraph.compositeStages.any { !it.isIdentity }) {
+            activeGraph.runPostComposite(StageFrame.Rgb888(composed, plan.width, plan.height))
         }
         if (hdr) {
             // (WP 5.9) Display-referred still -> working (inverse OETF) -> the stage at the delivery, once.

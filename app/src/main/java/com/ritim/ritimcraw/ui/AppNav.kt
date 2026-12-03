@@ -573,6 +573,10 @@ fun AppNav(
             // still rendition service (same LUT resolution as the photo arm).
             still = com.ritim.ritimcraw.export.StillExporter(
                 lutPathFor = { id -> stores.luts.pathFor(id) },
+                // WP 11.3: ML noise reduction on the still's working frame (the installed model).
+                mlDenoiser = com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
+                    com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
+                ),
             ),
             // Timeline export (TL-EX): the timeline arm — walks the
             // queued project snapshot clip by clip (trims/splits/order,
@@ -707,6 +711,10 @@ fun AppNav(
                         com.ritim.ritimcraw.film.FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)),
                     ).lookup(packId, pairCode)
                 },
+                // (WP 11.3) The ML quality mode's denoiser (a job with mlDenoise only).
+                mlDenoiser = com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
+                    com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
+                ),
                 // (WP 5.3) Title clips: laid out and rasterized on the platform text stack (bundled
                 // Inter), composited over the delivery signal at graphics white. Used only by a
                 // project with titles; every other export never touches it.
@@ -3488,7 +3496,21 @@ fun AppNav(
                 val snapshotStore = remember(lease) {
                     com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.store(lease.timeline, { gradeLibrary })
                 }
+                // WP 11.3 (c): Light mode's one-shot ML preview through the timeline exporter's still path.
+                val mlPreviewRunner = remember(queue) {
+                    queue.timeline?.let { exporter ->
+                        com.ritim.ritimcraw.ml.MlPreviewRunner(
+                            exporter,
+                            com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
+                                com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
+                            ),
+                        )
+                    }
+                }
                 TimelineScreen(
+                    mlPreview = mlPreviewRunner?.let { runner ->
+                        { p, frame, strength, modelId -> runner.run(p, frame, strength, modelId) }
+                    },
                     store = snapshotStore,
                     sources = sources,
                     metadata = stores.metadata,
@@ -3592,7 +3614,7 @@ fun AppNav(
                     // the projects model lands later), so the honest
                     // name is the localized screen title, used for the
                     // output file name and the row label.
-                    onExportTimeline = { unfrozen ->
+                    onExportTimeline = { unfrozen, selectedClipId ->
                         val title = timelineTitleText
                         // WP 5.1: clips added in this session take their
                         // grade snapshot now, so the queued job renders
@@ -3605,6 +3627,10 @@ fun AppNav(
                         snapshotStore.save(project)
                         timelineBinding.flushLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.EXPORT_START)
                         val exportSettings = ExportSettingsPrefs.load(context)
+                        // WP 11.3: the sheet's ML quality mode, snapshotted now (null = off / no model).
+                        val mlDenoise = com.ritim.ritimcraw.ml.MlDenoisePrefs.load(context).videoSettings(
+                            com.ritim.ritimcraw.ml.MlDenoisePrefs.installedModelId(context), selectedClipId,
+                        )
                         val enqueue: (com.ritim.ritimcraw.data.timeline.TimelineProject) -> Unit = { queued ->
                         stores.exports.add(
                             ExportJob(
@@ -3626,6 +3652,7 @@ fun AppNav(
                                 // preset when none), snapshotted now like the
                                 // grade. The DONE row reports what was made.
                                 settings = exportSettings,
+                                mlDenoise = mlDenoise,
                             )
                         )
                         exportJobs = stores.exports.all()
@@ -4047,6 +4074,8 @@ fun AppNav(
                                     snapshotChainWire = com.ritim.ritimcraw.export.ExportStore.chainWireFor(v2Snapshot),
                                     snapshotV2 = v2Snapshot,
                                     still = still,
+                                    // WP 11.3: ML noise reduction rides only on a still job.
+                                    mlDenoise = request.mlDenoise?.takeIf { still != null },
                                 )
                             )
                             exportJobs = stores.exports.all()

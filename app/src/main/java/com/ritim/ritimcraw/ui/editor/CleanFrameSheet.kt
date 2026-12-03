@@ -96,6 +96,13 @@ internal fun CleanFrameSheet(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(stringResource(R.string.stack_sheet_output), style = MaterialTheme.typography.bodyMedium)
+                // WP 11.3: no ML control here on purpose — the stacked DNG is CFA RAW (no developed pixels to
+                // denoise, and the merge is the noise reduction); the note says where ML NR applies.
+                Text(
+                    stringResource(R.string.ml_nr_stack_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Spacer(Modifier.height(16.dp))
                 Button(
                     onClick = { onStart(frameCount, robustnessFor(protection)) },

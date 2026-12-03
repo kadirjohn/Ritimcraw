@@ -90,7 +90,7 @@ class ExportQueue(
      * value is (the marker owns the routing, the target is just the
      * persisted format).
      */
-    private val timeline: TimelineMp4Exporter? = null,
+    internal val timeline: TimelineMp4Exporter? = null,
     /**
      * (Export foreground, owner finding 2026-11-14: Android froze the
      * process mid-export once backgrounded) the foreground-priority seam,
