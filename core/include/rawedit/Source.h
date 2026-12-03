@@ -21,8 +21,8 @@
 
 namespace rawedit {
 
-// Defined in Source.cpp; Source owns one instance.
-struct SourceImpl;
+// Abstract backend owned by Source (defined in SourceBackend.h).
+class SourceBackend;
 
 enum class CfaPattern {
     RGGB,
@@ -140,6 +140,33 @@ struct NoiseProfile {
     float o[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
+// Missing-slot policy for a DNG/CinemaDNG sequence (feature-expansion WP 7.1).
+enum class GapPolicy {
+    Hold,
+    Black
+};
+
+// Supplies per-frame POSIX file descriptors to a DNG sequence Source.
+// Callers (e.g. Android SAF bridge or desktop path provider) return a fresh
+// caller-owned fd from openFrame(i) — Source closes it after reading — or -1
+// when the file is missing.
+struct FrameFileProvider {
+    virtual ~FrameFileProvider() = default;
+    virtual size_t count() const = 0;
+    virtual int openFrame(size_t i) = 0;          // caller-owned fd; -1 = missing file
+    virtual int64_t frameNumber(size_t i) const = 0;
+};
+
+// Timing and slot-to-file mapping for a DNG/CinemaDNG sequence.
+// slotToFile[slot] is the FrameFileProvider index for that timeline slot, or
+// -1 when the slot is missing (handled per `gaps`). When slotToFile is empty,
+// slots map 1:1 onto [0, provider->count()).
+struct DngSequenceSpec {
+    double fps = 24.0;
+    GapPolicy gaps = GapPolicy::Hold;
+    std::vector<int32_t> slotToFile;
+};
+
 class Source {
 public:
     // Opens a MCRAW container from a POSIX file descriptor. The descriptor is
@@ -149,6 +176,16 @@ public:
 
     // Convenience overload for paths (desktop CLI, tests).
     static Result<std::unique_ptr<Source>> open(const std::string& path);
+
+    // Opens a DNG/CinemaDNG frame sequence backed by a FrameFileProvider
+    // (feature-expansion WP 7.1).
+    static Result<std::unique_ptr<Source>> openDngSequence(
+        std::unique_ptr<FrameFileProvider> provider,
+        const DngSequenceSpec& spec);
+
+    // Wraps a pre-constructed SourceBackend (used by custom/extended backends
+    // such as WP 7.2 DngReader / WP 7.4 prefetcher and tests).
+    static std::unique_ptr<Source> fromBackend(std::unique_ptr<SourceBackend> backend);
 
     ~Source();
 
@@ -209,8 +246,8 @@ public:
     NoiseProfile noiseProfile(size_t i) const;
 
 private:
-    Source() = default;
-    SourceImpl* mImpl = nullptr;
+    explicit Source(std::unique_ptr<SourceBackend> backend);
+    std::unique_ptr<SourceBackend> mBackend;
 };
 
 // Parses a motioncam sensor arrangement string ("rggb", "grbg", "gbrg",
