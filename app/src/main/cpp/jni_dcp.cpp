@@ -163,7 +163,8 @@ jobjectArray packDcpProbe(JNIEnv* env, const rawedit::DcpProfile& p) {
 
 extern "C" {
 
-// [ran, maxDiffLsb (8-bit), mismatchCount, samples]; ran = 0 with the detail
+// [ran, maxDiffLsb (8-bit), mismatchCount, samples, sumAbsDiff (8-bit)]; the
+// fifth value (WP 13.1) gives the suite its mean error. ran = 0 with the detail
 // in nativeGlesDcpParityLastError when a GPU step failed. nullptr = a JNI
 // contract failure (wrong source count / OOM), detail set too.
 JNIEXPORT jdoubleArray JNICALL
@@ -199,7 +200,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesDcpParity(JNIEnv* env, jc
     auto params = cache.get("dcp-parity", profile(sc.meta), sc.meta,
                             rawedit::dcpWhiteForGrade(true, 5600.0f, 0.0f), opt);
 
-    double out[4] = {0.0, 0.0, 0.0, 0.0};
+    double out[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
     if (!params) {
         tDcpParityDetail = "dcp parity: profile solve failed — " + params.detail;
     } else {
@@ -233,23 +234,26 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesDcpParity(JNIEnv* env, jc
         if (gpu.ok && gpu.rgb888.size() == samples && img.rgb.size() == samples) {
             int maxDiff = 0;
             long long mismatch = 0;
+            long long sumAbs = 0;
             for (size_t i = 0; i < samples; ++i) {
                 const int cpu = toByte(rawedit::linearToRec709(img.rgb[i]));
                 const int d = std::abs(cpu - static_cast<int>(gpu.rgb888[i]));
                 if (d != 0) ++mismatch;
+                sumAbs += d;
                 maxDiff = std::max(maxDiff, d);
             }
             out[0] = 1.0;
             out[1] = maxDiff;
             out[2] = static_cast<double>(mismatch);
             out[3] = static_cast<double>(samples);
+            out[4] = static_cast<double>(sumAbs);
         } else if (gpu.ok) {
             tDcpParityDetail = "dcp parity: output size mismatch";
         }
     }
-    jdoubleArray result = env->NewDoubleArray(4);
+    jdoubleArray result = env->NewDoubleArray(5);
     if (result == nullptr) return nullptr;
-    env->SetDoubleArrayRegion(result, 0, 4, out);
+    env->SetDoubleArrayRegion(result, 0, 5, out);
     return result;
 }
 

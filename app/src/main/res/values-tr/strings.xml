@@ -998,6 +998,11 @@
     <string name="settings_capability_not_measured">Henüz ölçülmedi</string>
     <string name="settings_capability_decoders_none">Eşzamanlı çözücü: ölçülmedi (önizleme %1$d varsayar)</string>
     <string name="settings_capability_no_gl">Bu cihazda GL bağlamı yok (yalnız CPU yolları)</string>
+    <string name="settings_gpu_parity_section">GPU paritesi</string>
+    <string name="settings_gpu_parity_not_run">Henüz çalıştırılmadı. GPU birleştiriciyi, geçişleri ve DCP develop\'u CPU referanslarıyla karşılaştırır (yaklaşık bir saniye).</string>
+    <string name="settings_gpu_parity_run">Çalıştır</string>
+    <string name="settings_gpu_parity_running">Çalışıyor…</string>
+    <string name="settings_gpu_parity_copy">GPU parite raporunu kopyala</string>
     <string name="settings_codec_measure_summary_drift">VBR sapması: ortanca %1$s%% · en yüksek %2$s%%</string>
     <string name="settings_codec_measure_summary_uncapped">Tavan üstü bitrate kabulü: %2$d denemeden %1$d</string>
     <string name="settings_codec_measure_summary_rejected">Configure redleri: %1$d / %2$d</string>

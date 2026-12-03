@@ -29,6 +29,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +48,9 @@ import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.engine.CodecNames
 import com.ritim.ritimcraw.engine.CodecReport
 import com.ritim.ritimcraw.engine.DeviceCapabilityProfile
+import com.ritim.ritimcraw.engine.GpuParitySuite
+import com.ritim.ritimcraw.engine.ParitySuiteReport
+import com.ritim.ritimcraw.engine.ParityVerdict
 import com.ritim.ritimcraw.engine.LayerBudget
 import com.ritim.ritimcraw.export.CodecMeasurePlanner
 import com.ritim.ritimcraw.export.CodecMeasureReport
@@ -167,6 +171,12 @@ fun DeviceReportScreen(
     // WP 0.3: the device capability profile (null = not loaded / measured
     // yet — the section renders its "not measured" line).
     capabilityProfile: DeviceCapabilityProfile? = null,
+    // WP 13.1: the GPU parity suite (null = not run in this process).
+    // AppNav runs it off the main thread; the screen only renders.
+    parityReport: ParitySuiteReport? = null,
+    parityRunning: Boolean = false,
+    onRunParity: () -> Unit = {},
+    onCopyParity: (String) -> Unit = {},
 ) {
     BackHandler { onBack() }
     // The pager (C5): 3 pages — 0 = all, 1 = decoders, 2 = encoders.
@@ -312,6 +322,14 @@ fun DeviceReportScreen(
             // ---- Capability profile (WP 0.3): GL identity, advertised GPU
             // ops and measured decoder concurrency.
             CapabilityProfileSection(profile = capabilityProfile)
+            // ---- GPU parity (WP 13.1): compositor / transition / DCP
+            // GPU-vs-CPU cases, run on demand.
+            GpuParitySection(
+                report = parityReport,
+                running = parityRunning,
+                onRun = onRunParity,
+                onCopy = onCopyParity,
+            )
             // ---- Tabs (C5): PrimaryTabRow under the summary card.
             // containerColor transparent — the screen's surface shows
             // through. The stock indicator, the stock divider (the
@@ -877,6 +895,90 @@ private fun CapabilityProfileSection(profile: DeviceCapabilityProfile?) {
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * WP 13.1 GPU parity card: the same tonal card as the capability profile.
+ * One monospace row per case (GpuParitySuite.line — technical, not
+ * translated); a FAIL row wears the error color. Run starts the suite
+ * (AppNav, background thread); copy hands out the suite's text block.
+ */
+@Composable
+private fun GpuParitySection(
+    report: ParitySuiteReport?,
+    running: Boolean,
+    onRun: () -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    val body = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal)
+    val mono = body.copy(fontFamily = FontFamily.Monospace)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 12.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.settings_gpu_parity_section),
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.08.em,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRun, enabled = !running) {
+                    Text(
+                        stringResource(
+                            if (running) R.string.settings_gpu_parity_running else R.string.settings_gpu_parity_run,
+                        ),
+                    )
+                }
+                if (report != null) {
+                    IconButton(onClick = { onCopy(GpuParitySuite.text(report)) }) {
+                        Icon(
+                            imageVector = Copy,
+                            contentDescription = stringResource(R.string.settings_gpu_parity_copy),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+            if (report == null) {
+                Text(
+                    text = stringResource(R.string.settings_gpu_parity_not_run),
+                    style = body,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            } else {
+                Text(
+                    text = report.probeLine,
+                    style = mono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                report.cases.forEach { c ->
+                    val failed = GpuParitySuite.verdict(c).status == ParityVerdict.Status.FAIL
+                    Text(
+                        text = GpuParitySuite.line(c),
+                        style = mono,
+                        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
             }
         }
