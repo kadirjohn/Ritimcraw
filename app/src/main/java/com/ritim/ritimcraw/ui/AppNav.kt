@@ -1235,6 +1235,8 @@ fun AppNav(
     var updatesOpen by rememberSaveable { mutableStateOf(false) }
     val updateController = remember { com.ritim.ritimcraw.update.UpdateController.get(context) }
     LaunchedEffect(Unit) { updateController.maybeWeeklyCheck() }
+    // Settings → AI models (WP 11.2): the same full-screen route pattern.
+    var aiModelsOpen by rememberSaveable { mutableStateOf(false) }
     // The Sources route (brief 04 storage, A1): the SAME full-screen
     // pattern as the Device report — rememberSaveable Boolean (rotation
     // keeps the screen open), the branch below sits FIRST in the chain,
@@ -3243,7 +3245,7 @@ fun AppNav(
     // screen without nav; the browse destinations show it (bottom bar on
     // phones, rail on wide windows).
     val showNav = editorRoute == null && !timelineOpen && !deviceReportOpen &&
-        !licensesOpen && !sourcesOpen && !updatesOpen
+        !licensesOpen && !sourcesOpen && !updatesOpen && !aiModelsOpen
     val wideNav = LocalConfiguration.current.screenWidthDp >= WIDE_NAV_MIN_WIDTH_DP
     // Status/navigation bar icon colors follow the APP's resolved theme, not
     // the system's (owner report 2026-11-23); the editor and timeline are
@@ -3330,7 +3332,12 @@ fun AppNav(
             // here and confirms through the shell's snackbar (the
             // screen stays presentation-only, no Android clipboard type
             // in its API).
-            if (updatesOpen) {
+            if (aiModelsOpen) {
+                com.ritim.ritimcraw.ui.settings.AiModelsScreen(
+                    controller = remember { com.ritim.ritimcraw.ml.MlModelController.get(context) },
+                    onBack = { aiModelsOpen = false },
+                )
+            } else if (updatesOpen) {
                 com.ritim.ritimcraw.ui.settings.UpdatesScreen(
                     controller = updateController,
                     onBack = { updatesOpen = false },
@@ -5109,6 +5116,7 @@ fun AppNav(
                                 onOpenLicenses = { licensesOpen = true },
                                 onOpenUpdates = { updatesOpen = true },
                                 updatesHint = updatesHint(updateController),
+                                onOpenAiModels = { aiModelsOpen = true },
                                 onMeasure = if (BuildConfig.DEBUG) {
                                     {
                                         if (!measuring) {

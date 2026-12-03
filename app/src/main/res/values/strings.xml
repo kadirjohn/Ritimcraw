@@ -1574,6 +1574,24 @@
     <string name="updates_verify_failed">The download did not pass verification (%1$s). Nothing was installed.</string>
     <string name="updates_retry">Try again</string>
     <string name="updates_close">Close</string>
+    <string name="settings_section_ai">AI</string>
+    <string name="settings_ai_models">AI models</string>
+    <string name="settings_ai_models_hint">Noise reduction models: download, delete, license</string>
+    <string name="ai_models_intro">Models are downloaded only when you tap Download. Ritimcraw checks each package against a fixed SHA-256 and deletes it if it does not match.</string>
+    <string name="ai_models_installed">Installed · %1$s</string>
+    <string name="ai_models_not_installed">Not installed · %1$s download</string>
+    <string name="ai_models_not_published">Not installed · not published yet</string>
+    <string name="ai_models_downloading_short">Downloading…</string>
+    <string name="ai_models_installing">Verifying and unpacking…</string>
+    <string name="ai_models_failed_short">Download failed</string>
+    <string name="ai_models_failed">Download failed (%1$s). Nothing was kept.</string>
+    <string name="ai_models_version">Version %1$s</string>
+    <string name="ai_models_license">License: %1$s</string>
+    <string name="ai_models_source">Source: %1$s</string>
+    <string name="ai_models_download">Download</string>
+    <string name="ai_models_cancel">Cancel download</string>
+    <string name="ai_models_delete">Delete</string>
+    <string name="ai_models_verify_note">The model runs on this device only. Your photos and videos are never uploaded.</string>
 
     <!-- WP 6.5: DCP camera profile store, selection and UI -->
     <string name="camera_profile_row_label">Camera profile</string>
