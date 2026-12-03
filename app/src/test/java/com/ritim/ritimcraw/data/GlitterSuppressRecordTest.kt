@@ -46,7 +46,7 @@ class GlitterSuppressRecordTest {
         assertFalse(GradeK().toClipGradeV2().toGradeKLenient().glitterSuppress)
         val parcel = GradeParcel.encode(g)
         assertEquals(1.0f, parcel[GradeParcel.SLOT_GLITTER_SUPPRESS])
-        assertEquals(GradeParcel.SLOT_COUNT - 1, GradeParcel.SLOT_GLITTER_SUPPRESS) // appended at the END
+        assertEquals(39, GradeParcel.SLOT_GLITTER_SUPPRESS) // append-only slot never reordered
         assertTrue(GradeParcel.decode(parcel).glitterSuppress)
         assertEquals(0.0f, GradeParcel.encode(GradeK())[GradeParcel.SLOT_GLITTER_SUPPRESS])
     }

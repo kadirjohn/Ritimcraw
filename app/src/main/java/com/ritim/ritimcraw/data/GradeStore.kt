@@ -2,6 +2,8 @@ package com.ritim.ritimcraw.data
 
 import com.ritim.ritimcraw.data.grade2.ClipGradeV2
 import com.ritim.ritimcraw.data.grade2.GradeV2Fiber
+import com.ritim.ritimcraw.data.grade2.InputProfileSpec
+import com.ritim.ritimcraw.data.grade2.InputProfileWire
 import com.ritim.ritimcraw.data.grade2.toClipGradeV2
 import com.ritim.ritimcraw.data.grade2.toGradeK
 import com.ritim.ritimcraw.data.grade2.toGradeKLenient
@@ -231,7 +233,17 @@ data class GradeK(
      * HighlightKneeStore). 0 = unmeasured = the legacy fixed knee 0.18. Written only when > 0.
      */
     val highlightKneeRef: Float = 0f,
+    /** WP 6.5: selected DCP camera profile, or null = Embedded (camera), byte-identical. */
+    val inputProfile: InputProfileSpec? = null,
 ) {
+    /** Native DcpRegistry handle for [inputProfile], or 0 when Embedded (camera) / unresolvable. */
+    val dcpHandle: Int
+        get() = inputProfile?.let { com.ritim.ritimcraw.engine.DcpProfileHandles.handleFor(it.id) } ?: 0
+
+    /** Bitmask of DCP options (bit 0 look, bit 1 tone, bit 2 exposureOffset); 0 when [inputProfile] is null. */
+    val dcpFlags: Int
+        get() = inputProfile?.flags() ?: 0
+
     companion object {
         const val SCHEMA_VERSION = 1
 
@@ -345,6 +357,8 @@ class GradeStore(private val file: File) {
                     // erase it — the same preservation rawLevels gets.
                     exposureKeys = old.develop.exposureKeys,
                 ),
+                // WP 6.5: preserve any unknown keys inside inputProfile (lossless JsonValue).
+                inputProfile = InputProfileWire.encode(grade.inputProfile, previous = old.inputProfile),
             )
             put(sourceId, merged)
         }

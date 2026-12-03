@@ -158,6 +158,10 @@ class TimelineClipGradeEditorState(
                 ),
                 legacy = fresh.legacy,
                 output = old.output.copy(legacy = fresh.output.legacy),
+                inputProfile = com.ritim.ritimcraw.data.grade2.InputProfileWire.encode(
+                    g.inputProfile,
+                    previous = old.inputProfile,
+                ),
             )
         }
     }

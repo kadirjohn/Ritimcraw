@@ -68,9 +68,11 @@ struct DevelopGrade {
     float rawLevelsClipB = -1.0f;
     float highlightKneeRef = 0.0f;
     bool glitterSuppress = false;  // glitter suppression (opt-in 3x3 chroma median, stage 8b)
+    int dcpHandle = 0;
+    int dcpFlags = 0;
 };
 
-constexpr int kGradeParcelSlotCount = 40;
+constexpr int kGradeParcelSlotCount = 42;
 
 constexpr int kGradeParcelChromaDenoise = 0;
 constexpr int kGradeParcelNoiseReduction = 1;
@@ -112,6 +114,8 @@ constexpr int kGradeParcelRawLevelsClipG = 36;
 constexpr int kGradeParcelRawLevelsClipB = 37;
 constexpr int kGradeParcelHighlightKneeRef = 38;
 constexpr int kGradeParcelGlitterSuppress = 39;
+constexpr int kGradeParcelDcpHandle = 40;
+constexpr int kGradeParcelDcpFlags = 41;
 
 // Slot names, index-aligned, for honest refusal messages.
 inline constexpr const char* kGradeParcelSlotNames[] = {
@@ -155,6 +159,8 @@ inline constexpr const char* kGradeParcelSlotNames[] = {
 "rawLevelsClipB",
 "highlightKneeRef",
 "glitterSuppress",
+"dcpHandle",
+"dcpFlags",
 };
 
 // Decodes the flat parcel into [out] by NAME. Returns false with the full
@@ -252,6 +258,8 @@ inline bool decodeGradeParcel(const float* parcel, int length, DevelopGrade* out
     out->rawLevelsClipB = parcel[kGradeParcelRawLevelsClipB];
     out->highlightKneeRef = parcel[kGradeParcelHighlightKneeRef];
     out->glitterSuppress = parcel[kGradeParcelGlitterSuppress] != 0.0f;
+    out->dcpHandle = static_cast<int>(parcel[kGradeParcelDcpHandle]);
+    out->dcpFlags = static_cast<int>(parcel[kGradeParcelDcpFlags]);
     return true;
 }
 

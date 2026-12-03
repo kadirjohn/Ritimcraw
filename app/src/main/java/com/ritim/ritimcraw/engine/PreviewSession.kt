@@ -199,6 +199,8 @@ class PreviewSession private constructor(
                 // path, byte-identical — the K2 lock).
                 chainWire,
                 highlightKneeRef = args.highlightKneeRef,
+                dcpHandle = args.dcpHandle,
+                dcpFlags = args.dcpFlags,
             )
         )
     }
@@ -291,6 +293,8 @@ class PreviewSession private constructor(
                                     // legacy fast path).
                                     chainWire,
                                     highlightKneeRef = args.highlightKneeRef,
+                                    dcpHandle = args.dcpHandle,
+                                    dcpFlags = args.dcpFlags,
                                 )
                             )
                         }

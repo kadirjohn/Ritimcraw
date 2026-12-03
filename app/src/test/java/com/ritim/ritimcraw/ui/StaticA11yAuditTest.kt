@@ -760,6 +760,9 @@ class StaticA11yAuditTest {
         // (WP 1.6 offline media, 2026-12-03) 66 -> 69 (+3): the missing-media and
         // read-report banner icons (each beside its own banner Text) and the
         // preview's "Medya çevrimdışı" card icon (beside the card Text) — decorative.
-        const val DECORATIVE_NULL_COUNT = 69
+        // (WP 6.5 camera profile UI, 2026-12-03) 69 -> 72 (+3): CameraProfileRow's
+        // chevron, CameraProfileSheet's import button Add glyph, and WarningBanner's
+        // warning icon (each beside its own label/message Text) — decorative.
+        const val DECORATIVE_NULL_COUNT = 72
     }
 }

@@ -1538,4 +1538,27 @@
     <string name="updates_verify_failed">İndirme doğrulamayı geçemedi (%1$s). Hiçbir şey kurulmadı.</string>
     <string name="updates_retry">Yeniden dene</string>
     <string name="updates_close">Kapat</string>
+
+    <!-- WP 6.5: DCP kamera profili deposu, seçim ve arayüz -->
+    <string name="camera_profile_row_label">Kamera profili</string>
+    <string name="camera_profile_embedded">Gömülü (kamera)</string>
+    <string name="camera_profile_embedded_hint">Klibin gömülü kamera renk matrisini kullan</string>
+    <string name="camera_profile_sheet_title">Kamera profili</string>
+    <string name="camera_profile_import">DCP profili içe aktar</string>
+    <string name="camera_profile_empty">Henüz içe aktarılmış DCP profili yok.</string>
+    <string name="camera_profile_match_badge">Bu klibin kamerası için</string>
+    <string name="camera_profile_illuminant_one">1 aydınlatıcı</string>
+    <string name="camera_profile_illuminants_many">%1$d aydınlatıcı</string>
+    <string name="camera_profile_options_heading">Profil seçenekleri</string>
+    <string name="camera_profile_opt_look">Look tablosu</string>
+    <string name="camera_profile_opt_look_absent">Bu profilde yok</string>
+    <string name="camera_profile_opt_tone">Ton eğrisi</string>
+    <string name="camera_profile_opt_tone_absent">Bu profilde yok</string>
+    <string name="camera_profile_opt_exposure_offset">Pozlama ofseti</string>
+    <string name="camera_profile_opt_exposure_offset_value">Taban %1$s</string>
+    <string name="camera_profile_unsupported_warning">Bu profildeki %1$s etkisi uygulanmıyor.</string>
+    <string name="camera_profile_delete_desc">%1$s profilini sil</string>
+    <string name="camera_profile_import_failed">Profil içe aktarılamadı: %1$s</string>
+    <string name="camera_profile_missing">Eksik profil (%1$s)</string>
+    <string name="camera_profile_embed_policy_no_copy">Bu profilin gömme politikası dışa aktarılan DNG dosyalarına gömülmesine izin vermiyor.</string>
 </resources>

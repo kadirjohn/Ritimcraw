@@ -84,7 +84,7 @@ object ClipGradeSnapshotWire {
     const val FILM = "film"
 
     private val META_KEYS = setOf("v", "rev", "takenAt", "legacyRenderer")
-    private val RECORD_KEYS = setOf("v2", "develop", "legacy", "nodes", "output", "transform")
+    private val RECORD_KEYS = setOf("v2", "develop", "legacy", "nodes", "output", "transform", "inputProfile")
     private val OBJECT_GROUPS = listOf("develop", "legacy", "output", "transform")
 
     /** Every member a node record of this build can carry (derived from the renderer itself). */
@@ -143,7 +143,8 @@ object ClipGradeSnapshotWire {
         }
 
         @Suppress("UNCHECKED_CAST")
-        val grade = ClipGradeV2.parse(TimelineWire.toLegacy(o) as Map<String, Any?>)
+        val parsedGrade = ClipGradeV2.parse(TimelineWire.toLegacy(o) as Map<String, Any?>)
+        val grade = if (o["inputProfile"] != null) parsedGrade.copy(inputProfile = o["inputProfile"]) else parsedGrade
 
         val unsupported = ArrayList<String>()
         for (k in o.fields.keys) if (k !in RECORD_KEYS && k != META && k != FILM) unsupported += "'$k'"

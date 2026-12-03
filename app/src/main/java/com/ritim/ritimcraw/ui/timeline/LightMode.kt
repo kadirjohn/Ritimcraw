@@ -23,7 +23,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -159,12 +163,17 @@ internal fun LightModePanel(
     filmShelf: com.ritim.ritimcraw.ui.editor.grade.FilmPackShelf? = null,
     filmCards: com.ritim.ritimcraw.ui.editor.grade.FilmCardSource? = null,
     filmHint: String? = null,
+    /** WP 6.5: imported DCP camera profiles + clip camera model for per-clip selection. */
+    cameraProfileEntries: List<com.ritim.ritimcraw.data.CameraProfileInfo> = emptyList(),
+    clipCameraModel: String? = null,
 ) {
     val caps = state.capabilities
     val tabs = LightModeModel.tabs(caps)
     val shownTab = LightModeModel.sanitize(tab, tabs)
     val subTabs = LightModeModel.colorSubTabs(caps)
     val shownSubTab = LightModeModel.sanitize(colorSubTab, subTabs)
+    var cameraProfileSheetOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val cameraProfileTrigger = com.ritim.ritimcraw.ui.components.rememberRitimSheetTrigger()
     Column(modifier = modifier) {
         // ---- header: scope + target + node indicator ----
         Row(
@@ -286,7 +295,17 @@ internal fun LightModePanel(
                     EditorCategories.FRAME -> Column(bodyModifier) { frameBody() }
                     else -> Column(bodyModifier) {
                         when (shownTab) {
-                            EditorCategories.LIGHT -> LightPanel(state = state)
+                            EditorCategories.LIGHT -> {
+                                if (scope == LightModeModel.Scope.CLIP && caps.rawStageToggles) {
+                                    com.ritim.ritimcraw.ui.editor.CameraProfileRow(
+                                        selected = state.grade.inputProfile,
+                                        profiles = cameraProfileEntries,
+                                        onClick = { cameraProfileSheetOpen = true },
+                                        trigger = cameraProfileTrigger,
+                                    )
+                                }
+                                LightPanel(state = state)
+                            }
                             EditorCategories.DETAIL -> DetailPanel(state = state)
                             else -> ColorPanel(
                                 state = state,
@@ -307,6 +326,19 @@ internal fun LightModePanel(
                     }
                 }
             }
+        }
+        if (cameraProfileSheetOpen && scope == LightModeModel.Scope.CLIP && caps.rawStageToggles) {
+            com.ritim.ritimcraw.ui.editor.CameraProfileSheet(
+                profiles = cameraProfileEntries,
+                selected = state.grade.inputProfile,
+                clipCameraModel = clipCameraModel,
+                importError = null,
+                onSelect = { spec -> state.commitGrade(state.grade.copy(inputProfile = spec)) },
+                onImport = onLibraryOnly,
+                onDelete = { onLibraryOnly() },
+                onDismiss = { cameraProfileSheetOpen = false },
+                trigger = cameraProfileTrigger,
+            )
         }
     }
 }

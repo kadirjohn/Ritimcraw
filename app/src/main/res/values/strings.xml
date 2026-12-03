@@ -1551,4 +1551,27 @@
     <string name="updates_verify_failed">The download did not pass verification (%1$s). Nothing was installed.</string>
     <string name="updates_retry">Try again</string>
     <string name="updates_close">Close</string>
+
+    <!-- WP 6.5: DCP camera profile store, selection and UI -->
+    <string name="camera_profile_row_label">Camera profile</string>
+    <string name="camera_profile_embedded">Embedded (camera)</string>
+    <string name="camera_profile_embedded_hint">Use the clip\'s embedded camera color matrix</string>
+    <string name="camera_profile_sheet_title">Camera profile</string>
+    <string name="camera_profile_import">Import DCP profile</string>
+    <string name="camera_profile_empty">No imported DCP profiles yet.</string>
+    <string name="camera_profile_match_badge">For this clip\'s camera</string>
+    <string name="camera_profile_illuminant_one">1 illuminant</string>
+    <string name="camera_profile_illuminants_many">%1$d illuminants</string>
+    <string name="camera_profile_options_heading">Profile options</string>
+    <string name="camera_profile_opt_look">Look table</string>
+    <string name="camera_profile_opt_look_absent">Not included in this profile</string>
+    <string name="camera_profile_opt_tone">Tone curve</string>
+    <string name="camera_profile_opt_tone_absent">Not included in this profile</string>
+    <string name="camera_profile_opt_exposure_offset">Exposure offset</string>
+    <string name="camera_profile_opt_exposure_offset_value">Baseline %1$s</string>
+    <string name="camera_profile_unsupported_warning">The %1$s effect in this profile is not applied.</string>
+    <string name="camera_profile_delete_desc">Delete %1$s</string>
+    <string name="camera_profile_import_failed">Could not import profile: %1$s</string>
+    <string name="camera_profile_missing">Missing profile (%1$s)</string>
+    <string name="camera_profile_embed_policy_no_copy">This profile\'s embed policy forbids embedding in exported DNG files.</string>
 </resources>

@@ -6,11 +6,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include <rawedit/Dcp.h>
 #include <rawedit/Develop.h>
+#include <rawedit/DngWriter.h>
 
 #include "fixtures/DcpFixtureWriter.h"
 
@@ -412,4 +416,84 @@ TEST_CASE("dcp_gpu_layout_matches_cpu_lookup") {
     CHECK(tone.width == kDcpGpuToneRowWidth);
     CHECK(static_cast<size_t>(tone.width) * tone.height >= lut.size());
     CHECK(tone.texels[(4000 / kDcpGpuToneRowWidth) * tone.width + 4000 % kDcpGpuToneRowWidth] == lut[4000]);
+}
+
+TEST_CASE("dng_writer_embeds_dcp_respecting_embed_policy") {
+    DcpFixtureSpec spec;
+    spec.profileName = "Ritim Test DCP";
+    spec.uniqueCameraModel = "TestCam X1";
+    spec.illuminantCount = 2;
+    spec.hasForward = true;
+    spec.hueSat[0] = makeHsvTable(4, 2, 1);
+    spec.hueSat[1] = makeHsvTable(4, 2, 1);
+    spec.look = makeHsvTable(3, 2, 1);
+    spec.toneCurve = {0.0f, 0.0f, 0.5f, 0.55f, 1.0f, 1.0f};
+    spec.hasBaselineExposureOffset = true;
+    spec.baselineExposureOffset = 0.25f;
+    spec.embedPolicy = 2; // allow embed in this file only
+
+    const DcpProfile profAllow = parseSpec(spec);
+    spec.embedPolicy = 3; // no copy -> must NOT be embedded
+    const DcpProfile profForbid = parseSpec(spec);
+
+    FrameInfo frame;
+    frame.width = 4;
+    frame.height = 4;
+    frame.bitDepth = 16;
+    frame.cfa = CfaPattern::RGGB;
+    frame.activeArea = Rect{0, 0, 4, 4};
+    RawMeta meta;
+    for (int i = 0; i < 4; ++i) meta.black[i] = 64;
+    meta.white = 1023;
+    meta.asShotNeutral[0] = 0.5f; meta.asShotNeutral[1] = 1.0f; meta.asShotNeutral[2] = 0.6f;
+    for (int i = 0; i < 9; ++i) meta.colorMatrix[i] = (i % 4 == 0) ? 1.0f : 0.0f;
+    std::vector<uint16_t> cfa(16, 200);
+
+    const auto tmpDir = std::filesystem::temp_directory_path();
+    const std::string allowPath = (tmpDir / "ritim_dcp_embed_allow.dng").string();
+    const std::string forbidPath = (tmpDir / "ritim_dcp_embed_forbid.dng").string();
+    const std::string plainPath = (tmpDir / "ritim_dcp_embed_plain.dng").string();
+
+    auto readAll = [](const std::string& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)),
+                                    std::istreambuf_iterator<char>());
+    };
+
+    DngExtraMeta extraAllow;
+    extraAllow.dcpProfile = &profAllow;
+    REQUIRE(writeCfaDng(allowPath, cfa.data(), frame, meta, extraAllow).isOk());
+
+    DngExtraMeta extraForbid;
+    extraForbid.dcpProfile = &profForbid;
+    REQUIRE(writeCfaDng(forbidPath, cfa.data(), frame, meta, extraForbid).isOk());
+
+    REQUIRE(writeCfaDng(plainPath, cfa.data(), frame, meta, DngExtraMeta{}).isOk());
+
+    const auto allowBytes = readAll(allowPath);
+    const auto forbidBytes = readAll(forbidPath);
+    const auto plainBytes = readAll(plainPath);
+    std::remove(allowPath.c_str());
+    std::remove(forbidPath.c_str());
+    std::remove(plainPath.c_str());
+
+    // Policy 3 must produce bytes identical to no profile at all.
+    CHECK(forbidBytes == plainBytes);
+
+    // Policy 2 must embed the profile's tags and round-trip through profileFromDngIfd.
+    auto hdr = readTiffHeader(allowBytes.data(), allowBytes.size());
+    REQUIRE(hdr.isOk());
+    auto ifd = readTiffIfd(allowBytes.data(), allowBytes.size(), hdr->ifd0Offset, hdr->bigEndian);
+    REQUIRE(ifd.isOk());
+    auto back = profileFromDngIfd(*ifd);
+    REQUIRE(back.isOk());
+    CHECK(back->name == "Ritim Test DCP");
+    CHECK(back->uniqueCameraModel == "TestCam X1");
+    CHECK(back->illuminantCount == 2);
+    CHECK(back->hasForward);
+    CHECK(!back->hueSat[0].empty());
+    CHECK(!back->look.empty());
+    CHECK(back->toneCurve.size() == 6);
+    CHECK(back->baselineExposureOffset == doctest::Approx(0.25f).epsilon(1e-4));
+    CHECK(back->embedPolicy == 2);
 }

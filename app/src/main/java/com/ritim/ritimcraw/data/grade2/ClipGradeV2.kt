@@ -5,6 +5,8 @@ import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.LutInterpK
 import com.ritim.ritimcraw.data.ProjectJson
 import com.ritim.ritimcraw.data.RawLevels
+import com.ritim.ritimcraw.data.project2.JsonValue
+import com.ritim.ritimcraw.data.project2.JsonValues
 
 /**
  * One float as the wire writes it (the v1 renderer's own rule).
@@ -362,6 +364,8 @@ data class ClipGradeV2(
     val nodes: List<GradeNodeV2> = emptyList(),
     val output: OutputTransformV2 = OutputTransformV2(),
     val transform: TransformV2 = TransformV2(),
+    /** WP 6.5: selected DCP camera profile (`{ id, look, tone, exposureOffset }`), lossless JsonValue; null = Embedded (camera), omit-when-null. */
+    val inputProfile: JsonValue? = null,
 ) {
     companion object {
         /** The schema-2 marker (the record-level `v2` key; the file's own top-level version is ProjectMigrations.CURRENT_VERSION). */
@@ -380,6 +384,7 @@ data class ClipGradeV2(
             nodes = parseNodes(m["nodes"]),
             output = OutputTransformV2.parse(m["output"] as? Map<*, *> ?: emptyMap<String, Any?>()),
             transform = TransformV2.parse(m["transform"]),
+            inputProfile = InputProfileWire.fromAny(m["inputProfile"]),
         )
 
         private fun parseNodes(v: Any?): List<GradeNodeV2> {
@@ -722,6 +727,9 @@ object GradeV2Fiber {
                 .append('}')
         }
         sb.append('}')
+        if (g.inputProfile != null && g.inputProfile != JsonValue.Null) {
+            sb.append(",\"inputProfile\":").append(JsonValues.renderCompact(g.inputProfile))
+        }
         sb.append('}')
         return sb.toString()
     }
@@ -873,6 +881,7 @@ fun ClipGradeV2.toGradeKLenient(): GradeK {
         rawLevelsClipG = develop.rawLevels?.clipG ?: -1f,
         rawLevelsClipB = develop.rawLevels?.clipB ?: -1f,
         highlightKneeRef = develop.highlightKneeRef,
+        inputProfile = InputProfileWire.decode(inputProfile),
     )
 }
 
@@ -959,4 +968,5 @@ fun GradeK.toClipGradeV2(): ClipGradeV2 = ClipGradeV2(
             null
         },
     ),
+    inputProfile = InputProfileWire.encode(inputProfile),
 )

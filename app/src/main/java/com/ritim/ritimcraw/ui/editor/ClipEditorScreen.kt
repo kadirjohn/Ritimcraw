@@ -1066,6 +1066,12 @@ fun ClipEditorScreen(
     // The grade's lutId -> the copied cube's path (AppNav: LutStore.pathFor).
     // Null = no LUT: stage 24 is bypassed and the old look is preserved.
     lutPathFor: (String?) -> String? = { null },
+    // ---- WP 6.5: DCP camera profiles ----
+    cameraProfileEntries: List<com.ritim.ritimcraw.data.CameraProfileInfo> = emptyList(),
+    clipCameraModel: String? = null,
+    onImportCameraProfile: (uri: String, fallbackName: String) -> Result<com.ritim.ritimcraw.data.CameraProfileInfo> =
+        { _, _ -> Result.failure(IllegalStateException()) },
+    onDeleteCameraProfile: (com.ritim.ritimcraw.data.CameraProfileInfo) -> Unit = {},
     // ---- Exposure keyframes (F-16, AE-01) ----
     // The clip's stored manual exposure lane (GradeStore.getV2's develop
     // group; the EMPTY lane is the default). The screen owns no store:
@@ -1923,6 +1929,23 @@ fun ClipEditorScreen(
                 ?: uri.lastPathSegment
                 ?: ""
             pendingLutUri = uri.toString()
+        }
+
+        // ---- WP 6.5: DCP camera profile sheet + SAF picker ----
+        var cameraProfileSheetOpen by remember(sourceId) { mutableStateOf(false) }
+        var cameraProfileImportError by remember(sourceId) { mutableStateOf<String?>(null) }
+        val cameraProfileTrigger = com.ritim.ritimcraw.ui.components.rememberRitimSheetTrigger()
+        var pendingDcpImport by remember(sourceId) { mutableStateOf<Pair<String, String>?>(null) }
+        val dcpPicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val fallbackName = uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringBeforeLast('.')
+                ?: uri.lastPathSegment
+                ?: ""
+            pendingDcpImport = uri.toString() to fallbackName
         }
 
         // ---- Gyro attach (gyro Phase 5) ----
@@ -6045,7 +6068,20 @@ fun ClipEditorScreen(
                 applyFilmEdit = { libraryFilm = it },
             )
             when (tab) {
-                EditorCategories.LIGHT -> LightPanel(state = gradeEditorState)
+                EditorCategories.LIGHT -> Column(Modifier.fillMaxWidth()) {
+                    if (gradeEditorState.capabilities.rawStageToggles) {
+                        CameraProfileRow(
+                            selected = grade.inputProfile,
+                            profiles = cameraProfileEntries,
+                            onClick = {
+                                cameraProfileImportError = null
+                                cameraProfileSheetOpen = true
+                            },
+                            trigger = cameraProfileTrigger,
+                        )
+                    }
+                    LightPanel(state = gradeEditorState)
+                }
                 EditorCategories.COLOR -> ColorPanel(
                     state = gradeEditorState,
                     // The sanitized saved sub-tab (plan: each main tab
@@ -6635,6 +6671,47 @@ fun ClipEditorScreen(
                 onEditLutInterp(editing, name, interp)
             },
             onDismiss = { editingLut = null },
+        )
+    }
+    LaunchedEffect(pendingDcpImport) {
+        val pick = pendingDcpImport ?: return@LaunchedEffect
+        pendingDcpImport = null
+        val (uri, fallbackName) = pick
+        onImportCameraProfile(uri, fallbackName).fold(
+            onSuccess = { imported ->
+                cameraProfileImportError = null
+                applyGradeEdit(
+                    grade.copy(
+                        inputProfile = com.ritim.ritimcraw.data.grade2.InputProfileSpec(
+                            id = imported.id,
+                            look = false,
+                            tone = false,
+                            exposureOffset = true,
+                        ),
+                    ),
+                )
+            },
+            onFailure = { e ->
+                cameraProfileImportError = e.message ?: "DCP"
+            },
+        )
+    }
+    if (cameraProfileSheetOpen) {
+        CameraProfileSheet(
+            profiles = cameraProfileEntries,
+            selected = grade.inputProfile,
+            clipCameraModel = clipCameraModel,
+            importError = cameraProfileImportError,
+            onSelect = { spec -> applyGradeEdit(grade.copy(inputProfile = spec)) },
+            onImport = { dcpPicker.launch(arrayOf("*/*")) },
+            onDelete = { profile ->
+                if (grade.inputProfile?.id == profile.id) {
+                    applyGradeEdit(grade.copy(inputProfile = null))
+                }
+                onDeleteCameraProfile(profile)
+            },
+            onDismiss = { cameraProfileSheetOpen = false },
+            trigger = cameraProfileTrigger,
         )
     }
     }
