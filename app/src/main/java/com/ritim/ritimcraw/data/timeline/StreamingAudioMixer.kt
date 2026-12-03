@@ -336,8 +336,10 @@ class StreamingAudioMixer(
         else AudioChannelMap.balance(clip.state.pan)
         val span = pl.mixSampleCount
         val rate = plan.mixRateHz
-        val fadeIn = min(AudioTrackOps.msToSamples(clip.state.fadeInMs.toDouble(), rate), span)
-        val fadeOut = min(AudioTrackOps.msToSamples(clip.state.fadeOutMs.toDouble(), rate), span)
+        // WP 2.4: a transition envelope keeps the user's fades on the clip's own span.
+        val fadeRoom = pl.envelope?.coreSpan(span) ?: span
+        val fadeIn = min(AudioTrackOps.msToSamples(clip.state.fadeInMs.toDouble(), rate), fadeRoom)
+        val fadeOut = min(AudioTrackOps.msToSamples(clip.state.fadeOutMs.toDouble(), rate), fadeRoom)
         val resampler = StreamResampler(
             source = work,
             targetRateHz = rate,
@@ -356,6 +358,7 @@ class StreamingAudioMixer(
             span = span,
             fadeInLen = fadeIn,
             fadeOutLen = fadeOut,
+            envelope = pl.envelope,
             buffer = FloatArray(maxBlockFrames * (if (layout == ChannelLayout.MONO) 1 else 2)),
         )
     }
@@ -370,6 +373,7 @@ class StreamingAudioMixer(
         val span: Long,
         val fadeInLen: Long,
         val fadeOutLen: Long,
+        val envelope: GainEnvelope?,
         val buffer: FloatArray,
     ) {
         private val invIn: Float = if (fadeInLen > 0) (1.0 / fadeInLen).toFloat() else 0f
@@ -388,9 +392,14 @@ class StreamingAudioMixer(
                 // Sample-exact linear fades from the absolute offset (a multiply, not an
                 // accumulated ramp: no drift, and block cuts cannot change a bit).
                 var e = 1f
-                if (off < fadeInLen) e = off * invIn
-                val rem = span - off
-                if (rem < fadeOutLen) e *= rem * invOut
+                val env = envelope
+                if (env == null) {
+                    if (off < fadeInLen) e = off * invIn
+                    val rem = span - off
+                    if (rem < fadeOutLen) e *= rem * invOut
+                } else {
+                    e = AudioPlan.envelopedFade(fadeInLen, fadeOutLen, span, env, off)
+                }
                 if (mono) {
                     val x = buffer[i] * e
                     acc[d] += x * gl

@@ -11,6 +11,7 @@ import com.ritim.ritimcraw.data.timeline.StreamingAudioMixer
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TrackAudioState
 import com.ritim.ritimcraw.data.timeline.TrackKind
+import com.ritim.ritimcraw.data.timeline.TransitionAudio
 
 /**
  * THE timeline mix recipe, shared by the export (WP 4.2, [AudioExportPlanner]) and the
@@ -25,6 +26,8 @@ import com.ritim.ritimcraw.data.timeline.TrackKind
  *    guessed 48 kHz). WP 4.8: a VIDEO clip with NO audio half
  *    ([AudioPlan.playsOwnAudio]) also places its source's own sound (same link gate;
  *    a linked pair plays only its audio half — never double audio).
+ *    WP 2.4: [TransitionAudio.apply] then adds the transition audio crossfades — the
+ *    one place both sides resolve them (a project without transitions: same plan).
  *  - [trackStates]: the WP 1.2 track flags (`muted`, `solo`) of the AUDIO tracks. The
  *    schema has no per-track gain yet, so every track is 0 dB; the UI that edits the
  *    flags lands in WP 3.1 — this only consumes them. WP 4.8: VIDEO tracks are listed
@@ -45,12 +48,15 @@ object TimelineAudioMix {
         audio: AudioProject,
         probe: (String) -> AudioTrackInfo?,
         mixRateHz: Int = MIX_RATE_HZ,
-    ): AudioMixPlan = AudioPlan.mixPlan(
-        project = project,
-        audio = audio,
-        sourceRateHz = { sid -> probe(sid)?.sampleRateHz },
-        mixRateHz = mixRateHz,
-        videoOwnAudio = true,
+    ): AudioMixPlan = TransitionAudio.apply(
+        AudioPlan.mixPlan(
+            project = project,
+            audio = audio,
+            sourceRateHz = { sid -> probe(sid)?.sampleRateHz },
+            mixRateHz = mixRateHz,
+            videoOwnAudio = true,
+        ),
+        project,
     )
 
     /**
