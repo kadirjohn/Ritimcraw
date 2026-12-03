@@ -392,6 +392,8 @@ internal object TimelineWire {
         val grade = r.any("grade")
         val transform = r.any("transform")
         val timeMap = r.any("timeMap")
+        val titleStyle = r.any("titleStyle")
+        val titleAnimation = r.any("titleAnimation")
 
         // Cues: row-tolerant like before, but a damaged cue row is kept
         // (extras["quarantinedCues"]) instead of silently dropped.
@@ -441,6 +443,8 @@ internal object TimelineWire {
                 grade = grade,
                 transform = transform,
                 timeMap = timeMap,
+                titleStyle = titleStyle,
+                titleAnimation = titleAnimation,
                 extras = extras,
             ),
         )
@@ -655,6 +659,8 @@ internal object TimelineWire {
         c.grade?.let { f["grade"] = it }
         c.transform?.let { f["transform"] = it }
         c.timeMap?.let { f["timeMap"] = it }
+        c.titleStyle?.let { f["titleStyle"] = it }
+        c.titleAnimation?.let { f["titleAnimation"] = it }
         putExtras(f, c.extras)
         return Obj(f)
     }

@@ -1,20 +1,30 @@
 package com.ritim.ritimcraw.fixtures
 
+import com.ritim.ritimcraw.data.timeline.AnimSpec
+import com.ritim.ritimcraw.data.timeline.BoxSpec
 import com.ritim.ritimcraw.data.timeline.ClipKind
 import com.ritim.ritimcraw.data.timeline.ClipTimeMap
 import com.ritim.ritimcraw.data.timeline.ClipTimeMapWire
 import com.ritim.ritimcraw.data.timeline.ClipTransform
 import com.ritim.ritimcraw.data.timeline.ClipTransformWire
+import com.ritim.ritimcraw.data.timeline.Easing
 import com.ritim.ritimcraw.data.timeline.FrameRange
 import com.ritim.ritimcraw.data.timeline.NormPoint
 import com.ritim.ritimcraw.data.timeline.RampCurve
+import com.ritim.ritimcraw.data.timeline.ShadowSpec
 import com.ritim.ritimcraw.data.timeline.SpeedSegment
+import com.ritim.ritimcraw.data.timeline.StrokeSpec
 import com.ritim.ritimcraw.data.timeline.TimeMapMath
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOutput
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineTrack
 import com.ritim.ritimcraw.data.timeline.TimelineTransition
+import com.ritim.ritimcraw.data.timeline.TitleAnimType
+import com.ritim.ritimcraw.data.timeline.TitleAnimation
+import com.ritim.ritimcraw.data.timeline.TitleAnimationWire
+import com.ritim.ritimcraw.data.timeline.TitleStyle
+import com.ritim.ritimcraw.data.timeline.TitleStyleWire
 import com.ritim.ritimcraw.data.timeline.TransitionType
 import com.ritim.ritimcraw.data.timeline.TrackKind
 
@@ -69,7 +79,14 @@ object ProjectFixtures {
     )
 
     /** A text clip (no source media) on the TEXT track. */
-    fun textClip(id: String, text: String, timelineStart: Double, duration: Double): TimelineClip =
+    fun textClip(
+        id: String,
+        text: String,
+        timelineStart: Double,
+        duration: Double,
+        titleStyle: TitleStyle? = null,
+        titleAnimation: TitleAnimation? = null,
+    ): TimelineClip =
         TimelineClip(
             id = id,
             trackId = X1,
@@ -77,6 +94,8 @@ object ProjectFixtures {
             timelineRange = FrameRange(timelineStart, timelineStart + duration),
             text = text,
             kind = ClipKind.TEXT,
+            titleStyle = titleStyle?.let { TitleStyleWire.encode(it) },
+            titleAnimation = titleAnimation?.let { TitleAnimationWire.encode(it) },
         )
 
     /** One 5 s video clip at 30 fps, 1080p SDR. */
@@ -185,14 +204,29 @@ object ProjectFixtures {
     )
 
     /**
-     * A title over a video clip. TODO(WP 5.1): set TitleStyle and
-     * TitleAnimation (in/out) on "title" once the fields exist.
+     * A styled, animated title over a video clip (WP 5.1).
      */
     fun titleBase(): TimelineProject = TimelineProject(
         tracks = tracks(),
         clips = listOf(
             clip("v", timelineStart = 0.0, duration = 150.0),
-            textClip("title", "Ritimcraw", timelineStart = 15.0, duration = 90.0),
+            textClip(
+                id = "title",
+                text = "Ritimcraw",
+                timelineStart = 15.0,
+                duration = 90.0,
+                titleStyle = TitleStyle(
+                    sizeFraction = 0.1f,
+                    position = NormPoint(0.5, 0.78),
+                    stroke = StrokeSpec(),
+                    shadow = ShadowSpec(),
+                    box = BoxSpec(),
+                ),
+                titleAnimation = TitleAnimation(
+                    enter = AnimSpec(TitleAnimType.SLIDE_UP, durationFrames = 15, easing = Easing.EASE_OUT),
+                    exit = AnimSpec(TitleAnimType.FADE, durationFrames = 12, easing = Easing.EASE_IN),
+                ),
+            ),
         ),
     )
 

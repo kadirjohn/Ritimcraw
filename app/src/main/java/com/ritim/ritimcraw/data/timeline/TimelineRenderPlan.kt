@@ -49,9 +49,15 @@ object RenderPathSelector {
         ) return RenderPath.LAYERED
         // (d) WP 2.1: transitions are drawn only by the layered compositor.
         if (project.transitions.isNotEmpty()) return RenderPath.LAYERED
+        // (e) WP 5.1: a visible TEXT track holding a drawable title clip uses the
+        // layered graphics branch. Captions live in subtitleCues on VIDEO clips,
+        // so caption-only projects stay LEGACY and byte-identical.
+        val renderedText = TimelineRenderPlan.renderedTextTracks(project).map { it.id }.toSet()
+        if (renderedText.isNotEmpty() &&
+            project.clips.any { it.trackId in renderedText && TimelineRenderPlan.isRenderedTitleClip(it) }
+        ) return RenderPath.LAYERED
         // EXTENSION POINTS (each adds one `|| ...` once its model field exists):
         //  - WP 3.1: a rendered clip's compositing is not ClipCompositing.isDefault
-        //  - WP 5.x: a TEXT track holds a title clip
         return RenderPath.LEGACY
     }
 }
@@ -99,10 +105,15 @@ data class TimelineRenderPlan(
     val runs: List<RenderRun>,
     /** Clips rendered as nothing, with the honest reason (the export plan's reasons). */
     val skips: List<TimelineExportPlan.ClipSkip>,
-    // EXTENSION POINT (WP 5.x): `val titles: List<TitleSpan> = emptyList()` — the graphics branch.
+    /** WP 5.1 (F2): scheduled title clips on the graphics branch (bottom to top, then output order). */
+    val titles: List<TitleSpan> = emptyList(),
 ) {
     /** The nominal integer grid rate (the export plan's `fps`). */
     val fps: Int get() = rate.nominal
+
+    /** Active title spans at [outputFrame], in bottom-to-top stacking order. */
+    fun titlesAt(outputFrame: Int): List<TitleSpan> =
+        if (titles.isEmpty()) emptyList() else titles.filter { it.isActiveAt(outputFrame) }
 
     /**
      * Index into [runs] of the run covering [outputFrame] (clamped to the
@@ -136,6 +147,21 @@ data class TimelineRenderPlan(
             val anySolo = visible.any { it.solo }
             return visible.filter { !anySolo || it.solo }.sortedBy { it.index }
         }
+
+        /**
+         * The text tracks that render, in stacking order (index ascending =
+         * bottom to top): TEXT, not hidden, and — when any visible text track
+         * is soloed — soloed. The selector and [build] share this rule.
+         */
+        fun renderedTextTracks(project: TimelineProject): List<TimelineTrack> {
+            val visible = project.tracks.filter { it.kind == TrackKind.TEXT && !it.hidden }
+            val anySolo = visible.any { it.solo }
+            return visible.filter { !anySolo || it.solo }.sortedBy { it.index }
+        }
+
+        /** True when [clip] is a drawable title clip (positive duration and non-blank text). */
+        internal fun isRenderedTitleClip(clip: TimelineClip): Boolean =
+            clip.timelineRange.duration > 0.0 && clip.text.isNotBlank()
 
         fun build(project: TimelineProject, facts: TimelineSourceFacts): TimelineRenderPlan {
             val projectFps = project.output.fps
@@ -192,7 +218,40 @@ data class TimelineRenderPlan(
                 backgroundRgb = TimelineOutputFields.backgroundRgb(project.output),
                 runs = runs,
                 skips = skips,
+                titles = buildTitles(project, totalFrames),
             )
+        }
+
+        private fun buildTitles(project: TimelineProject, totalFrames: Int): List<TitleSpan> {
+            if (totalFrames <= 0) return emptyList()
+            val textTracks = renderedTextTracks(project)
+            if (textTracks.isEmpty()) return emptyList()
+            val out = ArrayList<TitleSpan>()
+            for (track in textTracks) {
+                val clips = project.clips
+                    .filter { it.trackId == track.id && isRenderedTitleClip(it) }
+                    .sortedBy { it.timelineRange.start }
+                for (clip in clips) {
+                    val clipOutStart = clip.timelineRange.start.roundToInt()
+                    val clipOutEnd = clip.timelineRange.end.roundToInt()
+                    if (clipOutEnd <= clipOutStart) continue
+                    val sOut = maxOf(0, clipOutStart)
+                    val eOut = minOf(totalFrames, clipOutEnd)
+                    if (eOut <= sOut) continue
+                    out.add(
+                        TitleSpan(
+                            trackId = track.id,
+                            clipId = clip.id,
+                            outputStart = sOut,
+                            outputEnd = eOut,
+                            text = clip.text,
+                            style = TitleStyleWire.decode(clip.titleStyle),
+                            animation = TitleAnimationWire.decode(clip.titleAnimation),
+                        ),
+                    )
+                }
+            }
+            return out
         }
 
         /** A track's covered stretch [start, end) of output frames: a clip, or a transition. */
@@ -488,4 +547,27 @@ sealed interface FrameSamples {
         override fun hashCode() = (a.contentHashCode() * 31 + b.contentHashCode()) * 31 + w.contentHashCode()
         override fun toString() = "Blend(${a.contentToString()}, ${b.contentToString()}, ${w.contentToString()})"
     }
+}
+
+/**
+ * One title clip scheduled on the graphics branch of a [TimelineRenderPlan]
+ * (plan F2, WP 5.1 / WP 5.3, D4). Output frames `[outputStart, outputEnd)` are
+ * half-open on the project frame grid, clamped to `[0, totalFrames)`.
+ */
+data class TitleSpan(
+    val trackId: String,
+    val clipId: String,
+    val outputStart: Int,
+    val outputEnd: Int,
+    val text: String,
+    val style: TitleStyle,
+    val animation: TitleAnimation,
+) {
+    val frameCount: Int get() = outputEnd - outputStart
+
+    /** True when this title is visible on [outputFrame]. */
+    fun isActiveAt(outputFrame: Int): Boolean = outputFrame in outputStart until outputEnd
+
+    /** Clip-local frame index `k` (`0..frameCount-1`) for [outputFrame]. */
+    fun localFrame(outputFrame: Int): Int = outputFrame - outputStart
 }

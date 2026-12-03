@@ -578,6 +578,81 @@ sealed interface TimelineEdit {
     }
 
     // -------------------------------------------------------------
+    // WP 5.1: title clip text / style / animation
+    // -------------------------------------------------------------
+
+    /**
+     * Sets one title clip's `titleStyle` wire value (e.g. preview drag/pinch of
+     * position or sizeFraction). [titleStyle] is `TitleStyleWire.encode(s, clip.titleStyle)`:
+     * null = default (field omitted). Same value -> no-op.
+     */
+    data class SetClipTitleStyle(
+        val clipId: String,
+        val titleStyle: com.ritim.ritimcraw.data.project2.JsonValue?,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val c = project.clip(clipId) ?: return project
+            if (c.titleStyle == titleStyle) return project
+            return project.copy(
+                clips = project.clips.map { if (it.id == clipId) c.copy(titleStyle = titleStyle) else it },
+            )
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val c = project.clip(clipId) ?: return NoOp
+            return SetClipTitleStyle(clipId, c.titleStyle)
+        }
+    }
+
+    /**
+     * Sets one title clip's `titleAnimation` wire value. [titleAnimation] is
+     * `TitleAnimationWire.encode(a, clip.titleAnimation)`: null = none (field omitted).
+     */
+    data class SetClipTitleAnimation(
+        val clipId: String,
+        val titleAnimation: com.ritim.ritimcraw.data.project2.JsonValue?,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val c = project.clip(clipId) ?: return project
+            if (c.titleAnimation == titleAnimation) return project
+            return project.copy(
+                clips = project.clips.map { if (it.id == clipId) c.copy(titleAnimation = titleAnimation) else it },
+            )
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val c = project.clip(clipId) ?: return NoOp
+            return SetClipTitleAnimation(clipId, c.titleAnimation)
+        }
+    }
+
+    /**
+     * Updates a title clip's text, style, and animation in ONE undo step (the
+     * TitleSheet commit transaction, WP 5.4). Unchanged payload -> no-op.
+     */
+    data class UpdateTitleClip(
+        val clipId: String,
+        val text: String,
+        val titleStyle: com.ritim.ritimcraw.data.project2.JsonValue?,
+        val titleAnimation: com.ritim.ritimcraw.data.project2.JsonValue?,
+    ) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val c = project.clip(clipId) ?: return project
+            if (c.text == text && c.titleStyle == titleStyle && c.titleAnimation == titleAnimation) return project
+            return project.copy(
+                clips = project.clips.map {
+                    if (it.id == clipId) c.copy(text = text, titleStyle = titleStyle, titleAnimation = titleAnimation) else it
+                },
+            )
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val c = project.clip(clipId) ?: return NoOp
+            return UpdateTitleClip(clipId, c.text, c.titleStyle, c.titleAnimation)
+        }
+    }
+
+    // -------------------------------------------------------------
     // WP 2.3: the media panel's multi-add
     // -------------------------------------------------------------
 
