@@ -156,6 +156,25 @@ A17. Sonic (float adaptation) (Apache-2.0)
     Upstream: https://github.com/waywardgeek/sonic
     License text: third_party/sonic/LICENSE
 
+-- Native library lib/arm64-v8a/librawedit_jni.so (ProRes export) --
+
+A18. FFmpeg 8.0.4 (minimal build) (LGPL-2.1-or-later)
+    Copyright (c) the FFmpeg developers. libavformat, libavcodec and
+    libavutil (tag n8.0.4, commit 254f19d92233), built by
+    tools/build-ffmpeg-android.sh with only the prores_ks, pcm_s16le and
+    pcm_s24le encoders and the mov muxer; no --enable-gpl, no
+    --enable-version3, no --enable-nonfree, unmodified sources. Static
+    libraries, headers and the exact configure line:
+    third_party/ffmpeg-min (BUILD_INFO.txt). Statically linked into
+    librawedit_jni.so for ProRes export; the linker only takes in the
+    parts the ProRes writer calls. LGPL-2.1 section 6 applies: the FFmpeg
+    source of that commit and the material to relink librawedit_jni.so
+    against a modified FFmpeg (Ritimcraw's native sources and build files,
+    or its object files) are offered with every distributed build; see
+    docs/LICENSE_INVENTORY.md section 7.2.
+    Upstream: https://ffmpeg.org (https://github.com/FFmpeg/FFmpeg)
+    License text: third_party/ffmpeg-min/LICENSE.LGPL
+
 ==============================================================================
 B. In the repository only (not in the APK)
 ==============================================================================

@@ -120,6 +120,7 @@ NOTICE madde 6: bir iş alanında bulunan `audio-dsp` crate'inden **satır-satı
 | **Ses DSP portları** | MIT OR Apache-2.0 | §2.4 | kısmen | 6 |
 | **LLVM libc++ / libc++abi** (NDK, statik) | Apache-2.0 WITH LLVM-exception | NDK `30.0.16248370`, CMake `4.1.2`; `ANDROID_STL` ayarı `build.gradle.kts`'te yok → varsayılan statik | `__ndk1` 2108 dize + `libc++abi` | **yok** |
 | **Sonic** (float uyarlaması, WP 4.3) | Apache-2.0 | `third_party/sonic/Sonic.java` (commit `b93885dcb70a`, aynen) → `app/.../audio/sonic/SonicFloat.java` (float örnekler, yalnız zaman esnetme; lisans başlığı korunur) | Evet (Java/Kotlin) | NOTICE A17 |
+| **FFmpeg 8.0.4 minimal** (WP 8.1: `libavformat.a`, `libavcodec.a`, `libavutil.a`; yalnız `prores_ks`, `pcm_s16le`, `pcm_s24le`, `mov`) | **LGPL-2.1-or-later** (statik bağlama; §7.2) | `third_party/ffmpeg-min` (tag `n8.0.4`, commit `254f19d92233`; `BUILD_INFO.txt`, `tools/build-ffmpeg-android.sh`) | WP 8.1'de hiçbir kod çağırmaz → bağlayıcı `.so`'ya üye almaz; WP 8.2'den itibaren evet | A18 |
 | `libandroidx.graphics.path.so` | Apache-2.0 | `androidx.graphics:graphics-path 1.0.1` (Compose bağımlılığı) | APK'da ayrı `.so` | yok |
 
 **Vendored ama APK'ya derlenmeyen:** tinydng (`tiny_dng_writer.h`, MIT) ve AudioFile (`AudioFile.h`, MIT, Adam Stark) — `thirdparty/` dizininde, ama hiçbir derlenen `.cpp` onları `#include` etmiyor (grep; `core/src/DngWriter.cpp:70` tinydng'den yalnızca etiket yazımı notu). NOTICE (8, 9) ve Lisanslar ekranı onları listeliyor — **fazla kayıt**. İkisinin lisansı başlıklarında (MIT) taşınıyor; ayrı LICENSE dosyaları yok (nlohmann, simde, AudioFile, tinydng için de).
@@ -217,3 +218,14 @@ WP 6.2 (film tabloları + `.rfp` paket biçimi + uygulama içi yükleyici, `docs
 - 5: `third_party/MANIFEST.md` — Samsung/Apple satırları doğru tabloya taşındı, Material Symbols "eksik" satırı kaldırıldı, "port edildi, vendored değil" tablosu (A5–A7) eklendi.
 - Düzeltme (§2.4): normalizasyon dinamik portunun **look-ahead limiter**'ını kullanır (`AudioNormalize.cpp`); yalnız compressor/gate ve ducking analizi uygulamadan çağrılmaz.
 - Açık kalanlar: 3 (Mi-Log/Samsung/Apple şart metni repoda yok), 6 (HDR10 test videosu kaynağı), 7 (release APK taraması), AgX config ve ACES CTL lisanslarının doğrulanması. Lisans yolu: `docs/LICENSE_DECISION.md`.
+
+### 7.2 WP 8.1 — FFmpeg (LGPL-2.1-or-later), statik bağlama yükümlülükleri
+
+- **Ne:** FFmpeg 8.0.4'ün yalnız `libavformat`, `libavcodec`, `libavutil` kitaplıkları; bileşenler `prores_ks`, `pcm_s16le`, `pcm_s24le`, `mov` (+ configure'un bunlar için kendiliğinden seçtiği yardımcılar). `--enable-gpl`, `--enable-version3`, `--enable-nonfree` **yok**; betik `config.h`'de `CONFIG_GPL 0` ve lisans dizesi "LGPL version 2.1 or later" olmazsa durur. Kaynak değiştirilmedi. Tam configure satırı ve kitaplık sha256'ları `third_party/ffmpeg-min/BUILD_INFO.txt`'de; lisans metni `third_party/ffmpeg-min/LICENSE.LGPL`. NOTICE A18, Lisanslar ekranı aynı satır.
+- **Statik bağlama (LGPL-2.1 §6) — dağıtılan her APK için sunulması gerekenler** (araştırma I bölümü; hukuki değerlendirme değil):
+  1. O sürümdeki FFmpeg'in **tam kaynağı** (tag `n8.0.4`, commit `254f19d922331abe208bd4f0b7df0fb0d493fd4a`) ve onu aynen üreten betik (`tools/build-ffmpeg-android.sh`), ya da bunların en az üç yıl geçerli yazılı teklifi.
+  2. Kullanıcının **değiştirilmiş bir FFmpeg ile yeniden bağlayabilmesi** için malzeme: ya Ritimcraw'ın yerel kaynakları + derleme dosyaları (APK sürümünün commit'indeki depo yeterli; `app/src/main/cpp/CMakeLists.txt` `third_party/ffmpeg-min`'i yer değiştirilebilir biçimde bağlar), ya da `librawedit_jni.so`'nun **nesne dosyaları** (`.o`/`rawedit` statik kitaplığı) ve bağlama komutu. Depo yayımlanmıyorsa nesne dosyaları sürüm varlıklarına eklenmelidir.
+  3. Uygulama içinde FFmpeg'in LGPL altında kullanıldığının bildirimi (Lisanslar ekranı) ve LGPL metni; ürün adında "FFmpeg" geçmez.
+  4. Kullanıcının uygulamayı değiştirmesini ve tersine mühendisliği hata ayıklama için yasaklayan bir koşul APK'ya/sürüm notlarına konmaz.
+- **APK durumu (WP 8.1):** FFmpeg sembollerine henüz başvuru yok; statik kitaplıklardan hiçbir üye `librawedit_jni.so`'ya girmez, APK boyutu değişmez. WP 8.2 ProRes yazıcıyı eklediğinde kod girer (aynı kitaplıklarla yapılan bir bağlama denemesinde: kodlayıcı + muxer + AVIO ≈ 0.9 MB soyulmuş `.so`). O WP'de §5 `strings` kanıtı yenilenmeli.
+- **Açık:** sürüm sürecinde (WP 12.x / `tools/make-release-manifest.sh`) 1 ve 2. maddelerin sürüm varlığı olarak nasıl eklendiği henüz tanımlı değil.

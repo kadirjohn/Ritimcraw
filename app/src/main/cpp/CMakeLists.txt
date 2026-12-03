@@ -74,3 +74,28 @@ target_sources(rawedit_jni PRIVATE jni_graphics.cpp)
 # android carries ANativeWindow_fromSurface (M4 commit a: the preview
 # session's window surface).
 target_link_libraries(rawedit_jni PRIVATE rawedit log android EGL GLESv3)
+
+# Minimal LGPL FFmpeg (feature-expansion WP 8.1, D10): avformat + avcodec +
+# avutil with only the prores_ks / pcm_s16le / pcm_s24le encoders and the mov
+# muxer, built by tools/build-ffmpeg-android.sh into third_party/ffmpeg-min
+# (see its BUILD_INFO.txt). Linked statically; optional per ABI: when the
+# libraries for ANDROID_ABI are absent the library builds without FFmpeg and
+# RITIM_HAVE_FFMPEG is 0 (ProRes export off). Until WP 8.2's ProRes writer
+# references FFmpeg symbols the linker pulls no archive member into the .so.
+set(RITIM_FFMPEG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/ffmpeg-min)
+set(RITIM_FFMPEG_LIBDIR ${RITIM_FFMPEG_DIR}/lib/${ANDROID_ABI})
+if(EXISTS ${RITIM_FFMPEG_LIBDIR}/libavformat.a AND EXISTS ${RITIM_FFMPEG_LIBDIR}/libavcodec.a
+        AND EXISTS ${RITIM_FFMPEG_LIBDIR}/libavutil.a)
+    foreach(lib avformat avcodec avutil)
+        add_library(ffmpeg_${lib} STATIC IMPORTED)
+        set_target_properties(ffmpeg_${lib} PROPERTIES IMPORTED_LOCATION ${RITIM_FFMPEG_LIBDIR}/lib${lib}.a)
+    endforeach()
+    # avformat -> avcodec -> avutil: dependents first for the static link order.
+    target_include_directories(rawedit_jni SYSTEM PRIVATE ${RITIM_FFMPEG_DIR}/include)
+    target_link_libraries(rawedit_jni PRIVATE ffmpeg_avformat ffmpeg_avcodec ffmpeg_avutil m)
+    target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_FFMPEG=1)
+    message(STATUS "Ritimcraw: FFmpeg (ProRes) linked for ${ANDROID_ABI}")
+else()
+    target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_FFMPEG=0)
+    message(STATUS "Ritimcraw: no FFmpeg libraries for ${ANDROID_ABI} - ProRes export off")
+endif()
