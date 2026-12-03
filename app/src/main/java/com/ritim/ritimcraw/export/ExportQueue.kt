@@ -117,6 +117,8 @@ class ExportQueue(
      * exporters whatever its target is.
      */
     private val cinemaDng: ((CinemaDngSettings) -> CinemaDngExporter)? = null,
+    /** (WP 10.3) the "Clean frame (stack)" exporter, for jobs whose [ExportJob.stack] is set. */
+    private val stack: StackDngExporter = StackDngExporter(),
 ) {
 
     /**
@@ -458,6 +460,11 @@ class ExportQueue(
                 } else {
                     exporter.export(job, fd, settings, onProgress)
                 }
+            } else if (job.stack != null) {
+                // Clean frame (stack, WP 10.3): the marker owns the
+                // routing like the sequence job — the merged DNG goes to
+                // the same staged [out] and is published like any DNG.
+                stack.export(job, fd, out, job.stack, onProgress)
             } else when (job.target) {
                 // The DNG arm now passes the job's frame index (RAW-11): a
                 // picker-queued DNG develops the picked frame, and every

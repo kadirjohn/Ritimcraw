@@ -1096,6 +1096,15 @@ fun ClipEditorScreen(
     // develop (the clip's own grade is untouched). Default no-op keeps
     // every existing caller working.
     onDevelopPhoto: (frameIndex: Int, separate: Boolean) -> Unit = { _, _ -> },
+    // ---- Clean frame (stack, WP 10.3) ----
+    // Queues the stacked-DNG job for the 0-based reference frame and
+    // returns its export-job id (null = not queued). [stackJobFor] reads
+    // the live export row by id (the queue's revision flow keeps it
+    // fresh) and [onCancelExport] cancels it. Defaults keep every existing
+    // caller working.
+    onStackFrame: (frameIndex: Int, frameCount: Int, robustness: Float) -> String? = { _, _, _ -> null },
+    stackJobFor: (String) -> com.ritim.ritimcraw.export.ExportJob? = { null },
+    onCancelExport: (String) -> Unit = {},
     /**
      * (E5-B, night G1) The clip's own audio description from the import
      * metadata ([sampleRate, channels], 0/0 when unknown), read through a
@@ -1869,6 +1878,10 @@ fun ClipEditorScreen(
         // "Develop frame" row. Saveable like the tab/fullscreen flags so a
         // configuration change (rotation) does not drop a half-made choice.
         var framePickerOpen by rememberSaveable { mutableStateOf(false) }
+        // Clean frame (stack) sheet: the reference frame (-1 = closed) and
+        // the queued job's id (null = setup phase).
+        var stackSheetFrame by rememberSaveable { mutableStateOf(-1) }
+        var stackJobId by rememberSaveable { mutableStateOf<String?>(null) }
 
         // Before/after press-hold (owner feature list W5): while held, the
         // preview renders the CURRENT frame with the neutral/original grade;
@@ -6660,7 +6673,29 @@ fun ClipEditorScreen(
                 framePickerOpen = false
                 onDevelopPhoto(frameIndex, separate)
             },
+            onCleanFrame = { frameIndex ->
+                framePickerOpen = false
+                stackJobId = null
+                stackSheetFrame = frameIndex
+            },
             onDismiss = { framePickerOpen = false },
+        )
+    }
+    if (stackSheetFrame >= 0) {
+        val jobId = stackJobId
+        CleanFrameSheet(
+            frameIndex = stackSheetFrame,
+            job = jobId?.let(stackJobFor),
+            onStart = { frameCount, robustness ->
+                stackJobId = onStackFrame(stackSheetFrame, frameCount, robustness)
+            },
+            onCancel = { jobId?.let(onCancelExport) },
+            // Closing the sheet never cancels: the job keeps running in
+            // the export queue and lands in Exports.
+            onDismiss = {
+                stackSheetFrame = -1
+                stackJobId = null
+            },
         )
     }
 
@@ -6772,6 +6807,7 @@ private fun FramePickerSheet(
     fps: Float,
     totalUs: Long,
     onDevelopPhoto: (frameIndex: Int, separate: Boolean) -> Unit,
+    onCleanFrame: (frameIndex: Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -6816,6 +6852,13 @@ private fun FramePickerSheet(
                 Text(stringResource(R.string.editor_frame_picker_photo_separate_detail))
             },
             modifier = Modifier.clickable { onDevelopPhoto(frameIndex, true) },
+        )
+        ListItem(
+            headlineContent = { Text(stringResource(R.string.editor_frame_picker_stack)) },
+            supportingContent = {
+                Text(stringResource(R.string.editor_frame_picker_stack_detail))
+            },
+            modifier = Modifier.clickable { onCleanFrame(frameIndex) },
         )
         Spacer(Modifier.height(16.dp))
     }

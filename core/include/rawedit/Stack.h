@@ -63,6 +63,7 @@
 #include <functional>
 #include <vector>
 
+#include <rawedit/DngWriter.h>
 #include <rawedit/Result.h>
 #include <rawedit/Source.h>
 
@@ -107,6 +108,20 @@ struct StackResult {
 Result<StackResult> stackCfa(Source& src, const StackParams& params,
                              const std::function<void(float)>& progress,
                              const CancelToken& cancel);
+
+// WP 10.3: writes a stack result as a 16-bit CFA DNG at path through
+// writeCfaDng. The caller's extra carries the provenance it already knows
+// (camera identity, capture time, forward matrix, the DCP when F5 is
+// active — embedded only when its policy allows); this adds
+//  - ImageDescription "Ritimcraw stack: N frames (M used)", N = used +
+//    rejected (the window), M = stats.used;
+//  - NoiseProfile from r.noise (reference profile / N_eff), remapped per
+//    colour plane (omitted when the reference carried no profile).
+// Colour matrix, AsShotNeutral, orientation, ActiveArea and CFA pattern
+// come from r.meta / r.info exactly like a single-frame CFA export;
+// BlackLevel 0 / WhiteLevel 65535 match the merged pixels.
+Result<void> writeStackDng(const std::string& path, const StackResult& r,
+                           DngExtraMeta extra);
 
 // ---- exposed for tests ----
 

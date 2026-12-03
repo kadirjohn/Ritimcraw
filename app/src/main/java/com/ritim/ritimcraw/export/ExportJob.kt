@@ -192,6 +192,8 @@ data class ExportJob(
      * job row) never meet in one merge.
      */
     val cinemaDng: CinemaDngSettings? = null,
+    /** WP 10.3 "Clean frame (stack)" marker + report; null = not a stack job. */
+    val stack: StackDngSettings? = null,
     /**
      * F1-6 (color model v2): the snapshot record's v2 node chain wire,
      * decoded at parse time (IN MEMORY ONLY — the persisted record is
@@ -237,5 +239,6 @@ data class ExportJob(
             framesTotal = null,
             publishedUri = null,
             report = null,
+            stack = stack?.copy(used = null, rejected = null, rejectedFrames = emptyList()),
         )
 }

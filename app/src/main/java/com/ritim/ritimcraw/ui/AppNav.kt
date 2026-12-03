@@ -4037,6 +4037,43 @@ fun AppNav(
                             queueKick += 1
                             enqueueFeedback()
                         },
+                        // ---- Clean frame (stack, WP 10.3) ----
+                        // Queues the stacked DNG through the SAME serial
+                        // queue (background engine thread, staging,
+                        // Exports + media publish). Target DNG names the
+                        // file family; the stack marker owns the routing.
+                        // The grade snapshot carries the crop and the DCP
+                        // handle exactly like a single-frame DNG job.
+                        onStackFrame = { frameIndex, frameCount, robustness ->
+                            val display = stores.sources.get(r.sourceId)?.displayName
+                            val id = "job-" + System.nanoTime()
+                            stores.exports.add(
+                                ExportJob(
+                                    id = id,
+                                    sourceId = r.sourceId,
+                                    snapshot = stores.grades.get(r.sourceId),
+                                    target = Target.DNG,
+                                    state = State.QUEUED,
+                                    frameIndex = frameIndex,
+                                    outputName = display?.takeIf { it.isNotBlank() }
+                                        ?.let { ExportQueue.displayOutputName(it.substringBeforeLast('.', it) + "-stack", Target.DNG) },
+                                    manualRotationDeg = manualRotation,
+                                    stack = com.ritim.ritimcraw.export.StackDngSettings(
+                                        frameCount = frameCount,
+                                        robustness = robustness,
+                                    ),
+                                )
+                            )
+                            exportJobs = stores.exports.all()
+                            queueKick += 1
+                            enqueueFeedback()
+                            id
+                        },
+                        stackJobFor = { id -> exportJobs.firstOrNull { it.id == id } },
+                        onCancelExport = { id ->
+                            queue.cancel(id)
+                            exportJobs = stores.exports.all()
+                        },
                         sourceFd = sourceFd,
                         sourceFdProvider = sourceFdProvider,
                         // ---- Proxy playback (G3, additive) ----

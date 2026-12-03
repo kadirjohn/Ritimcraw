@@ -32,6 +32,7 @@ constexpr uint16_t kTypeRational = 5;
 constexpr uint16_t kTypeUndefined = 7;
 constexpr uint16_t kTypeSRational = 10;
 constexpr uint16_t kTypeFloat = 11;
+constexpr uint16_t kTypeDouble = 12;
 
 // TIFF/DNG tags written by this file (ascending).
 constexpr uint16_t kTagNewSubfileType = 254;
@@ -73,6 +74,8 @@ constexpr uint16_t kTagForwardMatrix1 = 50964;
 // tinydng reference writer's TIFFTAG_TIMECODE/TIFFTAG_FPS spellings).
 constexpr uint16_t kTagTimeCodes = 51043;
 constexpr uint16_t kTagFrameRate = 51044;
+// Stacked-frame noise (WP 10.3).
+constexpr uint16_t kTagNoiseProfile = 51041;
 // PhotometricInterpretation VALUES (the tag itself is 262).
 constexpr uint16_t kPhotometricCfa = 32803;
 constexpr uint16_t kPhotometricLinearRaw = 34892;
@@ -87,6 +90,7 @@ size_t typeSize(uint16_t type) {
         case kTypeUndefined: return 1;
         case kTypeSRational: return 8;
         case kTypeFloat:     return 4;
+        case kTypeDouble:    return 8;
     }
     return 0;
 }
@@ -424,6 +428,26 @@ void appendSequenceTags(const DngSequenceMeta& seq,
     }
 }
 
+// The stacked-frame tags (WP 10.3) for the CFA arms: ImageDescription
+// (270) and NoiseProfile (51041). Absent fields add nothing. The IFD merge
+// sorts every entry, so the append position does not matter.
+void appendStackTags(const DngExtraMeta& x, std::vector<ExtraTag>& out) {
+    addAscii(out, kTagImageDescription, x.imageDescription);
+    if (x.hasNoiseProfile) {
+        ExtraTag t;
+        t.tag = kTagNoiseProfile;
+        t.type = kTypeDouble;
+        t.count = 6;
+        for (double v : x.noiseProfile) {
+            uint64_t bits = 0;
+            std::memcpy(&bits, &v, sizeof(bits));
+            put32(t.bytes, static_cast<uint32_t>(bits & 0xffffffffu));
+            put32(t.bytes, static_cast<uint32_t>(bits >> 32));
+        }
+        out.push_back(std::move(t));
+    }
+}
+
 // Bytes the extras add to the external payload (word-aligned: TIFF value
 // offsets must be even, so each external value is padded to even length).
 uint32_t extrasPayloadBytes(const std::vector<ExtraTag>& extras) {
@@ -462,6 +486,32 @@ void appendExtras(const std::vector<ExtraTag>& extras,
 }
 
 } // namespace
+
+std::string stackDngDescription(int frames, int used) {
+    return "Ritimcraw stack: " + std::to_string(frames) + " frames (" +
+           std::to_string(used) + " used)";
+}
+
+bool dngNoiseProfilePlanes(const NoiseProfile& np, CfaPattern pattern,
+                           double out[6]) {
+    if (!np.valid) return false;
+    uint8_t codes[4];
+    cfaCodes(pattern, codes);
+    double s[3] = {0, 0, 0}, o[3] = {0, 0, 0};
+    int n[3] = {0, 0, 0};
+    for (int slot = 0; slot < 4; ++slot) {
+        const int c = codes[slot];
+        s[c] += np.s[slot];
+        o[c] += np.o[slot];
+        ++n[c];
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (n[c] == 0) return false;
+        out[2 * c] = s[c] / n[c];
+        out[2 * c + 1] = o[c] / n[c];
+    }
+    return true;
+}
 
 std::string dngDateTimeUtc(int64_t epochMs) {
     if (epochMs < 0) return std::string();
@@ -651,6 +701,7 @@ Result<void> writeCfaDng(const std::string& path, const uint16_t* cfa,
     activeArea.count = 4;
 
     std::vector<ExtraTag> extras = buildExtras(extra);
+    appendStackTags(extra, extras);
     appendSequenceTags(seq, extras);
     const uint32_t ifdOffset = 8;
     const size_t entryCount = 21 + extras.size();
@@ -921,6 +972,7 @@ Result<std::vector<uint8_t>> serializeCfaDng(
     activeArea.count = 4;
 
     std::vector<ExtraTag> extras = buildExtras(extra);
+    appendStackTags(extra, extras);
     appendSequenceTags(seq, extras);
     const uint32_t ifdOffset = 8;
     const size_t entryCount = 21 + extras.size();
