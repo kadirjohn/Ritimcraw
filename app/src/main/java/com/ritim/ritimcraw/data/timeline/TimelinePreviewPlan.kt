@@ -68,7 +68,16 @@ class TimelinePreviewPlan(
     val rate: FrameRate = FrameRate(maxOf(fps, 1)),
     /** (WP 2.5) The canvas' empty-area colour (0xRRGGBB, output.background). */
     val backgroundRgb: Int = 0x000000,
+    /**
+     * (WP 1.1, feature expansion) The layered recipe this plan was derived from
+     * ([fromRenderPlan]), or null for a [build] plan. Nothing reads it yet: the
+     * screen keeps walking [entries]; the layered preview (WP 1.4) uses [runAtPlayhead].
+     */
+    val renderPlan: TimelineRenderPlan? = null,
 ) {
+
+    /** (WP 1.1) The [renderPlan] run under [playheadFrame], or null without a render plan / for an empty one. */
+    fun runAtPlayhead(playheadFrame: Double): RenderRun? = renderPlan?.runAt(outputFrameOf(playheadFrame))
 
     /** (WP 3.3) [clipId]'s transform: the decoded one, or the default (FILL). */
     fun transformOf(clipId: String): ClipTransform = transforms[clipId] ?: ClipTransform.DEFAULT
@@ -230,6 +239,75 @@ class TimelinePreviewPlan(
                 rate = export.rate,
                 backgroundRgb = export.backgroundRgb,
             )
+        }
+
+        /**
+         * (WP 1.1) A preview plan over a [TimelineRenderPlan]. [entries] are the
+         * single-layer view of its runs — each run shows its TOP layer (a
+         * transition shows its incoming side, a blend its `a` frames), an empty
+         * run is black — so for a LEGACY project they answer frame for frame
+         * what [build] answers (locked by test). The runs themselves stay
+         * reachable through [renderPlan] / [runAtPlayhead].
+         */
+        fun fromRenderPlan(plan: TimelineRenderPlan): TimelinePreviewPlan {
+            val entries = ArrayList<TimelineExportPlan.Entry>(plan.runs.size)
+            val transforms = HashMap<String, ClipTransform>()
+            for (run in plan.runs) {
+                for (layer in run.layers) collectTransforms(layer, transforms)
+                val e = legacyEntry(run.layers.lastOrNull(), run.outputStart, run.frameCount)
+                appendMerged(entries, e)
+            }
+            return TimelinePreviewPlan(
+                fps = plan.fps,
+                totalFrames = plan.totalFrames,
+                entries = entries,
+                canvasWidth = plan.width,
+                canvasHeight = plan.height,
+                transforms = transforms,
+                rate = plan.rate,
+                backgroundRgb = plan.backgroundRgb,
+                renderPlan = plan,
+            )
+        }
+
+        private fun collectTransforms(layer: LayerTrack?, into: MutableMap<String, ClipTransform>) {
+            when (layer) {
+                is LayerTrack.Clip -> into[layer.clipId] = layer.transform
+                is LayerTrack.Still -> into[layer.clipId] = layer.transform
+                is LayerTrack.Transition -> {
+                    collectTransforms(layer.a, into)
+                    collectTransforms(layer.b, into)
+                }
+                null -> Unit
+            }
+        }
+
+        private fun legacyEntry(layer: LayerTrack?, start: Int, count: Int): TimelineExportPlan.Entry = when (layer) {
+            null -> TimelineExportPlan.Entry.Black(start, count)
+            is LayerTrack.Still -> TimelineExportPlan.Entry.Still(layer.clipId, layer.sourceId, start, count)
+            is LayerTrack.Clip -> {
+                val frames = when (val s = layer.samples) {
+                    is FrameSamples.Nearest -> s.frames
+                    is FrameSamples.Blend -> s.a
+                }
+                TimelineExportPlan.Entry.Clip(layer.clipId, layer.sourceId, start, frames.toList())
+            }
+            is LayerTrack.Transition -> legacyEntry(layer.b ?: layer.a, start, count)
+        }
+
+        /** Appends [e], joining it to the previous entry when both are the same clip / still / black. */
+        private fun appendMerged(entries: MutableList<TimelineExportPlan.Entry>, e: TimelineExportPlan.Entry) {
+            val prev = entries.lastOrNull()
+            val joined = when {
+                prev is TimelineExportPlan.Entry.Black && e is TimelineExportPlan.Entry.Black ->
+                    TimelineExportPlan.Entry.Black(prev.outputStart, prev.frameCount + e.frameCount)
+                prev is TimelineExportPlan.Entry.Still && e is TimelineExportPlan.Entry.Still && prev.clipId == e.clipId ->
+                    TimelineExportPlan.Entry.Still(prev.clipId, prev.sourceId, prev.outputStart, prev.frameCount + e.frameCount)
+                prev is TimelineExportPlan.Entry.Clip && e is TimelineExportPlan.Entry.Clip && prev.clipId == e.clipId ->
+                    TimelineExportPlan.Entry.Clip(prev.clipId, prev.sourceId, prev.outputStart, prev.sourceFrames + e.sourceFrames)
+                else -> null
+            }
+            if (joined != null) entries[entries.size - 1] = joined else entries.add(e)
         }
     }
 }
