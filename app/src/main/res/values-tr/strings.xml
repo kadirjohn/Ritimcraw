@@ -777,6 +777,7 @@
     <string name="timeline_play">Zaman çizelgesini oynat</string>
     <string name="timeline_pause">Zaman çizelgesini duraklat</string>
     <string name="timeline_preview">Zaman çizelgesi önizlemesi</string>
+    <string name="timeline_audio_preparing">Ses hazırlanıyor…</string>
     <string name="timeline_filmstrip">Klip önizleme kareleri</string>
     <string name="timeline_zoom_fit">Tümünü sığdır</string>
     <string name="timeline_trim_start">Başlangıcı kırp</string>

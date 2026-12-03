@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -322,6 +323,8 @@ fun TimelineScreen(
     metadata: MetadataStore,
     audio: AudioStore,
     sourceFdFor: (String) -> Int = { -1 },
+    // WP 4.3: the open project's retimed-audio cache folder (null = retimed clips stay silent).
+    retimeCacheDir: java.io.File? = null,
     sourceMimeFor: (String) -> String? = { null },
     sourceThumbnailAt: (String) -> String? = { null },
     // TL-S2: the shell's thumbnail generation revision (bumped after every
@@ -1810,6 +1813,7 @@ fun TimelineScreen(
         // happens off the main thread. Declared BEFORE the playback loop.
         val audioContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
         val currentSources by rememberUpdatedState(sources)
+        val currentRetimeDir by rememberUpdatedState(retimeCacheDir)
         val audioEngine = remember {
             PreviewAudioEngine(
                 sources = {
@@ -1822,8 +1826,13 @@ fun TimelineScreen(
                 onFeederThread = {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
                 },
+                // WP 4.3: retimed clips play their rendered cache (projects/<pid>/cache/retime).
+                retimeCache = {
+                    currentRetimeDir?.let { com.ritim.ritimcraw.data.timeline.FileRetimeAudioCache.forDir(it) }
+                },
             )
         }
+        val audioPreparing by audioEngine.preparingAudio.collectAsState()
         val mixInput = remember(project, audioProject) { PreviewMixInput(project, audioProject) }
         val currentMixInput by rememberUpdatedState(mixInput)
         LaunchedEffect(mixInput) { audioEngine.prepare(mixInput) }
@@ -2767,6 +2776,19 @@ fun TimelineScreen(
                         // the export renders it); an unreachable one only a soft chip.
                         (clipAt?.sourceId ?: stillAt?.sourceId)?.let { clipLooks[it] }?.let { look ->
                             OfflinePreviewCard(look)
+                        }
+                        // WP 4.3: a retimed clip's audio is still rendering (silent until it lands).
+                        if (audioPreparing) {
+                            Text(
+                                text = stringResource(R.string.timeline_audio_preparing),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                                    .background(Color(0x99000000), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
                         // (WP 3.4) The Frame mode gesture layer over the whole preview region.
                         if (framedSource != null && frameClip != null) {

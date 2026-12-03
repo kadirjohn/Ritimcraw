@@ -119,6 +119,7 @@ NOTICE madde 6: bir iş alanında bulunan `audio-dsp` crate'inden **satır-satı
 | **Düğüm portu** | **kardeş proje (F2)** | §2.2 | evet | **yok** |
 | **Ses DSP portları** | MIT OR Apache-2.0 | §2.4 | kısmen | 6 |
 | **LLVM libc++ / libc++abi** (NDK, statik) | Apache-2.0 WITH LLVM-exception | NDK `30.0.16248370`, CMake `4.1.2`; `ANDROID_STL` ayarı `build.gradle.kts`'te yok → varsayılan statik | `__ndk1` 2108 dize + `libc++abi` | **yok** |
+| **Sonic** (float uyarlaması, WP 4.3) | Apache-2.0 | `third_party/sonic/Sonic.java` (commit `b93885dcb70a`, aynen) → `app/.../audio/sonic/SonicFloat.java` (float örnekler, yalnız zaman esnetme; lisans başlığı korunur) | Evet (Java/Kotlin) | NOTICE A17 |
 | `libandroidx.graphics.path.so` | Apache-2.0 | `androidx.graphics:graphics-path 1.0.1` (Compose bağımlılığı) | APK'da ayrı `.so` | yok |
 
 **Vendored ama APK'ya derlenmeyen:** tinydng (`tiny_dng_writer.h`, MIT) ve AudioFile (`AudioFile.h`, MIT, Adam Stark) — `thirdparty/` dizininde, ama hiçbir derlenen `.cpp` onları `#include` etmiyor (grep; `core/src/DngWriter.cpp:70` tinydng'den yalnızca etiket yazımı notu). NOTICE (8, 9) ve Lisanslar ekranı onları listeliyor — **fazla kayıt**. İkisinin lisansı başlıklarında (MIT) taşınıyor; ayrı LICENSE dosyaları yok (nlohmann, simde, AudioFile, tinydng için de).

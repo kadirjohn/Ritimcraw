@@ -219,6 +219,11 @@ class TimelineMp4Exporter(
      */
     private val audioTracks: () -> List<com.ritim.ritimcraw.data.timeline.TrackAudioState>? = { null },
     /**
+     * (WP 4.3) The retimed-audio cache of the job's project (`projects/<pid>/cache/retime`,
+     * shared with the preview); null = retimed clips export silent with a warning.
+     */
+    private val retimeCacheFor: (projectId: String?) -> com.ritim.ritimcraw.data.timeline.RetimeAudioCache? = { null },
+    /**
      * (WP 3.5) The render graph's stage slots (docs/CLIP_TRANSFORM.md): the
      * POST_CLIP stages run once per decoded frame, the POST_COMPOSITE stages
      * once per composed canvas frame, before the caption burn-in. The
@@ -485,7 +490,7 @@ class TimelineMp4Exporter(
         val projectFilm: FilmStageArgs? = stagePlan?.film?.let { films.args(it) }
         // (WP 4.2) The audio leg is prepared BEFORE the writer starts: the writer's
         // track layout (audio track or not) is decided by what can really be mixed.
-        val audioPrep: AudioExportPrep? = prepareAudio(project, plan)
+        val audioPrep: AudioExportPrep? = prepareAudio(project, plan, ref.projectId)
         val audioSession = (audioPrep as? AudioExportPrep.Active)?.session
         if (audioPrep is AudioExportPrep.VideoOnly) {
             // The honest report: a wanted-but-impossible audio leg is a NOTE in the trail
@@ -1337,7 +1342,11 @@ class TimelineMp4Exporter(
      * outcome. Never throws — an audio problem must not fail the export — and every
      * warning lands in the stage log AND the report's step trail.
      */
-    private fun prepareAudio(project: com.ritim.ritimcraw.data.timeline.TimelineProject, plan: TimelineExportPlan): AudioExportPrep? {
+    private fun prepareAudio(
+        project: com.ritim.ritimcraw.data.timeline.TimelineProject,
+        plan: TimelineExportPlan,
+        projectId: String? = null,
+    ): AudioExportPrep? {
         val factory = audioSources ?: return null
         val prep = try {
             AudioExportPlanner.prepare(
@@ -1348,6 +1357,7 @@ class TimelineMp4Exporter(
                 rate = plan.rate,
                 sources = factory(),
                 tracks = audioTracks(),
+                retimeCache = retimeCacheFor(projectId),
             )
         } catch (e: Throwable) {
             AudioExportPrep.VideoOnly(

@@ -147,6 +147,15 @@ A16. Inter 4.1 (variable font, glyph outline) (OFL-1.1)
     Upstream: https://github.com/rsms/inter
     License text: licenses/OFL-1.1.txt
 
+A17. Sonic (float adaptation) (Apache-2.0)
+    Copyright 2010, 2011 Bill Cox. Upstream Java source vendored verbatim at
+    third_party/sonic/Sonic.java (commit b93885dcb70a, see
+    third_party/MANIFEST.md); adapted to float samples as
+    com.ritim.ritimcraw.audio.sonic.SonicFloat (time-stretch only, the
+    license header kept). Used by the retimed audio cache.
+    Upstream: https://github.com/waywardgeek/sonic
+    License text: third_party/sonic/LICENSE
+
 ==============================================================================
 B. In the repository only (not in the APK)
 ==============================================================================

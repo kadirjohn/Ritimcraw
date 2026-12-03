@@ -4,10 +4,12 @@ import com.ritim.ritimcraw.data.audio.AudioProject
 import com.ritim.ritimcraw.data.timeline.AudioMixPlan
 import com.ritim.ritimcraw.data.timeline.AudioPlan
 import com.ritim.ritimcraw.data.timeline.AudioSkip
+import com.ritim.ritimcraw.data.timeline.RetimeAudioCache
 import com.ritim.ritimcraw.data.timeline.StreamingAudioMixer
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TrackAudioState
 import com.ritim.ritimcraw.data.timeline.TrackKind
+import kotlinx.coroutines.runBlocking
 
 /**
  * The export's window onto its source audio (WP 4.2): the cheap [probe] the mix plan
@@ -124,6 +126,8 @@ object AudioExportPlanner {
         maxOpenDecoders: Int = 3,
         /** WP 3.0: the exact grid rate (the window's frame -> sample edges); default [fps]/1. */
         rate: com.ritim.ritimcraw.data.timeline.FrameRate = com.ritim.ritimcraw.data.timeline.FrameRate(maxOf(fps, 1)),
+        /** WP 4.3: the retimed-audio cache; null = retimed clips export silent (with a warning). */
+        retimeCache: RetimeAudioCache? = null,
     ): AudioExportPrep {
         val audioTrackIds = project.tracks.filter { it.kind == TrackKind.AUDIO }.map { it.id }.toSet()
         val hasAudioClips = project.clips.any { it.trackId in audioTrackIds }
@@ -142,7 +146,11 @@ object AudioExportPlanner {
         }
         if (plan.placed.isEmpty()) {
             sources.close()
-            val onlyDeliberate = plan.skips.all { it.reason == AudioSkip.Reason.LINK_NOT_ATTACHED }
+            val onlyDeliberate = plan.skips.all {
+                it.reason == AudioSkip.Reason.LINK_NOT_ATTACHED ||
+                    it.reason == AudioSkip.Reason.RETIME_MUTED ||
+                    it.reason == AudioSkip.Reason.RETIME_SPEED_UNSUPPORTED
+            }
             return AudioExportPrep.VideoOnly(
                 skipped = !onlyDeliberate,
                 reason = if (onlyDeliberate) "all audio is detached/removed" else "no audio clip has a readable audio track",
@@ -170,12 +178,25 @@ object AudioExportPlanner {
             sources.close()
             return AudioExportPrep.VideoOnly(true, "no audio source could be decoded", warnings)
         }
+        // WP 4.3: every retimed clip's cache is rendered BEFORE the mix starts (export waits).
+        for (p in plan.placed) {
+            val spec = p.retime ?: continue
+            val ready = retimeCache != null && run {
+                if (retimeCache.lookup(spec.key) == null) {
+                    val job = TimelineAudioMix.retimeJob(spec) { sid -> runCatching { sources.open(sid) }.getOrNull() }
+                    runBlocking { retimeCache.ensure(spec.key, job).join() }
+                }
+                retimeCache.lookup(spec.key) != null
+            }
+            if (!ready) warnings.add("retimed audio of clip ${p.clipId} could not be rendered — silent")
+        }
         val mixer = TimelineAudioMix.mixer(
             plan = plan,
             sources = { sid -> pool.handle(sid) },
             tracks = tracks ?: TimelineAudioMix.trackStates(project),
             audio = audio,
             maxBlockFrames = AudioExportFeeder.BLOCK_FRAMES,
+            retime = retimeCache,
         )
         return AudioExportPrep.Active(AudioExportSession(plan, window, mixer, pool, sources, warnings))
     }

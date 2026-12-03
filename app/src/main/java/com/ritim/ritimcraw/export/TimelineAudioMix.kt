@@ -7,6 +7,9 @@ import com.ritim.ritimcraw.data.timeline.AudioSkip
 import com.ritim.ritimcraw.data.timeline.LimiterConfig
 import com.ritim.ritimcraw.data.timeline.MasterAudioState
 import com.ritim.ritimcraw.data.timeline.PcmBlockSource
+import com.ritim.ritimcraw.data.timeline.RetimeAudioCache
+import com.ritim.ritimcraw.data.timeline.RetimeJob
+import com.ritim.ritimcraw.data.timeline.RetimeSpec
 import com.ritim.ritimcraw.data.timeline.StreamingAudioMixer
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TrackAudioState
@@ -55,6 +58,8 @@ object TimelineAudioMix {
             sourceRateHz = { sid -> probe(sid)?.sampleRateHz },
             mixRateHz = mixRateHz,
             videoOwnAudio = true,
+            // WP 4.3: a retimed clip's cache keeps a mono source mono (the mono pan law).
+            sourceChannels = { sid -> probe(sid)?.channels },
         ),
         project,
     )
@@ -81,6 +86,7 @@ object TimelineAudioMix {
         tracks: List<TrackAudioState>,
         audio: AudioProject,
         maxBlockFrames: Int,
+        retime: RetimeAudioCache? = null,
     ): StreamingAudioMixer = StreamingAudioMixer(
         plan = plan,
         sources = sources,
@@ -88,7 +94,15 @@ object TimelineAudioMix {
         master = MasterAudioState.of(audio),
         limiter = LimiterConfig(),
         maxBlockFrames = maxBlockFrames,
+        retimeSources = { key -> retime?.lookup(key) },
     )
+
+    /**
+     * WP 4.3: the render job of one retimed entry: its spec, and the clip's source
+     * opened through [open] (closed by the cache after the render).
+     */
+    fun retimeJob(spec: RetimeSpec, open: (String) -> PcmBlockSource?): RetimeJob =
+        RetimeJob(spec, openSource = { open(spec.key.sourceId) })
 
     /** The user-facing warnings for [plan]'s skips (deliberate detach/remove is not a problem: no line). */
     fun skipWarnings(plan: AudioMixPlan): List<String> = plan.skips.mapNotNull { s ->
@@ -97,6 +111,9 @@ object TimelineAudioMix {
                 "audio clip ${s.clipId} (source ${s.sourceId}): no readable audio track — silent"
             AudioSkip.Reason.SOURCE_MISSING -> "audio clip ${s.clipId}: no source — silent"
             AudioSkip.Reason.LINK_NOT_ATTACHED -> null
+            AudioSkip.Reason.RETIME_MUTED -> null
+            AudioSkip.Reason.RETIME_SPEED_UNSUPPORTED ->
+                "clip ${s.clipId}: pitch-kept audio supports 0.25x–4x only — this speed plays muted"
         }
     }
 }

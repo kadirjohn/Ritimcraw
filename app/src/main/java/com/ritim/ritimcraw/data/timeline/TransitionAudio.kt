@@ -73,7 +73,25 @@ object TransitionAudio {
         if (edits.isEmpty()) return plan
         val placed = plan.placed.mapIndexed { i, p ->
             val env = edits[i] ?: return@mapIndexed p
-            p.copy(placement = extend(p.placement, env))
+            val rt = p.retime
+            if (rt == null) {
+                p.copy(placement = extend(p.placement, env))
+            } else {
+                // WP 4.3: a retimed side renders its handle INTO its cache (the map's edge
+                // speeds, D5): a new spec / key, still read with the identity mapping.
+                val spec = rt.withHandles(env.headSamples, env.tailSamples)
+                p.copy(
+                    retime = spec,
+                    placement = p.placement.copy(
+                        sourceStartSample = 0L,
+                        sourceEndSample = spec.totalSamples,
+                        mixStartSample = p.placement.mixStartSample - env.headSamples,
+                        mixEndSample = p.placement.mixEndSample + env.tailSamples,
+                        sourceStartResidual = 0.0,
+                        envelope = env,
+                    ),
+                )
+            }
         }
         return plan.copy(placed = placed)
     }
@@ -87,18 +105,16 @@ object TransitionAudio {
 
     /**
      * The placed entries whose sound follows [clip]: its own entry or one bound to
-     * it. HOOK (WP 4.3): a retimed side ([TimelineClip.timeMap] on the clip or its
-     * audio) keeps today's mix untouched — no handle, no envelope — until retimed
-     * audio lands; the other side of its transition still fades.
+     * it. WP 4.3: a retimed side crossfades too — its entry carries a
+     * [PlacedClipAudio.retime] spec and the handle is rendered into its cache at
+     * the time map's edge speed (see [apply]).
      */
-    private fun followers(plan: AudioMixPlan, project: TimelineProject, clip: TimelineClip): List<Int> {
-        if (clip.timeMap != null) return emptyList()
-        return plan.placed.indices.filter { i ->
+    @Suppress("UNUSED_PARAMETER")
+    private fun followers(plan: AudioMixPlan, project: TimelineProject, clip: TimelineClip): List<Int> =
+        plan.placed.indices.filter { i ->
             val p = plan.placed[i]
-            (p.clipId == clip.id || p.boundVideoId == clip.id) &&
-                project.clip(p.clipId)?.timeMap == null
+            p.clipId == clip.id || p.boundVideoId == clip.id
         }
-    }
 
     /**
      * [pl] grown by [env]'s head / tail. The head moves the source start by the
