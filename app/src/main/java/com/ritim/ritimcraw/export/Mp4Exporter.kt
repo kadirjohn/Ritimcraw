@@ -128,6 +128,12 @@ interface Mp4Session {
     fun open(fd: Int): Mp4SessionInfo?
 
     /**
+     * WP 3.3: after a failed [open], the decoder's codec error code (1100 = insufficient resource,
+     * the layered export's software fallback trigger); 0 = none / not a codec refusal.
+     */
+    fun openErrorCode(): Int = 0
+
+    /**
      * Loads the image-stabilization analysis at [analysisPath] into the
      * open clip [handle] (S4). 0 = loaded; non-zero = not usable (see
      * NativeSource.jniImageStabLoad). The default keeps fakes honest: a

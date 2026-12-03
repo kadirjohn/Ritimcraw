@@ -265,6 +265,20 @@ class TimelineMp4Exporter(
      * plan without titles = no graphics stage at all: the frames are byte-identical to before.
      */
     private val titleRasterizer: TitleRasterizer? = null,
+    /**
+     * (WP 3.3) Whether a source is an encoded (compressed MP4) clip. Only the LAYERED walk reads it: an encoded
+     * source opens through [encodedSessionFor] on the [decoderAllocator]'s codec choice. The default (false) opens
+     * every source through [session] exactly as before; the LEGACY walk never reads it.
+     */
+    private val isEncoded: (String) -> Boolean = { false },
+    /** (WP 3.3) One encoded source's session, its decoder opened on [preferredCodecName] (null = the platform's pick). */
+    private val encodedSessionFor: (sourceId: String, preferredCodecName: String?) -> Mp4Session = { _, codec ->
+        EncodedMp4Session(newSource = { com.ritim.ritimcraw.engine.EncodedSource(preferredCodecName = codec) })
+    },
+    /** (WP 3.3) An encoded source's stream shape (mime + size), read once per export; null = unknown. */
+    private val encodedStreamFor: (String) -> DecoderStream? = { id -> DecoderAllocator.readStream(sourceFdFor(id)) },
+    /** (WP 3.3) The layered export's concurrent decoder budget (device profile + software decoder lookup). */
+    private val decoderAllocator: DecoderAllocator = DecoderAllocator(),
 ) {
 
     /**
@@ -1149,7 +1163,19 @@ class TimelineMp4Exporter(
                 ),
             )
         }
-        val sessions = ExportLayerSessions(project, library, films, stabAnalyses, plan.width, plan.height)
+        // (WP 3.3) Encoded sources get the decoder budget: peak concurrent compressed sources vs the device's
+        // measured budget; past it, software decoders. Plans without encoded sources skip all of it.
+        val encodedOf = HashMap<String, Boolean>()
+        val isEnc: (String) -> Boolean = { id -> encodedOf.getOrPut(id) { runCatching { isEncoded(id) }.getOrDefault(false) } }
+        val streams = HashMap<String, DecoderStream?>()
+        val streamOf: (String) -> DecoderStream? = { id ->
+            if (streams.containsKey(id)) streams[id] else runCatching { encodedStreamFor(id) }.getOrNull().also { streams[id] = it }
+        }
+        val allocation = decoderAllocator.allocate(plan, isEnc, streamOf)
+        if (allocation.codecBySource.isNotEmpty()) stageLog?.invoke("timeline ${allocation.describe()}")
+        val sessions = ExportLayerSessions(
+            project, library, films, stabAnalyses, plan.width, plan.height, isEnc, streamOf, allocation,
+        )
         val post: ((ShortArray) -> Unit)? = if (renderGraph.compositeStages.any { !it.isIdentity }) {
             { canvas -> renderGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height)) }
         } else {
@@ -1185,7 +1211,13 @@ class TimelineMp4Exporter(
         private val stabAnalyses: Map<String, String?>,
         private val canvasW: Int,
         private val canvasH: Int,
+        private val isEnc: (String) -> Boolean,
+        private val streamOf: (String) -> DecoderStream?,
+        private val allocation: DecoderAllocator.Allocation,
     ) : LayerSourceSessions {
+        /** (WP 3.3) The session holding an encoded source's handle (every other source: the native [session]). */
+        private val owners = HashMap<String, Mp4Session>()
+        private val encodedFds = ArrayList<Int>()
         private val handles = HashMap<String, Long>()
         private val geometry = HashMap<String, Mp4SessionInfo>()
         private val inputs = HashMap<String, ClipRenderInputs>()
@@ -1195,9 +1227,57 @@ class TimelineMp4Exporter(
         private val sourcePts = HashMap<String, LongArray>()
         private val stills = HashMap<String, com.ritim.ritimcraw.data.timeline.StillRaster?>()
 
+        private fun sessionOf(sourceId: String): Mp4Session = owners[sourceId] ?: session
+
+        /** The source's open handle: native through the legacy open-once cache, encoded through the budget. */
+        private fun openSource(sourceId: String): Long? {
+            if (!isEnc(sourceId)) return openCached(handles, geometry, sourceId)
+            handles[sourceId]?.let { return if (it > 0L) it else null }
+            val opened = decoderAllocator.openWithFallback(
+                sourceId, allocation.codecFor(sourceId), streamOf(sourceId),
+                open = { codec -> openEncoded(sourceId, codec) },
+                log = stageLog,
+            )
+            if (opened == null) {
+                handles[sourceId] = -1L
+                return null
+            }
+            owners[sourceId] = opened.first
+            handles[sourceId] = opened.second.handle
+            geometry[sourceId] = opened.second
+            return opened.second.handle
+        }
+
+        private fun openEncoded(sourceId: String, codec: String?): DecoderAllocator.Attempt<Pair<Mp4Session, Mp4SessionInfo>> {
+            val fd = sourceFdFor(sourceId)
+            if (fd < 0) {
+                stageLog?.invoke("timeline open: source=$sourceId unavailable (no fd) — transparent layer")
+                return DecoderAllocator.Attempt(null)
+            }
+            val s = encodedSessionFor(sourceId, codec)
+            val info = s.open(fd)
+            if (info == null || info.handle <= 0L) {
+                closeFd(fd)
+                stageLog?.invoke(
+                    "timeline open: encoded source=$sourceId failed" + (codec?.let { " on $it" } ?: "") +
+                        " detail=${s.detail()} — transparent layer",
+                )
+                return DecoderAllocator.Attempt(null, s.openErrorCode())
+            }
+            if (codec != null) stageLog?.invoke("timeline open: encoded source=$sourceId decoder $codec")
+            // The session decodes from its own dup; the original stays open until close (the audio-dup contract).
+            encodedFds += fd
+            return DecoderAllocator.Attempt(s to info)
+        }
+
+        private fun closeFd(fd: Int) {
+            runCatching { android.os.ParcelFileDescriptor.adoptFd(fd).close() }
+        }
+
         override fun develop(clipId: String, sourceId: String, sourceFrame: Int, outputFrame: Int): LayerFrame? {
-            val handle = openCached(handles, geometry, sourceId) ?: return null
+            val handle = openSource(sourceId) ?: return null
             val info = geometry[sourceId] ?: return null
+            val session = sessionOf(sourceId)
             if (clipId in stabFailed) return null
             val inp = inputs.getOrPut(clipId) {
                 clipRenderInputs(project.clip(clipId), clipId, sourceId, library, true, films)
@@ -1231,7 +1311,7 @@ class TimelineMp4Exporter(
                 val lanePts = sourcePts.getOrPut(sourceId) { LongArray(info.frameCount) { session.framePts(handle, it) } }
                 ExposureKeyframeUi.gradeAtFrame(grade, lane, sourceFrame, lanePts)
             }
-            val w = renderWorking(handle, sourceFrame, frameGrade, inp.lutPath, stabArgs[clipId], inp, clipId)
+            val w = renderWorking(handle, sourceFrame, frameGrade, inp.lutPath, stabArgs[clipId], inp, clipId, session)
             if (w == null) {
                 stageLog?.invoke(
                     "timeline render: clip=$clipId frame=$sourceFrame failed code=${session.code()} " +
@@ -1293,7 +1373,9 @@ class TimelineMp4Exporter(
         }
 
         override fun close() {
-            for (h in handles.values) if (h > 0L) session.close(h)
+            for ((id, h) in handles) if (h > 0L) sessionOf(id).close(h)
+            encodedFds.forEach(::closeFd)
+            encodedFds.clear()
         }
     }
 
@@ -1306,9 +1388,11 @@ class TimelineMp4Exporter(
     private fun renderWorking(
         handle: Long, f: Int, grade: GradeK, lutPath: String?, stabArg: String?,
         inputs: ClipRenderInputs, clipId: String,
+        /** (WP 3.3) The session holding [handle] (the layered walk's encoded sources have their own). */
+        s: Mp4Session = session,
     ): ShortArray? {
-        session.renderFrameWorking(handle, f, grade, lutPath, stabArg, inputs.workingChainWire)?.let { return it }
-        val rgb = session.renderFrame(handle, f, grade, lutPath, stabArg, inputs.workingChainWire) ?: return null
+        s.renderFrameWorking(handle, f, grade, lutPath, stabArg, inputs.workingChainWire)?.let { return it }
+        val rgb = s.renderFrame(handle, f, grade, lutPath, stabArg, inputs.workingChainWire) ?: return null
         if (workingFallbackLogged.add(clipId)) {
             stageLog?.invoke("timeline project grade: clip=$clipId no working-frame door — display-referred fallback")
         }

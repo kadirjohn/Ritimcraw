@@ -227,8 +227,15 @@ internal class MediaCodecFrameDecoder : EncodedFrameDecoder {
         if (planes.v.buffer !== planes.u.buffer) pool.release(planes.v.buffer)
     }
 
-    override fun configure(format: EncodedVideoFormat): String? {
+    private var errorCode = 0
+
+    override val lastErrorCode: Int get() = errorCode
+
+    override fun configure(format: EncodedVideoFormat): String? = configure(format, null)
+
+    override fun configure(format: EncodedVideoFormat, preferredCodecName: String?): String? {
         check(!released && codec == null) { "configure can be called once; use a new decoder" }
+        errorCode = 0
         val mediaFormat = MediaFormat.createVideoFormat(format.mime, format.width, format.height)
         // csd buffers in container order: csd-0 first, then csd-1.
         var csdIndex = 0
@@ -237,9 +244,19 @@ internal class MediaCodecFrameDecoder : EncodedFrameDecoder {
             csdIndex++
         }
         val c = try {
-            MediaCodec.createDecoderByType(format.mime)
+            // WP 3.3: a named decoder (the layered export's software pin) or the platform's pick by mime.
+            if (preferredCodecName != null) {
+                MediaCodec.createByCodecName(preferredCodecName)
+            } else {
+                MediaCodec.createDecoderByType(format.mime)
+            }
         } catch (e: Exception) {
-            return "createDecoderByType(${format.mime}): ${e.message}"
+            errorCode = (e as? MediaCodec.CodecException)?.errorCode ?: 0
+            return if (preferredCodecName != null) {
+                "createByCodecName($preferredCodecName): ${e.message}"
+            } else {
+                "createDecoderByType(${format.mime}): ${e.message}"
+            }
         }
         // E0: a 10-bit track is decoded to P010 (16-bit words, 10 significant
         // bits) when the decoder offers it - without the request most
@@ -265,6 +282,7 @@ internal class MediaCodecFrameDecoder : EncodedFrameDecoder {
             c.configure(mediaFormat, null, null, 0)
             c.start()
         } catch (e: Exception) {
+            errorCode = (e as? MediaCodec.CodecException)?.errorCode ?: 0
             runCatching { c.release() }
             return "configure(${format.mime}): ${e.message}"
         }
