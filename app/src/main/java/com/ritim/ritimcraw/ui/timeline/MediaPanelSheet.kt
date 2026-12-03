@@ -142,6 +142,8 @@ internal fun MediaPanelHost(
     canPlaceAbove: Boolean = false,
     placement: MediaTrackPlacement? = null,
     onPlacement: (MediaTrackPlacement?) -> Unit = {},
+    // WP 5.4: the picker's "Title" row (null = not offered).
+    onAddTitle: (() -> Unit)? = null,
 ) {
     val type = MediaPanelStage.typeOf(stage)
     val typeKey = type?.name
@@ -193,6 +195,7 @@ internal fun MediaPanelHost(
             MediaTypePickerSheet(
                 onPick = { onStage(MediaPanelStage.panel(it)) },
                 onDismiss = { onStage(null) },
+                onTitle = onAddTitle?.let { add -> { onStage(null); add() } },
             )
         }
         return
@@ -302,11 +305,12 @@ private fun takeTreeGrant(context: Context, uri: Uri) {
     }
 }
 
-/** Step 1: Video / Audio / Image (Compact sheet). */
+/** Step 1: Video / Audio / Image (+ WP 5.4 Title) (Compact sheet). */
 @Composable
 private fun MediaTypePickerSheet(
     onPick: (MediaPanelType) -> Unit,
     onDismiss: () -> Unit,
+    onTitle: (() -> Unit)? = null,
 ) {
     RitimSheet(
         title = stringResource(R.string.media_panel_picker_title),
@@ -315,36 +319,53 @@ private fun MediaTypePickerSheet(
     ) {
         Column(Modifier.padding(vertical = 8.dp)) {
             for (t in MediaPanelType.entries) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 64.dp)
-                        .clickable(role = Role.Button, onClick = { onPick(t) })
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(typeIconRes(t)),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(typeLabelRes(t)),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            text = stringResource(
-                                if (t.addable) typeHintRes(t) else R.string.media_panel_image_later,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                PickerRow(
+                    iconRes = typeIconRes(t),
+                    label = stringResource(typeLabelRes(t)),
+                    hint = stringResource(if (t.addable) typeHintRes(t) else R.string.media_panel_image_later),
+                    onClick = { onPick(t) },
+                )
             }
+            if (onTitle != null) {
+                PickerRow(
+                    iconRes = R.drawable.ic_title,
+                    label = stringResource(R.string.media_panel_type_title),
+                    hint = stringResource(R.string.media_panel_type_title_hint),
+                    onClick = onTitle,
+                )
+            }
+        }
+    }
+}
+
+/** One picker row: icon, label, hint — the whole row is the button. */
+@Composable
+private fun PickerRow(iconRes: Int, label: String, hint: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

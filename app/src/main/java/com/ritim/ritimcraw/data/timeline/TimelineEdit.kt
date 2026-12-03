@@ -239,7 +239,7 @@ sealed interface TimelineEdit {
         override fun inverse(project: TimelineProject): TimelineEdit {
             val c = project.clip(clipId) ?: return NoOp
             // WP 3.2: a still trim (which may EXTEND) is undone by the exact pre-edit clip.
-            if (StillClips.isStill(c)) return RestoreClip(c)
+            if (StillClips.isFreeLength(c)) return RestoreClip(c)
             // WP 4.2: a retimed trim rewrites the map (and the pair's audio): undone by the pre-edit project.
             if (RetimeOps.isRetimed(project, clipId)) return RestoreProject(project)
             val oldPosition = when (edge) {

@@ -47,14 +47,20 @@ import java.nio.ByteBuffer
  * (RenderEffect, the boxBlur3 sigma in screen px), the typewriter caret. Pixel parity
  * (colour space of the edges, blur kernel) is a device check (plan §9).
  *
- * Sprites rasterize off the main thread; a title whose sprite is not ready yet is simply
- * not drawn on that frame. A plan without titles composes nothing.
+ * Sprites rasterize off the main thread; while a title's new sprite is not ready its last
+ * one keeps drawing (WP 5.4: no flicker while the Title sheet edits it), a title with no
+ * sprite yet is simply not drawn on that frame. A plan without titles composes nothing.
+ *
+ * WP 5.4 [live]: a running preview drag / pinch of one title — its position and size are
+ * drawn from the gesture's style (the committed sprite scaled by the size ratio, no
+ * re-raster per pointer event); the release commits the style (one undo step).
  */
 @Composable
 fun TitleOverlay(
     plan: TimelinePreviewPlan?,
     playheadFrame: Double,
     modifier: Modifier = Modifier,
+    live: TitleLive? = null,
 ) {
     val rp = plan?.renderPlan ?: return
     val titles = rp.titles
@@ -67,11 +73,17 @@ fun TitleOverlay(
         TitleRasterizer(TitleLayoutEngine(context.applicationContext), PREVIEW_CACHE_BYTES)
     }
     val ready = remember { mutableStateMapOf<SpriteKey, PreviewSprite>() }
+    // WP 5.4: each clip's last landed sprite (drawn until its new key is ready).
+    val lastByClip = remember { mutableStateMapOf<String, PreviewSprite>() }
+    fun spriteOf(span: TitleSpan): PreviewSprite? =
+        ready[SpriteKey.of(span, canvasW, canvasH)] ?: lastByClip[span.clipId]
 
     // The sprites of every title in the plan, rasterized once per (text, style, margin, canvas).
     LaunchedEffect(titles, canvasW, canvasH) {
         val wanted = titles.map { SpriteKey.of(it, canvasW, canvasH) }.toSet()
         ready.keys.filter { it !in wanted }.forEach { ready.remove(it) }
+        val clipIds = titles.mapTo(HashSet()) { it.clipId }
+        lastByClip.keys.filter { it !in clipIds }.forEach { lastByClip.remove(it) }
         for (span in titles) {
             val key = SpriteKey.of(span, canvasW, canvasH)
             if (key in ready) continue
@@ -79,7 +91,7 @@ fun TitleOverlay(
                 runCatching {
                     val fontPx = TitleFrames.fontPx(span.style, canvasH)
                     val s = rasterizer.sprite(
-                        span.clipId, span.text, span.style, canvasW, canvasH,
+                        span.clipId, span.text, key.style, canvasW, canvasH,
                         TitleFrames.animMarginPx(span.animation, fontPx),
                     )
                     PreviewSprite(s, s.glyphs.toImage(s.width, s.height), s.box?.toImage(s.width, s.height))
@@ -87,20 +99,22 @@ fun TitleOverlay(
                     .getOrNull()
             } ?: continue
             ready[key] = ps
+            lastByClip[span.clipId] = ps
         }
     }
 
     val active = TitleFrameSchedule.forPreview(plan, playheadFrame) { span ->
-        ready[SpriteKey.of(span, canvasW, canvasH)]?.sprite?.layout?.let { TitleMetrics(it.graphemeCount, it.fontPx) }
+        spriteOf(span)?.sprite?.layout?.let { TitleMetrics(it.graphemeCount, it.fontPx) }
     }
     if (active.isEmpty()) return
 
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         for (a in active) {
-            val ps = ready[SpriteKey.of(a.span, canvasW, canvasH)] ?: continue
+            val ps = spriteOf(a.span) ?: continue
             if (!(a.state.alpha > 0f)) continue
+            val g = Geometry.of(a, ps, live, canvasH)
             if (ps.box != null) {
-                Canvas(Modifier.fillMaxSize()) { drawBox(a, ps, canvasW, canvasH) }
+                Canvas(Modifier.fillMaxSize()) { drawBox(a, ps, g, canvasW, canvasH) }
             }
             val blurPx = a.state.blurPx
             Canvas(
@@ -110,14 +124,14 @@ fun TitleOverlay(
                         renderEffect = if (blurPx > 0f) {
                             // boxBlur3's sigma ~ radius (sprite px) -> screen px, then the
                             // RenderEffect radius whose sigma it is (sigma = 0.57735 r + 0.5).
-                            val sigma = blurPx * a.state.scale * (size.width / canvasW)
+                            val sigma = blurPx * a.state.scale * g.extraScale * (size.width / canvasW)
                             val r = ((sigma - 0.5f) / 0.57735f).coerceAtLeast(0f)
                             if (r > 0f) BlurEffect(r, r, TileMode.Decal) else null
                         } else {
                             null
                         }
                     },
-            ) { drawGlyphs(a, ps, canvasW, canvasH) }
+            ) { drawGlyphs(a, ps, g, canvasW, canvasH) }
         }
     }
 }
@@ -127,7 +141,28 @@ private const val PREVIEW_CACHE_BYTES = 16L * 1024 * 1024
 /** A preview sprite: the export's sprite plus its bitmaps for the UI draw. */
 private class PreviewSprite(val sprite: TitleSprite, val glyphs: ImageBitmap, val box: ImageBitmap?)
 
-/** What a title's sprite depends on (the rasterizer's own key, minus timing). */
+/** WP 5.4: a running preview drag / pinch of title [clipId]: the style it would commit. */
+data class TitleLive(val clipId: String, val style: com.ritim.ritimcraw.data.timeline.TitleStyle)
+
+/** The style a title is placed with and the extra scale over its sprite (a live pinch). */
+private class Geometry(val style: com.ritim.ritimcraw.data.timeline.TitleStyle, val extraScale: Float) {
+    companion object {
+        /**
+         * The style to place with (the live gesture's, else the span's) and the scale from the
+         * drawn sprite's font px to that style's: 1 for a current sprite; the size ratio for a
+         * live pinch or for the previous sprite still drawn while the new one rasterizes.
+         */
+        fun of(a: ActiveTitle, ps: PreviewSprite, live: TitleLive?, canvasH: Int): Geometry {
+            val style = live?.takeIf { it.clipId == a.span.clipId }?.style ?: a.span.style
+            val rasterFont = ps.sprite.layout.fontPx
+            val k = if (rasterFont > 0f) TitleFrames.fontPx(style, canvasH) / rasterFont else 1f
+            val snapped = if (!k.isFinite() || k <= 0f || kotlin.math.abs(k - 1f) < 1e-4f) 1f else k
+            return Geometry(style, snapped)
+        }
+    }
+}
+
+/** What a title's sprite depends on (the rasterizer's own key, minus timing and position). */
 private data class SpriteKey(
     val clipId: String,
     val text: String,
@@ -137,8 +172,9 @@ private data class SpriteKey(
     val canvasH: Int,
 ) {
     companion object {
+        // Position never changes the sprite (block-local px): a drag needs no re-raster.
         fun of(span: TitleSpan, w: Int, h: Int) = SpriteKey(
-            span.clipId, span.text, span.style,
+            span.clipId, span.text, span.style.copy(position = com.ritim.ritimcraw.data.timeline.NormPoint.CENTER),
             TitleFrames.animMarginPx(span.animation, TitleFrames.fontPx(span.style, h)), w, h,
         )
     }
@@ -152,9 +188,10 @@ private fun ByteArray.toImage(w: Int, h: Int): ImageBitmap {
 }
 
 /** Canvas px -> this box's px, then the sprite's top-left and the animator's scale. */
-private inline fun DrawScope.inSprite(a: ActiveTitle, ps: PreviewSprite, canvasW: Int, canvasH: Int, block: DrawScope.() -> Unit) {
+private inline fun DrawScope.inSprite(a: ActiveTitle, ps: PreviewSprite, g: Geometry, canvasW: Int, canvasH: Int, block: DrawScope.() -> Unit) {
     val k = size.width / canvasW
-    val p = TitleFrames.placement(a.span.style, a.state, canvasW, canvasH)
+    val p0 = TitleFrames.placement(g.style, a.state, canvasW, canvasH)
+    val p = p0.copy(scale = p0.scale * g.extraScale)
     val pad = ps.sprite.padPx.toDouble()
     val x = p.x(-pad, ps.sprite.layout.widthPx).toFloat() * k
     val y = p.y(-pad, ps.sprite.layout.heightPx).toFloat() * k
@@ -165,17 +202,17 @@ private inline fun DrawScope.inSprite(a: ActiveTitle, ps: PreviewSprite, canvasW
     }) { block() }
 }
 
-private fun DrawScope.drawBox(a: ActiveTitle, ps: PreviewSprite, canvasW: Int, canvasH: Int) {
+private fun DrawScope.drawBox(a: ActiveTitle, ps: PreviewSprite, g: Geometry, canvasW: Int, canvasH: Int) {
     val box = ps.box ?: return
-    inSprite(a, ps, canvasW, canvasH) { drawImage(box, alpha = a.state.alpha.coerceIn(0f, 1f)) }
+    inSprite(a, ps, g, canvasW, canvasH) { drawImage(box, alpha = a.state.alpha.coerceIn(0f, 1f)) }
 }
 
-private fun DrawScope.drawGlyphs(a: ActiveTitle, ps: PreviewSprite, canvasW: Int, canvasH: Int) {
+private fun DrawScope.drawGlyphs(a: ActiveTitle, ps: PreviewSprite, g: Geometry, canvasW: Int, canvasH: Int) {
     val st = a.state
     val sprite = ps.sprite
     val alpha = st.alpha.coerceIn(0f, 1f)
     val reveal = st.revealCount
-    inSprite(a, ps, canvasW, canvasH) {
+    inSprite(a, ps, g, canvasW, canvasH) {
         if (st.graphemeAlpha == null && st.graphemeDy == null && reveal == null) {
             drawImage(ps.glyphs, alpha = alpha)
         } else {
