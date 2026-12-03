@@ -1325,11 +1325,15 @@ fun ClipEditorScreen(
         val wheelsScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
         val lookScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
         val nodesScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+        val filmScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+        // Every entry of EditorCategories.COLOR_SUBTABS needs a key here:
+        // getValue below throws for a missing sub-tab (the Film tab crash).
         val colorSubTabScrollStates = mapOf(
             EditorCategories.COLOR_BALANCE to balanceScroll,
             EditorCategories.COLOR_WHEELS to wheelsScroll,
             EditorCategories.COLOR_LOOK to lookScroll,
             EditorCategories.COLOR_NODES to nodesScroll,
+            EditorCategories.COLOR_FILM to filmScroll,
         )
         // The Frame tab's own sub-tab state, same shape as Color's: the
         // tab remembers its last segment (Crop | Stabilize) and each body
