@@ -58,13 +58,17 @@
 # WP 7.3: nativeOpenDngSequence keeps the DngSequenceFdProvider it is given
 # and calls openFrame(I)I on it by name (GetObjectClass + GetMethodID) for
 # every frame read; a renamed method fails the clip open.
--keepclassmembers class com.ritim.ritimcraw.engine.DngSequenceFdProvider {
+# The CLASS NAME must survive too: the bridge resolves DngOpenRequest.provider
+# by its field signature "Lcom/ritim/ritimcraw/engine/DngSequenceFdProvider;",
+# so a renamed or merged class aborts the app in ExportApp.onCreate
+# (nativeInstallDngOpener -> NoSuchFieldError).
+-keep class com.ritim.ritimcraw.engine.DngSequenceFdProvider {
     public int openFrame(int);
 }
 
 # WP 7.6: every fd clip open in the bridge calls DngClipOpener
 # .requestForIndexFd(I) by name and reads DngOpenRequest's fields by name.
--keepclassmembers class com.ritim.ritimcraw.engine.DngClipOpener {
+-keep class com.ritim.ritimcraw.engine.DngClipOpener {
     public com.ritim.ritimcraw.engine.DngOpenRequest requestForIndexFd(int);
 }
 -keep class com.ritim.ritimcraw.engine.DngOpenRequest { *; }
