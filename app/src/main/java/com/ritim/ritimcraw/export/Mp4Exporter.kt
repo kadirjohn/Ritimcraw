@@ -1402,6 +1402,26 @@ class ExportStageTiming(private val log: ((String) -> Unit)?) {
         )
     }
 
+    /**
+     * (WP 13.2) The export's totals as the report's stage view (after the last frame): native ->
+     * develop, rotate + crop -> geometry, yuv, the three writer internals -> encode. [loopNanos] is the
+     * encode loop's wall time. The clip path never writes a black frame (a failed render fails the
+     * export), so its dropped count is 0.
+     */
+    fun stageTimings(loopNanos: Long): ExportStageTimings {
+        val c = ExportStageClock()
+        fun put(stage: ExportStage, ns: Long) {
+            if (ns > 0L) c.add(stage, ns, frames)
+        }
+        put(ExportStage.DEVELOP, sums[STAGE_NATIVE])
+        put(ExportStage.GEOMETRY, sums[STAGE_ROTATE] + sums[STAGE_CROP])
+        put(ExportStage.YUV, sums[STAGE_YUV])
+        put(ExportStage.ENCODE, sums[STAGE_ENC_WAIT] + sums[STAGE_PLANE_COPY] + sums[STAGE_DRAIN_MUX])
+        c.frameDone(frames)
+        c.setLoopNanos(loopNanos)
+        return c.snapshot("clip")
+    }
+
     // ---- internals ----
 
     private val frameNanos = LongArray(STAGE_COUNT)
@@ -2606,7 +2626,9 @@ class ExportPipeline(
             // Stage timing (owner request 2026-11-13): one sink per export,
             // attached to the writer BEFORE the loop so its internals are
             // attributed to the right frame; null = timing off entirely.
-            val timing = if (stageLog != null) ExportStageTiming(stageLog) else null
+            // (WP 13.2) A settings job always measures: the totals land on its report (the log lines
+            // still need the sink — a null sink logs nothing).
+            val timing = if (stageLog != null || planRun != null) ExportStageTiming(stageLog) else null
             timing?.let { writer.attachTiming(it) }
             val tEncode0 = System.nanoTime()
             onProgress?.invoke(0, videoSamples.size)
@@ -3206,6 +3228,11 @@ class ExportPipeline(
                         planRun?.note("clli: present=false (the muxer wrote no clli box)")
                     }
                 }
+            }
+            // (WP 13.2) The report's stage view; the log keeps its existing averages/summary lines.
+            timing?.let { t ->
+                val stages = t.stageTimings(System.nanoTime() - tEncode0)
+                planRun?.stageTimings = stages
             }
             timing?.close(
                 sourceW = info.width,

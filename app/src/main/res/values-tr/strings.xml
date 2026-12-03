@@ -549,6 +549,9 @@
     <string name="exports_report_loudness_ok">Ses seviyesi normalize edildi: %1$s LUFS, gerçek tepe %2$s dBTP.</string>
     <string name="exports_report_loudness_ceiling">Ses seviyesi hedefine ulaşılamadı: gerçek tepe tavanı sınırlıyor. Sonuç %1$s LUFS, gerçek tepe %2$s dBTP.</string>
     <string name="exports_report_tp_over">Gerçek tepe tavanın üzerinde: %1$s dBTP.</string>
+    <string name="exports_report_frame_time">Ortalama kare %1$s ms (aşama başına ms: %2$s)</string>
+    <string name="exports_report_upload_share">Yükleme + geri okuma kare başına %1$s ms: kare süresinin %%%2$s kadarı, %4$s ms gerçek zaman bütçesinin %%%3$s kadarı</string>
+    <string name="exports_report_dropped">Düşen kareler (siyah yazıldı): %1$d</string>
     <!-- Export sheet: MP4 settings (E1c) -->
     <string name="export_settings_title">MP4 ayarları</string>
     <string name="export_preset_compatible">Uyumlu</string>

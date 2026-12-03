@@ -552,6 +552,9 @@
     <string name="exports_report_loudness_ok">Loudness normalized: %1$s LUFS, true peak %2$s dBTP.</string>
     <string name="exports_report_loudness_ceiling">Loudness target not reached: the true-peak ceiling limits it. Result %1$s LUFS, true peak %2$s dBTP.</string>
     <string name="exports_report_tp_over">The true peak is above the ceiling: %1$s dBTP.</string>
+    <string name="exports_report_frame_time">Average frame %1$s ms (ms per stage: %2$s)</string>
+    <string name="exports_report_upload_share">Upload + readback %1$s ms per frame: %2$s%% of the frame time, %3$s%% of the %4$s ms real-time budget</string>
+    <string name="exports_report_dropped">Dropped frames (written black): %1$d</string>
     <!-- Export sheet: MP4 settings (E1c) -->
     <string name="export_settings_title">MP4 settings</string>
     <string name="export_preset_compatible">Compatible</string>

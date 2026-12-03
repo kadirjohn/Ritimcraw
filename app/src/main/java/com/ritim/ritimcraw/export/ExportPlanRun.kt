@@ -80,6 +80,9 @@ class ExportPlanRun(
     /** The encoded duration in seconds (set by the pipeline once pts are known). */
     var durationSec: Double = 0.0
 
+    /** (WP 13.2) The frame loop's per-stage totals (set by the pipeline after the walk); null = not measured. */
+    var stageTimings: ExportStageTimings? = null
+
     /**
      * (E5, night D2) The loudness the export REALLY produced, written by
      * the pipeline's normalization hook when the chain ran (the honest

@@ -103,6 +103,11 @@ data class ExportReport(
     val mlDelegatedOps: Int? = null,
     val mlTotalOps: Int? = null,
     val mlNote: String? = null,
+    /**
+     * (WP 13.2) Per-stage render times, the frame count and the dropped (written black) frames of
+     * the frame loop; null on a run that did not measure and on every pre-13.2 row (omit-when-absent).
+     */
+    val stageTimings: ExportStageTimings? = null,
 ) {
     /** The whole file's real bit rate (video + audio + container), or null without size/duration. */
     val actualTotalBps: Long?
@@ -145,6 +150,7 @@ data class ExportReport(
             audioSkipped = run.audioSkippedReason,
             audioTargetNotReached = run.audioTargetNotReached,
             audioCeilingExceeded = run.audioCeilingExceeded,
+            stageTimings = run.stageTimings,
         )
 
         const val MAX_STEPS = 12
@@ -200,6 +206,8 @@ object ExportReportWire {
         if (r.mlDelegatedOps != null) sb.append(",\"mlDelegatedOps\":").append(r.mlDelegatedOps)
         if (r.mlTotalOps != null) sb.append(",\"mlTotalOps\":").append(r.mlTotalOps)
         if (r.mlNote != null) sb.append(",\"mlNote\":").append(ProjectJson.quote(r.mlNote))
+        // (WP 13.2) The stage timings, omit-when-absent.
+        if (r.stageTimings != null) sb.append(",\"stages\":").append(ExportStageTimingsWire.render(r.stageTimings))
         sb.append(",\"steps\":").append(strings(r.steps)).append(",\"issues\":").append(strings(r.issues)).append('}')
         return sb.toString()
     }
@@ -250,6 +258,7 @@ object ExportReportWire {
             mlDelegatedOps = d("mlDelegatedOps")?.toInt(),
             mlTotalOps = d("mlTotalOps")?.toInt(),
             mlNote = m["mlNote"] as? String,
+            stageTimings = ExportStageTimingsWire.parse(m["stages"]),
         )
     }
 }

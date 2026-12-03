@@ -114,6 +114,10 @@ class MlDenoiseStage(
     private var failure: String? = null
     private var frames = 0
 
+    /** (WP 13.2) Total monotonic time spent in the denoise calls (the export report's "ml" stage). */
+    var denoiseNanos: Long = 0L
+        private set
+
     override fun apply(frame: StageFrame) {
         if (failure != null || isIdentity) return
         val e = engine ?: try {
@@ -122,6 +126,7 @@ class MlDenoiseStage(
             failure = "open: " + (t.message ?: t.javaClass.simpleName)
             return
         }
+        val t0 = System.nanoTime()
         val ok = when (frame) {
             is StageFrame.Working16 -> {
                 if (frame.codes.size != frame.width * frame.height * 3 || frame.width <= 0) {
@@ -139,6 +144,7 @@ class MlDenoiseStage(
             }
             is StageFrame.Argb -> return
         }
+        denoiseNanos += System.nanoTime() - t0
         if (ok) frames++ else failure = "frame ${frames + 1}: " + (e.lastError() ?: "denoise failed")
     }
 
