@@ -19,6 +19,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // In-app updater (WP 12.1, F11): the trusted GitHub owner/repo whose
+        // releases carry update.json + the APK. Off in the debug build below.
+        buildConfigField("String", "UPDATE_REPO", "\"kadirjohn/Ritimcraw\"")
+        buildConfigField("boolean", "UPDATER_ENABLED", "true")
+
         ndk {
             // One ABI only (sprint plan Global Constraints).
             abiFilters += "arm64-v8a"
@@ -40,6 +45,9 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // The .debug package is a separate app with its own signer; it
+            // never updates itself from release builds (WP 12.1).
+            buildConfigField("boolean", "UPDATER_ENABLED", "false")
         }
         release {
             // E5 release-readiness branch: R8 minification is ON for the
