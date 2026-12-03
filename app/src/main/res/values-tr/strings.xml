@@ -1659,4 +1659,39 @@
         <item quantity="one">Önizleme düşük çözünürlükte (%1$d katman)</item>
         <item quantity="other">Önizleme düşük çözünürlükte (%1$d katman)</item>
     </plurals>
+    <!-- WP 4.6: hız sheet'i, kare dondurma, klip hız rozetleri -->
+    <string name="timeline_tool_speed">Hız</string>
+    <string name="timeline_speed_desc">Klip hızını değiştir</string>
+    <string name="timeline_tool_freeze">Dondur</string>
+    <string name="timeline_freeze_desc">Playhead\'deki kareyi 2 saniye dondur</string>
+    <string name="speed_title">Hız</string>
+    <string name="speed_tab_constant">Sabit</string>
+    <string name="speed_tab_ramp">Rampa</string>
+    <string name="speed_value">%1$s×</string>
+    <string name="speed_slider">Oynatma hızı</string>
+    <string name="speed_reverse">Ters</string>
+    <string name="speed_frame_blend">Kare karıştırma</string>
+    <string name="speed_audio">Ses</string>
+    <string name="speed_audio_pitch">Perde korunur</string>
+    <string name="speed_audio_varispeed">Bant hızı</string>
+    <string name="speed_audio_mute">Sessiz</string>
+    <string name="speed_ripple">Sonrakileri kaydır</string>
+    <string name="speed_pitch_warning">Perde yalnız 0,25× ile 4× arasında korunabilir. Bu klibin sesi kapatılacak.</string>
+    <string name="speed_ramp_speed_up">Hızlan</string>
+    <string name="speed_ramp_slow_down">Yavaşla</string>
+    <string name="speed_ramp_bullet">Mermi</string>
+    <string name="speed_ramp_curve">Hız eğrisi. Bölüm sınırını taşımak için sürükleyin.</string>
+    <string name="speed_segment">Bölüm %1$d: %2$s× → %3$s×</string>
+    <string name="speed_segment_hold">Bölüm %1$d: dondurma, %2$s sn</string>
+    <string name="speed_segment_start">Başlangıç hızı</string>
+    <string name="speed_segment_end">Bitiş hızı</string>
+    <string name="speed_segment_split">Bölümü ikiye ayır</string>
+    <string name="speed_segment_delete">Bölümü sil</string>
+    <string name="speed_new_length">Yeni süre: %1$s sn</string>
+    <string name="speed_apply">Uygula</string>
+    <string name="speed_reset">Sıfırla</string>
+    <string name="speed_cancel">İptal</string>
+    <string name="speed_badge_ramp">Hız rampası</string>
+    <string name="speed_badge_reverse">Ters</string>
+    <string name="speed_badge_freeze">Dondurulmuş kare</string>
 </resources>

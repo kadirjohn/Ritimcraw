@@ -42,6 +42,8 @@ object TimelineToolbarModel {
         COLOR,
         /** WP 3.2: the "Opacity and blend" sheet (a picture clip on a video track). */
         COMPOSITE,
+        /** WP 4.6: the Speed sheet and "Freeze frame" at the playhead (a retimable video clip). */
+        SPEED, FREEZE,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -73,6 +75,8 @@ object TimelineToolbarModel {
         val canColor: Boolean = false,
         /** WP 3.2: the selection is a picture clip on a video track (opacity / blend). */
         val canComposite: Boolean = false,
+        /** WP 4.6: the selection is a video clip a time map can go on (speed / freeze). */
+        val canRetime: Boolean = false,
     )
 
     /** The toolbar's items for [state], in display order. */
@@ -117,6 +121,15 @@ object TimelineToolbarModel {
             )
             add(Item(Action.DUPLICATE, enabled = true))
             add(Item(Action.REMOVE, enabled = true))
+            if (state.canRetime) {
+                add(Item(Action.SPEED, enabled = true))
+                add(
+                    Item(
+                        Action.FREEZE,
+                        enabled = ph >= clip.timelineRange.start && ph < clip.timelineRange.end,
+                    ),
+                )
+            }
             if (state.canFrame) add(Item(Action.FRAME, enabled = true))
             if (state.canComposite) add(Item(Action.COMPOSITE, enabled = true))
             if (state.canColor) add(Item(Action.COLOR, enabled = true))
