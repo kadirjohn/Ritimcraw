@@ -401,6 +401,18 @@ object PreviewMetrics {
                 lines += GpuParityRules.dcpParityLine(dcp)
                 lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(dcp, detail))
             }
+
+            // Leg 4g (feature-expansion WP 2.2): the transition catalog's
+            // parity (MIX / MASK / MOTION types vs TransitionRef). Same gate.
+            if (!probe.contextOk || !probe.floatFboOk) {
+                lines += GpuParityRules.skippedTransitionLine(
+                    if (!probe.contextOk) "no gles context" else "no EXT_color_buffer_float",
+                )
+            } else {
+                val (tr, detail) = CompositorParity.runTransitions()
+                lines += GpuParityRules.transitionParityLine(tr)
+                lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(tr, detail))
+            }
         } catch (e: IllegalStateException) {
             lines += "probe: native unavailable (${e.message})"
         } finally {

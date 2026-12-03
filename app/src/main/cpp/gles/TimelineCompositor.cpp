@@ -1,5 +1,6 @@
 // WP 1.2: the native layered composite. See TimelineCompositor.h for the
-// contract and CompositorShaders.h for the per-pass math.
+// contract and CompositorShaders.h for the per-pass math. WP 2.2: the
+// transition catalog (TransitionShaders.h; CPU twin data/timeline/TransitionRef.kt).
 
 #include "TimelineCompositor.h"
 
@@ -9,6 +10,7 @@
 #include <cstring>
 
 #include "CompositorShaders.h"
+#include "TransitionShaders.h"
 
 namespace rc {
 
@@ -91,6 +93,55 @@ void pixelSpan(float lo, float hi, int size, int* first, int* last) {
 
 Result<void> fail(std::string detail) { return Result<void>::fail(ErrorCode::IoError, std::move(detail)); }
 
+// ---- WP 2.2 catalog helpers (TransitionRef.kt mirrors every number) ----
+
+// The motion / edge direction of a directional kind (y down); (0, 0) otherwise.
+void directionOf(TransitionKind k, float* dx, float* dy) {
+    *dx = 0.0f;
+    *dy = 0.0f;
+    switch (k) {
+        case TransitionKind::WipeLeft: case TransitionKind::PushLeft: case TransitionKind::WhipPanLeft:
+            *dx = -1.0f; break;
+        case TransitionKind::WipeRight: case TransitionKind::PushRight: case TransitionKind::WhipPanRight:
+            *dx = 1.0f; break;
+        case TransitionKind::WipeUp: case TransitionKind::PushUp: *dy = -1.0f; break;
+        case TransitionKind::WipeDown: case TransitionKind::PushDown: *dy = 1.0f; break;
+        default: break;
+    }
+}
+
+// EasingMath SMOOTH / EASE_IN_OUT (TimelineTransition.kt), on 0..1.
+double smoothCurve(double x) { return 3.0 * x * x - 2.0 * x * x * x; }
+double easeInOut(double x) {
+    if (x < 0.5) return 4.0 * x * x * x;
+    const double u = -2.0 * x + 2.0;
+    return 1.0 - u * u * u / 2.0;
+}
+
+// The pyramid level pick: L = log2(max(r, 1) / r0), r0 = 1 px, clamped to the
+// 5 levels; level 0 = the unblurred side. k1 == k0 when w == 0.
+struct LevelPick {
+    int k0;
+    int k1;
+    float w;
+};
+LevelPick pickLevel(double radiusPx, int levels) {
+    double l = std::log2(std::max(radiusPx, 1.0) / 1.0);
+    l = std::min(std::max(l, 0.0), static_cast<double>(levels));
+    const int k0 = static_cast<int>(std::floor(l));
+    const double w = l - k0;
+    if (k0 >= levels || w <= 0.0) return {k0, k0, 0.0f};
+    return {k0, k0 + 1, static_cast<float>(w)};
+}
+
+// [pl] seen from a canvas shifted by (tx, ty) output pixels: source(x) = pl(x + t).
+Placement shifted(const Placement& pl, float tx, float ty) {
+    Placement o = pl;
+    o.canvasToSource[2] = pl.canvasToSource[0] * tx + pl.canvasToSource[1] * ty + pl.canvasToSource[2];
+    o.canvasToSource[5] = pl.canvasToSource[3] * tx + pl.canvasToSource[4] * ty + pl.canvasToSource[5];
+    return o;
+}
+
 }  // namespace
 
 Result<std::unique_ptr<TimelineCompositor>> TimelineCompositor::create(int canvasW, int canvasH, int maxSlots,
@@ -163,21 +214,12 @@ Result<void> TimelineCompositor::init(int canvasW, int canvasH, int maxSlots, bo
     store_.uAccum = glGetUniformLocation(store_.id, "uAccum");
     store_.uSize = glGetUniformLocation(store_.id, "uSize");
 
+    targetFormat_ = accumFormat;
     Target* targets[5] = {&accum_[0], &accum_[1], &layerA_, &layerB_, &layerMix_};
     for (Target* t : targets) {
-        glGenTextures(1, &t->tex);
-        glBindTexture(GL_TEXTURE_2D, t->tex);
-        glTexStorage2D(GL_TEXTURE_2D, 1, accumFormat, canvasW, canvasH);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glGenFramebuffers(1, &t->fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            return fail(float32_ ? "RGBA32F target incomplete" : "RGBA16F target incomplete");
-        }
+        Result<void> tr = makeTarget(t, canvasW, canvasH);
+        if (!tr) return tr;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     slots_.assign(static_cast<size_t>(maxSlots), Slot{});
     glGenVertexArrays(1, &vao_);
@@ -191,6 +233,21 @@ Result<void> TimelineCompositor::init(int canvasW, int canvasH, int maxSlots, bo
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     return glStep("init");
+}
+
+Result<void> TimelineCompositor::makeTarget(Target* t, int w, int h) {
+    glGenTextures(1, &t->tex);
+    glBindTexture(GL_TEXTURE_2D, t->tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, targetFormat_, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenFramebuffers(1, &t->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
+    const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!complete) return fail(float32_ ? "RGBA32F target incomplete" : "RGBA16F target incomplete");
+    return Result<void>::ok();
 }
 
 Result<void> TimelineCompositor::makeCurrent() {
@@ -332,19 +389,227 @@ Result<void> TimelineCompositor::drawLayer(const LayerDesc& d) {
     return composite(layerA_, d.opacity, d.mode);
 }
 
+Result<const TimelineCompositor::CatalogProg*> TimelineCompositor::catalog(int which) {
+    using R = Result<const CatalogProg*>;
+    if (which < 0 || which >= kProgCount) return R::fail(ErrorCode::Unsupported, "unknown transition program");
+    CatalogProg& c = catalog_[which];
+    if (c.id != 0) return R::ok(&c);
+    static const char* const kSources[kProgCount] = {
+        kTransitionMixFs, kTransitionMaskFs, kTransitionPushFs,
+        kTransitionWhipFs, kTransitionBlurDownFs, kTransitionBlurResolveFs,
+    };
+    static const char* const kNames[kProgCount] = {
+        "transition-mix", "transition-mask", "transition-push",
+        "transition-whip", "transition-blur-down", "transition-blur-resolve",
+    };
+    std::string detail;
+    const GLuint id = link(kCompositorVertex300, kSources[which], kNames[which], &detail);
+    if (id == 0) return R::fail(ErrorCode::IoError, detail);
+    c.id = id;
+    c.uA = glGetUniformLocation(id, "uA");
+    c.uB = glGetUniformLocation(id, "uB");
+    c.uType = glGetUniformLocation(id, "uType");
+    c.uP = glGetUniformLocation(id, "uP");
+    c.uSize = glGetUniformLocation(id, "uSize");
+    c.uLogSpace = glGetUniformLocation(id, "uLogSpace");
+    c.uIntensity = glGetUniformLocation(id, "uIntensity");
+    c.uSoft = glGetUniformLocation(id, "uSoft");
+    c.uDir = glGetUniformLocation(id, "uDir");
+    c.uAspect = glGetUniformLocation(id, "uAspect");
+    c.uLumaFromB = glGetUniformLocation(id, "uLumaFromB");
+    c.uInvert = glGetUniformLocation(id, "uInvert");
+    c.uQ = glGetUniformLocation(id, "uQ");
+    c.uLen = glGetUniformLocation(id, "uLen");
+    c.uSrc = glGetUniformLocation(id, "uSrc");
+    c.uSrcSize = glGetUniformLocation(id, "uSrcSize");
+    c.uRatio = glGetUniformLocation(id, "uRatio");
+    c.uL0 = glGetUniformLocation(id, "uL0");
+    c.uL1 = glGetUniformLocation(id, "uL1");
+    c.uSize0 = glGetUniformLocation(id, "uSize0");
+    c.uSize1 = glGetUniformLocation(id, "uSize1");
+    c.uScale0 = glGetUniformLocation(id, "uScale0");
+    c.uScale1 = glGetUniformLocation(id, "uScale1");
+    c.uW = glGetUniformLocation(id, "uW");
+    return R::ok(&c);
+}
+
+Result<void> TimelineCompositor::catalogPass(int which, const Target& dst, const Target& a, const Target& b,
+                                             const TransitionDesc& d, float p, float q, float len) {
+    auto pr = catalog(which);
+    if (!pr) return Result<void>::fail(pr.code, pr.detail);
+    const CatalogProg& c = **pr.value;
+    float dx, dy;
+    directionOf(static_cast<TransitionKind>(d.type), &dx, &dy);
+    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+    glViewport(0, 0, canvasW_, canvasH_);
+    glUseProgram(c.id);
+    glBindVertexArray(vao_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, a.tex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, b.tex);
+    glUniform1i(c.uA, 0);
+    glUniform1i(c.uB, 1);
+    glUniform1i(c.uType, d.type);
+    glUniform1f(c.uP, p);
+    glUniform2i(c.uSize, canvasW_, canvasH_);
+    glUniform1i(c.uLogSpace, d.params.logSpace ? 1 : 0);
+    glUniform1f(c.uIntensity, d.params.intensity);
+    glUniform1f(c.uSoft, d.params.softness);
+    glUniform2f(c.uDir, dx, dy);
+    glUniform1f(c.uAspect, static_cast<float>(canvasW_) / static_cast<float>(canvasH_));
+    glUniform1i(c.uLumaFromB, d.params.lumaFromIncoming ? 1 : 0);
+    glUniform1i(c.uInvert, d.params.invert ? 1 : 0);
+    glUniform1f(c.uQ, q);
+    glUniform1f(c.uLen, len);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    return glStep("transition catalog");
+}
+
+Result<void> TimelineCompositor::ensurePyramid() {
+    if (pyramid_[0].t.tex != 0) return Result<void>::ok();
+    int w = canvasW_;
+    int h = canvasH_;
+    for (Level& lv : pyramid_) {
+        w = std::max(1, (w + 1) / 2);
+        h = std::max(1, (h + 1) / 2);
+        Result<void> r = makeTarget(&lv.t, w, h);
+        if (!r) return r;
+        lv.w = w;
+        lv.h = h;
+    }
+    return glStep("pyramid");
+}
+
+// BLUR_DISSOLVE: [src] (a sampled side, canvas sized) blurred by [radiusPx]
+// into [dst]: the 13-tap levels up to the pick's k1, then the level blend.
+Result<void> TimelineCompositor::blurInto(const Target& dst, const Target& src, float radiusPx) {
+    const LevelPick pick = pickLevel(radiusPx, kBlurLevels);
+    if (pick.k1 > 0) {
+        Result<void> r = ensurePyramid();
+        if (!r) return r;
+        auto down = catalog(kProgBlurDown);
+        if (!down) return Result<void>::fail(down.code, down.detail);
+        const CatalogProg& c = **down.value;
+        glUseProgram(c.id);
+        glBindVertexArray(vao_);
+        for (int k = 1; k <= pick.k1; ++k) {
+            const Level& lv = pyramid_[k - 1];
+            const GLuint from = k == 1 ? src.tex : pyramid_[k - 2].t.tex;
+            const int fw = k == 1 ? canvasW_ : pyramid_[k - 2].w;
+            const int fh = k == 1 ? canvasH_ : pyramid_[k - 2].h;
+            glBindFramebuffer(GL_FRAMEBUFFER, lv.t.fbo);
+            glViewport(0, 0, lv.w, lv.h);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, from);
+            glUniform1i(c.uSrc, 0);
+            glUniform2i(c.uSrcSize, fw, fh);
+            glUniform2f(c.uRatio, static_cast<float>(fw) / lv.w, static_cast<float>(fh) / lv.h);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+        if (!(r = glStep("blur down"))) return r;
+    }
+    auto res = catalog(kProgBlurResolve);
+    if (!res) return Result<void>::fail(res.code, res.detail);
+    const CatalogProg& c = **res.value;
+    auto level = [&](int k, GLuint* tex, int* w, int* h) {
+        if (k == 0) {
+            *tex = src.tex;
+            *w = canvasW_;
+            *h = canvasH_;
+        } else {
+            *tex = pyramid_[k - 1].t.tex;
+            *w = pyramid_[k - 1].w;
+            *h = pyramid_[k - 1].h;
+        }
+    };
+    GLuint t0, t1;
+    int w0, h0, w1, h1;
+    level(pick.k0, &t0, &w0, &h0);
+    level(pick.k1, &t1, &w1, &h1);
+    glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+    glViewport(0, 0, canvasW_, canvasH_);
+    glUseProgram(c.id);
+    glBindVertexArray(vao_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, t1);
+    glUniform1i(c.uL0, 0);
+    glUniform1i(c.uL1, 1);
+    glUniform2i(c.uSize0, w0, h0);
+    glUniform2i(c.uSize1, w1, h1);
+    glUniform2f(c.uScale0, static_cast<float>(w0) / canvasW_, static_cast<float>(h0) / canvasH_);
+    glUniform2f(c.uScale1, static_cast<float>(w1) / canvasW_, static_cast<float>(h1) / canvasH_);
+    glUniform1f(c.uW, pick.w);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    return glStep("blur resolve");
+}
+
 Result<void> TimelineCompositor::drawTransition(const TransitionDesc& d) {
     Result<void> r = makeCurrent();
     if (!r) return r;
     if (!begun_) return fail("drawTransition before begin");
-    if (d.type != static_cast<int>(TransitionKind::Crossfade)) {
-        return Result<void>::fail(ErrorCode::Unsupported, "transition type not implemented (WP 2.2)");
+    if (d.type < 0 || d.type >= kTransitionKindCount) {
+        return Result<void>::fail(ErrorCode::Unsupported, "unknown transition type");
     }
     if (d.aSlot >= 0 && !(r = checkSlot(d.aSlot, d.aPl, "transition A"))) return r;
     if (d.bSlot >= 0 && !(r = checkSlot(d.bSlot, d.bPl, "transition B"))) return r;
-    if (!(r = sampleInto(layerA_, d.aSlot, d.aSlot >= 0 ? &d.aPl : nullptr))) return r;
-    if (!(r = sampleInto(layerB_, d.bSlot, d.bSlot >= 0 ? &d.bPl : nullptr))) return r;
-    if (!(r = mixInto(layerMix_, layerA_, layerB_, d.type, d.p))) return r;
-    return composite(layerMix_, d.opacity, d.mode);
+    const TransitionKind kind = static_cast<TransitionKind>(d.type);
+    const float p = std::min(1.0f, std::max(0.0f, d.p));
+    const Placement* aPl = d.aSlot >= 0 ? &d.aPl : nullptr;
+    const Placement* bPl = d.bSlot >= 0 ? &d.bPl : nullptr;
+
+    switch (kind) {
+        case TransitionKind::PushLeft: case TransitionKind::PushRight:
+        case TransitionKind::PushUp: case TransitionKind::PushDown: {
+            // A moves by dir * p, B follows behind: both sampled through shifted placements.
+            float dx, dy;
+            directionOf(kind, &dx, &dy);
+            const float w = static_cast<float>(canvasW_);
+            const float h = static_cast<float>(canvasH_);
+            Placement as{}, bs{};
+            if (aPl != nullptr) { as = shifted(*aPl, -dx * p * w, -dy * p * h); aPl = &as; }
+            if (bPl != nullptr) { bs = shifted(*bPl, dx * (1.0f - p) * w, dy * (1.0f - p) * h); bPl = &bs; }
+            if (!(r = sampleInto(layerA_, d.aSlot, aPl))) return r;
+            if (!(r = sampleInto(layerB_, d.bSlot, bPl))) return r;
+            if (!(r = catalogPass(kProgPush, layerMix_, layerA_, layerB_, d, p, 0.0f, 0.0f))) return r;
+            return composite(layerMix_, d.opacity, d.mode);
+        }
+        case TransitionKind::BlurDissolve: {
+            const double maxR = static_cast<double>(d.params.radiusFraction) * canvasH_;
+            const float rA = static_cast<float>(maxR * smoothCurve(p));
+            const float rB = static_cast<float>(maxR * (1.0 - p));
+            // A -> layerA_ -> blurred into layerMix_; B reuses layerA_ -> blurred into layerB_;
+            // the MIX pass (type 16 = the final crossfade) writes layerA_.
+            if (!(r = sampleInto(layerA_, d.aSlot, aPl))) return r;
+            if (!(r = blurInto(layerMix_, layerA_, rA))) return r;
+            if (!(r = sampleInto(layerA_, d.bSlot, bPl))) return r;
+            if (!(r = blurInto(layerB_, layerA_, rB))) return r;
+            if (!(r = catalogPass(kProgMix, layerA_, layerMix_, layerB_, d, p, 0.0f, 0.0f))) return r;
+            return composite(layerA_, d.opacity, d.mode);
+        }
+        case TransitionKind::WhipPanLeft: case TransitionKind::WhipPanRight: {
+            const float q = static_cast<float>(easeInOut(p));
+            const float len = static_cast<float>(d.params.blurLengthFraction * std::sin(3.14159265358979323846 * p));
+            if (!(r = sampleInto(layerA_, d.aSlot, aPl))) return r;
+            if (!(r = sampleInto(layerB_, d.bSlot, bPl))) return r;
+            if (!(r = catalogPass(kProgWhip, layerMix_, layerA_, layerB_, d, p, q, len))) return r;
+            return composite(layerMix_, d.opacity, d.mode);
+        }
+        default: {
+            const bool mask = (d.type >= static_cast<int>(TransitionKind::WipeLeft) &&
+                               d.type <= static_cast<int>(TransitionKind::WipeDown)) ||
+                              (d.type >= static_cast<int>(TransitionKind::IrisOpen) &&
+                               d.type <= static_cast<int>(TransitionKind::LumaWipe));
+            if (!(r = sampleInto(layerA_, d.aSlot, aPl))) return r;
+            if (!(r = sampleInto(layerB_, d.bSlot, bPl))) return r;
+            if (!(r = catalogPass(mask ? kProgMask : kProgMix, layerMix_, layerA_, layerB_, d, p, 0.0f, 0.0f))) {
+                return r;
+            }
+            return composite(layerMix_, d.opacity, d.mode);
+        }
+    }
 }
 
 Result<void> TimelineCompositor::drawBlendPair(int aSlot, int bSlot, float w, const Placement& pl, float opacity,
@@ -433,6 +698,15 @@ void TimelineCompositor::releaseGl() {
         if (t->fbo != 0) glDeleteFramebuffers(1, &t->fbo);
         if (t->tex != 0) glDeleteTextures(1, &t->tex);
         *t = Target{};
+    }
+    for (Level& lv : pyramid_) {
+        if (lv.t.fbo != 0) glDeleteFramebuffers(1, &lv.t.fbo);
+        if (lv.t.tex != 0) glDeleteTextures(1, &lv.t.tex);
+        lv = Level{};
+    }
+    for (CatalogProg& c : catalog_) {
+        if (c.id != 0) glDeleteProgram(c.id);
+        c = CatalogProg{};
     }
     if (vao_ != 0) glDeleteVertexArrays(1, &vao_);
     if (unpackPbo_ != 0) glDeleteBuffers(1, &unpackPbo_);

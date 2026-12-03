@@ -4,7 +4,10 @@ import com.ritim.ritimcraw.data.timeline.Affine2D
 import com.ritim.ritimcraw.data.timeline.CompositeMode
 import com.ritim.ritimcraw.data.timeline.CompositorPlacement
 import com.ritim.ritimcraw.data.timeline.LayerCompositorRef
+import com.ritim.ritimcraw.data.timeline.MixSpace
 import com.ritim.ritimcraw.data.timeline.PixelRect
+import com.ritim.ritimcraw.data.timeline.TransitionParams
+import com.ritim.ritimcraw.data.timeline.TransitionRef
 import com.ritim.ritimcraw.data.timeline.TransitionType
 import kotlin.math.abs
 
@@ -16,7 +19,8 @@ import kotlin.math.abs
  * CPU twin [LayerCompositorRef], compared in the Working16 code domain. The C++ side
  * reports nothing here: Kotlin drives both and owns the numbers; the verdict is
  * [GpuParityRules.runtimeVerdict] (max 1 LSB). Runs on a device only (the Measure
- * block, PreviewMetrics leg 4e); the scene and the compare are pure.
+ * block, PreviewMetrics leg 4e); the scene and the compare are pure. WP 2.2 adds the
+ * transition catalog's case ([runTransitions], leg 4f) against [TransitionRef].
  */
 object CompositorParity {
 
@@ -91,6 +95,80 @@ object CompositorParity {
             c.readWorking16(out)
             return out
         }
+    }
+
+    // ---- WP 2.2: the transition catalog's parity (TransitionRef vs the native passes) ----
+
+    /** One transition frame of the catalog scene: type, eased progress, params, B side present. */
+    class TransitionCase(val type: TransitionType, val p: Double, val params: TransitionParams, val withB: Boolean = true)
+
+    /**
+     * Every twinned type (MIX / MASK / MOTION) at p = 0.37 over a placed base layer, A = the rotated
+     * partial source (alpha 0 outside its clip), B = a full-frame source; every third case in
+     * MixSpace.LOG; plus an edge PUSH into black. HEAVY types are not twinned in pixels.
+     */
+    fun transitionCases(): List<TransitionCase> {
+        val twinned = TransitionType.entries.filter { it.family != TransitionType.Family.HEAVY }
+        return twinned.mapIndexed { i, t ->
+            TransitionCase(
+                t, 0.37,
+                TransitionParams(
+                    softness = 0.06f, intensity = 1.5f,
+                    mixSpace = if (i % 3 == 1) MixSpace.LOG else MixSpace.LINEAR,
+                    lumaFromIncoming = i % 2 == 0, invert = i % 4 == 3,
+                ),
+            )
+        } + TransitionCase(TransitionType.PUSH_LEFT, 0.61, TransitionParams(), withB = false)
+    }
+
+    /** The CPU twin's frames for [transitionCases], concatenated. */
+    fun transitionReference(): ShortArray {
+        val src = sources()
+        val frames = transitionCases().map { tc ->
+            val cv = LayerCompositorRef.begin(WIDTH, HEIGHT, BG)
+            LayerCompositorRef.drawLayer(cv, src[0], 1.0, CompositeMode.NORMAL)
+            TransitionRef.draw(cv, tc.type, tc.p, src[1], if (tc.withB) src[2] else null, tc.params, 0.9, CompositeMode.NORMAL)
+            LayerCompositorRef.readWorking16(cv)
+        }
+        return concat(frames)
+    }
+
+    /** The same frames through the native compositor (calling thread; RGBA32F required). */
+    fun transitionGpu(): ShortArray {
+        val src = sources()
+        NativeCompositor.create(WIDTH, HEIGHT, src.size, preferFloat32 = true).use { c ->
+            check(c.float32) { "RGBA32F accumulation unavailable (parity needs it)" }
+            src.forEachIndexed { i, s -> c.upload(i, s.codes, s.width, s.height) }
+            val frames = transitionCases().map { tc ->
+                c.begin(floatArrayOf(BG[0].toFloat(), BG[1].toFloat(), BG[2].toFloat()))
+                c.drawLayer(0, src[0].placement, 1f, CompositeMode.NORMAL)
+                c.drawTransition(
+                    tc.type, tc.p.toFloat(),
+                    1, src[1].placement,
+                    if (tc.withB) 2 else -1, if (tc.withB) src[2].placement else null,
+                    0.9f, CompositeMode.NORMAL, tc.params,
+                )
+                ShortArray(WIDTH * HEIGHT * 3).also { c.readWorking16(it) }
+            }
+            return concat(frames)
+        }
+    }
+
+    private fun concat(frames: List<ShortArray>): ShortArray {
+        val out = ShortArray(frames.sumOf { it.size })
+        var o = 0
+        for (f in frames) {
+            f.copyInto(out, o)
+            o += f.size
+        }
+        return out
+    }
+
+    /** Measure-leg entry for the catalog: never throws for a GPU failure. */
+    fun runTransitions(): Pair<GlesParityResult, String?> = try {
+        compare(transitionGpu(), transitionReference()) to null
+    } catch (e: IllegalStateException) {
+        GlesParityResult(ran = false, maxDiffLsb = 0, mismatchCount = 0, samples = 0) to e.message
     }
 
     /** Working16 compare: [ran=1, maxDiffLsb, mismatchCount, samples]. */

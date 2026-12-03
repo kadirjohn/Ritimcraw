@@ -2,6 +2,8 @@ package com.ritim.ritimcraw.engine
 
 import com.ritim.ritimcraw.data.timeline.CompositeMode
 import com.ritim.ritimcraw.data.timeline.CompositorPlacement
+import com.ritim.ritimcraw.data.timeline.TransitionParams
+import com.ritim.ritimcraw.data.timeline.TransitionRef
 import com.ritim.ritimcraw.data.timeline.TransitionType
 
 /**
@@ -45,7 +47,8 @@ class NativeCompositor private constructor(
 
     /**
      * A transition run's frame: side A (outgoing) and B (incoming); a negative slot
-     * is black (edge transition). WP 1.2 implements [TransitionType.CROSSFADE] only.
+     * is black (edge transition). All 19 types (WP 2.2 catalog, TransitionShaders.h);
+     * [params] carries the model's [TransitionParams] (CPU twin: TransitionRef).
      */
     fun drawTransition(
         type: TransitionType,
@@ -56,12 +59,12 @@ class NativeCompositor private constructor(
         bPlacement: CompositorPlacement?,
         opacity: Float,
         mode: CompositeMode,
-        params: FloatArray? = null,
+        params: TransitionParams = TransitionParams(),
     ) {
         val code = transitionCode(type)
         ensure(
             NativeSource.jniCompositorDrawTransition(
-                live(), code, progress, params,
+                live(), code, progress, TransitionRef.packParams(params),
                 aSlot, aPlacement?.toFloatArray(), bSlot, bPlacement?.toFloatArray(),
                 opacity, mode.code,
             ),
@@ -110,11 +113,8 @@ class NativeCompositor private constructor(
     }
 
     companion object {
-        /** Transition shader codes the native side implements (WP 2.2 extends). */
-        fun transitionCode(type: TransitionType): Int = when (type) {
-            TransitionType.CROSSFADE -> 0
-            else -> throw IllegalArgumentException("transition $type is not implemented natively yet (WP 2.2)")
-        }
+        /** The native rc::TransitionKind code of [type] (every type, WP 2.2). */
+        fun transitionCode(type: TransitionType): Int = TransitionRef.code(type)
 
         /**
          * Opens the compositor's own EGL context on the CALLING thread. [preferFloat32]:

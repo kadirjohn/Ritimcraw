@@ -42,8 +42,29 @@ enum class BlendMode : int {
     Normal = 0, Add = 1, Multiply = 2, Screen = 3, Overlay = 4, SoftLight = 5, Difference = 6, Luminosity = 7,
 };
 
-// Transition shader types implemented here (WP 2.2 adds the catalog).
-enum class TransitionKind : int { Crossfade = 0 };
+// The transition catalog (WP 2.2, TransitionShaders.h). Codes are the wire
+// from Kotlin (TransitionRef.code = TransitionType's declaration order) and
+// the shaders' uType; never renumber.
+enum class TransitionKind : int {
+    Crossfade = 0, DipBlack = 1, DipWhite = 2, AdditiveDissolve = 3, Flash = 4,
+    WipeLeft = 5, WipeRight = 6, WipeUp = 7, WipeDown = 8,
+    PushLeft = 9, PushRight = 10, PushUp = 11, PushDown = 12,
+    IrisOpen = 13, IrisClose = 14, LumaWipe = 15,
+    BlurDissolve = 16, WhipPanLeft = 17, WhipPanRight = 18,
+};
+constexpr int kTransitionKindCount = 19;
+
+// The model's TransitionParams (data/timeline/TimelineTransition.kt); JNI
+// unpacks TransitionRef.packParams' 8 floats into it.
+struct TransitionParams {
+    float softness = 0.02f;            // MASK edge softness (canvas fraction)
+    float intensity = 1.0f;            // DIP_WHITE / FLASH white (scene linear)
+    float radiusFraction = 0.025f;     // BLUR: largest radius (canvas height fraction)
+    float blurLengthFraction = 0.35f;  // WHIP: largest motion-blur length (canvas fraction)
+    bool logSpace = false;             // MixSpace.LOG
+    bool lumaFromIncoming = true;
+    bool invert = false;
+};
 
 // TransformMath.place's output, already in OUTPUT canvas pixels (the
 // Kotlin side folds the preview-tier scale into the matrix).
@@ -63,7 +84,7 @@ struct LayerDesc {
 struct TransitionDesc {
     int type;          // TransitionKind
     float p;           // eased progress 0..1
-    float params[8];   // reserved for WP 2.2
+    TransitionParams params;
     int aSlot;         // < 0 = black (edge transition)
     int bSlot;         // < 0 = black
     Placement aPl, bPl;
@@ -85,7 +106,7 @@ public:
     // Accumulation = background (DWG linear), alpha 1.
     Result<void> begin(const float bgLinear[3]);
     Result<void> drawLayer(const LayerDesc& d);
-    Result<void> drawTransition(const TransitionDesc& d);  // CROSSFADE only in WP 1.2
+    Result<void> drawTransition(const TransitionDesc& d);  // the 19-type catalog (WP 2.2)
     // F3 frame blend: (1 - w) * A + w * B in linear, both through [pl].
     Result<void> drawBlendPair(int aSlot, int bSlot, float w, const Placement& pl, float opacity, BlendMode mode);
 
@@ -122,6 +143,23 @@ private:
         GLuint id = 0;
         GLint uA = -1, uB = -1, uType = -1, uP = -1;
     };
+    // The lazily linked transition programs (TransitionShaders.h); a missing
+    // uniform stays -1 (glUniform* ignores it).
+    enum TransitionProgram { kProgMix = 0, kProgMask, kProgPush, kProgWhip, kProgBlurDown, kProgBlurResolve, kProgCount };
+    struct CatalogProg {
+        GLuint id = 0;
+        GLint uA = -1, uB = -1, uType = -1, uP = -1, uSize = -1, uLogSpace = -1, uIntensity = -1;
+        GLint uSoft = -1, uDir = -1, uAspect = -1, uLumaFromB = -1, uInvert = -1, uQ = -1, uLen = -1;
+        GLint uSrc = -1, uSrcSize = -1, uRatio = -1;
+        GLint uL0 = -1, uL1 = -1, uSize0 = -1, uSize1 = -1, uScale0 = -1, uScale1 = -1, uW = -1;
+    };
+    static constexpr int kBlurLevels = 5;
+    struct Level {
+        Target t;
+        int w = 0;
+        int h = 0;
+    };
+
     struct BlendProg {
         GLuint id = 0;
         GLint uLayer = -1, uBackdrop = -1, uOpacity = -1, uMode = -1;
@@ -137,6 +175,12 @@ private:
     Result<void> sampleInto(const Target& dst, int slot, const Placement* pl);
     Result<void> mixInto(const Target& dst, const Target& a, const Target& b, int type, float p);
     Result<void> composite(const Target& layer, float opacity, BlendMode mode);
+    Result<const CatalogProg*> catalog(int which);
+    Result<void> catalogPass(int which, const Target& dst, const Target& a, const Target& b, const TransitionDesc& d,
+                             float p, float q, float len);
+    Result<void> ensurePyramid();
+    Result<void> blurInto(const Target& dst, const Target& src, float radiusPx);
+    Result<void> makeTarget(Target* t, int w, int h);
     Result<void> glStep(const char* op);
     void releaseGl();
 
@@ -157,6 +201,9 @@ private:
     TransitionProg transition_;
     BlendProg blend_;
     StoreProg store_;
+    CatalogProg catalog_[kProgCount];
+    Level pyramid_[kBlurLevels];
+    GLenum targetFormat_ = 0;
     std::vector<uint16_t> scratch_;  // readArgbPreview's Working16
 };
 

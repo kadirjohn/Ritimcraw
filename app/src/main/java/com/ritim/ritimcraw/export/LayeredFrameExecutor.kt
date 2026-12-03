@@ -13,6 +13,7 @@ import com.ritim.ritimcraw.data.timeline.LayerTrack
 import com.ritim.ritimcraw.data.timeline.SourceFrame
 import com.ritim.ritimcraw.data.timeline.TimelineRenderPlan
 import com.ritim.ritimcraw.data.timeline.TransformMath
+import com.ritim.ritimcraw.data.timeline.TransitionParams
 import com.ritim.ritimcraw.data.timeline.TransitionType
 import com.ritim.ritimcraw.engine.NativeCompositor
 
@@ -63,6 +64,7 @@ interface LayerCompositor : AutoCloseable {
         aSlot: Int, aPlacement: CompositorPlacement?,
         bSlot: Int, bPlacement: CompositorPlacement?,
         opacity: Float, mode: CompositeMode,
+        params: TransitionParams,
     )
     fun drawBlendPair(aSlot: Int, bSlot: Int, w: Float, placement: CompositorPlacement, opacity: Float, mode: CompositeMode)
     fun readWorking16(out: ShortArray)
@@ -79,7 +81,8 @@ class NativeLayerCompositor(private val c: NativeCompositor) : LayerCompositor {
         aSlot: Int, aPlacement: CompositorPlacement?,
         bSlot: Int, bPlacement: CompositorPlacement?,
         opacity: Float, mode: CompositeMode,
-    ) = c.drawTransition(type, progress, aSlot, aPlacement, bSlot, bPlacement, opacity, mode)
+        params: TransitionParams,
+    ) = c.drawTransition(type, progress, aSlot, aPlacement, bSlot, bPlacement, opacity, mode, params)
     override fun drawBlendPair(aSlot: Int, bSlot: Int, w: Float, placement: CompositorPlacement, opacity: Float, mode: CompositeMode) =
         c.drawBlendPair(aSlot, bSlot, w, placement, opacity, mode)
     override fun readWorking16(out: ShortArray) = c.readWorking16(out)
@@ -286,7 +289,7 @@ class LayeredFrameExecutor(
                         layer.type, p.toFloat(),
                         sa, a?.let { placementOf(it.second, it.first) },
                         sb, b?.let { placementOf(it.second, it.first) },
-                        opacity, mode,
+                        opacity, mode, layer.params,
                     )
                     if (a != null) counted(a.first)
                     if (b != null) counted(b.first)

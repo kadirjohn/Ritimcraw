@@ -122,8 +122,20 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCompositorDrawTransition(
     d.type = type;
     d.p = p;
     if (params != nullptr) {
+        // TransitionRef.packParams: [softness, intensity, radiusFraction, blurLengthFraction,
+        // logSpace, lumaFromIncoming, invert, reserved]; a short array keeps the defaults.
+        float v[8] = {d.params.softness, d.params.intensity, d.params.radiusFraction, d.params.blurLengthFraction,
+                      d.params.logSpace ? 1.0f : 0.0f, d.params.lumaFromIncoming ? 1.0f : 0.0f,
+                      d.params.invert ? 1.0f : 0.0f, 0.0f};
         const jsize n = env->GetArrayLength(params);
-        env->GetFloatArrayRegion(params, 0, n < 8 ? n : 8, d.params);
+        env->GetFloatArrayRegion(params, 0, n < 8 ? n : 8, v);
+        d.params.softness = v[0];
+        d.params.intensity = v[1];
+        d.params.radiusFraction = v[2];
+        d.params.blurLengthFraction = v[3];
+        d.params.logSpace = v[4] != 0.0f;
+        d.params.lumaFromIncoming = v[5] != 0.0f;
+        d.params.invert = v[6] != 0.0f;
     }
     d.aSlot = aSlot;
     d.bSlot = bSlot;

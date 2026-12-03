@@ -130,7 +130,7 @@ object LayerCompositorRef {
     fun drawLayer(cv: Canvas, src: Source, opacity: Double, mode: CompositeMode) =
         composite(cv, sample(src, cv.width, cv.height), opacity, mode)
 
-    /** CROSSFADE only (WP 2.2 adds the catalog). A null side is black. */
+    /** CROSSFADE (the full catalog's twin is [TransitionRef]). A null side is black. */
     fun drawTransition(cv: Canvas, a: Source?, b: Source?, p: Double, opacity: Double, mode: CompositeMode) =
         composite(cv, mix(sampleOrBlack(a, cv), sampleOrBlack(b, cv), p), opacity, mode)
 
