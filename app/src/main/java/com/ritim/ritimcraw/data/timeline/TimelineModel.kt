@@ -343,11 +343,19 @@ data class TimelineClip(
     val grade: JsonValue? = null,
     /** Schema v2 placeholder: the clip's transform (WP 3.x). Opaque; round-trips untouched. */
     val transform: JsonValue? = null,
+    /**
+     * WP 4.1: the clip's time map (speed / ramp / freeze / reverse, D5). Opaque
+     * like [transform]; typed through [ClipTimeMapWire]. Null = plays at 1x and
+     * the two ranges have the same duration. Non-null is the ONE case where
+     * [sourceRange] (the consumed source, L = s(D)) and [timelineRange] (D)
+     * may differ in length (D16; older builds quarantine such a row).
+     */
+    val timeMap: JsonValue? = null,
     /** Clip fields this build does not know (a newer build's), kept verbatim (plan D17). */
     val extras: Map<String, JsonValue> = emptyMap(),
 ) {
     init {
-        require(sourceRange.duration == timelineRange.duration) {
+        require(timeMap != null || sourceRange.duration == timelineRange.duration) {
             "source range duration ${sourceRange.duration} != timeline duration ${timelineRange.duration}"
         }
     }

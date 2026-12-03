@@ -1,10 +1,15 @@
 package com.ritim.ritimcraw.fixtures
 
 import com.ritim.ritimcraw.data.timeline.ClipKind
+import com.ritim.ritimcraw.data.timeline.ClipTimeMap
+import com.ritim.ritimcraw.data.timeline.ClipTimeMapWire
 import com.ritim.ritimcraw.data.timeline.ClipTransform
 import com.ritim.ritimcraw.data.timeline.ClipTransformWire
 import com.ritim.ritimcraw.data.timeline.FrameRange
 import com.ritim.ritimcraw.data.timeline.NormPoint
+import com.ritim.ritimcraw.data.timeline.RampCurve
+import com.ritim.ritimcraw.data.timeline.SpeedSegment
+import com.ritim.ritimcraw.data.timeline.TimeMapMath
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOutput
 import com.ritim.ritimcraw.data.timeline.TimelineProject
@@ -15,8 +20,9 @@ import com.ritim.ritimcraw.data.timeline.TrackKind
  * Sample [TimelineProject] values for tests (feature-expansion WP 0.1). Test code only.
  *
  * Every fixture uses only fields the model has TODAY. The feature-expansion
- * fields (transitions WP 2.1, compositing WP 3.1, time maps WP 4.1, title
- * style/animation WP 5.1) do not exist yet: the `*Base` fixtures below build
+ * fields (transitions WP 2.1, compositing WP 3.1, title style/animation
+ * WP 5.1) do not exist yet (time maps, WP 4.1, are in: [speedBase] carries
+ * one): the `*Base` fixtures below build
  * the clip layout each of those WPs needs (adjacent clips with handle media,
  * overlapping clips on two video tracks, a long-source clip, a text clip),
  * and the WP that adds the field extends its fixture at the marked TODO.
@@ -132,13 +138,30 @@ object ProjectFixtures {
     )
 
     /**
-     * One clip whose source is used from frame 60 for 120 frames (room for
-     * ramps and reverse). TODO(WP 4.1): attach a ClipTimeMap (constant 2x,
-     * ramp, reverse, freeze variants) once the field exists.
+     * One 120-frame clip whose source is used from frame 60, retimed by [map]
+     * (default constant 2x). The source range is the map's consumption,
+     * [60, 60 + s(120)) — so its duration differs from the timeline's (D16).
      */
-    fun speedBase(): TimelineProject = TimelineProject(
-        tracks = tracks(),
-        clips = listOf(clip("s", timelineStart = 0.0, duration = 120.0, sourceStart = 60.0)),
+    fun speedBase(map: ClipTimeMap = speedVariants().getValue("constant2x")): TimelineProject {
+        val duration = 120.0
+        val consumed = TimeMapMath.consumed(map, duration)
+        return TimelineProject(
+            tracks = tracks(),
+            clips = listOf(
+                clip("s", timelineStart = 0.0, duration = duration, sourceStart = 60.0).copy(
+                    sourceRange = FrameRange(60.0, 60.0 + consumed),
+                    timeMap = ClipTimeMapWire.encode(map),
+                ),
+            ),
+        )
+    }
+
+    /** The WP 4.1 time-map variants for [speedBase] (every one spans 120 timeline frames). */
+    fun speedVariants(): Map<String, ClipTimeMap> = linkedMapOf(
+        "constant2x" to ClipTimeMap.constant(120.0, 2.0),
+        "ramp" to ClipTimeMap(listOf(SpeedSegment.Ramp(120.0, 1.0, 3.0, RampCurve.SMOOTH))),
+        "reverse" to ClipTimeMap.constant(120.0, 1.0, reverse = true),
+        "freeze" to ClipTimeMap(listOf(SpeedSegment.Constant(60.0, 1.0), SpeedSegment.Freeze(60.0))),
     )
 
     /**
