@@ -81,3 +81,49 @@ internal fun ClipInfoChipRow(text: String, modifier: Modifier = Modifier) {
             .semantics { contentDescription = description },
     )
 }
+
+/**
+ * WP 4.4: whether the selected clip's chip recommends a proxy for reverse preview — a REVERSED
+ * clip on a compressed (ENCODED) source whose reverse walk cannot keep real time with the preview
+ * ring ([com.ritim.ritimcraw.export.ReverseStrategy.previewSmooth]), and no proxy is already
+ * queued, building or ready. MCRAW / DNG sources are random access (never recommended). Pure.
+ */
+object ReverseProxyHint {
+    fun show(
+        kind: com.ritim.ritimcraw.data.SourceKind?,
+        reversed: Boolean,
+        width: Int?,
+        height: Int?,
+        fps: Double?,
+        proxy: com.ritim.ritimcraw.proxy.ProxyStatus,
+    ): Boolean {
+        if (!reversed || kind != com.ritim.ritimcraw.data.SourceKind.ENCODED) return false
+        if (proxy != com.ritim.ritimcraw.proxy.ProxyStatus.None && proxy != com.ritim.ritimcraw.proxy.ProxyStatus.Failed) return false
+        if (width == null || height == null || fps == null) return false
+        return !com.ritim.ritimcraw.export.ReverseStrategy.previewSmooth(width, height, fps)
+    }
+}
+
+/** The hint line under the info chip, with the shortcut into the existing proxy build ([onCreate] null = text only). */
+@Composable
+internal fun ReverseProxyHintRow(onCreate: (() -> Unit)?, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.layout.Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.timeline_reverse_proxy_hint),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (onCreate != null) {
+            androidx.compose.material3.TextButton(onClick = onCreate) {
+                Text(stringResource(R.string.proxy_action_create))
+            }
+        }
+    }
+}

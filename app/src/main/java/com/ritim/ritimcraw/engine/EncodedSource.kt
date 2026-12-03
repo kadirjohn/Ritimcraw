@@ -1,5 +1,8 @@
 package com.ritim.ritimcraw.engine
 
+import com.ritim.ritimcraw.export.DescendingFrameAccess
+import com.ritim.ritimcraw.export.ReverseStrategy
+import com.ritim.ritimcraw.export.SyncIndex
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.SourceKind
 
@@ -1208,7 +1211,7 @@ class EncodedSource(
         }
         val tDecode = System.nanoTime()
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
-            ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
+            ?: obtainPlanes(frameIndex)
         val decodeWallNs = System.nanoTime() - tDecode
         if (gpuEligible) {
             val color = fmt.color.withDecodedBitDepth(planes.bitDepth)
@@ -1228,12 +1231,12 @@ class EncodedSource(
                 lastDecodedCount, chainWire?.get(0)?.toInt() ?: 0, grade.highlights,
             )
             EncodedFrameTrace.gpuDeveloped = out != null
-            if (out != null) { decoder.recycle(planes); return out }
+            if (out != null) { recycleOwned(planes); return out }
         } else {
             EncodedFrameTrace.gpuDeveloped = false
         }
         val frame = EncodedYuv.toNv12(planes)
-        decoder.recycle(planes)
+        recycleOwned(planes)
         // The frame's decoded depth wins over the container's claim: a
         // decoder that returned 8-bit for a 10-bit track is developed (and
         // reported) as 8-bit, never mis-read as 10.
@@ -1263,7 +1266,7 @@ class EncodedSource(
         if (wire != null && wire.size >= 2 && wire[1] == 1.0f) return null
         // Planes a refused encoder-surface frame already decoded are reused (never decode the same frame twice).
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
-            ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
+            ?: obtainPlanes(frameIndex)
         val g = EncodedYuv.toGpuFrame(planes)
         if (g == null) {
             // The planes are consumed for the CPU path through toNv12; do not decode twice.
@@ -1275,7 +1278,7 @@ class EncodedSource(
             gpu.developRgb(g, fmt.color.withDecodedBitDepth(planes.bitDepth), grade, 1, lutPath, wire)
                 ?: run { refused = true; pendingExport = frameIndex to planes; null }
         } finally {
-            if (!refused) decoder.recycle(planes)
+            if (!refused) recycleOwned(planes)
         }
     }
 
@@ -1305,7 +1308,7 @@ class EncodedSource(
         // frame keeps its own wire — see renderFrame's comment).
         val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
-            ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
+            ?: obtainPlanes(frameIndex)
         val color = fmt.color.withDecodedBitDepth(planes.bitDepth)
         val view = EncodedYuv.toCpuView(planes)
         if (view != null) {
@@ -1315,7 +1318,7 @@ class EncodedSource(
                     com.ritim.ritimcraw.export.EncodedExportPlanner.stripeRowsFor(view.width),
                 )
             } finally {
-                decoder.recycle(planes)
+                recycleOwned(planes)
             }
         }
         // The layout needs the packed repack: budget the pack's extra plane-set
@@ -1326,7 +1329,7 @@ class EncodedSource(
                 fmt.width, fmt.height, planes.bitDepth, heapLimitBytes, packed = true,
             )
         ) {
-            decoder.recycle(planes)
+            recycleOwned(planes)
             throw IllegalStateException(
                 com.ritim.ritimcraw.export.EncodedExportPlanner.stripedCpuFallbackRefusal(
                     fmt.width, fmt.height, planes.bitDepth, heapLimitBytes,
@@ -1334,7 +1337,7 @@ class EncodedSource(
             )
         }
         val packed = EncodedYuv.toNv12(planes)
-        decoder.recycle(planes)
+        recycleOwned(planes)
         return developer.developStriped(
             packed, color, grade, lutPath, wire,
             com.ritim.ritimcraw.export.EncodedExportPlanner.stripeRowsFor(packed.width),
@@ -1389,7 +1392,7 @@ class EncodedSource(
         // 12-parity: a McrawProxy frame keeps its own wire (see renderFrame's comment).
         val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         val planes = pendingExport?.takeIf { it.first == frameIndex }?.second?.also { pendingExport = null }
-            ?: (if (readAhead) fetchAhead(frameIndex) else decodePlanes(frameIndex))
+            ?: obtainPlanes(frameIndex)
         val g = EncodedYuv.toGpuFrame(planes)
         if (g == null) {
             pendingExport = frameIndex to planes
@@ -1403,7 +1406,7 @@ class EncodedSource(
             if (!ok) { refused = true; pendingExport = frameIndex to planes }
             ok
         } finally {
-            if (!refused) decoder.recycle(planes)
+            if (!refused) recycleOwned(planes)
         }
     }
 
@@ -1444,7 +1447,7 @@ class EncodedSource(
 
     /** Hands a [decodePlanesPublic] result's planes back to the decoder pool. */
     fun recyclePlanesPublic(planes: YuvPlanes) {
-        decoder.recycle(planes)
+        recycleOwned(planes)
     }
 
     /**
@@ -1478,10 +1481,10 @@ class EncodedSource(
         val wire = EncodedToneBridge.applyFor(fmt.color.profile.transfer, grade.highlights, grade.shadows, chainWire)
         // BULGU 3: the DRAG snap develops [target] (the keyframe), never the
         // exact index — the whole point of the rule.
-        val planes = if (readAhead) fetchAhead(target) else decodePlanes(target)
+        val planes = obtainPlanes(target)
         val g = EncodedYuv.toGpuFrame(planes)
         if (g == null) {
-            decoder.recycle(planes)
+            recycleOwned(planes)
             return null
         }
         val budget = if (maxDim == 0) GPU_MAX_EDGE else minOf(maxDim, GPU_MAX_EDGE)
@@ -1490,7 +1493,7 @@ class EncodedSource(
     }
 
     fun releaseGpuInput(input: EncodedGpuInput) {
-        decoder.recycle(input.planes)
+        recycleOwned(input.planes)
     }
 
     override fun close() {
@@ -1521,6 +1524,69 @@ class EncodedSource(
     private fun decode(target: Int): YuvFrameK =
         EncodedYuv.toNv12(if (readAhead) fetchAhead(target) else decodePlanes(target))
 
+    // ---- WP 4.4: descending (reverse) access ----
+    //
+    // A reversed clip asks frames t, t-1, t-2, ...: every one is a backward jump, so the plain path re-decodes
+    // the GOP from its keyframe for EACH frame (O(gop²) per GOP, no reuse). Once a request continues a
+    // descending walk (DescendingFrameAccess.isDescendingStep), frames come from the ring instead: one forward
+    // pass per window keeps [keepFrom, t] decoded. Forward requests never touch it (the ring is cleared and the
+    // unchanged path runs), so forward playback and export stay byte-identical.
+
+    private var lastRequested = -1
+    private var lastPlaneBytes = 0L
+    private var reverseDisabled = false
+    private val descending: DescendingFrameAccess<YuvPlanes>? by lazy {
+        if (sync.isEmpty()) null
+        else DescendingFrameAccess<YuvPlanes>(
+            SyncIndex(sync),
+            if (readAhead) ReverseStrategy.previewBudget() else ReverseStrategy.exportBudget(),
+        ) { decoder.recycle(it) }
+    }
+
+    /** Planes of frame [target] for a render: the descending ring on a reverse walk, else the plain decode. */
+    private fun obtainPlanes(target: Int): YuvPlanes {
+        val previous = lastRequested
+        lastRequested = target
+        val ring = if (reverseDisabled) null else descending
+        if (ring != null) {
+            if (ring.holds(target) || DescendingFrameAccess.isDescendingStep(previous, target)) {
+                try {
+                    return ring.frame(target, lastPlaneBytes.coerceAtLeast(1L)) { keepFrom, t, sink ->
+                        if (readAhead) aheadReversePass(keepFrom, t, sink)
+                        else sink(t, decodePlanes(t, keepFrom, sink))
+                    }
+                } catch (oom: OutOfMemoryError) {
+                    // The ring did not fit after all: drop it for this source, the plain path serves (slower).
+                    ring.clear()
+                    reverseDisabled = true
+                }
+            } else {
+                ring.clear()
+            }
+        }
+        val p = if (readAhead) fetchAhead(target) else decodePlanes(target)
+        lastPlaneBytes = planeBytes(p)
+        return p
+    }
+
+    /** Releases [planes] unless the descending ring still owns them (it releases them on eviction). */
+    private fun recycleOwned(planes: YuvPlanes) {
+        if (!reverseDisabled && sync.isNotEmpty() && descending?.owns(planes) == true) return
+        decoder.recycle(planes)
+    }
+
+    /** The read-ahead twin of a reverse pass: the pump keeps `[keepFrom, target)` in [aheadRing] while it decodes toward [target]. */
+    private fun aheadReversePass(keepFrom: Int, target: Int, sink: (Int, YuvPlanes) -> Unit) {
+        val hit = fetchAhead(target, keepFrom)
+        val kept = synchronized(aheadLock) { ArrayList(aheadRing).also { aheadRing.clear() } }
+        kept.sortBy { it.first }
+        for ((i, p) in kept) sink(i, p)
+        sink(target, hit)
+    }
+
+    private fun planeBytes(p: YuvPlanes): Long =
+        p.y.buffer.size.toLong() + p.u.buffer.size + (if (p.v.buffer === p.u.buffer) 0 else p.v.buffer.size)
+
     // ---- E0b-4b: decode-ahead (readAhead = true) ----
     //
     // ONE helper thread owns the reader, the decoder and every decode-state field (decodePlanes and what it
@@ -1547,8 +1613,12 @@ class EncodedSource(
     private var aheadDepth = 2
     /** Samples fed since the last reposition minus outputs dequeued since (the codec's in-flight lead; helper thread only). */
     private var aheadInFlight = 0
+    /** WP 4.4: >= 0 = the request's reverse pass keeps the frames [aheadRingFrom, want) in [aheadRing] (render thread writes). */
+    private var aheadRingFrom = -1
+    /** WP 4.4: frames a reverse pass kept below its want (under [aheadLock]). */
+    private val aheadRing = ArrayList<Pair<Int, YuvPlanes>>()
 
-    private fun fetchAhead(target: Int): YuvPlanes {
+    private fun fetchAhead(target: Int, ringFrom: Int = -1): YuvPlanes {
         synchronized(aheadLock) {
             if (aheadThread == null) {
                 val t = Thread({ aheadLoop() }, "encoded-decode-ahead")
@@ -1557,6 +1627,7 @@ class EncodedSource(
                 t.start()
             }
             aheadWant = target
+            aheadRingFrom = if (ringFrom in 0 until target) ringFrom else -1
             aheadServed = -1
             aheadFailure = null
             aheadFailedFor = -1
@@ -1597,6 +1668,7 @@ class EncodedSource(
         // a dropped frame, so it runs at display priority (best effort: the JVM tests have no Process).
         try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) } catch (_: Throwable) {}
         var runWant = -2 // the unserved want the current position-run decodes toward (-2 = no run)
+        var runRingFrom = -1 // WP 4.4: the run's reverse-pass keep start (-1 = none)
         while (true) {
             var want = -1        // the request this iteration serves
             var repositionTo = -1 // >= 0: this iteration starts with a seek + flush
@@ -1639,6 +1711,11 @@ class EncodedSource(
                             syncIndexAtOrBefore(w) <= nextOutput
                         if (!sameGopForward) repositionTo = w
                         runWant = w
+                        // WP 4.4: a new run owns a fresh reverse ring (a stale one goes back to the pool).
+                        for (e in aheadRing) decoder.recycle(e.second)
+                        aheadRing.clear()
+                        runRingFrom = aheadRingFrom
+                        if (runRingFrom >= 0 && sameGopForward && nextOutput > runRingFrom) repositionTo = w
                     }
                     if (!owed) runWant = -2 // queued or served: the run is complete
                     want = w
@@ -1706,7 +1783,7 @@ class EncodedSource(
 
                 // DRAIN: at most ONE dequeued output this iteration (the load-bearing bound — FEED
                 // re-tops the lead before the next DECIDE checkpoint).
-                drainOneAhead(want)
+                drainOneAhead(want, if (runWant == want) runRingFrom else -1)
                 if (aheadStop) continue // the next DECIDE returns; the park block skips a stopped pump
 
                 // 3. PARK (under the lock): a CONJUNCTION, never an OR. The pump waits only when ALL
@@ -1763,7 +1840,7 @@ class EncodedSource(
      * decodePlanes's exact per-output pts verification, so the failure strings stay byte-identical to
      * the export path's.
      */
-    private fun drainOneAhead(want: Int) {
+    private fun drainOneAhead(want: Int, ringFrom: Int = -1) {
         var eosPolls = 0
         var stuckPolls = 0
         while (true) {
@@ -1776,7 +1853,7 @@ class EncodedSource(
             }
             // A frame known to precede the want is decoded and discarded: skip its pixel copy (the
             // position is only known once the first sample after a seek has landed) — decodePlanes's idiom.
-            val copy = landed < 0 || nextOutput >= want
+            val copy = landed < 0 || nextOutput >= want || (ringFrom >= 0 && nextOutput >= ringFrom)
             val out = dequeue(if (eosQueued) EOS_POLL_TIMEOUT_US else PUMP_POLL_US, copyPixels = copy)
             if (out != null) {
                 eosPolls = 0
@@ -1792,7 +1869,11 @@ class EncodedSource(
                 val index = nextOutput
                 nextOutput++
                 if (index < want) {
-                    if (out.y.buffer.isNotEmpty()) decoder.recycle(out) // discard, keep the codec flowing
+                    if (ringFrom >= 0 && index >= ringFrom && out.y.buffer.isNotEmpty()) {
+                        synchronized(aheadLock) { aheadRing.add(index to out) } // WP 4.4: kept for the reverse ring
+                    } else if (out.y.buffer.isNotEmpty()) {
+                        decoder.recycle(out) // discard, keep the codec flowing
+                    }
                     return
                 }
                 synchronized(aheadLock) {
@@ -1862,7 +1943,12 @@ class EncodedSource(
     /** Frames the decoder emitted for the LAST render (the skipped ones plus the target), for the trace. */
     @Volatile private var lastDecodedCount = 0
 
-    private fun decodePlanes(target: Int): YuvPlanes {
+    /**
+     * [keep] (WP 4.4, the descending ring's pass): frames `[keepFrom, target)` are copied and handed to
+     * it instead of being discarded. Null (every forward caller) = the unchanged path.
+     */
+    private fun decodePlanes(target: Int, keepFrom: Int = target, keep: ((Int, YuvPlanes) -> Unit)? = null): YuvPlanes {
+        val first = if (keep != null) minOf(keepFrom, target) else target
         lastDecodedCount = 0
         // Position the stream: continue when the request follows the current
         // decode position; otherwise (first read after open — the reader
@@ -1872,9 +1958,9 @@ class EncodedSource(
         // keyframe that [target] depends on, so it just keeps decoding (the frames in between are discarded
         // without a pixel copy). The old rule re-seeked on ANY non-sequential request, so every skipped frame
         // of a playback re-decoded the whole GOP from its keyframe (15-52 frames per render on the 4K60 clip).
-        val sameGopForward = positioned && !eosQueued && landed >= 0 && nextOutput <= target &&
-            syncIndexAtOrBefore(target) <= nextOutput
-        if (!positioned || eosQueued || (nextOutput != target && !sameGopForward)) reposition(target)
+        val sameGopForward = positioned && !eosQueued && landed >= 0 && nextOutput <= first &&
+            syncIndexAtOrBefore(first) <= nextOutput
+        if (!positioned || eosQueued || (nextOutput != first && !sameGopForward)) reposition(target)
 
         var samples = 0
         var eosPolls = 0
@@ -1884,7 +1970,7 @@ class EncodedSource(
             // give the codec a real slice of time per poll.
             // A frame known to precede the target is decoded and discarded: skip its pixel copy (the
             // position is only known once the first sample after a seek has landed).
-            val out = dequeue(if (eosQueued) EOS_POLL_TIMEOUT_US else 0, copyPixels = landed < 0 || nextOutput >= target)
+            val out = dequeue(if (eosQueued) EOS_POLL_TIMEOUT_US else 0, copyPixels = landed < 0 || nextOutput >= first)
             if (out != null) {
                 eosPolls = 0
                 lastDecodedCount++
@@ -1898,8 +1984,10 @@ class EncodedSource(
                     nextOutput++
                     return out
                 }
-                nextOutput++ // a frame before the target: decoded and discarded
-                if (out.y.buffer.isNotEmpty()) decoder.recycle(out)
+                val index = nextOutput
+                nextOutput++ // a frame before the target: decoded and discarded (or kept by a reverse pass)
+                if (keep != null && index >= first && out.y.buffer.isNotEmpty()) keep(index, out)
+                else if (out.y.buffer.isNotEmpty()) decoder.recycle(out)
                 continue
             }
             if (eosQueued) {

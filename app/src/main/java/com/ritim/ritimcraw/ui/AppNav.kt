@@ -3474,6 +3474,20 @@ fun AppNav(
                     audio = lease.audio,
                     // WP 4.3: retimed audio renders into projects/<pid>/cache/retime.
                     retimeCacheDir = retimeCacheDirFor(context, lease.projectId),
+                    // WP 4.4: the reverse-preview proxy hint (the Library's proxy state + its create action).
+                    proxyStatusFor = { id ->
+                        if (proxyEffectiveMode == com.ritim.ritimcraw.proxy.ProxyMode.OFF) {
+                            com.ritim.ritimcraw.proxy.ProxyStatus.None
+                        } else {
+                            stores.sources.get(id)?.let { proxyStatuses[it.fingerprint] }
+                                ?: com.ritim.ritimcraw.proxy.ProxyStatus.None
+                        }
+                    },
+                    onCreateProxy = if (com.ritim.ritimcraw.proxy.ProxyImportDecision.manualActionsVisible(proxyEffectiveMode)) {
+                        { id -> stores.sources.get(id)?.let { proxyCreate(listOf(it.fingerprint)) } }
+                    } else {
+                        null
+                    },
                     // WP 5.3: the preview renders each clip with the export's colour (same seams).
                     gradeLibrary = gradeLibrary,
                     lutPathFor = { id -> stores.luts.pathFor(id) },
