@@ -21,9 +21,10 @@
 // Matrices and rationals use denominator 10000 (TiffFixtureBuilder.h), so
 // fixture values that are multiples of 1e-4 round-trip exactly.
 //
-// IlluminantData layout (assumption, to be checked against the reference
-// SDK by WP 6.1/6.2): UNDEFINED bytes = uint16 kind (0 = xy chromaticity)
-// + uint16 pad + RATIONAL x + RATIONAL y, in file byte order.
+// IlluminantData layout (checked against the reference SDK 1.7.1
+// dng_illuminant_data::Get in WP 6.1): UNDEFINED bytes = uint16 kind
+// (0 = xy chromaticity) + RATIONAL x + RATIONAL y, no padding, 18 bytes,
+// in file byte order.
 //
 // extraTags lets a test add any tag verbatim (e.g. RGBTables 52543 or
 // ProfileGainTableMap 52525 to exercise the "unsupported" warning path).
@@ -183,8 +184,7 @@ inline std::vector<uint8_t> writeDcpFixture(const DcpFixtureSpec& s) {
         }
         if (s.illuminant[i] == kIllumOther) {
             std::vector<uint8_t> d;
-            putLe16(d, 0); // kind: xy chromaticity
-            putLe16(d, 0);
+            putLe16(d, 0); // kind: xy chromaticity (no padding follows)
             for (float v : s.customXy[i]) {
                 putLe32(d, static_cast<uint32_t>(std::lround(v * kRationalDen)));
                 putLe32(d, static_cast<uint32_t>(kRationalDen));
