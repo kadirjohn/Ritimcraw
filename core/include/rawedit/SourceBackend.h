@@ -13,12 +13,14 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <rawedit/DngPrefetcher.h>
 #include <rawedit/Result.h>
 #include <rawedit/Source.h>
 
@@ -39,6 +41,8 @@ public:
     virtual const RawMeta& rawMeta() const = 0;
     virtual const ContainerIdentity& containerIdentity() const = 0;
     virtual NoiseProfile noiseProfile(size_t i) const = 0;
+    // WP 7.4: IO counters (DNG sequence with prefetch only).
+    virtual bool ioStats(DngIoStats&) const { return false; }
 };
 
 // Metadata and geometry returned by probing one DNG frame.
@@ -58,6 +62,13 @@ struct DngFrameReader {
     virtual ~DngFrameReader() = default;
     virtual Result<DngProbedFrame> probe(int fd) = 0;
     virtual Result<std::vector<uint16_t>> readCfa(int fd) = 0;
+    // WP 7.4: decode a whole file already in memory (the prefetch ring).
+    // Readers that cannot answer false and the backend keeps the fd path.
+    virtual bool decodesFromMemory() const { return false; }
+    virtual Result<std::vector<uint16_t>> readCfaFromMemory(const uint8_t*, size_t) {
+        return Result<std::vector<uint16_t>>::fail(ErrorCode::Unsupported,
+            "readCfaFromMemory: not supported by this reader");
+    }
 };
 
 // The DngReader-backed frame reader (WP 7.2: CFA, Compression 1 and 7,
@@ -87,11 +98,17 @@ public:
     const RawMeta& rawMeta() const override;
     const ContainerIdentity& containerIdentity() const override;
     NoiseProfile noiseProfile(size_t i) const override;
+    bool ioStats(DngIoStats& out) const override;
 
 private:
     DngSequenceBackend() = default;
 
     Result<std::vector<uint16_t>> decodeCheckedFd(int fd);
+    Result<std::vector<uint16_t>> checkSize(Result<std::vector<uint16_t>> pixels) const;
+    // Decodes file `fileIdx` into `out`; false when the file is missing (the
+    // gap policy applies).
+    bool readFile(size_t fileIdx, Result<std::vector<uint16_t>>& out);
+    Result<DngPrefetcher::Bytes> readWhole(size_t fileIdx);
 
     std::unique_ptr<FrameFileProvider> provider_;
     std::unique_ptr<DngFrameReader> reader_;
@@ -104,6 +121,12 @@ private:
     ContainerIdentity identity_{};
     NoiseProfile noiseProfile_{};
     int sensorOrientationDeg_ = 0;
+
+    std::atomic<uint64_t> opens_{0}, openUs_{0}, bytesRead_{0}, readUs_{0};
+    std::atomic<uint64_t> decodes_{0}, decodeUs_{0};
+    // Last member: destroyed (IO threads joined) before everything its
+    // ReadFn touches.
+    std::unique_ptr<DngPrefetcher> prefetch_;
 };
 
 } // namespace rawedit

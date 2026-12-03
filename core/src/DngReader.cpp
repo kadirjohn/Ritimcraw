@@ -761,10 +761,18 @@ public:
         // One sequential read per frame, then probe + decode from memory.
         auto rd = readWholeFile(fd, file_);
         if (!rd.isOk()) return Result<R>::fail(rd.code, rd.detail);
-        auto L = probeDngFromMemory(file_.data(), file_.size(), nullptr, nullptr);
+        return readCfaFromMemory(file_.data(), file_.size());
+    }
+
+    bool decodesFromMemory() const override { return true; }
+
+    // WP 7.4: the prefetch ring hands over whole files; probe + decode here.
+    Result<std::vector<uint16_t>> readCfaFromMemory(const uint8_t* file, size_t size) override {
+        using R = std::vector<uint16_t>;
+        auto L = probeDngFromMemory(file, size, nullptr, nullptr);
         if (!L.isOk()) return Result<R>::fail(L.code, L.detail);
         std::vector<uint16_t> out;
-        auto r = readDngCfaFromMemory(file_.data(), file_.size(), *L, out);
+        auto r = readDngCfaFromMemory(file, size, *L, out);
         if (!r.isOk()) return Result<R>::fail(r.code, r.detail);
         return Result<R>::ok(std::move(out));
     }

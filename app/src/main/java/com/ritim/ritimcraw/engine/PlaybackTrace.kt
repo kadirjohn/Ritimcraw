@@ -16,6 +16,10 @@ package com.ritim.ritimcraw.engine
  *             (the owner's "does it stutter" number: a 30 fps clip wants
  *             ~33 ms with a tight p95).
  *
+ * A DNG sequence run (WP 7.4) also carries the prefetch ring's numbers via
+ * [onDngIo]: open ms, read MB/s, decode ms per frame and the ring's
+ * hits / misses / wasted reads (the run's dropped frames are `dropped`).
+ *
  * Output is one line under the stable "ritim-trace" tag (see
  * [com.ritim.ritimcraw.engine.RenderTrace]); units are in the line.
  */
@@ -26,6 +30,12 @@ class PlaybackTrace(private val periodUs: Long) {
     private var lastIdx = -1
     private var lastPublishUs = -1L
     private val gapsUs = ArrayList<Long>()
+    private var dngIo: DngIoStats? = null
+
+    /** WP 7.4: the run's DNG IO counters (end snapshot minus start snapshot). */
+    fun onDngIo(run: DngIoStats) {
+        dngIo = run
+    }
 
     /** The loop picked frame [idx] at wall [nowUs]; [dueUs] = when the clip's own timeline says it was due. */
     fun onPick(idx: Int, nowUs: Long, dueUs: Long) {
@@ -60,5 +70,11 @@ class PlaybackTrace(private val periodUs: Long) {
         "playback clip=%s tier=%d period=%.1fms picked=%d shown=%d late=%d dropped=%d gap_p50=%.1fms gap_p95=%.1fms",
         clip, tierMaxDim, periodUs / 1000.0, picked, shown, late, dropped,
         gapPercentileMs(50.0), gapPercentileMs(95.0),
-    )
+    ) + (dngIo?.let {
+        String.format(
+            java.util.Locale.ROOT,
+            " dng_open=%.1fms dng_read=%.1fMB/s dng_decode=%.1fms dng_hits=%d dng_misses=%d dng_wasted=%d",
+            it.openMs, it.readMBps, it.decodeMs, it.hits, it.misses, it.wasted,
+        )
+    } ?: "")
 }
