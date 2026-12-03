@@ -354,6 +354,17 @@ data class TimelineClip(
      * may differ in length (D16; older builds quarantine such a row).
      */
     val timeMap: JsonValue? = null,
+    /**
+     * WP 5.1: typography & placement style for a title clip (TEXT tracks).
+     * Opaque like [transform] / [timeMap]; typed through [TitleStyleWire].
+     * Null = default style (omitted on write so existing projects stay byte-identical).
+     */
+    val titleStyle: JsonValue? = null,
+    /**
+     * WP 5.1: enter/exit animation for a title clip (TEXT tracks). Opaque;
+     * typed through [TitleAnimationWire]. Null = no animation (omitted on write).
+     */
+    val titleAnimation: JsonValue? = null,
     /** Clip fields this build does not know (a newer build's), kept verbatim (plan D17). */
     val extras: Map<String, JsonValue> = emptyMap(),
 ) {
