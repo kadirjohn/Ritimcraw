@@ -873,6 +873,7 @@ private fun ExportJobCard(
                             Target.PHOTO -> when (job.still?.format) {
                                 com.ritim.ritimcraw.export.StillFormat.JPEG -> R.string.exports_format_jpeg
                                 com.ritim.ritimcraw.export.StillFormat.ULTRA_HDR -> R.string.exports_format_ultra_hdr
+                                com.ritim.ritimcraw.export.StillFormat.AVIF -> R.string.exports_format_avif
                                 null -> R.string.exports_format_photo
                             }
                             Target.MP4 -> R.string.exports_format_mp4
@@ -987,6 +988,7 @@ private fun DoneJobCard(
                                     Target.PHOTO -> when (job.still?.format) {
                                         com.ritim.ritimcraw.export.StillFormat.JPEG -> R.string.exports_format_jpeg
                                         com.ritim.ritimcraw.export.StillFormat.ULTRA_HDR -> R.string.exports_format_ultra_hdr
+                                        com.ritim.ritimcraw.export.StillFormat.AVIF -> R.string.exports_format_avif
                                         null -> R.string.exports_format_photo
                                     }
                                     Target.MP4 -> R.string.exports_format_mp4

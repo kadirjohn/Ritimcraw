@@ -445,7 +445,7 @@
     <string name="photo_export_ultra_hdr">Ultra HDR JPEG</string>
     <string name="photo_export_ultra_hdr_detail">HDR kazanç haritalı SDR JPEG; HDR ekranlar tam aralığı gösterir</string>
     <string name="photo_export_avif">AVIF 10-bit HDR</string>
-    <string name="photo_export_avif_detail">AVIF dosyasında 10-bit HDR fotoğraf</string>
+    <string name="photo_export_avif_detail">AVIF dosyasında 10-bit HDR fotoğraf (PQ, BT.2020)</string>
     <string name="photo_export_png">PNG</string>
     <string name="photo_export_png_detail">Kayıpsız 8-bit fotoğraf, dik pikseller</string>
     <string name="photo_export_dng">DNG</string>
@@ -453,6 +453,7 @@
     <string name="photo_export_stacked_dng">Birleşik DNG</string>
     <string name="photo_export_unavailable">%1$s: %2$s</string>
     <string name="photo_export_needs_android_15">Android 15 veya üstü gerekir</string>
+    <string name="photo_export_checking">bu cihazda denetleniyor…</string>
     <string name="photo_export_develop">Geliştirme</string>
     <string name="photo_export_grade_clip">Klip grade\'i</string>
     <string name="photo_export_grade_separate">Ayrı geliştirme</string>
@@ -464,6 +465,7 @@
     <string name="photo_export_continue">Devam</string>
     <string name="exports_format_jpeg">JPEG fotoğraf</string>
     <string name="exports_format_ultra_hdr">Ultra HDR JPEG</string>
+    <string name="exports_format_avif">AVIF 10-bit HDR</string>
     <string name="stack_sheet_title">Temiz kare (birleştir)</string>
     <string name="stack_sheet_reference">Referans kare %1$d</string>
     <string name="stack_sheet_frames">Birleştirilecek kare sayısı</string>

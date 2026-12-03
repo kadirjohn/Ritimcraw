@@ -730,8 +730,15 @@ class ExportQueue(
         fun movieExtension(settings: ExportSettings?): String =
             if (settings?.codec == ExportCodec.PRORES) "mov" else "mp4"
 
-        /** (WP 9.4) The photo file's extension: "jpg" for a still job (JPEG / Ultra HDR), "png" otherwise. */
-        fun photoExtension(still: StillExportSettings?): String = if (still != null) "jpg" else "png"
+        /**
+         * (WP 9.4) The photo file's extension: "jpg" for a JPEG / Ultra HDR still job, (WP 9.3) "avif" for an
+         * AVIF one, "png" otherwise.
+         */
+        fun photoExtension(still: StillExportSettings?): String = when (still?.format) {
+            null -> "png"
+            StillFormat.AVIF -> Avif.EXTENSION
+            StillFormat.JPEG, StillFormat.ULTRA_HDR -> "jpg"
+        }
 
         fun displayOutputName(
             display: String,

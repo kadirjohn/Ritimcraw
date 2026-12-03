@@ -70,8 +70,12 @@ object MediaPublish {
                 // (WP 8.2) A ProRes export is a QuickTime movie (.mov).
                 Target.MP4 -> if ((outputName ?: "").endsWith(".mov", ignoreCase = true)) "video/quicktime" else "video/mp4"
                 Target.DNG -> "image/x-adobe-dng"
-                // (WP 9.4) A still job (JPEG / Ultra HDR) is a .jpg photo.
-                Target.PHOTO -> if ((outputName ?: "").endsWith(".jpg", ignoreCase = true)) "image/jpeg" else "image/png"
+                // (WP 9.4) A still job (JPEG / Ultra HDR) is a .jpg photo; (WP 9.3) an AVIF one a .avif.
+                Target.PHOTO -> when {
+                    (outputName ?: "").endsWith(".jpg", ignoreCase = true) -> "image/jpeg"
+                    (outputName ?: "").endsWith("." + Avif.EXTENSION, ignoreCase = true) -> Avif.MIME
+                    else -> "image/png"
+                }
                 Target.LINEAR -> "image/x-adobe-dng"
             },
             name = outputName ?: ExportQueue.outputName(sourceId, target),

@@ -448,7 +448,7 @@
     <string name="photo_export_ultra_hdr">Ultra HDR JPEG</string>
     <string name="photo_export_ultra_hdr_detail">SDR JPEG with an HDR gain map; HDR screens show the full range</string>
     <string name="photo_export_avif">AVIF 10-bit HDR</string>
-    <string name="photo_export_avif_detail">10-bit HDR photo in an AVIF file</string>
+    <string name="photo_export_avif_detail">10-bit HDR photo in an AVIF file (PQ, BT.2020)</string>
     <string name="photo_export_png">PNG</string>
     <string name="photo_export_png_detail">Lossless 8-bit photo, upright pixels</string>
     <string name="photo_export_dng">DNG</string>
@@ -456,6 +456,7 @@
     <string name="photo_export_stacked_dng">Stacked DNG</string>
     <string name="photo_export_unavailable">%1$s: %2$s</string>
     <string name="photo_export_needs_android_15">needs Android 15 or newer</string>
+    <string name="photo_export_checking">checking on this device…</string>
     <string name="photo_export_develop">Develop</string>
     <string name="photo_export_grade_clip">Clip grade</string>
     <string name="photo_export_grade_separate">Separate develop</string>
@@ -467,6 +468,7 @@
     <string name="photo_export_continue">Continue</string>
     <string name="exports_format_jpeg">JPEG photo</string>
     <string name="exports_format_ultra_hdr">Ultra HDR JPEG</string>
+    <string name="exports_format_avif">AVIF 10-bit HDR</string>
     <string name="stack_sheet_title">Clean frame (stack)</string>
     <string name="stack_sheet_reference">Reference frame %1$d</string>
     <string name="stack_sheet_frames">Frames to merge</string>
