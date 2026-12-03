@@ -1,0 +1,32 @@
+LiteRT 2.4.1 prebuilt runtime (Ritimcraw WP 11.1)
+=================================================
+
+Release: https://github.com/google-ai-edge/LiteRT/releases/tag/v2.4.1
+         (published 2026-11-28; git ref of tag v2.4.1: 28e1e805d5abc7ecd1951f8cf0fbde739cd6f709)
+
+Binaries (unmodified, copied out of the versioned prebuilt archive):
+  URL     https://storage.googleapis.com/litert/binaries/2.4.1/litert_prebuilts.zip
+  sha256  6d4516017488f9e1927dbb818ac7ce8c5a9a0bb7f9b28c760cda17fa73988d90  (351995983 bytes)
+  taken   android_arm64/libLiteRt.so               -> jni/arm64-v8a/libLiteRt.so
+          android_arm64/libLiteRtClGlAccelerator.so -> jni/arm64-v8a/libLiteRtClGlAccelerator.so
+  sha256  b584dd9f6541ba0fea6141b8ada096ed3a9d7da8373c40bc6a1288bc852e33d5  jni/arm64-v8a/libLiteRt.so
+          4247f093398c4bc2e1fc0a814145d2ca6831fe80a34e83b347c4fbe070e98c78  jni/arm64-v8a/libLiteRtClGlAccelerator.so
+  Both are 16 KB page aligned (LOAD p_align 0x4000), link libc++ statically
+  (NEEDED: libc, libm, libdl, liblog, libEGL, libGLESv3; the accelerator
+  also libandroid). Not taken: the WebGPU accelerator, NPU dispatch/compiler
+  plugins, tools, other ABIs.
+
+Headers (C API only, unmodified):
+  URL     https://github.com/google-ai-edge/LiteRT/releases/download/v2.4.1/litert_cc_sdk.zip
+  sha256  80e0151c7787874f9c990757de74387d662141fe7a9e8e09bc1a7750297ff0b4
+  taken   litert_cc_sdk/litert/c/**/*.h -> include/litert/c/
+          (identical to the litert_cc_sdk/ folder inside the prebuilt archive)
+  include/litert/build_common/build_config.h is written by hand from the
+  SDK's build_config.h.in with GPU and NPU enabled. The C++ wrapper (.cc,
+  Abseil, FlatBuffers) is not used: Ritimcraw calls the C API that
+  libLiteRt.so exports and loads the library with dlopen on first ML use.
+
+License: Apache-2.0 (LICENSE, from https://raw.githubusercontent.com/google-ai-edge/LiteRT/v2.4.1/LICENSE,
+  sha256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4).
+  libLiteRt.so statically includes TensorFlow Lite, XNNPACK, ruy, cpuinfo,
+  Abseil and FlatBuffers (names found in its strings; see NOTICE A19).

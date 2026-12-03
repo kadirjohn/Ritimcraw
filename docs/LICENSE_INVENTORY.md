@@ -121,6 +121,7 @@ NOTICE madde 6: bir iş alanında bulunan `audio-dsp` crate'inden **satır-satı
 | **LLVM libc++ / libc++abi** (NDK, statik) | Apache-2.0 WITH LLVM-exception | NDK `30.0.16248370`, CMake `4.1.2`; `ANDROID_STL` ayarı `build.gradle.kts`'te yok → varsayılan statik | `__ndk1` 2108 dize + `libc++abi` | **yok** |
 | **Sonic** (float uyarlaması, WP 4.3) | Apache-2.0 | `third_party/sonic/Sonic.java` (commit `b93885dcb70a`, aynen) → `app/.../audio/sonic/SonicFloat.java` (float örnekler, yalnız zaman esnetme; lisans başlığı korunur) | Evet (Java/Kotlin) | NOTICE A17 |
 | **FFmpeg 8.0.4 minimal** (WP 8.1: `libavformat.a`, `libavcodec.a`, `libavutil.a`; yalnız `prores_ks`, `pcm_s16le`, `pcm_s24le`, `mov`) | **LGPL-2.1-or-later** (statik bağlama; §7.2) | `third_party/ffmpeg-min` (tag `n8.0.4`, commit `254f19d92233`; `BUILD_INFO.txt`, `tools/build-ffmpeg-android.sh`) | WP 8.1'de hiçbir kod çağırmaz → bağlayıcı `.so`'ya üye almaz; WP 8.2'den itibaren evet | A18 |
+| **LiteRT 2.4.1 çalışma zamanı** (WP 11.1: `libLiteRt.so`, `libLiteRtClGlAccelerator.so`; ayrı `.so`, ön derlenmiş, değiştirilmemiş) | Apache-2.0 (içinde TensorFlow Lite, Abseil, FlatBuffers, ruy: Apache-2.0; XNNPACK, cpuinfo: BSD) | `third_party/litert` (sürüm `v2.4.1`; URL + sha256 `BUILD_INFO.txt`'de; yalnız C API başlıkları) | APK'da ayrı `.so` (`lib/arm64-v8a/`); `librawedit_jni.so` onu yalnız ML kullanılınca `dlopen` ile açar | A19 |
 | `libandroidx.graphics.path.so` | Apache-2.0 | `androidx.graphics:graphics-path 1.0.1` (Compose bağımlılığı) | APK'da ayrı `.so` | yok |
 
 **Vendored ama APK'ya derlenmeyen:** tinydng (`tiny_dng_writer.h`, MIT) ve AudioFile (`AudioFile.h`, MIT, Adam Stark) — `thirdparty/` dizininde, ama hiçbir derlenen `.cpp` onları `#include` etmiyor (grep; `core/src/DngWriter.cpp:70` tinydng'den yalnızca etiket yazımı notu). NOTICE (8, 9) ve Lisanslar ekranı onları listeliyor — **fazla kayıt**. İkisinin lisansı başlıklarında (MIT) taşınıyor; ayrı LICENSE dosyaları yok (nlohmann, simde, AudioFile, tinydng için de).
@@ -229,3 +230,9 @@ WP 6.2 (film tabloları + `.rfp` paket biçimi + uygulama içi yükleyici, `docs
   4. Kullanıcının uygulamayı değiştirmesini ve tersine mühendisliği hata ayıklama için yasaklayan bir koşul APK'ya/sürüm notlarına konmaz.
 - **APK durumu (WP 8.1):** FFmpeg sembollerine henüz başvuru yok; statik kitaplıklardan hiçbir üye `librawedit_jni.so`'ya girmez, APK boyutu değişmez. WP 8.2 ProRes yazıcıyı eklediğinde kod girer (aynı kitaplıklarla yapılan bir bağlama denemesinde: kodlayıcı + muxer + AVIO ≈ 0.9 MB soyulmuş `.so`). O WP'de §5 `strings` kanıtı yenilenmeli.
 - **Açık:** sürüm sürecinde (WP 12.x / `tools/make-release-manifest.sh`) 1 ve 2. maddelerin sürüm varlığı olarak nasıl eklendiği henüz tanımlı değil.
+
+### 7.3 WP 11.1 — LiteRT 2.4.1 (Apache-2.0), ön derlenmiş çalışma zamanı
+
+- **Ne:** `v2.4.1` sürümünün değiştirilmemiş `android_arm64/libLiteRt.so` ve `libLiteRtClGlAccelerator.so` dosyaları + C API başlıkları (`third_party/litert`; URL'ler ve sha256'lar `BUILD_INFO.txt`'de, lisans metni `third_party/litert/LICENSE`). APK'da ayrı `.so` olarak `lib/arm64-v8a/` altında; `librawedit_jni.so` onlara bağlanmaz, ML kullanılınca `dlopen` ile açar.
+- **İçerik:** `libLiteRt.so` içinde statik olarak TensorFlow Lite, Abseil, FlatBuffers, ruy (Apache-2.0) ve XNNPACK, cpuinfo (BSD) var (ikili dizelerinden). NOTICE A19 ve Lisanslar ekranı aynı satır; BSD metni `licenses/BSD-3-Clause.txt`.
+- **Model ağırlıkları APK'da yok** (D12); her indirilebilir modelin lisansı WP 11.2 paket manifestinde taşınır.

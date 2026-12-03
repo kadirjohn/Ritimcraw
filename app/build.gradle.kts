@@ -42,6 +42,12 @@ android {
     }
     ndkVersion = "30.0.16248370"
 
+    // LiteRT 2.4.1 runtime + GPU accelerator (WP 11.1, prebuilt, see
+    // third_party/litert/BUILD_INFO.txt). Packaged as plain jniLibs: the
+    // native ML code dlopens libLiteRt.so, which loads the accelerator by
+    // name. An absent directory packages nothing (ML then reports Unsupported).
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("third_party/litert/jni"))
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"

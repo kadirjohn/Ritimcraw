@@ -175,6 +175,20 @@ A18. FFmpeg 8.0.4 (minimal build) (LGPL-2.1-or-later)
     Upstream: https://ffmpeg.org (https://github.com/FFmpeg/FFmpeg)
     License text: third_party/ffmpeg-min/LICENSE.LGPL
 
+-- Native libraries lib/arm64-v8a/libLiteRt.so and
+   libLiteRtClGlAccelerator.so (ML noise reduction) --
+
+A19. LiteRT 2.4.1 runtime (prebuilt) (Apache-2.0)
+    Copyright Google LLC and the TensorFlow / LiteRT authors. The
+    unmodified android_arm64 libLiteRt.so and libLiteRtClGlAccelerator.so
+    of release v2.4.1 and its C API headers, pinned by URL and sha256 in
+    third_party/litert/BUILD_INFO.txt (third_party/MANIFEST.md). Loaded
+    only when ML noise reduction runs. The runtime statically includes
+    TensorFlow Lite, Abseil, FlatBuffers and ruy (Apache-2.0) and XNNPACK
+    and cpuinfo (BSD-3-Clause / BSD-2-Clause, text: licenses/BSD-3-Clause.txt).
+    Upstream: https://github.com/google-ai-edge/LiteRT
+    License text: third_party/litert/LICENSE
+
 ==============================================================================
 B. In the repository only (not in the APK)
 ==============================================================================
