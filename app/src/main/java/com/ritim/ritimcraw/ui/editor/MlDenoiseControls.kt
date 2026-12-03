@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.ml.MlModelCatalog
@@ -63,7 +64,15 @@ internal fun MlDenoiseControls(
                     Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Switch(checked = on && modelReady, onCheckedChange = onOn, enabled = modelReady)
+            // WP 13.5: the switch carries the row's name and, while disabled, why.
+            val noModel = stringResource(R.string.ml_nr_no_model)
+            val switchA11y = if (modelReady) title else stringResource(R.string.a11y_disabled_reason, title, noModel)
+            Switch(
+                checked = on && modelReady,
+                onCheckedChange = onOn,
+                enabled = modelReady,
+                modifier = Modifier.semantics { contentDescription = switchA11y },
+            )
         }
         if (!modelReady) {
             Text(
@@ -74,11 +83,15 @@ internal fun MlDenoiseControls(
         } else if (on) {
             val label = stringResource(R.string.ml_nr_strength, (strength * 100f).roundToInt())
             Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+            val strengthValue = stringResource(R.string.a11y_value_percent, (strength * 100f).roundToInt())
             Slider(
                 value = strength,
                 onValueChange = onStrength,
                 valueRange = 0.05f..1f,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = title
+                    stateDescription = strengthValue
+                },
             )
         }
     }
