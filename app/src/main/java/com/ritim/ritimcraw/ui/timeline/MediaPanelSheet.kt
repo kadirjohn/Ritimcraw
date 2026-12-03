@@ -103,6 +103,8 @@ class MediaPanelFolderHost(
     val relink: com.ritim.ritimcraw.ui.relink.RelinkPanelHost? = null,
     /** WP 7.6: the "DNG sequence (folder)" import (Video panel's Folder tab); null = hidden. */
     val importDngSequence: (() -> Unit)? = null,
+    /** The folder browser's delete-from-disk (the Library's FolderDelete run); null = delete hidden. */
+    val deleteFromDisk: ((List<com.ritim.ritimcraw.ui.library.FolderDeleteTarget>) -> com.ritim.ritimcraw.ui.library.FolderDeleteOutcome)? = null,
 )
 
 /** A file the WP 2.2 import gate refused; [message] is the localized reason. */
@@ -768,6 +770,7 @@ private fun MediaPanelFolderBrowser(
         },
         folderPreviewAt = host.folderPreviewAt,
         onGenerateFolderPreview = host.generateFolderPreview,
+        onDeleteFromDisk = host.deleteFromDisk,
         onChangeFolder = onChangeFolder,
         onClose = onClose,
         acceptName = type::acceptsName,
