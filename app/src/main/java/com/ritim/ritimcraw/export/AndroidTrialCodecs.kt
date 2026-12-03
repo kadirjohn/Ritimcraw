@@ -157,7 +157,8 @@ class AndroidTrialCodecs(private val cacheDir: File) : CodecFactory {
         return TrialError(t.message ?: t.javaClass.simpleName, transient = t is java.io.IOException)
     }
 
-    private class AndroidFormat(val format: MediaFormat) : TrialFormat {
+    /** (WP 8.3) Internal so the APV software trial ([ApvTrialCodecs]) hands [mux] the same wrapper. */
+    internal class AndroidFormat(val format: MediaFormat) : TrialFormat {
         override fun describe(): Map<String, String> = format.keys.associateWith { k ->
             when (format.getValueTypeForKey(k)) {
                 MediaFormat.TYPE_INTEGER -> format.getInteger(k).toString()

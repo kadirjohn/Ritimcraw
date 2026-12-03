@@ -281,6 +281,8 @@ class TimelineMp4Exporter(
     private val decoderAllocator: DecoderAllocator = DecoderAllocator(),
     /** (WP 8.2) The writer of a job whose settings pick [ExportCodec.PRORES] (the .mov writer). */
     private val proResWriterFactory: () -> Mp4MediaWriter = { ProResMediaWriter() },
+    /** (WP 8.3) The writer of an APV job whose device verdict is the OpenAPV encoder. */
+    private val apvSoftWriterFactory: () -> Mp4MediaWriter = { ApvSoftMediaWriter() },
 ) {
 
     /**
@@ -566,7 +568,12 @@ class TimelineMp4Exporter(
         // converter is resolved (below), through the same RGB -> I420 seam.
         var black = blackI420(plan.width, plan.height)
         val rawWriter = try {
-            if (planRun?.settings?.codec == ExportCodec.PRORES) proResWriterFactory() else writerFactory()
+            when {
+                planRun?.settings?.codec == ExportCodec.PRORES -> proResWriterFactory()
+                // (WP 8.3) APV: the OpenAPV writer when that is the verdict, else the MediaCodec writer (P210 mode).
+                planRun?.settings?.codec == ExportCodec.APV && ApvEncoderRegistry.software() -> apvSoftWriterFactory()
+                else -> writerFactory()
+            }
         } catch (e: Throwable) {
             audioSession?.close()
             films.close()

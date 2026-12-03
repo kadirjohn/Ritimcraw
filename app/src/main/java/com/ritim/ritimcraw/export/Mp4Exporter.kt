@@ -2308,7 +2308,8 @@ class ExportPipeline(
                 // (WP 8.2) ProRes is always a 10-bit file, but this per-clip path has no 16-bit delivery
                 // frame for it: the writer converts the 8-bit RGB frame, so the GPU 10-bit door stays shut
                 // (an HLG/HDR10 ProRes request plans SDR here, with the issue on the report).
-                val proRes = run.current.codec == ExportCodec.PRORES
+                // (WP 8.3) APV likewise: the writer converts every frame to P210 itself (no GPU 10-bit door).
+                val proRes = run.current.codec == ExportCodec.PRORES || run.current.codec == ExportCodec.APV
                 val wantsTen = run.current.bitDepth == 10 && !proRes
                 val tenBitPath = wantsTen && renderBackend == RenderBackend.GPU_EXPERIMENTAL &&
                     encoderDrawEligible && try {
@@ -2358,7 +2359,8 @@ class ExportPipeline(
                 // plus one period of the OUTPUT fps (the §4.2 count rule:
                 // the last frame is displayed, never a short tail frame).
                 run.durationSec = (videoSamples.last().ptsUs / 1_000_000.0) + 1.0 / fps
-                tenBit = verified.bitDepth == 10 && verified.effective.codec != ExportCodec.PRORES
+                tenBit = verified.bitDepth == 10 && verified.effective.codec != ExportCodec.PRORES &&
+                    verified.effective.codec != ExportCodec.APV
                 outputOetf = when (verified.effective.dynamicRange) {
                     ExportDynamicRange.HDR10 -> 3
                     ExportDynamicRange.HLG -> 4
@@ -3550,6 +3552,8 @@ class Mp4Exporter(
         { com.ritim.ritimcraw.data.ExposureKeyframes() },
     /** (WP 8.2) The writer of a job whose settings pick [ExportCodec.PRORES] (the .mov writer). */
     private val proResWriterFactory: () -> Mp4MediaWriter = { ProResMediaWriter() },
+    /** (WP 8.3) The writer of an APV job whose device verdict is the OpenAPV encoder. */
+    private val apvSoftWriterFactory: () -> Mp4MediaWriter = { ApvSoftMediaWriter() },
 ) {
 
     /**
@@ -3808,7 +3812,13 @@ class Mp4Exporter(
     ) {
         ExportPipeline(
             session,
-            if (planRun?.settings?.codec == ExportCodec.PRORES) proResWriterFactory() else writerFactory(),
+            when {
+                planRun?.settings?.codec == ExportCodec.PRORES -> proResWriterFactory()
+                // (WP 8.3) APV: the OpenAPV writer when that is the verdict; a MediaCodec APV encoder runs in
+                // the MediaCodec writer (P210 mode, from the plan's MIME).
+                planRun?.settings?.codec == ExportCodec.APV && ApvEncoderRegistry.software() -> apvSoftWriterFactory()
+                else -> writerFactory()
+            },
             stageLog,
             renderBackend = renderBackend,
             gpuDevelop = gpuDevelop,

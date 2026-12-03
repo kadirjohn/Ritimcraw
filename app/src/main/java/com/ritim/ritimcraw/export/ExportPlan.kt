@@ -59,6 +59,8 @@ data class ExportContext(
     val hlgGate: HevcPreflight.HevcProbeResult? = null,
     /** (feat-hdr10-export) The HDR10 gate facts; null = HDR10 cannot be verified on this device. */
     val hdr10Gate: HevcPreflight.HevcProbeResult? = null,
+    /** (WP 8.3) The device's APV encoder verdict; null = the process-wide [ApvEncoderRegistry] value. */
+    val apv: ApvEncoderChoice? = null,
 )
 
 /**
@@ -307,7 +309,10 @@ object ExportPlanner {
     fun resolveWithoutFacts(settings: ExportSettings, input: ExportInput, context: ExportContext = ExportContext()): ExportPlan =
         resolveAgainst(
             settings, input, ExportCodec.entries.map { EncoderFacts("", it.mime, hardware = true) }, context,
-        ).let { it.copy(encoderName = null, encoderHardware = null) }
+        ).let {
+            // (WP 8.3) APV's encoder is its trial verdict, not a fact: keep the verified name.
+            if (settings.codec == ExportCodec.APV) it else it.copy(encoderName = null, encoderHardware = null)
+        }
 
     private fun resolveAgainst(
         settings: ExportSettings,
@@ -316,6 +321,7 @@ object ExportPlanner {
         context: ExportContext,
     ): ExportPlan {
         if (settings.codec == ExportCodec.PRORES) return resolveProRes(settings, input, context)
+        if (settings.codec == ExportCodec.APV) return resolveApv(settings, input, context)
         val issues = ArrayList<ExportIssue>()
         var eff = settings
         var colorTags: ExportColorTags = ExportColorTags.SDR
@@ -620,6 +626,70 @@ object ExportPlanner {
             height = input.height,
             // The PCM track (48 kHz stereo 24-bit) in kb/s: what the size estimate adds.
             audioKbps = (ProResRates.pcmBitsPerSecond(48_000, 2) / 1000).toInt(),
+            issues = issues,
+            colorTags = colorTags,
+        )
+    }
+
+    /**
+     * (WP 8.3, plan D10) APV resolves from its encoder TRIAL, never from MediaCodec facts: the device's
+     * verdict ([ExportContext.apv], else [ApvEncoderRegistry]) names the encoder — a MediaCodec APV
+     * encoder (hardware first) or the Ritimcraw OpenAPV encoder ([Apv.SOFT_ENCODER_NAME], slow: an
+     * ENCODER_SOFTWARE note). No verdict, or "unavailable", is an ERROR (NO_ENCODER): an APV job never
+     * runs on an unverified encoder. Always 10-bit 4:2:2, all-intra, profile 422-10 (HDR10 variant for
+     * PQ), the rate is [Apv.bitrateBps]. HLG / HDR10 need the 16-bit delivery frame
+     * ([ExportContext.tenBitPathAvailable]); without it the range is SDR with the usual issue.
+     */
+    private fun resolveApv(settings: ExportSettings, input: ExportInput, context: ExportContext): ExportPlan {
+        val issues = ArrayList<ExportIssue>()
+        var eff = settings
+        val colorTags: ExportColorTags = when (eff.dynamicRange) {
+            ExportDynamicRange.SDR -> ExportColorTags.SDR
+            ExportDynamicRange.HLG -> if (context.tenBitPathAvailable) ExportColorTags.Hlg else null
+            ExportDynamicRange.HDR10 -> if (context.tenBitPathAvailable) ExportColorTags.Pq else null
+            ExportDynamicRange.DV -> null
+        } ?: run {
+            val fix = eff.copy(dynamicRange = ExportDynamicRange.SDR)
+            issues += ExportIssue(ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE, ExportIssue.Severity.WARNING, listOf(eff.dynamicRange.name), fix)
+            eff = fix
+            ExportColorTags.SDR
+        }
+        if (eff.profile != null) {
+            val fix = eff.copy(profile = null)
+            issues += ExportIssue(ExportIssue.Kind.PROFILE_UNSUPPORTED, ExportIssue.Severity.WARNING, listOf(eff.profile.toString()), fix)
+            eff = fix
+        }
+        eff = eff.copy(bitDepth = 10, keyframe = KeyframeInterval.ALL_INTRA)
+        var encoderName: String? = null
+        var hardware: Boolean? = null
+        when (val c = context.apv ?: ApvEncoderRegistry.choice) {
+            is ApvEncoderChoice.MediaCodec -> {
+                encoderName = c.codecName
+                hardware = c.hardware
+                if (!c.hardware) issues += ExportIssue(ExportIssue.Kind.ENCODER_SOFTWARE, ExportIssue.Severity.WARNING, listOf(c.codecName))
+            }
+            ApvEncoderChoice.Software -> {
+                encoderName = Apv.SOFT_ENCODER_NAME
+                hardware = false
+                issues += ExportIssue(ExportIssue.Kind.ENCODER_SOFTWARE, ExportIssue.Severity.WARNING, listOf(Apv.SOFT_ENCODER_NAME))
+            }
+            is ApvEncoderChoice.Unavailable, null ->
+                issues += ExportIssue(ExportIssue.Kind.NO_ENCODER, ExportIssue.Severity.ERROR, listOf("APV"))
+        }
+        return ExportPlan(
+            requested = settings,
+            effective = eff,
+            encoderName = encoderName,
+            encoderHardware = hardware,
+            mime = Apv.MIME,
+            profile = Apv.profileFor(colorTags),
+            bitDepth = 10,
+            bitrateBps = Apv.bitrateBps(input.width, input.height, input.fps),
+            keyframeIntervalSec = 0f,
+            fps = input.fps,
+            width = input.width,
+            height = input.height,
+            audioKbps = eff.audioKbps,
             issues = issues,
             colorTags = colorTags,
         )

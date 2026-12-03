@@ -121,6 +121,8 @@ object ExportSheetModel {
         ExportCodec.HEVC -> listOf(null, 1)
         // (WP 8.2) null = the default (422 HQ); the sheet's ProRes list is WP 8.4's.
         ExportCodec.PRORES -> listOf(null) + ProResProfile.entries.map { it.id }
+        // (WP 8.3) The APV profile follows the range (422-10, or its HDR10 variant for PQ): no choice.
+        ExportCodec.APV -> listOf(null)
     }
 
     /** Short name of a profile int for [codec] (not localized: proper names). */
@@ -132,6 +134,9 @@ object ExportSheetModel {
             1 -> "Main"; 2 -> "Main 10"; else -> "#$profile"
         }
         ExportCodec.PRORES -> ProResProfile.of(profile)?.label ?: "#$profile"
+        ExportCodec.APV -> when (profile) {
+            Apv.PROFILE_422_10 -> "422-10"; Apv.PROFILE_422_10_HDR10 -> "422-10 HDR10"; else -> "#$profile"
+        }
     }
 
     /**

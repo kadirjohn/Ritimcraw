@@ -3752,5 +3752,70 @@ class NativeSource private constructor(
         internal fun jniProResFinish(handle: Long): Boolean = nativeProResFinish(handle)
 
         internal fun jniProResRelease(handle: Long) = nativeProResRelease(handle)
+
+        // ---- WP 8.3: APV export (jni_apv.cpp: the P210 packer + the OpenAPV software encoder) ----
+        @JvmStatic private external fun nativeApvLastError(): String?
+        @JvmStatic private external fun nativeApvPackerCreate(w: Int, h: Int, cicpMatrix: Int): Long
+        @JvmStatic private external fun nativeApvPackerConvertBytes(handle: Long, kind: Int, frame: ByteArray): Boolean
+        @JvmStatic private external fun nativeApvPackerConvertShorts(handle: Long, kind: Int, frame: ShortArray): Boolean
+        @JvmStatic private external fun nativeApvPackerWrite(
+            handle: Long,
+            y: java.nio.ByteBuffer, yRow: Int, yPix: Int,
+            u: java.nio.ByteBuffer, uRow: Int, uPix: Int,
+            v: java.nio.ByteBuffer, vRow: Int, vPix: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeApvPackerRelease(handle: Long)
+        @JvmStatic private external fun nativeApvSoftAvailable(): Boolean
+        @JvmStatic private external fun nativeApvSoftOpen(wire: IntArray): Long
+        @JvmStatic private external fun nativeApvSoftConvertBytes(handle: Long, slot: Int, kind: Int, frame: ByteArray): Boolean
+        @JvmStatic private external fun nativeApvSoftConvertShorts(handle: Long, slot: Int, kind: Int, frame: ShortArray): Boolean
+        @JvmStatic private external fun nativeApvSoftEncodeSlot(handle: Long, slot: Int): ByteArray?
+        @JvmStatic private external fun nativeApvSoftConfigRecord(handle: Long): ByteArray?
+        @JvmStatic private external fun nativeApvSoftRelease(handle: Long)
+
+        internal fun jniApvLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else runCatching { nativeApvLastError() }.getOrNull()
+
+        /** A P210 packer for [w]x[h] frames (core Yuv422 matrix from the CICP [cicpMatrix]). 0 = failure. */
+        internal fun jniApvPackerCreate(w: Int, h: Int, cicpMatrix: Int): Long {
+            requireNative()
+            return nativeApvPackerCreate(w, h, cicpMatrix)
+        }
+
+        internal fun jniApvPackerConvertBytes(handle: Long, kind: Int, frame: ByteArray): Boolean =
+            nativeApvPackerConvertBytes(handle, kind, frame)
+
+        internal fun jniApvPackerConvertShorts(handle: Long, kind: Int, frame: ShortArray): Boolean =
+            nativeApvPackerConvertShorts(handle, kind, frame)
+
+        internal fun jniApvPackerWrite(
+            handle: Long,
+            y: java.nio.ByteBuffer, yRow: Int, yPix: Int,
+            u: java.nio.ByteBuffer, uRow: Int, uPix: Int,
+            v: java.nio.ByteBuffer, vRow: Int, vPix: Int,
+        ): Boolean = nativeApvPackerWrite(handle, y, yRow, yPix, u, uRow, uPix, v, vRow, vPix)
+
+        internal fun jniApvPackerRelease(handle: Long) = nativeApvPackerRelease(handle)
+
+        /** True when the library is loaded AND was built with OpenAPV (RITIM_HAVE_OPENAPV=1). */
+        internal fun jniApvSoftAvailable(): Boolean =
+            nativeAvailable && runCatching { nativeApvSoftAvailable() }.getOrDefault(false)
+
+        internal fun jniApvSoftOpen(wire: IntArray): Long {
+            requireNative()
+            return nativeApvSoftOpen(wire)
+        }
+
+        internal fun jniApvSoftConvertBytes(handle: Long, slot: Int, kind: Int, frame: ByteArray): Boolean =
+            nativeApvSoftConvertBytes(handle, slot, kind, frame)
+
+        internal fun jniApvSoftConvertShorts(handle: Long, slot: Int, kind: Int, frame: ShortArray): Boolean =
+            nativeApvSoftConvertShorts(handle, slot, kind, frame)
+
+        internal fun jniApvSoftEncodeSlot(handle: Long, slot: Int): ByteArray? = nativeApvSoftEncodeSlot(handle, slot)
+
+        internal fun jniApvSoftConfigRecord(handle: Long): ByteArray? = nativeApvSoftConfigRecord(handle)
+
+        internal fun jniApvSoftRelease(handle: Long) = nativeApvSoftRelease(handle)
     }
 }

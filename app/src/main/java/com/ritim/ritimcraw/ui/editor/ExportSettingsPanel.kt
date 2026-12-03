@@ -696,8 +696,8 @@ private fun SubPage(
             }
         }
         ExportPage.CODEC -> PageFrame(stringResource(R.string.export_codec), stringResource(R.string.export_help_codec), onBack) {
-            // (WP 8.2) ProRes joins this list with the sheet integration (WP 8.4), not before.
-            for (c in ExportCodec.entries.filter { it != ExportCodec.PRORES }) {
+            // (WP 8.2 / 8.3) ProRes and APV join this list with the sheet integration (WP 8.4), not before.
+            for (c in ExportCodec.entries.filter { it != ExportCodec.PRORES && it != ExportCodec.APV }) {
                 val ok = c == ExportCodec.AVC || hevcOk
                 val hint = when {
                     !ok -> unavailable
