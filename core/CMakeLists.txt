@@ -78,6 +78,7 @@ add_library(rawedit STATIC
     src/AudioNormalize.cpp
     src/AudioReshape.cpp
     src/DngSequenceWriter.cpp
+    src/Dcp.cpp
     src/WavWriter.cpp)
 # Yuv.cpp is the byte-exact twin of export/YuvConverter.kt: its chroma
 # multiply-add chain must round exactly where the Kotlin float ops round,
