@@ -369,3 +369,9 @@ val Trash: ImageVector = strokeIcon(
         "M14 11v6",
     ),
 )
+
+/** download (Settings → Updates, WP 12.2). */
+val Download: ImageVector = strokeIcon(
+    name = "Download",
+    paths = listOf("M12 4v11M7 10l5 5 5-5M5 20h14"),
+)
