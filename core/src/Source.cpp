@@ -342,6 +342,16 @@ public:
         if (exposure > 0.0 && exposure < 10e9)
             info.exposureNs = static_cast<int64_t>(exposure);
 
+        // Sensitivity ("iso": 100) — the stack's exposure-match gate
+        // (WP 10.2). Out-of-range keeps the -1 sentinel.
+        // A non-number value is ignored (never throws out of frameInfo).
+        const auto isoIt = fm.find("iso");
+        if (isoIt != fm.end() && isoIt->is_number()) {
+            const double iso = isoIt->get<double>();
+            if (iso > 0.0 && iso < 1.0e7)
+                info.iso = static_cast<int32_t>(iso);
+        }
+
         return info;
     }
 

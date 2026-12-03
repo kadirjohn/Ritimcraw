@@ -67,6 +67,9 @@ struct FrameInfo {
     // capture + 0.5*exposure (+ 0.5*readout, which the container does not
     // carry — a constant the optical sync absorbs). -1 = absent.
     int64_t exposureNs = -1;
+    // Per-frame sensitivity (the frame JSON's "iso"; feature-expansion
+    // WP 10.2 exposure match). -1 = absent (DNG frames today).
+    int32_t iso = -1;
     // kDngWarn* bits (DNG sequence frames, feature-expansion WP 7.2): a
     // feature of the file that v1 reads but does not apply. 0 = none
     // (always 0 for MCRAW).
