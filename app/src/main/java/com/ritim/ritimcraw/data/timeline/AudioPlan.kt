@@ -272,6 +272,17 @@ object AudioPlan {
     fun fadeGain(state: ClipAudioState, placement: AudioPlacement, mixOffset: Long): Float {
         val span = placement.mixSampleCount
         if (span <= 0L) return 1f
+        val env = placement.envelope
+        if (env != null) {
+            val core = env.coreSpan(span)
+            return envelopedFade(
+                minOf(AudioTrackOps.msToSamples(state.fadeInMs.toDouble(), placement.mixRateHz), core),
+                minOf(AudioTrackOps.msToSamples(state.fadeOutMs.toDouble(), placement.mixRateHz), core),
+                span,
+                env,
+                mixOffset,
+            )
+        }
         val fadeIn = minOf(
             AudioTrackOps.msToSamples(state.fadeInMs.toDouble(), placement.mixRateHz),
             span,
@@ -285,6 +296,52 @@ object AudioPlan {
         val outOf = if (fadeOut <= 0L) 1f
         else ((span - mixOffset).toDouble() / fadeOut).coerceIn(0.0, 1.0).toFloat()
         return into * outOf
+    }
+
+    /**
+     * WP 2.4: the fade of a placement that carries a transition [env] — the ONE
+     * formula the reference model ([fadeGain]) and [StreamingAudioMixer] share.
+     * The user's linear fades ([fadeInLen] / [fadeOutLen], already clamped to the
+     * core span) keep their place on the clip's OWN span (the placement minus the
+     * transition's head / tail extension, so a crossfade never moves them) and the
+     * envelope MULTIPLIES them: a user fade-out that reaches 0 at the cut keeps
+     * the extended tail silent.
+     */
+    fun envelopedFade(fadeInLen: Long, fadeOutLen: Long, span: Long, env: GainEnvelope, mixOffset: Long): Float {
+        val core = env.coreSpan(span)
+        val c = mixOffset - env.headSamples
+        val into = if (fadeInLen <= 0L) 1.0 else (c.toDouble() / fadeInLen).coerceIn(0.0, 1.0)
+        val outOf = if (fadeOutLen <= 0L) 1.0 else ((core - c).toDouble() / fadeOutLen).coerceIn(0.0, 1.0)
+        return (into * outOf * envelopeGain(env, span, mixOffset)).toFloat()
+    }
+
+    /**
+     * The transition envelope alone at [mixOffset] of a [span]-sample placement:
+     * fade-in progress `p = offset / fadeIn` (0 at the first sample, the linear
+     * fade's endpoint rule), fade-out progress `p = 1 - (span - offset) / fadeOut`
+     * (reaching 1 at the exclusive end). Gains per [GainEnvelope.Curve]: equal
+     * power `g_in = sin(pi p / 2)`, `g_out = cos(pi p / 2)`; linear `p`, `1 - p`.
+     */
+    fun envelopeGain(env: GainEnvelope, span: Long, mixOffset: Long): Double {
+        var g = 1.0
+        if (env.fadeInSamples > 0L && mixOffset < env.fadeInSamples) {
+            g *= rampIn(env.curve, mixOffset.toDouble() / env.fadeInSamples)
+        }
+        val rem = span - mixOffset
+        if (env.fadeOutSamples > 0L && rem < env.fadeOutSamples) {
+            // g_out(p) with p = 1 - rem / n: cos(pi p / 2) == sin(pi (1 - p) / 2).
+            g *= rampIn(env.curve, rem.toDouble() / env.fadeOutSamples)
+        }
+        return g
+    }
+
+    /** The incoming gain at progress [p] (clamped to 0..1); the outgoing gain is `rampIn(1 - p)`. */
+    fun rampIn(curve: GainEnvelope.Curve, p: Double): Double {
+        val t = p.coerceIn(0.0, 1.0)
+        return when (curve) {
+            GainEnvelope.Curve.EQUAL_POWER -> sin(t * (PI / 2.0))
+            GainEnvelope.Curve.LINEAR -> t
+        }
     }
 
     /**
@@ -636,9 +693,40 @@ data class AudioPlacement(
      * placements). Only unequal-rate reads use it ([AudioPlan.sourcePosition]).
      */
     val sourceStartResidual: Double = 0.0,
+    /**
+     * WP 2.4: the transition audio envelope ([TransitionAudio]); null = none
+     * (every project without an audio crossfade — the mix is byte-identical).
+     */
+    val envelope: GainEnvelope? = null,
 ) {
     val sourceSampleCount: Long get() = sourceEndSample - sourceStartSample
     val mixSampleCount: Long get() = mixEndSample - mixStartSample
+}
+
+/**
+ * WP 2.4: a transition's gain envelope on one [AudioPlacement], in mix samples
+ * of the (already extended) placement span. [fadeInSamples] ramp in from the
+ * span's first sample, [fadeOutSamples] ramp out to its exclusive end.
+ * [headSamples] / [tailSamples] are how far [TransitionAudio] extended the span
+ * into the clip's audio handle before its start / past its end; the user's own
+ * fades stay on the span between them ([AudioPlan.envelopedFade]).
+ */
+data class GainEnvelope(
+    val fadeInSamples: Long = 0L,
+    val fadeOutSamples: Long = 0L,
+    val curve: Curve = Curve.EQUAL_POWER,
+    val headSamples: Long = 0L,
+    val tailSamples: Long = 0L,
+) {
+    init {
+        require(fadeInSamples >= 0L && fadeOutSamples >= 0L) { "fade lengths must be >= 0" }
+        require(headSamples >= 0L && tailSamples >= 0L) { "extensions must be >= 0" }
+    }
+
+    /** The clip's own span inside a [span]-sample extended placement. */
+    fun coreSpan(span: Long): Long = (span - headSamples - tailSamples).coerceAtLeast(0L)
+
+    enum class Curve { EQUAL_POWER, LINEAR }
 }
 
 /**
