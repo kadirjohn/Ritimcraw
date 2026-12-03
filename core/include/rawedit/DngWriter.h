@@ -18,6 +18,14 @@
 #include <rawedit/Source.h>
 namespace rawedit {
 
+struct DcpProfile; // rawedit/Dcp.h (feature-expansion WP 6.5)
+
+// DNG ProfileEmbedPolicy (tag 50941): 0 allow copying, 1 allow if used,
+// 2 embed in this file only, 3 no copying (never embed).
+inline bool dcpAllowsEmbedding(int embedPolicy) {
+    return embedPolicy >= 0 && embedPolicy <= 2;
+}
+
 // Optional provenance tags for both DNG arms (şartname RAW-12: "CFA fazı,
 // lens shading, noise profile, orientation, aperture, focal length ve
 // capture time gibi mevcut/uyumlu alanları koru. Metadata değerleri gerçek
@@ -120,6 +128,9 @@ struct DngExtraMeta {
     std::string lensModel;        // empty = omit
     bool hasForwardMatrix1 = false;
     float forwardMatrix1[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    // Optional DCP camera profile (WP 6.5). nullptr = omit (byte-identical).
+    // Embedded when non-null and dcpAllowsEmbedding(dcpProfile->embedPolicy).
+    const DcpProfile* dcpProfile = nullptr;
 };
 
 // "YYYY:MM:DD HH:MM:SS" (the TIFF/EXIF DateTime layout, 19 chars) for an

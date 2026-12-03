@@ -375,6 +375,10 @@ fun AppNav(
             // (Auto / Raw Log Bypass) — own "inputProfiles" section keyed
             // by sourceId, AUTO absent (old files round-trip untouched).
             inputProfiles = com.ritim.ritimcraw.data.ClipInputProfileStore(project),
+            // WP 6.5: app-private DCP camera profile store (files/profiles/dcp/<sha256>.dcp + index.json).
+            cameraProfiles = com.ritim.ritimcraw.data.CameraProfileStore(
+                File(context.filesDir, "profiles/dcp").apply { mkdirs() },
+            ),
         )
     }
     // WP 1.3: the binding's library view (where each source lives now) —
@@ -949,6 +953,9 @@ fun AppNav(
     // same library the Look tab uses (an unresolvable id is refused honestly, never dropped).
     NodeLutHandles.pathFor = { id -> stores.luts.pathFor(id) }
     var lutEntries by remember { mutableStateOf(stores.luts.all()) }
+    // WP 6.5: DCP camera profiles ride the grade parcel / preview / DNG doors as native handles.
+    com.ritim.ritimcraw.engine.DcpProfileHandles.pathFor = { id -> stores.cameraProfiles.pathFor(id) }
+    var cameraProfileEntries by remember { mutableStateOf(stores.cameraProfiles.all()) }
     // The saved presets (owner request 2026-11-11 §4): plain state
     // refreshed after every save/delete so the clip-info sheet's rows
     // stay current — the same pattern as the LUT list.
@@ -3428,6 +3435,7 @@ fun AppNav(
                     lutPathFor = { id -> stores.luts.pathFor(id) },
                     // WP 5.5: the Light mode's LUT lists (the library's imported LUTs).
                     lutEntries = lutEntries,
+                    cameraProfileEntries = cameraProfileEntries,
                     // The preview's seams (the editor's sourceFdProvider /
                     // sourceMime pattern): a FRESH read-only fd per open
                     // and the content type for the MCRAW/ENCODED decision.
@@ -4098,6 +4106,19 @@ fun AppNav(
                         // ---- LUT wiring (COL-07, managed interpretations
                         // 2026-11-13) ----
                         lutEntries = lutEntries,
+                        // ---- WP 6.5: DCP camera profile store + camera model match ----
+                        cameraProfileEntries = cameraProfileEntries,
+                        clipCameraModel = stores.metadata.get(r.sourceId)?.camera?.value,
+                        onImportCameraProfile = { uri, fallbackName ->
+                            stores.cameraProfiles.import(uri, AndroidUriResolver(context), fallbackName).also {
+                                if (it.isSuccess) cameraProfileEntries = stores.cameraProfiles.all()
+                            }
+                        },
+                        onDeleteCameraProfile = { profile ->
+                            stores.cameraProfiles.delete(profile.id)
+                            com.ritim.ritimcraw.engine.DcpProfileHandles.evict(profile.id)
+                            cameraProfileEntries = stores.cameraProfiles.all()
+                        },
                         // Import = copy under the user-confirmed name +
                         // interpretation, then the native probe as
                         // VALIDATION only. A probe failure (bad .cube, or
@@ -5326,6 +5347,8 @@ private class Stores(
     val proxyMode: com.ritim.ritimcraw.data.ProxyModeStore,
     // A2 (12-parity): the ENCODED clip's input transform choice, per sourceId.
     val inputProfiles: com.ritim.ritimcraw.data.ClipInputProfileStore,
+    // WP 6.5: app-private DCP camera profile store (files/profiles/dcp).
+    val cameraProfiles: com.ritim.ritimcraw.data.CameraProfileStore,
 )
 
 /** The Settings → Updates row hint (WP 12.2). */

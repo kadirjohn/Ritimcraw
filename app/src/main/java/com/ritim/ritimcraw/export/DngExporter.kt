@@ -110,6 +110,18 @@ interface DngRender {
         outPath: String,
     ): Boolean
 
+    fun render(
+        fd: Int,
+        frameIndex: Int,
+        manualRotationDeg: Int,
+        cropX: Float,
+        cropY: Float,
+        cropW: Float,
+        cropH: Float,
+        outPath: String,
+        dcpHandle: Int,
+    ): Boolean = render(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath)
+
     /**
      * Decodes frame [frameIndex] from fd and writes a LINEAR DNG at [outPath]
      * (RAW-13): the demosaiced, scene-referred 16-bit RGB in a
@@ -136,6 +148,18 @@ interface DngRender {
         outPath: String,
     ): Boolean
 
+    fun renderLinear(
+        fd: Int,
+        frameIndex: Int,
+        manualRotationDeg: Int,
+        cropX: Float,
+        cropY: Float,
+        cropW: Float,
+        cropH: Float,
+        outPath: String,
+        dcpHandle: Int,
+    ): Boolean = renderLinear(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath)
+
     /** rawedit::ErrorCode of the last failed call (0 ok, 1 truncated, 2 badHeader, 3 ioError, 4 unsupported). */
     fun code(): Int
 
@@ -157,6 +181,18 @@ internal object NativeDngRender : DngRender {
         cropW: Float,
         cropH: Float,
         outPath: String,
+    ): Boolean = render(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, 0)
+
+    override fun render(
+        fd: Int,
+        frameIndex: Int,
+        manualRotationDeg: Int,
+        cropX: Float,
+        cropY: Float,
+        cropW: Float,
+        cropH: Float,
+        outPath: String,
+        dcpHandle: Int,
     ): Boolean {
         if (!NativeSource.nativeAvailable) {
             // The lib is absent (no NDK build): fail cleanly with the
@@ -165,7 +201,7 @@ internal object NativeDngRender : DngRender {
             throw IllegalStateException(NativeSource.nativeUnavailableMessage)
         }
         return NativeSource.jniDngExport(
-            fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath,
+            fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle,
         )
     }
 
@@ -178,6 +214,18 @@ internal object NativeDngRender : DngRender {
         cropW: Float,
         cropH: Float,
         outPath: String,
+    ): Boolean = renderLinear(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, 0)
+
+    override fun renderLinear(
+        fd: Int,
+        frameIndex: Int,
+        manualRotationDeg: Int,
+        cropX: Float,
+        cropY: Float,
+        cropW: Float,
+        cropH: Float,
+        outPath: String,
+        dcpHandle: Int,
     ): Boolean {
         if (!NativeSource.nativeAvailable) {
             // Same unavailable guard as render (the lib is absent): fail
@@ -185,7 +233,7 @@ internal object NativeDngRender : DngRender {
             throw IllegalStateException(NativeSource.nativeUnavailableMessage)
         }
         return NativeSource.jniLinearDngExport(
-            fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath,
+            fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle,
         )
     }
 
@@ -276,6 +324,7 @@ class DngExporter(
         // crop fractions ride along in both arms (RAW-09): the snapshot's
         // effective-space rect, cut natively before the write (CFA) or
         // before the demosaic (linear).
+        val dcpHandle = job.snapshot.dcpHandle
         val doRender: () -> Boolean =
             if (job.target == Target.LINEAR) {
                 {
@@ -284,6 +333,7 @@ class DngExporter(
                         job.snapshot.cropX, job.snapshot.cropY,
                         job.snapshot.cropW, job.snapshot.cropH,
                         partial.absolutePath,
+                        dcpHandle,
                     )
                 }
             } else {
@@ -293,6 +343,7 @@ class DngExporter(
                         job.snapshot.cropX, job.snapshot.cropY,
                         job.snapshot.cropW, job.snapshot.cropH,
                         partial.absolutePath,
+                        dcpHandle,
                     )
                 }
             }

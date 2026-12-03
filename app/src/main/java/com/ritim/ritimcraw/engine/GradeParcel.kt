@@ -51,7 +51,7 @@ import com.ritim.ritimcraw.data.GradeK
 object GradeParcel {
 
     /** The one length the decode accepts; any other length is a refusal. */
-    const val SLOT_COUNT = 40
+    const val SLOT_COUNT = 42
 
     const val SLOT_CHROMA_DENOISE = 0
     const val SLOT_NOISE_REDUCTION = 1
@@ -93,6 +93,8 @@ object GradeParcel {
     const val SLOT_RAW_LEVELS_CLIP_B = 37
     const val SLOT_HIGHLIGHT_KNEE_REF = 38
     const val SLOT_GLITTER_SUPPRESS = 39
+    const val SLOT_DCP_HANDLE = 40
+    const val SLOT_DCP_FLAGS = 41
 
     /** Slot names, index-aligned, for honest refusal messages. */
     private val SLOT_NAMES = arrayOf(
@@ -136,6 +138,8 @@ object GradeParcel {
             "rawLevelsClipB",
             "highlightKneeRef",
             "glitterSuppress",
+            "dcpHandle",
+            "dcpFlags",
     )
 
     /** The typed decode target: every scalar field, booleans as Boolean. */
@@ -180,6 +184,8 @@ object GradeParcel {
         val rawLevelsClipB: Float,
         val highlightKneeRef: Float,
         val glitterSuppress: Boolean,
+        val dcpHandle: Int,
+        val dcpFlags: Int,
     )
 
     /**
@@ -230,6 +236,8 @@ object GradeParcel {
         grade.rawLevelsClipB,
         grade.highlightKneeRef,
         if (grade.glitterSuppress) 1.0f else 0.0f,
+        grade.dcpHandle.toFloat(),
+        grade.dcpFlags.toFloat(),
     )
 
     /**
@@ -336,6 +344,8 @@ object GradeParcel {
             rawLevelsClipB = parcel[SLOT_RAW_LEVELS_CLIP_B],
             highlightKneeRef = parcel[SLOT_HIGHLIGHT_KNEE_REF],
             glitterSuppress = parcel[SLOT_GLITTER_SUPPRESS] != 0.0f,
+            dcpHandle = parcel[SLOT_DCP_HANDLE].toInt(),
+            dcpFlags = parcel[SLOT_DCP_FLAGS].toInt(),
         )
     }
 

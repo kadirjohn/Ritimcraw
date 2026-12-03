@@ -154,6 +154,8 @@ class LegacyGradeWireLockTest {
                 0.0f,
                 // [39] glitterSuppress (appended, off)
                 0.0f,
+                // [40..41] dcpHandle, dcpFlags (WP 6.5, appended; 0 = Embedded camera)
+                0.0f, 0.0f,
             ),
             parcel,
         )
@@ -189,6 +191,7 @@ class LegacyGradeWireLockTest {
                 // golden change documented in the D3 commit: one new slot, default 0.0)
                 0.0f,
                 0.0f, // [39] glitterSuppress: appended, off by default
+                0.0f, 0.0f, // [40..41] dcpHandle, dcpFlags: WP 6.5, 0 = Embedded camera
             ),
             GradeParcel.encode(GradeK()),
         )

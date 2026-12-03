@@ -29,12 +29,14 @@
 #include <rawedit/Develop.h>
 #include <rawedit/Transfer.h>
 
+#include "gles/DcpRegistry.h"
 #include "gles/GlesDevelopSession.h"
 #include "gles/GradeParcel.h"
 
 namespace {
 
 thread_local std::string tDcpParityDetail;
+thread_local std::string tDcpLastError;
 
 constexpr jsize kSourceCount = 16;  // DevelopSession::open's sixteen sources, in order
 constexpr uint32_t kW = 64;
@@ -128,6 +130,33 @@ uint8_t toByte(float rec709) {  // jni_bridge.cpp's export quantizer
     if (v < 0.0f) v = 0.0f;
     if (v > 1.0f) v = 1.0f;
     return static_cast<uint8_t>(v * 255.0f + 0.5f);
+}
+
+jobjectArray packDcpProbe(JNIEnv* env, const rawedit::DcpProfile& p) {
+    jclass strClass = env->FindClass("java/lang/String");
+    if (strClass == nullptr) return nullptr;
+    jobjectArray arr = env->NewObjectArray(8, strClass, nullptr);
+    env->DeleteLocalRef(strClass);
+    if (arr == nullptr) return nullptr;
+    char evBuf[32];
+    std::snprintf(evBuf, sizeof(evBuf), "%.6g", p.baselineExposureOffset);
+    const std::string fields[8] = {
+        p.name,
+        p.uniqueCameraModel,
+        std::to_string(p.illuminantCount),
+        p.look.empty() ? "0" : "1",
+        p.toneCurve.empty() ? "0" : "1",
+        std::to_string(p.embedPolicy),
+        std::to_string(p.unsupported),
+        std::string(evBuf),
+    };
+    for (jsize i = 0; i < 8; ++i) {
+        jstring s = env->NewStringUTF(fields[i].c_str());
+        if (s == nullptr) return nullptr;
+        env->SetObjectArrayElement(arr, i, s);
+        env->DeleteLocalRef(s);
+    }
+    return arr;
 }
 
 }  // namespace
@@ -228,6 +257,77 @@ JNIEXPORT jstring JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesDcpParityLastError(JNIEnv* env, jclass) {
     if (tDcpParityDetail.empty()) return nullptr;
     return env->NewStringUTF(tDcpParityDetail.c_str());
+}
+
+// feature-expansion WP 6.5: parse a .dcp buffer in memory and return its
+// metadata fields [name, uniqueCameraModel, illuminants, hasLook, hasTone,
+// embedPolicy, unsupported, baselineExposureOffset], or nullptr on failure
+// (detail in nativeDcpLastError).
+JNIEXPORT jobjectArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeDcpProbeBytes(JNIEnv* env, jclass, jbyteArray bytes) {
+    tDcpLastError.clear();
+    if (bytes == nullptr) {
+        tDcpLastError = "dcp probe: empty input";
+        return nullptr;
+    }
+    const jsize len = env->GetArrayLength(bytes);
+    if (len <= 0) {
+        tDcpLastError = "dcp probe: empty file";
+        return nullptr;
+    }
+    std::vector<uint8_t> buf(static_cast<size_t>(len));
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(buf.data()));
+    auto parsed = rawedit::parseDcp(buf.data(), buf.size());
+    if (!parsed.isOk()) {
+        tDcpLastError = parsed.detail.empty() ? "invalid DCP profile" : parsed.detail;
+        return nullptr;
+    }
+    return packDcpProbe(env, *parsed.value);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeDcpProbe(JNIEnv* env, jclass, jstring path) {
+    tDcpLastError.clear();
+    if (path == nullptr) {
+        tDcpLastError = "dcp probe: null path";
+        return nullptr;
+    }
+    const char* chars = env->GetStringUTFChars(path, nullptr);
+    if (chars == nullptr) {
+        tDcpLastError = "dcp probe: out of memory reading path";
+        return nullptr;
+    }
+    const std::string p(chars);
+    env->ReleaseStringUTFChars(path, chars);
+    auto parsed = gles::DcpRegistry::parseFile(p);
+    if (!parsed.isOk()) {
+        tDcpLastError = parsed.detail.empty() ? "invalid DCP profile" : parsed.detail;
+        return nullptr;
+    }
+    return packDcpProbe(env, *parsed.value);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterDcpProfile(JNIEnv* env, jclass, jstring path) {
+    tDcpLastError.clear();
+    if (path == nullptr) return 0;
+    const char* chars = env->GetStringUTFChars(path, nullptr);
+    if (chars == nullptr) {
+        tDcpLastError = "dcp register: out of memory reading path";
+        return 0;
+    }
+    const std::string p(chars);
+    env->ReleaseStringUTFChars(path, chars);
+    std::string err;
+    const int h = gles::DcpRegistry::add(p, &err);
+    if (h <= 0 && !err.empty()) tDcpLastError = err;
+    return static_cast<jint>(h);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeDcpLastError(JNIEnv* env, jclass) {
+    if (tDcpLastError.empty()) return nullptr;
+    return env->NewStringUTF(tDcpLastError.c_str());
 }
 
 }  // extern "C"

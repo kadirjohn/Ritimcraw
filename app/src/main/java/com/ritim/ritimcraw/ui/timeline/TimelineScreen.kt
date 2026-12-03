@@ -341,6 +341,7 @@ fun TimelineScreen(
     // WP 5.5: the library's imported LUTs for the Light mode's Look / node LUT lists (read-only here;
     // import and management stay in the Library clip editor).
     lutEntries: List<com.ritim.ritimcraw.data.LutInfo> = emptyList(),
+    cameraProfileEntries: List<com.ritim.ritimcraw.data.CameraProfileInfo> = emptyList(),
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -2353,6 +2354,8 @@ fun TimelineScreen(
                     }
                 },
                 lutEntries = lutEntries,
+                cameraProfileEntries = cameraProfileEntries,
+                clipCameraModel = lightClip?.sourceId?.let { metadata?.get(it)?.camera?.value },
                 onLibraryOnly = {
                     android.widget.Toast.makeText(lockToastContext, libraryOnlyMessage, android.widget.Toast.LENGTH_SHORT).show()
                 },

@@ -104,6 +104,11 @@ SCHEMA = [
     ("rawLevelsClipB", "float", "-1.0"),
     ("highlightKneeRef", "float", "0.0"),
     ("glitterSuppress", "bool", "false"),
+    # feature-expansion WP 6.5: selected DCP camera profile (0 = Embedded /
+    # camera default, byte-identical to today's path; > 0 = DcpRegistry handle)
+    # and option bitmask (bit 0 look, bit 1 tone, bit 2 exposureOffset).
+    ("dcpHandle", "int", "0"),
+    ("dcpFlags", "int", "0"),
 ]
 
 # Trailing // comments the committed struct members carry (added by hand in
@@ -397,6 +402,7 @@ def gen_cpp():
         "rawLevelsWhite", "rawLevelsBlackR", "rawLevelsBlackGr",
         "rawLevelsBlackGb", "rawLevelsBlackB",
         "rawLevelsClipR", "rawLevelsClipG", "rawLevelsClipB",
+        "dcpHandle", "dcpFlags",
     )]
     applies = []
     for name, _kind, _default in request_fields:
@@ -419,6 +425,7 @@ def gen_cpp():
         "rawLevelsWhite", "rawLevelsBlackR", "rawLevelsBlackGr",
         "rawLevelsBlackGb", "rawLevelsBlackB",
         "rawLevelsClipR", "rawLevelsClipG", "rawLevelsClipB",
+        "dcpHandle", "dcpFlags",
     )
     rawedit_copies = []
     for name, _kind, _default in SCHEMA:

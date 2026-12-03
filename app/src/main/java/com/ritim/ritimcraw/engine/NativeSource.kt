@@ -407,6 +407,8 @@ class NativeSource private constructor(
             rawLevelsClipG: Float,
             rawLevelsClipB: Float,
             highlightKneeRef: Float,
+            dcpHandle: Int,
+            dcpFlags: Int,
         ): IntArray?
 
         /**
@@ -480,6 +482,8 @@ class NativeSource private constructor(
             rawLevelsClipG: Float,
             rawLevelsClipB: Float,
             highlightKneeRef: Float,
+            dcpHandle: Int,
+            dcpFlags: Int,
         ): IntArray?
 
         /** rawedit::ErrorCode of the last failed preview call (0 ok, 1 truncated, 2 badHeader, 3 ioError, 4 unsupported). */
@@ -550,6 +554,7 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int,
         ): Boolean
 
         /**
@@ -579,6 +584,7 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int,
         ): Boolean
 
         // ---- MP4 export JNI (full-res developCpu -> Rec709 -> RGB888) ----
@@ -1870,6 +1876,10 @@ class NativeSource private constructor(
             rawLevels: RawLevels? = null,
             /** D3: the clip's luma P85 at unit gain (0 = unmeasured = the legacy knee 0.18, bit-identical). */
             highlightKneeRef: Float = 0f,
+            /** WP 6.5: selected DCP profile registry handle (0 = Embedded camera, byte-identical). */
+            dcpHandle: Int = 0,
+            /** WP 6.5: DCP option flags bitmask (bit 0 look, bit 1 tone, bit 2 exposureOffset). */
+            dcpFlags: Int = 0,
         ): IntArray? = nativePreviewRender(
             handle, frameIndex,
             exposureEv, highlights, tempK, tint,
@@ -1891,6 +1901,7 @@ class NativeSource private constructor(
             rawLevels?.clipR ?: -1f, rawLevels?.clipG ?: -1f,
             rawLevels?.clipB ?: -1f,
             highlightKneeRef,
+            dcpHandle, dcpFlags,
         )
 
         /** JNI bridge: cached interactive render; see nativePreviewSessionRenderCached. */
@@ -1952,6 +1963,10 @@ class NativeSource private constructor(
             rawLevels: RawLevels? = null,
             /** D3: the clip's luma P85 at unit gain (0 = unmeasured = the legacy knee 0.18, bit-identical). */
             highlightKneeRef: Float = 0f,
+            /** WP 6.5: selected DCP profile registry handle (0 = Embedded camera, byte-identical). */
+            dcpHandle: Int = 0,
+            /** WP 6.5: DCP option flags bitmask (bit 0 look, bit 1 tone, bit 2 exposureOffset). */
+            dcpFlags: Int = 0,
         ): IntArray? = nativePreviewSessionRenderCached(
             handle, frameIndex,
             exposureEv, highlights, tempK, tint,
@@ -1973,6 +1988,7 @@ class NativeSource private constructor(
             rawLevels?.clipR ?: -1f, rawLevels?.clipG ?: -1f,
             rawLevels?.clipB ?: -1f,
             highlightKneeRef,
+            dcpHandle, dcpFlags,
         )
 
         /** JNI bridge: rawedit::ErrorCode of the last failed preview call. */
@@ -2002,8 +2018,9 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int = 0,
         ): Boolean =
-            nativeDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath)
+            nativeDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle)
 
         /** JNI bridge: see nativeLinearDngExport (RAW-13 Linear DNG, RAW-09 crop). */
         internal fun jniLinearDngExport(
@@ -2015,8 +2032,9 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int = 0,
         ): Boolean =
-            nativeLinearDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath)
+            nativeLinearDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle)
 
         // ---- CinemaDNG sequence export JNI (night E-F, docs/CINEMADNG_EXPORT_PLAN.md) ----
 
@@ -2045,6 +2063,7 @@ class NativeSource private constructor(
             tcFrame: Int,
             frameOffset: Int,
             outFd: Int,
+            dcpHandle: Int,
         ): Boolean
 
         /** JNI bridge: see [nativeCinemaDngExportFrame]. Throws IllegalStateException when the .so is absent. */
@@ -2059,13 +2078,14 @@ class NativeSource private constructor(
             tcFrame: Int,
             frameOffset: Int,
             outFd: Int,
+            dcpHandle: Int = 0,
         ): Boolean {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
             }
             return nativeCinemaDngExportFrame(
                 sourceFd, frameIndex, fpsNum, fpsDen,
-                tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd,
+                tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd, dcpHandle,
             )
         }
 
@@ -3392,6 +3412,24 @@ class NativeSource private constructor(
         }
 
         internal fun jniGlesDcpParityLastError(): String? = nativeGlesDcpParityLastError()
+
+        // ---- WP 6.5: DCP camera profile probe + native handle registry (jni_dcp.cpp) ----
+        @JvmStatic private external fun nativeDcpProbeBytes(bytes: ByteArray): Array<String>?
+        @JvmStatic private external fun nativeDcpProbe(path: String): Array<String>?
+        @JvmStatic private external fun nativeRegisterDcpProfile(path: String): Int
+        @JvmStatic private external fun nativeDcpLastError(): String?
+
+        internal fun jniDcpProbeBytes(bytes: ByteArray): Array<String>? =
+            if (!nativeAvailable) null else runCatching { nativeDcpProbeBytes(bytes) }.getOrNull()
+
+        internal fun jniDcpProbe(path: String): Array<String>? =
+            if (!nativeAvailable) null else runCatching { nativeDcpProbe(path) }.getOrNull()
+
+        internal fun jniRegisterDcpProfile(path: String): Int =
+            if (!nativeAvailable) 0 else runCatching { nativeRegisterDcpProfile(path) }.getOrDefault(0)
+
+        internal fun jniDcpLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else runCatching { nativeDcpLastError() }.getOrNull()
 
         private fun requireNative() {
             if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)

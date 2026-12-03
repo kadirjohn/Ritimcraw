@@ -59,6 +59,7 @@
 #include <rawedit/Warp.h>
 #include <rawedit/Yuv.h>
 
+#include "gles/DcpRegistry.h"
 #include "gles/GlesDevelopSession.h"
 #include "gles/GradeParcel.h"
 #include "gles/GlesPipeline.h"
@@ -2610,7 +2611,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewRender(
         jfloat rawLevelsWhite, jfloat rawLevelsBlackR, jfloat rawLevelsBlackGr,
         jfloat rawLevelsBlackGb, jfloat rawLevelsBlackB,
         jfloat rawLevelsClipR, jfloat rawLevelsClipG, jfloat rawLevelsClipB,
-        jfloat highlightKneeRef) {
+        jfloat highlightKneeRef,
+        jint dcpHandle, jint dcpFlags) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -2661,22 +2663,25 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewRender(
         //      tail; the warp is a no-op without a resolved log).
         std::unique_ptr<gles::NodeChainDecoded> chain;
         if (!v2ChainFor(env, chainWire, &chain)) return nullptr;
-        return developToArgb(env, *cfa, info, meta,
-                             gradeFromKotlin(exposureEv, highlights, tempK, tint,
-                                             saturation, blackPoint, whitePoint,
-                                             shadows, midtones, contrast,
-                                             asShot, highlightReconstruction,
-                                             keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
-                                             sharpness, detail,
-                                             tonemap, lutStrength,
-                                             noiseReduction, chromaDenoise,
-                                             temporalNr == JNI_TRUE,
-                                             temporalStrength,
-                                             wheelShadowX, wheelShadowY,
-                                             wheelMidX, wheelMidY,
-                                             wheelHighX, wheelHighY,
-                                             splitShadowHue, splitHighlightHue,
-                                             splitBalance, highlightKneeRef),
+        auto dcpParams = gles::DcpRegistry::resolve(
+            dcpHandle, dcpFlags, meta, asShot == JNI_TRUE, tempK, tint);
+        rawedit::Grade cg = gradeFromKotlin(exposureEv, highlights, tempK, tint,
+                                            saturation, blackPoint, whitePoint,
+                                            shadows, midtones, contrast,
+                                            asShot, highlightReconstruction,
+                                            keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
+                                            sharpness, detail,
+                                            tonemap, lutStrength,
+                                            noiseReduction, chromaDenoise,
+                                            temporalNr == JNI_TRUE,
+                                            temporalStrength,
+                                            wheelShadowX, wheelShadowY,
+                                            wheelMidX, wheelMidY,
+                                            wheelHighX, wheelHighY,
+                                            splitShadowHue, splitHighlightHue,
+                                            splitBalance, highlightKneeRef);
+        cg.dcp = dcpParams.get();
+        return developToArgb(env, *cfa, info, meta, cg,
                              chain.get(), lut, binding, stab.input, maxDim,
                              rawLevelsFromArgs(rawLevelsWhite, rawLevelsBlackR,
                                                rawLevelsBlackGr, rawLevelsBlackGb,
@@ -2729,7 +2734,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderCached(
         jfloat rawLevelsWhite, jfloat rawLevelsBlackR, jfloat rawLevelsBlackGr,
         jfloat rawLevelsBlackGb, jfloat rawLevelsBlackB,
         jfloat rawLevelsClipR, jfloat rawLevelsClipG, jfloat rawLevelsClipB,
-        jfloat highlightKneeRef) {
+        jfloat highlightKneeRef,
+        jint dcpHandle, jint dcpFlags) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -2791,22 +2797,25 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderCached(
         //      preview tail; the warp is a no-op without a resolved log).
         std::unique_ptr<gles::NodeChainDecoded> chain;
         if (!v2ChainFor(env, chainWire, &chain)) return nullptr;
-        return developToArgb(env, *cfa, e.cachedInfo, meta,
-                             gradeFromKotlin(exposureEv, highlights, tempK, tint,
-                                             saturation, blackPoint, whitePoint,
-                                             shadows, midtones, contrast,
-                                             asShot, highlightReconstruction,
-                                             keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
-                                             sharpness, detail,
-                                             tonemap, lutStrength,
-                                             noiseReduction, chromaDenoise,
-                                             temporalNr == JNI_TRUE,
-                                             temporalStrength,
-                                             wheelShadowX, wheelShadowY,
-                                             wheelMidX, wheelMidY,
-                                             wheelHighX, wheelHighY,
-                                             splitShadowHue, splitHighlightHue,
-                                             splitBalance, highlightKneeRef),
+        auto dcpParams = gles::DcpRegistry::resolve(
+            dcpHandle, dcpFlags, meta, asShot == JNI_TRUE, tempK, tint);
+        rawedit::Grade cg = gradeFromKotlin(exposureEv, highlights, tempK, tint,
+                                            saturation, blackPoint, whitePoint,
+                                            shadows, midtones, contrast,
+                                            asShot, highlightReconstruction,
+                                            keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
+                                            sharpness, detail,
+                                            tonemap, lutStrength,
+                                            noiseReduction, chromaDenoise,
+                                            temporalNr == JNI_TRUE,
+                                            temporalStrength,
+                                            wheelShadowX, wheelShadowY,
+                                            wheelMidX, wheelMidY,
+                                            wheelHighX, wheelHighY,
+                                            splitShadowHue, splitHighlightHue,
+                                            splitBalance, highlightKneeRef);
+        cg.dcp = dcpParams.get();
+        return developToArgb(env, *cfa, e.cachedInfo, meta, cg,
                              chain.get(), lut, binding, stab.input, maxDim,
                              rawLevelsFromArgs(rawLevelsWhite, rawLevelsBlackR,
                                                rawLevelsBlackGr, rawLevelsBlackGb,
@@ -3824,7 +3833,8 @@ jarray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                            jint lutRole, jint lutInGamut, jint lutInTransfer,
                            jint lutOutGamut, jint lutOutTransfer,
                            const rawedit::RawLevelsOverride& rawLevels,
-                           bool working = false) {
+                           bool working = false,
+                           int dcpHandle = 0, int dcpFlags = 0) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -3898,7 +3908,11 @@ jarray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
         //    parameter — an empty override keeps the stage-1 resolution
         //    bit-identical to the pre-D1 export.
         gLastErrorStage = kStageDevelop;
-        rawedit::ImageF img = rawedit::developCpu(cfa->data(), info, meta, grade,
+        auto dcpParams = gles::DcpRegistry::resolve(
+            dcpHandle, dcpFlags, meta, grade.asShot, grade.tempK, grade.tint);
+        rawedit::Grade effectiveGrade = grade;
+        effectiveGrade.dcp = dcpParams.get();
+        rawedit::ImageF img = rawedit::developCpu(cfa->data(), info, meta, effectiveGrade,
                                                   lut, binding, rawLevels);
         if (img.w == 0 || img.h == 0 || img.rgb.empty()) {
             setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
@@ -4162,7 +4176,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameParcel(
                            stabZoomLimit, stabFocalMm, stabTrimMs,
                            lutRole, lutInGamut, lutInTransfer,
                            lutOutGamut, lutOutTransfer,
-                           rawLevelsFromParcel(decoded)));
+                           rawLevelsFromParcel(decoded), /*working=*/false,
+                           decoded.dcpHandle, decoded.dcpFlags));
 }
 
 // WP 5.2 (docs/PROJECT_GRADE.md): the WORKING-FRAME twin of
@@ -4198,7 +4213,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameWorkingParcel(
                            stabZoomLimit, stabFocalMm, stabTrimMs,
                            lutRole, lutInGamut, lutInTransfer,
                            lutOutGamut, lutOutTransfer,
-                           rawLevelsFromParcel(decoded), /*working=*/true));
+                           rawLevelsFromParcel(decoded), /*working=*/true,
+                           decoded.dcpHandle, decoded.dcpFlags));
 }
 
 // WP 6.3 (docs/FILM_STAGE.md): film tables loaded from a user-imported pack
@@ -4912,6 +4928,10 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameParc
         req.cfa = cfa.get();
         req.info = info;
         req.meta = &meta;
+        if (grade.dcpHandle > 0) {
+            req.dcp = gles::DcpRegistry::resolve(
+                grade.dcpHandle, grade.dcpFlags, meta, grade.asShot, grade.tempK, grade.tint);
+        }
         // Stage 24 LUT: the resolved .cube path + the [0,1] strength + the
         // five interpretation ordinals (-1 = the legacy shape). A null
         // jstring = no LUT.
@@ -5362,6 +5382,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         req.cfa = srcCfa;
         req.info = effectiveInfo;
         req.meta = &meta;
+        if (effectiveGrade.dcpHandle > 0) {
+            req.dcp = gles::DcpRegistry::resolve(
+                effectiveGrade.dcpHandle, effectiveGrade.dcpFlags, meta,
+                effectiveGrade.asShot, effectiveGrade.tempK, effectiveGrade.tint);
+        }
         // Stage 24 LUT + gyro warp (the caller-resolved pair; warpM may be
         // null when inactive).
         req.lutStrength = lutStrength;
@@ -5860,6 +5885,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderFrameParc
         req.cfa = reducedCfa;
         req.info = reducedInfo;
         req.meta = &meta;
+        if (effectiveGrade.dcpHandle > 0) {
+            req.dcp = gles::DcpRegistry::resolve(
+                effectiveGrade.dcpHandle, effectiveGrade.dcpFlags, meta,
+                effectiveGrade.asShot, effectiveGrade.tempK, effectiveGrade.tint);
+        }
         // Stage 24 LUT + gyro warp: the resolved .cube path (per request,
         // the lutPathFor resolution), the [0,1] strength and the five
         // interpretation ordinals (-1 = the legacy shape); warpActive
@@ -7961,7 +7991,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
         JNIEnv* env, jclass, jint fd, jint frameIndex,
         jint manualRotationDeg,
         jfloat cropX, jfloat cropY, jfloat cropW, jfloat cropH,
-        jstring outPath) {
+        jstring outPath, jint dcpHandle) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
     const char* pathChars = env->GetStringUTFChars(outPath, nullptr);
@@ -8022,8 +8052,10 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
     //    partial file on failure, so the staging file exists only on
     //    success — the Kotlin layer renames it into place).
     gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
     rawedit::Result<void> written = rawedit::writeCfaDng(
-        path, frame.value->data(), info, meta);
+        path, frame.value->data(), info, meta, extra);
     if (!written.isOk()) {
         setError(static_cast<int>(written.code), kStageDngWrite,
                  std::string("dng write: ") + rawedit::errorName(written.code) +
@@ -8060,7 +8092,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeLinearDngExport(
         JNIEnv* env, jclass, jint fd, jint frameIndex,
         jint manualRotationDeg,
         jfloat cropX, jfloat cropY, jfloat cropW, jfloat cropH,
-        jstring outPath) {
+        jstring outPath, jint dcpHandle) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
     const char* pathChars = env->GetStringUTFChars(outPath, nullptr);
@@ -8126,8 +8158,10 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeLinearDngExport(
     //    partial file on failure, so the staging file exists only on
     //    success — the Kotlin layer renames it into place).
     gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
     rawedit::Result<void> written = rawedit::writeLinearDng(
-        path, rgb.data(), info, meta);
+        path, rgb.data(), info, meta, extra);
     if (!written.isOk()) {
         setError(static_cast<int>(written.code), kStageDngWrite,
                  std::string("linear dng write: ") +
@@ -8179,7 +8213,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCinemaDngExportFrame(
         JNIEnv* env, jclass, jint sourceFd, jint frameIndex,
         jint fpsNum, jint fpsDen,
         jint tcHour, jint tcMinute, jint tcSecond, jint tcFrame,
-        jint frameOffset, jint outFd) {
+        jint frameOffset, jint outFd, jint dcpHandle) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
 
@@ -8229,9 +8263,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCinemaDngExportFrame(
     //    byte[] copy — writeCfaDngToFd). Whatever was written stays on a
     //    failure; the caller deletes the document.
     gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
     const rawedit::Result<void> written = rawedit::writeCfaDngToFd(
         static_cast<int>(outFd), frame.value->data(), info, meta,
-        rawedit::DngExtraMeta{}, seq);
+        extra, seq);
     if (!written.isOk()) {
         setError(static_cast<int>(written.code), kStageDngWrite,
                  std::string("dng write: ") + rawedit::errorName(written.code) +

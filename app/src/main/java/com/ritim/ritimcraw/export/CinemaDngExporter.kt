@@ -73,6 +73,22 @@ interface CinemaDngIo {
         outFd: Int,
     ): Boolean
 
+    fun writeFrame(
+        sourceFd: Int,
+        frameIndex: Int,
+        fpsNum: Int,
+        fpsDen: Int,
+        tcHour: Int,
+        tcMinute: Int,
+        tcSecond: Int,
+        tcFrame: Int,
+        frameOffset: Int,
+        outFd: Int,
+        dcpHandle: Int,
+    ): Boolean = writeFrame(
+        sourceFd, frameIndex, fpsNum, fpsDen, tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd,
+    )
+
     /** rawedit::ErrorCode of the last failed call (0 ok, 1 truncated, 2 badHeader, 3 ioError, 4 unsupported). */
     fun code(): Int
 
@@ -138,9 +154,25 @@ internal class NativeCinemaDngIo(
         tcFrame: Int,
         frameOffset: Int,
         outFd: Int,
+    ): Boolean = writeFrame(
+        sourceFd, frameIndex, fpsNum, fpsDen, tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd, 0,
+    )
+
+    override fun writeFrame(
+        sourceFd: Int,
+        frameIndex: Int,
+        fpsNum: Int,
+        fpsDen: Int,
+        tcHour: Int,
+        tcMinute: Int,
+        tcSecond: Int,
+        tcFrame: Int,
+        frameOffset: Int,
+        outFd: Int,
+        dcpHandle: Int,
     ): Boolean = NativeSource.jniCinemaDngExportFrame(
         sourceFd, frameIndex, fpsNum, fpsDen,
-        tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd,
+        tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd, dcpHandle,
     )
 
     override fun code(): Int = NativeSource.jniPreviewErrorCode()
@@ -369,6 +401,7 @@ class CinemaDngExporter(
                 writtenNames = emptyList(),
             )
         }
+        val dcpHandle = job.snapshot.dcpHandle
         for (i in 0 until total) {
             val name = CinemaDngNaming.frameName(prefix, settings.frameDigits, i)
             val fd = io.openChildWriteFd(name)
@@ -389,7 +422,7 @@ class CinemaDngExporter(
                     sourceFd, first + i,
                     settings.fpsNum, settings.fpsDen,
                     settings.tcHour, settings.tcMinute, settings.tcSecond, settings.tcFrame,
-                    i, fd,
+                    i, fd, dcpHandle,
                 )
             } finally {
                 io.closeFd(fd)
