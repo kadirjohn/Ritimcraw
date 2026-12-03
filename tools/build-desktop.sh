@@ -42,7 +42,7 @@ done
 
 echo "== building rawedit core =="
 CORE_OBJS=()
-for src in Source.cpp Develop.cpp Transfer.cpp DngWriter.cpp DngSequenceWriter.cpp WavWriter.cpp Gyro.cpp Orientation.cpp OrientationEstimate.cpp Thumbnail.cpp Lut.cpp Color.cpp ColorModel.cpp OpenDrt.cpp OpenDrtAsync.cpp Sync.cpp OpticalSync.cpp Temporal.cpp Stabilization.cpp Warp.cpp RawStats.cpp Parallel.cpp ImageStab.cpp ImageStabSource.cpp CubeExport.cpp ProjectStage.cpp FilmStage.cpp Dcp.cpp GraphicsOver.cpp; do
+for src in Source.cpp DngSequenceBackend.cpp Develop.cpp Transfer.cpp DngWriter.cpp DngSequenceWriter.cpp WavWriter.cpp Gyro.cpp Orientation.cpp OrientationEstimate.cpp Thumbnail.cpp Lut.cpp Color.cpp ColorModel.cpp OpenDrt.cpp OpenDrtAsync.cpp Sync.cpp OpticalSync.cpp Temporal.cpp Stabilization.cpp Warp.cpp RawStats.cpp Parallel.cpp ImageStab.cpp ImageStabSource.cpp CubeExport.cpp ProjectStage.cpp FilmStage.cpp Dcp.cpp GraphicsOver.cpp; do
   obj="$BUILD/core_${src%.cpp}.o"
   "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -c "$ROOT/core/src/$src" -o "$obj"
   CORE_OBJS+=("$obj")
@@ -115,6 +115,9 @@ echo "== building rawcli =="
 echo "== building tests =="
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_source.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_source"
+# test_dng_sequence_source: SourceBackend split + DngSequenceBackend (WP 7.1)
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dng_sequence_source.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dng_sequence_source"
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_develop.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_develop"
 # test_noise: denoise stages (DN-01..08) on synthetic fixtures — no cwd needs.
@@ -451,6 +454,8 @@ fi
 
 echo "== running test_source =="
 "$BUILD/test_source"
+echo "== running test_dng_sequence_source =="
+"$BUILD/test_dng_sequence_source"
 echo "== running test_develop =="
 "$BUILD/test_develop"
 echo "== running test_noise =="

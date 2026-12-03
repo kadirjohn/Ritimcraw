@@ -45,6 +45,7 @@ set_property(TARGET vqf PROPERTY POSITION_INDEPENDENT_CODE ON)
 # but rides in the same lib so the Phase 4 JNI bridge reaches it.
 add_library(rawedit STATIC
     src/Source.cpp
+    src/DngSequenceBackend.cpp
     src/Develop.cpp
     src/Thumbnail.cpp
     src/Transfer.cpp
@@ -140,6 +141,10 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     add_executable(test_source tests/test_source.cpp)
     target_include_directories(test_source PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_source PRIVATE rawedit)
+
+    add_executable(test_dng_sequence_source tests/test_dng_sequence_source.cpp)
+    target_include_directories(test_dng_sequence_source PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_dng_sequence_source PRIVATE rawedit)
 
     add_executable(test_develop tests/test_develop.cpp)
     target_include_directories(test_develop PRIVATE ${DOCTEST_DIR})
@@ -279,6 +284,7 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
 
     enable_testing()
     add_test(NAME source COMMAND test_source)
+    add_test(NAME dng_sequence_source COMMAND test_dng_sequence_source)
     add_test(NAME develop COMMAND test_develop)
     add_test(NAME noise COMMAND test_noise)
     add_test(NAME temporal COMMAND test_temporal)
