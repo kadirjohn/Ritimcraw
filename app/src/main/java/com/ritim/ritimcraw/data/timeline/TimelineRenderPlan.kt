@@ -56,8 +56,12 @@ object RenderPathSelector {
         if (renderedText.isNotEmpty() &&
             project.clips.any { it.trackId in renderedText && TimelineRenderPlan.isRenderedTitleClip(it) }
         ) return RenderPath.LAYERED
-        // EXTENSION POINTS (each adds one `|| ...` once its model field exists):
-        //  - WP 3.1: a rendered clip's compositing is not ClipCompositing.isDefault
+        // (f) WP 3.1: opacity / blend modes are drawn only by the layered compositor.
+        if (project.clips.any {
+                it.trackId in rendered && it.compositing != null &&
+                    !ClipCompositingWire.decode(it.compositing).isDefault
+            }
+        ) return RenderPath.LAYERED
         return RenderPath.LEGACY
     }
 }
@@ -277,8 +281,7 @@ data class TimelineRenderPlan(
 
             override fun layer(trackId: String, a: Int, b: Int): LayerTrack {
                 val transform = ClipTransformWire.decode(clip.transform)
-                // EXTENSION POINT (WP 3.1): ClipCompositingWire.decode(clip.compositing).
-                val compositing = ClipCompositing.DEFAULT
+                val compositing = ClipCompositingWire.decode(clip.compositing)
                 return if (samples == null) {
                     LayerTrack.Still(trackId, clip.id, sourceId, transform, compositing)
                 } else {

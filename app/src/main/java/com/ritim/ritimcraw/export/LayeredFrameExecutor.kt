@@ -1,6 +1,5 @@
 package com.ritim.ritimcraw.export
 
-import com.ritim.ritimcraw.data.timeline.BlendMode
 import com.ritim.ritimcraw.data.timeline.ClipCompositing
 import com.ritim.ritimcraw.data.timeline.ClipTransform
 import com.ritim.ritimcraw.data.timeline.CompositeMode
@@ -393,9 +392,7 @@ class LayeredFrameExecutor(
             is LayerTrack.Transition -> 2
         }
 
-        fun compositing(c: ClipCompositing): Pair<Float, CompositeMode> = c.opacity to when (c.blend) {
-            BlendMode.NORMAL -> CompositeMode.NORMAL
-        }
+        fun compositing(c: ClipCompositing): Pair<Float, CompositeMode> = c.opacity to c.blend.compositeMode
 
         /** Transition progress easing: the model's one definition ([EasingMath], WP 2.1). */
         fun ease(e: Easing, p: Double): Double = EasingMath.apply(e, p)

@@ -1,7 +1,10 @@
 package com.ritim.ritimcraw.fixtures
 
 import com.ritim.ritimcraw.data.timeline.AnimSpec
+import com.ritim.ritimcraw.data.timeline.BlendMode
 import com.ritim.ritimcraw.data.timeline.BoxSpec
+import com.ritim.ritimcraw.data.timeline.ClipCompositing
+import com.ritim.ritimcraw.data.timeline.ClipCompositingWire
 import com.ritim.ritimcraw.data.timeline.ClipKind
 import com.ritim.ritimcraw.data.timeline.ClipTimeMap
 import com.ritim.ritimcraw.data.timeline.ClipTimeMapWire
@@ -32,9 +35,9 @@ import com.ritim.ritimcraw.data.timeline.TrackKind
  * Sample [TimelineProject] values for tests (feature-expansion WP 0.1). Test code only.
  *
  * Every fixture uses only fields the model has TODAY. The feature-expansion
- * fields (compositing WP 3.1, title style/animation WP 5.1) do not exist yet
- * (time maps, WP 4.1, and transitions, WP 2.1, are in: [speedBase] and
- * [transitionPairBase] carry them): the `*Base` fixtures below build
+ * fields arrive per WP (time maps WP 4.1, transitions WP 2.1, compositing
+ * WP 3.1 and titles WP 5.1 are in: [speedBase], [transitionPairBase],
+ * [layersBase] and [titleBase] carry them): the `*Base` fixtures below build
  * the clip layout each of those WPs needs (adjacent clips with handle media,
  * overlapping clips on two video tracks, a long-source clip, a text clip),
  * and the WP that adds the field extends its fixture at the marked TODO.
@@ -192,14 +195,16 @@ object ProjectFixtures {
     )
 
     /**
-     * Overlapping clips on two video tracks (V2 over V1 for frames 30..90).
-     * TODO(WP 3.1): set ClipCompositing (opacity, blend mode) on "top".
+     * Overlapping clips on two video tracks (V2 over V1 for frames 30..90);
+     * "top" is a half-opaque Screen layer (WP 3.1).
      */
     fun layersBase(): TimelineProject = TimelineProject(
         tracks = tracks(videoTracks = 2),
         clips = listOf(
             clip("bottom", timelineStart = 0.0, duration = 120.0),
-            clip("top", trackId = V2, timelineStart = 30.0, duration = 60.0),
+            clip("top", trackId = V2, timelineStart = 30.0, duration = 60.0).copy(
+                compositing = ClipCompositingWire.encode(ClipCompositing(opacity = 0.5f, blend = BlendMode.SCREEN)),
+            ),
         ),
     )
 

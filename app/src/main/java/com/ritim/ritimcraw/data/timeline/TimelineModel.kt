@@ -365,6 +365,12 @@ data class TimelineClip(
      * typed through [TitleAnimationWire]. Null = no animation (omitted on write).
      */
     val titleAnimation: JsonValue? = null,
+    /**
+     * WP 3.1: how the clip's layer combines with the layers below (opacity,
+     * blend mode, D3). Opaque; typed through [ClipCompositingWire]. Null =
+     * opaque normal (omitted on write so existing projects stay byte-identical).
+     */
+    val compositing: JsonValue? = null,
     /** Clip fields this build does not know (a newer build's), kept verbatim (plan D17). */
     val extras: Map<String, JsonValue> = emptyMap(),
 ) {

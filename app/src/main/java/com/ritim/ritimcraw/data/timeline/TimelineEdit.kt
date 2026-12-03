@@ -577,6 +577,35 @@ sealed interface TimelineEdit {
         }
     }
 
+    /**
+     * WP 3.1: sets one clip's `compositing` wire value (opacity / blend mode).
+     * [compositing] is `ClipCompositingWire.encode(c, clip.compositing)`: null =
+     * the default (field absent). Same value -> no-op (not recorded). In a
+     * linked A/V pair it lands on the VIDEO half only (an audio id given here
+     * resolves to its bound video; an independent audio clip is left alone).
+     */
+    data class SetClipCompositing(val clipId: String, val compositing: com.ritim.ritimcraw.data.project2.JsonValue?) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            val c = target(project) ?: return project
+            if (c.compositing == compositing) return project
+            return project.copy(
+                clips = project.clips.map { if (it.id == c.id) c.copy(compositing = compositing) else it },
+            )
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit {
+            val c = target(project) ?: return NoOp
+            return SetClipCompositing(c.id, c.compositing)
+        }
+
+        private fun target(project: TimelineProject): TimelineClip? {
+            val c = project.clip(clipId) ?: return null
+            TimelineOps.boundVideo(project, c.id)?.let { return it }
+            val onAudio = c.kind == ClipKind.AUDIO || project.track(c.trackId)?.kind == TrackKind.AUDIO
+            return c.takeUnless { onAudio }
+        }
+    }
+
     // -------------------------------------------------------------
     // WP 5.1: title clip text / style / animation
     // -------------------------------------------------------------
