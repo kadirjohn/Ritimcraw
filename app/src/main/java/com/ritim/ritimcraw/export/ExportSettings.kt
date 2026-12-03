@@ -33,7 +33,15 @@ enum class ExportCodec(val mime: String, val relativeBitrate: Double) {
      * [ProResRates].
      */
     PRORES("video/x-prores-internal", 1.0),
-    // Later packages append AV1, APV and DV here: the enum is persisted by NAME, so new constants are additive.
+
+    /**
+     * (WP 8.3, plan D10) APV 422-10 in MP4, API 36+ only. The encoder is the device's trial verdict
+     * ([ApvEncoderRegistry]): a MediaCodec APV encoder (hardware first, P210 buffer input) or the
+     * Ritimcraw OpenAPV encoder ([ApvSoftMediaWriter]). The planner resolves APV itself
+     * ([ExportPlanner]); the bitrate controls do not apply (the rate is [Apv.bitrateBps]).
+     */
+    APV(Apv.MIME, 1.0),
+    // Later packages append AV1 and DV here: the enum is persisted by NAME, so new constants are additive.
 }
 
 /**

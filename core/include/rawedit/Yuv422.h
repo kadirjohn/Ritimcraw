@@ -81,4 +81,29 @@ bool i420ToYuv422p10(const uint8_t* i420, int w, int h, const Yuv422Planes& out,
 // The same for a planar 4:2:0 10-bit frame (export Yuv10 layout).
 bool yuv420p10ToYuv422p10(const uint16_t* yuv, int w, int h, const Yuv422Planes& out, bool is444 = false);
 
+// ---- P210 packing (WP 8.3, APV hardware input) ----
+//
+// MediaCodec COLOR_FormatYUVP210: 10-bit 4:2:2 where each sample is a
+// LITTLE-ENDIAN 16-bit word with the 10 significant bits in the HIGH bits
+// (word = value << 6, the low 6 bits zero). The destination planes are
+// described the way android.media.Image describes them, in BYTES: a row
+// stride and a pixel stride per plane. Y has pixel stride 2; the canonical
+// semi-planar layout interleaves Cb/Cr in one plane (Cb at uv + 0, Cr at
+// uv + 2, pixel stride 4 for both), a planar layout uses pixel stride 2.
+// Input samples are the Yuv422 planes above (10 bits in the LOW bits);
+// bits above bit 9 are masked off.
+struct P210Plane {
+    uint8_t* base = nullptr;
+    int rowStride = 0;    // bytes
+    int pixelStride = 0;  // bytes (>= 2)
+};
+
+// The P210 word of one 10-bit sample.
+inline uint16_t p210Word(uint16_t v10) { return static_cast<uint16_t>((v10 & 0x3FFu) << 6); }
+
+// Packs a 4:2:2 10-bit frame (chroma width (w + 1) / 2, full height) into
+// the three P210 planes. False = bad arguments (null plane, stride too small).
+bool yuv422p10ToP210(const Yuv422Planes& in, int w, int h, const P210Plane& y, const P210Plane& cb,
+                     const P210Plane& cr);
+
 }  // namespace rawedit

@@ -252,4 +252,35 @@ bool yuv420p10ToYuv422p10(const uint16_t* yuv, int w, int h, const Yuv422Planes&
     return from420<uint16_t, 0>(yuv, u, u + cw * ch, w, h, is444, out);
 }
 
+bool yuv422p10ToP210(const Yuv422Planes& in, int w, int h, const P210Plane& y, const P210Plane& cb,
+                     const P210Plane& cr) {
+    const int cw = yuv422ChromaWidth(w);
+    if (w <= 0 || h <= 0 || !planesOk(in, w, cw)) return false;
+    auto ok = [](const P210Plane& p, int pw) {
+        return p.base != nullptr && p.pixelStride >= 2 &&
+               static_cast<long long>(p.rowStride) >= static_cast<long long>(pw - 1) * p.pixelStride + 2;
+    };
+    if (!ok(y, w) || !ok(cb, cw) || !ok(cr, cw)) return false;
+    // Little-endian bytes written explicitly: the layout never depends on the host.
+    auto packRow = [](const uint16_t* src, int n, uint8_t* dst, int pixelStride) {
+        for (int x = 0; x < n; ++x) {
+            const uint16_t v = p210Word(src[x]);
+            dst[0] = static_cast<uint8_t>(v & 0xFF);
+            dst[1] = static_cast<uint8_t>(v >> 8);
+            dst += pixelStride;
+        }
+    };
+    parallelForRows(static_cast<size_t>(h), [&](size_t r0, size_t r1) {
+        for (size_t r = r0; r < r1; ++r) {
+            packRow(in.y + r * in.yStride, w, y.base + r * y.rowStride,
+                    y.pixelStride);
+            packRow(in.cb + r * in.cbStride, cw, cb.base + r * cb.rowStride,
+                    cb.pixelStride);
+            packRow(in.cr + r * in.crStride, cw, cr.base + r * cr.rowStride,
+                    cr.pixelStride);
+        }
+    });
+    return true;
+}
+
 }  // namespace rawedit

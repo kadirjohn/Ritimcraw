@@ -36,6 +36,8 @@ enum class HdrDelivery(
             if (delivery == NONE) settings
             // (WP 8.2) ProRes keeps its codec and profile: it is always 10-bit and carries HLG/PQ itself.
             else if (settings.codec == ExportCodec.PRORES) settings.copy(dynamicRange = delivery.range, bitDepth = 10)
+            // (WP 8.3) APV is always 10-bit too and carries HLG/PQ itself (its own trial verifies the range).
+            else if (settings.codec == ExportCodec.APV) settings.copy(dynamicRange = delivery.range, bitDepth = 10, profile = null)
             else settings.copy(dynamicRange = delivery.range, codec = ExportCodec.HEVC, bitDepth = 10, profile = null)
 
         /** The verified plan really is this delivery: the range survived AND the encode is 10-bit. */
@@ -64,6 +66,8 @@ enum class HdrDelivery(
             if (delivery == NONE) return true
             // (WP 8.2) ProRes is the software writer on the timeline's 16-bit path: no device encoder decides it.
             if (settings.codec == ExportCodec.PRORES) return true
+            // (WP 8.3) APV's device verdict is its encoder trial ([ApvEncoderRegistry]), not the HEVC facts.
+            if (settings.codec == ExportCodec.APV) return ApvEncoderRegistry.choice.let { it != null && it !is ApvEncoderChoice.Unavailable }
             if (facts.isEmpty()) return false
             val plan = ExportPlanner.resolve(
                 settingsFor(settings, delivery), ExportInput(width, height, fps), facts,

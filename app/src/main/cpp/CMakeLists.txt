@@ -70,6 +70,10 @@ target_sources(rawedit_jni PRIVATE jni_graphics.cpp)
 # PCM through the minimal FFmpeg below, a custom fd AVIOContext) and the core Yuv422 doors. Without FFmpeg
 # for the ABI they compile to "unavailable" stubs (RITIM_HAVE_FFMPEG=0).
 target_sources(rawedit_jni PRIVATE jni_prores.cpp prores/ProResEncoder.cpp)
+# jni_apv.cpp + apv/ApvSoftEncoder.cpp are feature-expansion WP 8.3: the APV export's P210 packer (hardware
+# MediaCodec input) and the OpenAPV software encoder (below). Without OpenAPV for the ABI the encoder compiles
+# to "unavailable" stubs (RITIM_HAVE_OPENAPV=0); the packer has no dependency.
+target_sources(rawedit_jni PRIVATE jni_apv.cpp apv/ApvSoftEncoder.cpp)
 # log is the Android log library: the bridge's debug-gated "ritim-stab"
 # stabilization measurement line (__android_log_print, audit fix
 # 2026-11-12) needs it. Release builds never call it (the flag stays
@@ -102,6 +106,25 @@ if(EXISTS ${RITIM_FFMPEG_LIBDIR}/libavformat.a AND EXISTS ${RITIM_FFMPEG_LIBDIR}
 else()
     target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_FFMPEG=0)
     message(STATUS "Ritimcraw: no FFmpeg libraries for ${ANDROID_ABI} - ProRes export off")
+endif()
+
+# OpenAPV 1.1.3.0 (feature-expansion WP 8.3, D10): the software APV encoder
+# behind the hardware MediaCodec one (API 36+), BSD-3-Clause, built by
+# tools/build-openapv-android.sh into third_party/openapv (see its
+# BUILD_INFO.txt). Linked statically; optional per ABI like FFmpeg: without
+# the library for ANDROID_ABI, RITIM_HAVE_OPENAPV is 0 and the software APV
+# fallback reports unavailable (the hardware path is unaffected).
+set(RITIM_OPENAPV_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/openapv)
+if(EXISTS ${RITIM_OPENAPV_DIR}/lib/${ANDROID_ABI}/liboapv.a AND EXISTS ${RITIM_OPENAPV_DIR}/include/oapv/oapv.h)
+    add_library(openapv STATIC IMPORTED)
+    set_target_properties(openapv PROPERTIES IMPORTED_LOCATION ${RITIM_OPENAPV_DIR}/lib/${ANDROID_ABI}/liboapv.a)
+    target_include_directories(rawedit_jni SYSTEM PRIVATE ${RITIM_OPENAPV_DIR}/include)
+    target_link_libraries(rawedit_jni PRIVATE openapv m)
+    target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_OPENAPV=1 OAPV_STATIC_DEFINE)
+    message(STATUS "Ritimcraw: OpenAPV (software APV) linked for ${ANDROID_ABI}")
+else()
+    target_compile_definitions(rawedit_jni PRIVATE RITIM_HAVE_OPENAPV=0)
+    message(STATUS "Ritimcraw: no OpenAPV for ${ANDROID_ABI} - software APV export off")
 endif()
 
 # LiteRT 2.4.1 (feature-expansion WP 11.1, D12): ML noise reduction runtime,

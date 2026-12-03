@@ -129,3 +129,43 @@ TEST_CASE("4:2:2 chroma: [1,2,1]/4 left co-sited, edges clamped, odd width, stri
     CHECK(y[3] == nearest(64.0 + 876.0 * 0.0722));
     CHECK(y[2] == 64);
 }
+
+TEST_CASE("P210 packing (WP 8.3): 10 bits in the high bits of little-endian words, semi-planar chroma") {
+    // 3x2 frame, cw = 2: distinct samples so every bit position is visible.
+    const int w = 3, h = 2, cw = 2;
+    std::vector<uint16_t> y = {0x3FF, 0x001, 0x200, 64, 940, 0x155};
+    std::vector<uint16_t> cb = {0x2AA, 512, 0x001, 960};
+    std::vector<uint16_t> cr = {0x155, 64, 0x3FF, 0x7FF /* bit 10 set: masked */};
+    Yuv422Planes in{y.data(), cb.data(), cr.data(), w, cw, cw};
+    const int yRow = 8, uvRow = 12;  // padded strides (bytes)
+    std::vector<uint8_t> yBuf(static_cast<size_t>(yRow) * h, 0xEE), uvBuf(static_cast<size_t>(uvRow) * h, 0xEE);
+    P210Plane yp{yBuf.data(), yRow, 2};
+    P210Plane cbp{uvBuf.data(), uvRow, 4};
+    P210Plane crp{uvBuf.data() + 2, uvRow, 4};
+    REQUIRE(yuv422p10ToP210(in, w, h, yp, cbp, crp));
+    auto word = [](const std::vector<uint8_t>& b, size_t at) { return static_cast<uint16_t>(b[at] | (b[at + 1] << 8)); };
+    // Y: value << 6, low 6 bits zero, little-endian.
+    CHECK(word(yBuf, 0) == 0xFFC0);
+    CHECK(yBuf[0] == 0xC0);
+    CHECK(yBuf[1] == 0xFF);
+    CHECK(word(yBuf, 2) == 0x0040);
+    CHECK(word(yBuf, 4) == 0x8000);
+    CHECK(yBuf[6] == 0xEE);  // row padding untouched
+    CHECK(word(yBuf, yRow + 0) == (64 << 6));
+    CHECK(word(yBuf, yRow + 2) == (940 << 6));
+    CHECK(word(yBuf, yRow + 4) == (0x155 << 6));
+    // Chroma: Cb, Cr interleaved (Cb at +0, Cr at +2 of each 4-byte pair).
+    CHECK(word(uvBuf, 0) == (0x2AA << 6));
+    CHECK(word(uvBuf, 2) == (0x155 << 6));
+    CHECK(word(uvBuf, 4) == (512 << 6));
+    CHECK(word(uvBuf, 6) == (64 << 6));
+    CHECK(uvBuf[8] == 0xEE);
+    CHECK(word(uvBuf, uvRow + 0) == (0x001 << 6));
+    CHECK(word(uvBuf, uvRow + 2) == 0xFFC0);
+    CHECK(word(uvBuf, uvRow + 4) == (960 << 6));
+    CHECK(word(uvBuf, uvRow + 6) == 0xFFC0);  // 0x7FF masked to 0x3FF
+    for (uint16_t v : {uint16_t{0}, uint16_t{1}, uint16_t{0x3FF}}) CHECK((p210Word(v) & 0x3F) == 0);
+    // A row stride too small for the plane is refused.
+    P210Plane tight{yBuf.data(), 4, 2};
+    CHECK_FALSE(yuv422p10ToP210(in, w, h, tight, cbp, crp));
+}
