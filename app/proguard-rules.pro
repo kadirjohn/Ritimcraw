@@ -55,6 +55,13 @@
     public void run();
 }
 
+# WP 7.3: nativeOpenDngSequence keeps the DngSequenceFdProvider it is given
+# and calls openFrame(I)I on it by name (GetObjectClass + GetMethodID) for
+# every frame read; a renamed method fails the clip open.
+-keepclassmembers class com.ritim.ritimcraw.engine.DngSequenceFdProvider {
+    public int openFrame(int);
+}
+
 # Manifest-referenced entry points (export foreground service + app class):
 # aapt keep rules already cover these, but the service is startService'd
 # through an explicit Intent (ExportForegroundService.kt:391) — its class

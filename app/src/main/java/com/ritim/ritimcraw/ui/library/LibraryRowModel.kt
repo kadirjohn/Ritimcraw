@@ -120,6 +120,8 @@ object LibraryRowModel {
             BadgeStyle.NEUTRAL,
             formatToken(source.image?.format, IMAGE_TOKENS) ?: extensionToken(source, IMAGE_EXTENSIONS) ?: "IMAGE",
         )
+        // WP 7.3: a DNG / CinemaDNG folder sequence.
+        SourceKind.DNG_SEQUENCE -> Badge(BadgeStyle.NEUTRAL, "DNG")
         // A newer build's kind: no badge (the row's line says "unsupported").
         SourceKind.UNKNOWN -> null
     }
@@ -171,7 +173,7 @@ object LibraryRowModel {
             // WP 2.2: audio has no frame size; the sample rate rides after
             // the duration ("3:41 · 48 kHz").
             SourceKind.AUDIO -> Unit
-            SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.UNKNOWN ->
+            SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN ->
                 if (source.width > 0 && source.height > 0) {
                     segments.add("${source.width}×${source.height}")
                 }

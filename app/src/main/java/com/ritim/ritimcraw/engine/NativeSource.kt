@@ -40,6 +40,57 @@ data class ContainerIdentityK(
 )
 
 /**
+ * One probed DNG frame (feature-expansion WP 7.3, rawedit::probeDng): the
+ * decode shape the indexer checks for consistency across a sequence plus the
+ * CinemaDNG time tags. cfa uses the [FrameInfoK.cfa] order; [timeCodes] is
+ * the raw 8-byte SMPTE TimeCodes (51043) or null when absent.
+ */
+data class DngProbeK(
+    val width: Int,
+    val height: Int,
+    val bitsPerSample: Int,
+    val compression: Int,
+    val cfa: Int,
+    val tiled: Boolean,
+    val orientationDeg: Int,
+    val warnings: Int,
+    val activeX: Int,
+    val activeY: Int,
+    val activeW: Int,
+    val activeH: Int,
+    val hasFrameRate: Boolean,
+    val frameRateNum: Int,
+    val frameRateDen: Int,
+    val timeCodes: ByteArray?,
+) {
+    /** The fields every frame of one sequence must share (size, bit depth, CFA, compression). */
+    fun sameShape(o: DngProbeK): Boolean =
+        width == o.width && height == o.height && bitsPerSample == o.bitsPerSample &&
+            cfa == o.cfa && compression == o.compression
+
+    override fun equals(other: Any?): Boolean =
+        other is DngProbeK && sameShape(other) && tiled == other.tiled &&
+            orientationDeg == other.orientationDeg && warnings == other.warnings &&
+            activeX == other.activeX && activeY == other.activeY && activeW == other.activeW &&
+            activeH == other.activeH && hasFrameRate == other.hasFrameRate &&
+            frameRateNum == other.frameRateNum && frameRateDen == other.frameRateDen &&
+            timeCodes.contentEquals(other.timeCodes)
+
+    override fun hashCode(): Int = (width * 31 + height) * 31 + compression
+
+    companion object {
+        /** Unpacks the bridge's int[24] (layout in jni_bridge.cpp nativeProbeDng). */
+        fun fromWire(a: IntArray): DngProbeK = DngProbeK(
+            width = a[0], height = a[1], bitsPerSample = a[2], compression = a[3], cfa = a[4],
+            tiled = a[5] != 0, orientationDeg = a[6], warnings = a[7],
+            activeX = a[8], activeY = a[9], activeW = a[10], activeH = a[11],
+            hasFrameRate = a[12] != 0, frameRateNum = a[13], frameRateDen = a[14],
+            timeCodes = if (a[15] != 0) ByteArray(8) { a[16 + it].toByte() } else null,
+        )
+    }
+}
+
+/**
  * Result of a native call. `ok` mirrors rawedit::Result: value is meaningful
  * only when code == 0 (ErrorCode::Ok).
  *
@@ -195,6 +246,51 @@ class NativeSource private constructor(
             }
         }
 
+        /**
+         * Opens a DNG / CinemaDNG sequence (feature-expansion WP 7.3) as a
+         * clip, through the same engine-thread + handle model as [open].
+         * [provider] hands the native reader one fd per frame file;
+         * [slotToFile] is DngSequenceIndex.slotToFile (empty = 1:1);
+         * [gapPolicy] 0 = hold, 1 = black.
+         */
+        fun openDngSequence(
+            provider: DngSequenceFdProvider,
+            fps: Double,
+            gapPolicy: Int,
+            slotToFile: IntArray,
+        ): NativeResult<NativeSource> {
+            if (!nativeAvailable) return NativeResult(3, nativeUnavailableMessage, null)
+            val engine = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "rawedit-engine").apply { isDaemon = true }
+            }
+            return try {
+                val h = engine.submit<Long> {
+                    nativeOpenDngSequence(provider, provider.frameNumbers, fps, gapPolicy, slotToFile)
+                }.get()
+                if (h == 0L) {
+                    engine.shutdown()
+                    NativeResult(2, nativeLastError() ?: "openDngSequence failed", null)
+                } else {
+                    NativeResult(0, "", NativeSource(h, engine))
+                }
+            } catch (e: RejectedExecutionException) {
+                NativeResult(3, "engine shut down", null)
+            } catch (e: java.util.concurrent.ExecutionException) {
+                engine.shutdown()
+                NativeResult(3, "openDngSequence: ${e.cause?.message ?: e.message}", null)
+            }
+        }
+
+        /**
+         * Probes one DNG frame (WP 7.3: the indexer's first / middle / last
+         * check). Stateless (no clip), safe on any thread; [fd] is not closed.
+         */
+        fun probeDng(fd: Int): NativeResult<DngProbeK> {
+            if (!nativeAvailable) return NativeResult(3, nativeUnavailableMessage, null)
+            val a = nativeProbeDng(fd) ?: return NativeResult(2, nativeLastError() ?: "probeDng failed", null)
+            return NativeResult(0, "", DngProbeK.fromWire(a))
+        }
+
         // ---- JNI (implemented in app/src/main/cpp/jni_bridge.cpp) ----
         // All external functions are `private`: Kotlin does not append the
         // $app_debug friend-module suffix to private declarations, so the
@@ -211,6 +307,10 @@ class NativeSource private constructor(
         @JvmStatic private external fun nativeReadAudio(handle: Long): ShortArray?
         @JvmStatic private external fun nativeCloseSource(handle: Long): Long
         @JvmStatic private external fun nativeLastError(): String?
+        @JvmStatic private external fun nativeOpenDngSequence(
+            provider: Any, frameNumbers: LongArray, fps: Double, gapPolicy: Int, slotToFile: IntArray,
+        ): Long
+        @JvmStatic private external fun nativeProbeDng(fd: Int): IntArray?
 
         /**
          * Toggles the debug stabilization measurement line (audit fix

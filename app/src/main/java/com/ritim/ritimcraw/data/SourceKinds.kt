@@ -25,6 +25,17 @@ enum class SourceKind {
     /** A still image (jpeg, png, webp, heif/heic, avif, gif). Never opened by the color editor. */
     IMAGE,
 
+    /**
+     * A DNG / CinemaDNG frame sequence in a SAF folder (feature-expansion
+     * WP 7.3, wire "DNG_SEQUENCE"). The record's uri is the persisted TREE
+     * uri; the frame list lives in the binary index
+     * `sources/<sourceId>/dngseq.idx` (DngSequenceIndex) and the clip opens
+     * through NativeSource.openDngSequence, never through the single-fd
+     * MCRAW / MediaCodec paths. A build before WP 7.3 reads the string as
+     * [UNKNOWN] and keeps it byte-for-byte (quarantine, no data loss).
+     */
+    DNG_SEQUENCE,
+
     /** A kind this build does not know: shown as "unsupported source", never opened. */
     UNKNOWN,
     ;
@@ -32,7 +43,7 @@ enum class SourceKind {
     companion object {
         /** The kinds this build writes by name. */
         private val KNOWN: Map<String, SourceKind> =
-            listOf(MCRAW, ENCODED, AUDIO, IMAGE).associateBy { it.name }
+            listOf(MCRAW, ENCODED, AUDIO, IMAGE, DNG_SEQUENCE).associateBy { it.name }
 
         /**
          * The kind of a record's raw "kind" value plus the raw string to keep
@@ -65,10 +76,15 @@ enum class SourceKind {
  */
 object SourceKindRules {
 
-    /** A video source the engine (MCRAW session / MediaCodec) can open. */
+    /**
+     * A video source the engine (MCRAW session / MediaCodec) can open.
+     * [SourceKind.DNG_SEQUENCE] answers false until WP 7.6 routes the
+     * editor / export / proxy opens through NativeSource.openDngSequence
+     * (its uri is a folder tree, not a file the single-fd paths can open).
+     */
     fun isVideo(kind: SourceKind): Boolean = when (kind) {
         SourceKind.MCRAW, SourceKind.ENCODED -> true
-        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.UNKNOWN -> false
+        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> false
     }
 
     /** Tapping the Library row opens the color editor (video only); the rest get the info sheet. */
@@ -92,7 +108,7 @@ object SourceKindRules {
     fun canAddToTimeline(kind: SourceKind): Boolean = when (kind) {
         SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.AUDIO -> true
         SourceKind.IMAGE -> IMAGE_CLIPS_ENABLED
-        SourceKind.UNKNOWN -> false
+        SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> false
     }
 
     /** May get a proxy build (the proxy engines decode video only). */
@@ -107,7 +123,7 @@ object SourceKindRules {
      */
     fun hasBitmapThumbnail(kind: SourceKind): Boolean = when (kind) {
         SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.IMAGE -> true
-        SourceKind.AUDIO, SourceKind.UNKNOWN -> false
+        SourceKind.AUDIO, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> false
     }
 
     /** The video metadata probe (MetadataExtractor) applies. */

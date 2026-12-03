@@ -55,7 +55,8 @@ internal object SourceImportGate {
                 }
             }
             SourceKind.IMAGE, SourceKind.MCRAW, SourceKind.ENCODED -> ImportGateVerdict.Accept(byteKind)
-            SourceKind.UNKNOWN, null -> when {
+            // DNG_SEQUENCE is never a byte sniff's answer (a folder import, WP 7.3).
+            SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN, null -> when {
                 nameClaimsAudio(displayName) -> ImportGateVerdict.RejectAudio(AudioImportKey.DAMAGED_HEADER)
                 nameClaimsImage(displayName) -> ImportGateVerdict.RejectImage
                 else -> ImportGateVerdict.Accept(null)

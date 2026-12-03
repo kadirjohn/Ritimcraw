@@ -48,6 +48,7 @@
 #include <rawedit/RawStats.h>
 #include <rawedit/ScreenOrientation.h>
 #include <rawedit/Source.h>
+#include <rawedit/DngReader.h>
 #include <rawedit/Stabilization.h>
 #include <rawedit/CubeExport.h>
 #include <thread>
@@ -2259,6 +2260,64 @@ std::unique_ptr<gles::DevelopSession> gDevelopSessions[kMaxDevelopSessions];
 constexpr int kMaxPreviewSessions = 4;
 std::unique_ptr<gles::PreviewSession> gPreviewSessions[kMaxPreviewSessions];
 
+// DNG sequence frame provider (feature-expansion WP 7.3) ---------------------
+//
+// rawedit::FrameFileProvider over the Kotlin DngSequenceFdProvider: openFrame(i)
+// calls back into Kotlin (ContentResolver.openFileDescriptor(uri, "r").detachFd()),
+// which hands over ownership of a fresh fd (the Source closes it), or -1 when
+// the document is gone. Frame numbers are copied at open. The callback may run
+// on any thread (the engine thread today, the WP 7.4 prefetch IO threads
+// later): it attaches when needed. The provider object is held by a global ref
+// released in the destructor (thread-attached, the DrtListenerRef rule).
+class JniFrameFileProvider final : public rawedit::FrameFileProvider {
+public:
+    JniFrameFileProvider(JavaVM* vm, jobject provider, jmethodID openFrame,
+                         std::vector<int64_t> frameNumbers)
+        : vm_(vm), provider_(provider), openFrame_(openFrame),
+          frameNumbers_(std::move(frameNumbers)) {}
+
+    ~JniFrameFileProvider() override {
+        withEnv([this](JNIEnv* env) { env->DeleteGlobalRef(provider_); });
+    }
+
+    size_t count() const override { return frameNumbers_.size(); }
+
+    int openFrame(size_t i) override {
+        if (i >= frameNumbers_.size()) return -1;
+        int fd = -1;
+        withEnv([&](JNIEnv* env) {
+            fd = env->CallIntMethod(provider_, openFrame_, static_cast<jint>(i));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                fd = -1;
+            }
+        });
+        return fd < 0 ? -1 : fd;
+    }
+
+    int64_t frameNumber(size_t i) const override {
+        return i < frameNumbers_.size() ? frameNumbers_[i] : -1;
+    }
+
+private:
+    template <typename F>
+    void withEnv(F&& f) const {
+        JNIEnv* env = nullptr;
+        bool attached = false;
+        if (vm_->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            if (vm_->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+            attached = true;
+        }
+        f(env);
+        if (attached) vm_->DetachCurrentThread();
+    }
+
+    JavaVM* vm_;
+    jobject provider_;
+    jmethodID openFrame_;
+    std::vector<int64_t> frameNumbers_;
+};
+
 } // namespace
 
 extern "C" {
@@ -2274,6 +2333,86 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenSource(JNIEnv*, jclass, j
         return 0;
     }
     return insertSource(std::move(*result.value));
+}
+
+// WP 7.3: opens a DNG / CinemaDNG sequence as a Source. `provider` is the
+// Kotlin DngSequenceFdProvider (int openFrame(int)); frameNumbers[i] is file
+// i's slot number; slotToFile maps timeline slots onto files (-1 = missing,
+// empty = 1:1); gapPolicy 0 = Hold, 1 = Black. Returns the clip handle, 0 on
+// failure (detail in nativeLastError).
+JNIEXPORT jlong JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
+        JNIEnv* env, jclass, jobject provider, jlongArray frameNumbers, jdouble fps,
+        jint gapPolicy, jintArray slotToFile) {
+    if (provider == nullptr || frameNumbers == nullptr) {
+        setError("openDngSequence: no frames (recovery: re-index the folder)");
+        return 0;
+    }
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) {
+        setError("openDngSequence: no JavaVM");
+        return 0;
+    }
+    jclass cls = env->GetObjectClass(provider);
+    jmethodID openFrame = env->GetMethodID(cls, "openFrame", "(I)I");
+    env->DeleteLocalRef(cls);
+    if (openFrame == nullptr) {
+        env->ExceptionClear();
+        setError("openDngSequence: provider has no openFrame(int)");
+        return 0;
+    }
+    const jsize n = env->GetArrayLength(frameNumbers);
+    std::vector<int64_t> numbers(static_cast<size_t>(n));
+    if (n > 0) {
+        env->GetLongArrayRegion(frameNumbers, 0, n, reinterpret_cast<jlong*>(numbers.data()));
+    }
+    rawedit::DngSequenceSpec spec;
+    spec.fps = fps;
+    spec.gaps = gapPolicy == 1 ? rawedit::GapPolicy::Black : rawedit::GapPolicy::Hold;
+    if (slotToFile != nullptr) {
+        const jsize m = env->GetArrayLength(slotToFile);
+        spec.slotToFile.resize(static_cast<size_t>(m));
+        if (m > 0) {
+            env->GetIntArrayRegion(slotToFile, 0, m, reinterpret_cast<jint*>(spec.slotToFile.data()));
+        }
+    }
+    jobject global = env->NewGlobalRef(provider);
+    auto jniProvider = std::make_unique<JniFrameFileProvider>(vm, global, openFrame, std::move(numbers));
+    auto result = rawedit::Source::openDngSequence(std::move(jniProvider), spec);
+    if (!result.isOk()) {
+        setError(std::string("openDngSequence: ") + rawedit::errorName(result.code) +
+                 " — " + result.detail);
+        return 0;
+    }
+    return insertSource(std::move(*result.value));
+}
+
+// WP 7.3: probes one DNG frame (the indexer's first / middle / last check).
+// Does not close `fd`. Returns null on failure (detail in nativeLastError),
+// else int[24]: width, height, bitsPerSample, compression, cfa, tiled,
+// orientationDeg, warnings, activeArea x, y, w, h, hasFrameRate, frameRateNum,
+// frameRateDen, hasTimeCodes, timeCodes[0..7] (one byte per slot).
+JNIEXPORT jintArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProbeDng(JNIEnv* env, jclass, jint fd) {
+    rawedit::DngTimeTags time;
+    auto r = rawedit::probeDng(static_cast<int>(fd), nullptr, &time);
+    if (!r.isOk()) {
+        setError(std::string("probeDng: ") + rawedit::errorName(r.code) + " — " + r.detail);
+        return nullptr;
+    }
+    const rawedit::DngFrameLayout& l = *r.value;
+    jint out[24] = {
+        l.width, l.height, l.bitsPerSample, l.compression, static_cast<jint>(l.cfa),
+        l.tiled ? 1 : 0, l.orientationDeg, static_cast<jint>(l.warnings),
+        l.activeArea.x, l.activeArea.y, l.activeArea.w, l.activeArea.h,
+        time.hasFrameRate ? 1 : 0, time.frameRateNum, time.frameRateDen,
+        time.hasTimeCodes ? 1 : 0,
+    };
+    for (int k = 0; k < 8; ++k) out[16 + k] = time.timeCodes[k];
+    jintArray arr = env->NewIntArray(24);
+    if (arr == nullptr) return nullptr;
+    env->SetIntArrayRegion(arr, 0, 24, out);
+    return arr;
 }
 
 JNIEXPORT void JNICALL
