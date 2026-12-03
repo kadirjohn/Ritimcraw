@@ -59,6 +59,8 @@ import com.ritim.ritimcraw.export.ExportSettings
 import com.ritim.ritimcraw.export.ExportSheetModel
 import com.ritim.ritimcraw.export.ExportText
 import com.ritim.ritimcraw.export.KeyframeInterval
+import com.ritim.ritimcraw.export.ProResProfile
+import com.ritim.ritimcraw.export.ProResRates
 import com.ritim.ritimcraw.export.TargetFps
 import com.ritim.ritimcraw.ui.theme.Tnum
 import java.util.Locale
@@ -132,6 +134,12 @@ internal fun ExportBody(
      * unknown: the row then says just "Source", never a guess.
      */
     sourceFps: Double? = null,
+    /** (WP 8.4) The codecs this device/build lists ([ExportSheetModel.codecChoices]). */
+    codecs: List<ExportCodec> = listOf(ExportCodec.AVC, ExportCodec.HEVC),
+    /** (WP 8.4) The APV option's badge (the encoder trial's verdict). */
+    apvBadge: ExportSheetModel.ApvBadge = ExportSheetModel.ApvBadge.UNAVAILABLE,
+    /** (WP 8.4) Free space on the output volume (bytes); -1 = unknown. ProRes / APV warn below estimate x 1.1. */
+    freeBytes: Long = -1L,
 ) {
     var advanced by remember { mutableStateOf(false) }
 
@@ -167,6 +175,7 @@ internal fun ExportBody(
                 targetDetail = targetDetail,
                 clipAudioRate = clipAudioRate,
                 clipAudioChannels = clipAudioChannels,
+                freeBytes = freeBytes,
             )
         } else {
             SubPage(
@@ -190,6 +199,8 @@ internal fun ExportBody(
                 onDone = { onPage(null) },
                 clipAudioRate = clipAudioRate,
                 clipAudioChannels = clipAudioChannels,
+                codecs = codecs,
+                apvBadge = apvBadge,
             )
         }
     }
@@ -220,16 +231,18 @@ private fun MainList(
     targetDetail: @Composable () -> Unit,
     clipAudioRate: Int,
     clipAudioChannels: Int,
+    freeBytes: Long,
 ) {
     val hevcOk = ExportSheetModel.hevcAvailable(facts)
     val preset = ExportPreset.of(settings, hevcOk)
+    val intra = ExportSheetModel.intraCodec(settings.codec)
     Column(Modifier.fillMaxWidth()) {
         if (tab == ExportSheetState.Tab.MP4 && plan != null && subject != null) {
-            Summary(plan, subject, rate)
+            Summary(plan, subject, rate, freeBytes)
             for (issue in plan.issues) IssueBand(issue, settings, onSettings, onUseResolution)
             HorizontalDivider(Modifier.padding(top = 4.dp))
         }
-        val rows = ExportSheetState.mainRows(encodedSource)
+        val rows = ExportSheetState.mainRows(encodedSource, settings.codec)
         for (row in rows) {
             // The MP4 settings need a usable plan; the Format row is always there (unless encoded).
             val mp4 = tab == ExportSheetState.Tab.MP4
@@ -275,12 +288,23 @@ private fun MainList(
                     value = ExportText.codec(settings.codec.mime),
                     onClick = { onOpen(ExportPage.CODEC) },
                 )
+                // (WP 8.4) The ProRes profile is its quality: a main row, right under the codec.
+                ExportSheetState.Row.PROFILE -> SettingRow(
+                    label = stringResource(R.string.export_profile),
+                    value = profileText(settings),
+                    onClick = { onOpen(ExportPage.PROFILE) },
+                )
                 ExportSheetState.Row.BIT_DEPTH -> SettingRow(
                     label = stringResource(R.string.export_bit_depth),
-                    value = "${settings.bitDepth}-bit",
+                    // (WP 8.4) ProRes / APV files are always 10-bit; the row says so (no choice).
+                    value = if (intra) "10-bit" else "${settings.bitDepth}-bit",
                     // An encoded clip develops on the CPU: 10-bit cannot happen, and the row says why.
-                    supporting = if (encodedSource) stringResource(R.string.export_bit_depth_encoded_reason) else null,
-                    enabled = !encodedSource,
+                    supporting = when {
+                        intra -> stringResource(R.string.export_bit_depth_intra_reason)
+                        encodedSource -> stringResource(R.string.export_bit_depth_encoded_reason)
+                        else -> null
+                    },
+                    enabled = !encodedSource && !intra,
                     onClick = { onOpen(ExportPage.BIT_DEPTH) },
                 )
                 ExportSheetState.Row.DYNAMIC_RANGE -> if (subject != null) SettingRow(
@@ -322,7 +346,7 @@ private fun MainList(
                 )
             }
             if (advanced && subject != null) {
-                for (row in ExportSheetState.advancedRows()) {
+                for (row in ExportSheetState.advancedRows(settings.codec)) {
                     when (row) {
                         ExportSheetState.Row.BITRATE -> SettingRow(
                             stringResource(R.string.export_bitrate),
@@ -384,8 +408,17 @@ private fun MainList(
 
 /** The summary: two lines, from the plan (the card's compressed form). */
 @Composable
-private fun Summary(plan: ExportPlan, subject: ExportSheetModel.Subject, rate: ExportSheetModel.Rate?) {
-    val size = if (subject.durationSec > 0.0) ExportText.megabytes(plan.estimatedBytes(subject.durationSec)) else null
+private fun Summary(plan: ExportPlan, subject: ExportSheetModel.Subject, rate: ExportSheetModel.Rate?, freeBytes: Long) {
+    val bytes = if (subject.durationSec > 0.0) plan.estimatedBytes(subject.durationSec) else null
+    val size = bytes?.let { ExportText.megabytes(it) }
+    // (WP 8.4) ProRes / APV: the size per minute of footage, and the free-space warning (estimate x 1.1).
+    val intra = ExportSheetModel.intraCodec(plan.effective.codec)
+    val perMinute = if (intra) {
+        stringResource(R.string.export_gb_per_minute, String.format(Locale.ROOT, "%.2f", ExportSheetModel.gbPerMinute(plan)))
+    } else {
+        null
+    }
+    val lowSpace = intra && bytes != null && freeBytes >= 0L && ProResRates.lowSpace(freeBytes, bytes)
     val secs = ExportSheetModel.estimatedSeconds(subject, rate)
     val time = when {
         size == null -> stringResource(R.string.export_estimate_unknown)
@@ -413,6 +446,23 @@ private fun Summary(plan: ExportPlan, subject: ExportSheetModel.Subject, rate: E
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),
         )
+        if (perMinute != null) {
+            Text(
+                perMinute,
+                style = MaterialTheme.typography.bodySmall.merge(Tnum),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        if (lowSpace && size != null) {
+            Text(
+                stringResource(R.string.export_low_space, size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
 
@@ -571,6 +621,8 @@ private fun SubPage(
     onDone: () -> Unit,
     clipAudioRate: Int,
     clipAudioChannels: Int,
+    codecs: List<ExportCodec>,
+    apvBadge: ExportSheetModel.ApvBadge,
 ) {
     val hevcOk = ExportSheetModel.hevcAvailable(facts)
     val preset = ExportPreset.of(settings, hevcOk)
@@ -696,15 +748,27 @@ private fun SubPage(
             }
         }
         ExportPage.CODEC -> PageFrame(stringResource(R.string.export_codec), stringResource(R.string.export_help_codec), onBack) {
-            // (WP 8.2 / 8.3) ProRes and APV join this list with the sheet integration (WP 8.4), not before.
-            for (c in ExportCodec.entries.filter { it != ExportCodec.PRORES && it != ExportCodec.APV }) {
-                val ok = c == ExportCodec.AVC || hevcOk
+            // (WP 8.4) H.264 · HEVC · ProRes (.mov, when this build has the encoder) · APV (.mp4, API 36+,
+            // badged with the encoder trial's verdict).
+            for (c in codecs) {
+                val ok = when (c) {
+                    ExportCodec.AVC, ExportCodec.PRORES -> true
+                    ExportCodec.HEVC -> hevcOk
+                    ExportCodec.APV -> ExportSheetModel.apvSelectable(apvBadge)
+                }
                 val hint = when {
+                    c == ExportCodec.APV -> stringResource(R.string.export_codec_apv_hint) + " · " + stringResource(apvBadgeName(apvBadge))
                     !ok -> unavailable
                     c == ExportCodec.AVC -> stringResource(R.string.export_codec_avc_hint)
+                    c == ExportCodec.PRORES -> stringResource(R.string.export_codec_prores_hint)
                     else -> stringResource(R.string.export_codec_hevc_hint)
                 }
-                OptionRow(ExportText.codec(c.mime), hint, selected = settings.codec == c, enabled = ok) {
+                val title = when (c) {
+                    ExportCodec.PRORES -> ExportText.codec(c.mime) + " (.mov)"
+                    ExportCodec.APV -> ExportText.codec(c.mime) + " (.mp4)"
+                    else -> ExportText.codec(c.mime)
+                }
+                OptionRow(title, hint, selected = settings.codec == c, enabled = ok) {
                     apply(settings.copy(codec = c, profile = null))
                 }
             }
@@ -740,6 +804,9 @@ private fun SubPage(
                     range == ExportDynamicRange.SDR -> stringResource(R.string.export_dynamic_range_sdr_hint)
                     range == ExportDynamicRange.HLG && gateOpen -> stringResource(R.string.export_dynamic_range_hlg_hint)
                     range == ExportDynamicRange.HDR10 && gateOpen -> stringResource(R.string.export_dynamic_range_hdr10_hint)
+                    // (WP 8.4) ProRes / APV HDR rides the timeline's 16-bit delivery frame (the project's
+                    // HLG / PQ delivery); a clip export of them is SDR, and the row says where HDR comes from.
+                    ExportSheetModel.intraCodec(settings.codec) -> stringResource(R.string.export_dynamic_range_intra_hint)
                     // The honest "not available" state: the wall text (the
                     // row shows WHY the choice is off, exactly as bit depth's).
                     else -> stringResource(R.string.export_dynamic_range_unavailable)
@@ -751,22 +818,12 @@ private fun SubPage(
                     selected = settings.dynamicRange == range,
                     enabled = enabled,
                 ) {
-                    when (range) {
-                        ExportDynamicRange.SDR -> apply(settings.copy(dynamicRange = range))
-                        // HLG and HDR10 ARE HEVC Main10 10-bit jobs: the pick moves the codec
-                        // and depth with it (the plan's own pinned fold) and resets the
-                        // profile — the CODEC/BIT_DEPTH rows above re-render from the same
-                        // settings, so the sheet never disagrees with what the plan will
-                        // resolve.
-                        else -> apply(
-                            settings.copy(
-                                dynamicRange = range,
-                                codec = ExportCodec.HEVC,
-                                bitDepth = 10,
-                                profile = null,
-                            ),
-                        )
-                    }
+                    // HLG and HDR10 on H.264 / HEVC ARE HEVC Main10 10-bit jobs: the pick moves the
+                    // codec and depth with it and resets the profile. (WP 8.4) ProRes / APV keep their
+                    // codec (always 10-bit, they carry HLG / PQ themselves). One fold for both, the
+                    // timeline delivery's own (HdrDelivery.settingsFor), so the CODEC / BIT_DEPTH rows
+                    // never disagree with what the plan will resolve.
+                    apply(ExportSheetModel.withRange(settings, range))
                 }
             }
             // (feat-hdr10-export) The HDR10 warning the brief's §7 text
@@ -825,7 +882,7 @@ private fun SubPage(
                 OptionRow(
                     if (p == null) stringResource(R.string.export_auto) else ExportSheetModel.profileName(settings.codec, p),
                     null,
-                    selected = settings.profile == p,
+                    selected = ExportSheetModel.profileSelected(settings, p),
                     enabled = true,
                 ) { apply(settings.copy(profile = p)) }
             }
@@ -1095,8 +1152,20 @@ private fun keyframeName(k: KeyframeInterval): String = when (k) {
 }
 
 @Composable
-private fun profileText(s: ExportSettings): String =
-    s.profile?.let { ExportSheetModel.profileName(s.codec, it) } ?: stringResource(R.string.export_auto)
+private fun profileText(s: ExportSettings): String = when {
+    s.profile != null -> ExportSheetModel.profileName(s.codec, s.profile)
+    // (WP 8.4) A ProRes job without a pick IS 422 HQ (the planner's default): say so, not "Auto".
+    s.codec == ExportCodec.PRORES -> ProResProfile.DEFAULT.label
+    else -> stringResource(R.string.export_auto)
+}
+
+/** (WP 8.4) The APV option's badge text. */
+private fun apvBadgeName(b: ExportSheetModel.ApvBadge): Int = when (b) {
+    ExportSheetModel.ApvBadge.CHECKING -> R.string.export_codec_apv_checking
+    ExportSheetModel.ApvBadge.HARDWARE -> R.string.export_codec_apv_hardware
+    ExportSheetModel.ApvBadge.SOFTWARE -> R.string.export_codec_apv_software
+    ExportSheetModel.ApvBadge.UNAVAILABLE -> R.string.export_codec_apv_unavailable
+}
 
 /** The loudness row's value: "Off" or "−14 LUFS" (the number is Locale.ROOT). */
 @Composable

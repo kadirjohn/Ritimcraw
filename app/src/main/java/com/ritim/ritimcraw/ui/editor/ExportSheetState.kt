@@ -1,6 +1,8 @@
 package com.ritim.ritimcraw.ui.editor
 
+import com.ritim.ritimcraw.export.ExportCodec
 import com.ritim.ritimcraw.export.ExportPlan
+import com.ritim.ritimcraw.export.ExportSheetModel
 import com.ritim.ritimcraw.export.ExportResolution
 import com.ritim.ritimcraw.export.ExportText
 import com.ritim.ritimcraw.export.TargetFps
@@ -93,19 +95,30 @@ internal object ExportSheetState {
      * "shows why" rule as bit depth), never hidden: the row IS the SDR/HLG
      * choice and the user must see SDR is what they get.
      */
-    fun mainRows(encodedSource: Boolean): List<Row> = buildList {
+    fun mainRows(encodedSource: Boolean, codec: ExportCodec = ExportCodec.AVC): List<Row> = buildList {
         if (!encodedSource) add(Row.FORMAT)
         add(Row.PRESET)
         add(Row.RESOLUTION)
         add(Row.FRAME_RATE)
         add(Row.CODEC)
+        // (WP 8.4) ProRes quality IS its profile (LT / 422 / 422 HQ / 4444): a main row, under the codec.
+        if (codec == ExportCodec.PRORES) add(Row.PROFILE)
         add(Row.BIT_DEPTH)
         add(Row.DYNAMIC_RANGE)
     }
 
     /** The rows under the collapsed Advanced section, in order. */
-    fun advancedRows(): List<Row> =
-        listOf(Row.BITRATE, Row.RATE_MODE, Row.KEYFRAME, Row.PROFILE, Row.AUDIO, Row.LOUDNESS, Row.AUDIO_FORMAT)
+    fun advancedRows(codec: ExportCodec = ExportCodec.AVC): List<Row> =
+        listOf(Row.BITRATE, Row.RATE_MODE, Row.KEYFRAME, Row.PROFILE, Row.AUDIO, Row.LOUDNESS, Row.AUDIO_FORMAT).filter {
+            when (it) {
+                // (WP 8.4) ProRes / APV: no bitrate controls (the profile sets the rate, all-intra), no
+                // profile here (ProRes has its main row, APV's follows the range).
+                Row.BITRATE, Row.RATE_MODE, Row.KEYFRAME, Row.PROFILE -> ExportSheetModel.bitrateControlsVisible(codec)
+                // ProRes audio is PCM 24-bit: no AAC bitrate to pick.
+                Row.AUDIO -> codec != ExportCodec.PRORES
+                else -> true
+            }
+        }
 
     /**
      * (E5, night D2) The loudness row's value number: null for a null
@@ -193,7 +206,7 @@ internal object ExportSheetState {
      * The numbers come from the plan, not from the request.
      */
     fun compactSummaryLine(plan: ExportPlan, sizeText: String?): String = buildString {
-        append("MP4 · ").append(size(plan.width, plan.height))
+        append(if (plan.mime == ExportCodec.PRORES.mime) "MOV · " else "MP4 · ").append(size(plan.width, plan.height))
         append(" · ").append(fpsText(plan.fps)).append(" fps")
         append(" · ").append(ExportText.codec(plan.mime)).append(' ').append(plan.bitDepth).append("-bit")
         if (sizeText != null) append(" · ≈ ").append(sizeText)
