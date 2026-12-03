@@ -190,6 +190,17 @@ object GpuParityRules {
 
     fun skippedCompositorLine(reason: String): String = "compositor parity: skipped ($reason)"
 
+    /**
+     * WP 6.4: the DCP develop parity line (DcpParity: the GPU develop chain with a DCP profile vs
+     * developCpu with Grade::dcp, 8-bit codes). Same numbers as the other legs; its verdict is
+     * [runtimeVerdict].
+     */
+    fun dcpParityLine(p: GlesParityResult): String =
+        "dcp parity: ran=${bit(p.ran)} maxDiffLsb=${p.maxDiffLsb}" +
+            " mismatch=${p.mismatchCount} samples=${p.samples}"
+
+    fun skippedDcpLine(reason: String): String = "dcp parity: skipped ($reason)"
+
     fun verdictLine(v: ParityVerdict): String =
         "verdict: ${v.status.name} (${v.reason})"
 

@@ -1564,6 +1564,224 @@ precision highp int;
             kDevelopTailHelpers + "\n" + kDevelopMainHead +
             kDevelopPreBody + kDevelopPointwiseBody + kDevelopTailBody
 
+    // ---- DCP camera profile (feature-expansion WP 6.4) -----------------------
+    //
+    // The GPU twin of rawedit::applyDcpCameraToWorking (core/src/Dcp.cpp,
+    // WP 6.3): camera RGB -> linear ProPhoto -> HueSatMap -> x evGain ->
+    // [LookTable] -> [ToneCurve] -> working (linear Rec.709, the space stage
+    // 6 has always produced). It rides the two passes that end in the camera
+    // matrix — DEVELOP_FRAGMENT_PRE and RECOVERY_COMPOSITE — and runs only
+    // when uDcpOn == 1; the session then uploads uHasProfile = 0 (stage 6 is
+    // replaced) and uWbManual = 0 (stages 16-17 are skipped: the user's white
+    // went into the profile solve). With uDcpOn == 0 both passes run today's
+    // text unchanged. The fused parity pass (DEVELOP_FRAGMENT) does NOT carry
+    // the block: the frozen harness keeps its device-proven text.
+    //
+    // Both passes see white-balanced camera RGB (x uWb); the session folds
+    // the as-shot neutral back into the matrix columns (the CPU's recovery
+    // fold, Develop.cpp), so the profile sees un-balanced camera RGB.
+    //
+    // Texture layout (rawedit::dcpGpuPack*, core/include/rawedit/Dcp.h, the
+    // one source of the coordinate constants below — DcpShaderTest locks the
+    // pair): HSV tables as RGBA16F 3D textures, width hueDiv + 1 (the hue-0
+    // column copied after the last one), height satDiv, depth valDiv,
+    // GL_LINEAR + CLAMP_TO_EDGE, sampled on texel centres so the hardware
+    // trilinear weights are the CPU's fractions, the hue seam included. The
+    // tone LUT as R32F, DCP_TONE_ROW_WIDTH texels wide, texelFetch +
+    // in-shader interpolation (applyRgbTone verbatim). All three samplers are
+    // sampler3D on the 3D targets of units 2/4/6 — targets no other pass
+    // uses, in programs where those units carry no other sampler — so the
+    // chain's 16-unit budget is untouched.
+
+    /** rawedit::kDcpGpuHuePad (core/include/rawedit/Dcp.h). */
+    const val DCP_HUE_PAD: Int = 1
+
+    /** rawedit::kDcpGpuTexelCenter (core/include/rawedit/Dcp.h). */
+    const val DCP_TEXEL_CENTER: Float = 0.5f
+
+    /** rawedit::kDcpGpuToneRowWidth (core/include/rawedit/Dcp.h). */
+    const val DCP_TONE_ROW_WIDTH: Int = 64
+
+    /** DCP_BLOCK: the profile uniforms, samplers and the shared layout constants. */
+    private const val kDcpBlock: String = """// DCP_BLOCK - DNG camera profile (rawedit::applyDcpCameraToWorking twin).
+uniform int uDcpOn;                  // 1 = a DCP profile replaces stage 6; 0 = today's path
+uniform mat3 uDcpCamToProPhoto;      // camera -> linear ProPhoto, row-major uploaded with transpose=GL_TRUE; columns x asShotNeutral
+uniform mat3 uDcpProPhotoToWorking;  // linear ProPhoto -> working (linear Rec.709), row-major uploaded with transpose=GL_TRUE
+uniform float uDcpEvGain;            // 2^BaselineExposureOffset; 1.0 = off
+uniform int uDcpFlags;               // bit 0 HueSatMap, bit 1 LookTable, bit 2 ToneCurve
+uniform ivec3 uDcpHsDims;            // HueSatMap (hueDiv, satDiv, valDiv)
+uniform int uDcpHsEncoding;          // HueSatMap value axis: 0 linear, 1 sRGB
+uniform ivec3 uDcpLookDims;          // LookTable (hueDiv, satDiv, valDiv)
+uniform int uDcpLookEncoding;        // LookTable value axis: 0 linear, 1 sRGB
+uniform int uDcpToneSize;            // tone LUT entries (rawedit::kDcpToneLutSize)
+uniform highp sampler3D uHueSat;     // RGBA16F hue-padded HueSatMap, unit 2 (3D target), GL_LINEAR
+uniform highp sampler3D uLook;       // RGBA16F hue-padded LookTable, unit 4 (3D target), GL_LINEAR
+uniform highp sampler3D uToneLut;    // R32F tone LUT rows, depth 1, texelFetch; unit 6 (3D target)
+const int kDcpHuePad = ${DCP_HUE_PAD};          // rawedit::kDcpGpuHuePad
+const float kDcpTexelCenter = ${DCP_TEXEL_CENTER};  // rawedit::kDcpGpuTexelCenter
+const int kDcpToneRow = ${DCP_TONE_ROW_WIDTH};        // rawedit::kDcpGpuToneRowWidth
+"""
+
+    /** The DCP helpers: SDK HSV, the coordinate formula, the table and tone stages. */
+    private const val kDcpHelpers: String = """// DCP: the SDK HSV (h in [0,6), s = (max-min)/max, v = max) - core/src/Dcp.cpp rgbToHsv/hsvToRgb.
+void dcpRgbToHsv(vec3 c, out float h, out float s, out float v) {
+    v = max(c.r, max(c.g, c.b));
+    float gap = v - min(c.r, min(c.g, c.b));
+    if (gap > 0.0) {
+        if (c.r == v) {
+            h = (c.g - c.b) / gap;
+            if (h < 0.0) h += 6.0;
+        } else if (c.g == v) {
+            h = 2.0 + (c.b - c.r) / gap;
+        } else {
+            h = 4.0 + (c.r - c.g) / gap;
+        }
+        s = gap / v;
+    } else {
+        h = 0.0;
+        s = 0.0;
+    }
+}
+
+vec3 dcpHsvToRgb(float h, float s, float v) {
+    if (!(s > 0.0)) return vec3(v);
+    if (h < 0.0) h += 6.0;
+    if (h >= 6.0) h -= 6.0;
+    int i = clamp(int(h), 0, 5);
+    float f = h - float(i);
+    float p = v * (1.0 - s);
+    float q = v * (1.0 - s * f);
+    float t = v * (1.0 - s * (1.0 - f));
+    if (i == 0) return vec3(v, t, p);
+    if (i == 1) return vec3(q, v, p);
+    if (i == 2) return vec3(p, v, t);
+    if (i == 3) return vec3(p, q, v);
+    if (i == 4) return vec3(t, p, v);
+    return vec3(v, p, q);
+}
+
+float dcpSrgbEncode(float x) {
+    return x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+float dcpSrgbDecode(float x) {
+    return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+}
+
+// The texture coordinate of a table position: rawedit::dcpGpuHsvCoord, the
+// same formula - texel centres of the hue-padded layout.
+vec3 dcpHsvCoord(ivec3 dims, float h, float sLook, float vLook) {
+    float hScale = dims.x < 2 ? 0.0 : float(dims.x) * (1.0 / 6.0);
+    float hS = h * hScale;
+    float sS = sLook * float(dims.y - 1);
+    float vS = dims.z > 1 ? vLook * float(dims.z - 1) : 0.0;
+    return vec3((hS + kDcpTexelCenter) / float(dims.x + kDcpHuePad),
+                (sS + kDcpTexelCenter) / float(dims.y),
+                (vS + kDcpTexelCenter) / float(dims.z));
+}
+
+// rawedit::applyHueSatMapProPhoto for one pixel (V > 1 kept: looked up at
+// min(V, 1), scaled linearly). which: 0 = HueSatMap, 1 = LookTable.
+vec3 dcpHsvMap(vec3 c, int which) {
+    ivec3 dims = which == 0 ? uDcpHsDims : uDcpLookDims;
+    int enc = which == 0 ? uDcpHsEncoding : uDcpLookEncoding;
+    float h;
+    float s;
+    float v;
+    dcpRgbToHsv(c, h, s, v);
+    if (!(v > 0.0)) return c;
+    bool encoded = dims.z > 1 && enc == 1;
+    float sLook = min(s, 1.0);
+    float vLin = min(v, 1.0);
+    float vLook = encoded ? dcpSrgbEncode(vLin) : vLin;
+    vec3 uvw = dcpHsvCoord(dims, h, sLook, vLook);
+    vec3 e = which == 0 ? textureLod(uHueSat, uvw, 0.0).rgb : textureLod(uLook, uvw, 0.0).rgb;
+    h += e.x * (6.0 / 360.0);
+    s = min(s * e.y, max(s, 1.0));
+    if (v <= 1.0 && encoded) {
+        v = dcpSrgbDecode(clamp(vLook * e.z, 0.0, 1.0));
+    } else {
+        v *= e.z;
+    }
+    return dcpHsvToRgb(h, s, v);
+}
+
+// rawedit::applyRgbTone's table: input clamped [0,1], linear between entries.
+float dcpToneTable(float x) {
+    float n = float(uDcpToneSize - 1);
+    x = clamp(x, 0.0, 1.0) * n;
+    int i = min(int(x), uDcpToneSize - 2);
+    float f = x - float(i);
+    int j = i + 1;
+    float a = texelFetch(uToneLut, ivec3(i % kDcpToneRow, i / kDcpToneRow, 0), 0).r;
+    float b = texelFetch(uToneLut, ivec3(j % kDcpToneRow, j / kDcpToneRow, 0), 0).r;
+    return a * (1.0 - f) + b * f;
+}
+
+// (hi, mid, lo) -> (oh, om, ol): the ends through the curve, the middle keeps its relative position.
+vec3 dcpToneTri(float hi, float mid, float lo) {
+    float oh = dcpToneTable(hi);
+    float ol = dcpToneTable(lo);
+    return vec3(oh, ol + (oh - ol) * (mid - lo) / (hi - lo), ol);
+}
+
+// rawedit::applyRgbTone (RefBaselineRGBTone), the CPU's branch order.
+vec3 dcpTone(vec3 c) {
+    float r = c.r;
+    float g = c.g;
+    float b = c.b;
+    vec3 t;
+    if (r >= g) {
+        if (g > b) {
+            t = dcpToneTri(r, g, b);
+            return vec3(t.x, t.y, t.z);
+        } else if (b > r) {
+            t = dcpToneTri(b, r, g);
+            return vec3(t.y, t.z, t.x);
+        } else if (b > g) {
+            t = dcpToneTri(r, b, g);
+            return vec3(t.x, t.z, t.y);
+        }
+        float gg = dcpToneTable(g);
+        return vec3(dcpToneTable(r), gg, gg);
+    }
+    if (r >= b) {
+        t = dcpToneTri(g, r, b);
+        return vec3(t.y, t.x, t.z);
+    }
+    if (b > g) {
+        t = dcpToneTri(b, g, r);
+        return vec3(t.z, t.y, t.x);
+    }
+    t = dcpToneTri(g, b, r);
+    return vec3(t.z, t.x, t.y);
+}
+
+// rawedit::applyDcpCameraToWorking for one pixel (CPU order).
+vec3 dcpCameraToWorking(vec3 cam) {
+    vec3 p = uDcpCamToProPhoto * cam;
+    if ((uDcpFlags & 1) != 0) p = dcpHsvMap(p, 0);
+    p *= uDcpEvGain;
+    if ((uDcpFlags & 2) != 0) p = dcpHsvMap(p, 1);
+    if ((uDcpFlags & 4) != 0) p = dcpTone(p);
+    return uDcpProPhotoToWorking * p;
+}
+"""
+
+    /** PRE's DCP application: after the (gated-off) stage-6 matrix, before the write. */
+    private const val kDcpApplyPre: String = """    // DCP_BLOCK: replaces stage 6 (the session uploads uHasProfile = 0 while uDcpOn = 1).
+    if (uDcpOn == 1) {
+        c = dcpCameraToWorking(c);
+    }
+"""
+
+    /** RECOVERY_COMPOSITE's DCP application: the same, on the recovered pixel. */
+    private const val kDcpApplyComposite: String = """    // DCP_BLOCK: replaces the camera matrix (uHasProfile = 0 while uDcpOn = 1).
+    if (uDcpOn == 1) {
+        v = dcpCameraToWorking(v);
+    }
+"""
+
     /**
      * The develop chain's PRE pass (the spatial-NR port's split) — stages
      * 1-6 of the CPU develop chain as a STANDALONE draw: reads the RAW CFA
@@ -1589,9 +1807,10 @@ precision highp int;
      */
     const val DEVELOP_FRAGMENT_PRE: String =
         "#version 300 es\n\n" + kDevelopPreBanner + "\n" +
-            kDevelopPreUniforms + "\n" + kDevelopOutDecl + "\n" +
-            kDevelopPreHelpers + "\n" + kDevelopMainHead +
-            kDevelopPreBody + kDevelopWriteOut
+            kDevelopPreUniforms + kDcpBlock + "\n" + kDevelopOutDecl + "\n" +
+            kDevelopPreHelpers + "\n" + kDcpHelpers + "\n" + kDevelopMainHead +
+            kDevelopPreBody + kDcpApplyPre + kDevelopWriteOut
+
 
     // ---- Highlight RECOVERY passes (docs/HIGHLIGHT_RECOVERY_PLAN.md) --------
     //
@@ -1778,10 +1997,10 @@ uniform highp sampler2DArray uL3;      // 512-pixel block sums, unit 15
 uniform ivec2 uSize;                   // full-resolution size
 uniform mat3 uCam2rgb;                 // camera->Rec.709 (row-major CPU matrix uploaded with transpose=GL_TRUE)
 uniform int uHasProfile;               // 1 = apply uCam2rgb
-
+""" + kDcpBlock + """
 out vec4 oCol;
 
-""" + kRecoveryPairTerm + """
+""" + kRecoveryPairTerm + kDcpHelpers + """
 // The 3x3 block neighbourhood sum around pixel g's block, clipped to the
 // grid (the CPU's blockNeighbourhoodSums): (W, A, B) of the ordered pair.
 vec3 nbSum(highp sampler2DArray s, ivec2 g, int blk, int layer) {
@@ -1858,7 +2077,7 @@ void main() {
     if (uHasProfile == 1) {
         v = uCam2rgb * v;
     }
-    oCol = vec4(v, 1.0);
+""" + kDcpApplyComposite + """    oCol = vec4(v, 1.0);
 }
 """
 

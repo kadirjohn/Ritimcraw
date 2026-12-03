@@ -42,6 +42,7 @@
 // it runs is the math Measure already proved on device.
 
 #include "GpuDevelopPipeline.h"
+#include <rawedit/Dcp.h>
 #include <rawedit/OpenDrt.h>
 #include <rawedit/OpenDrtAsync.h>
 #include <mutex>
@@ -608,6 +609,139 @@ struct GpuDevelopPipeline::Impl {
     // own rule), and the cache fields below decide whether an upload is
     // needed.
     GLuint lutTex = 0;
+
+    // ---- WP 6.4: the DCP block (PRE + recovery composite) ----------------
+    // Uniform locations per program; on < 0 = the program carries no DCP
+    // block (a request with a profile then fails honestly). The tables ride
+    // the 3D targets of units 2 (HueSatMap), 4 (LookTable), 6 (tone LUT):
+    // targets no other pass binds, units no other sampler of those two
+    // programs uses (the 16-unit budget is full: 0-6 chain, 7-10 node LUTs,
+    // 11 the DRT table, 12-15 the recovery levels).
+    struct DcpLocs {
+        GLint on = -1, cam = -1, work = -1, gain = -1, flags = -1, hsDims = -1, hsEnc = -1,
+              lookDims = -1, lookEnc = -1, toneSize = -1, hueSat = -1, look = -1, tone = -1;
+    };
+    DcpLocs preDcp, compDcp;
+    GLuint dcpHueSatTex = 0, dcpLookTex = 0, dcpToneTex = 0;
+    const rawedit::DcpRenderParams* dcpUploaded = nullptr;  // the params in the three textures
+    std::shared_ptr<const rawedit::DcpRenderParams> dcpHold;  // keeps [dcpUploaded] alive
+    int dcpFlags = 0;  // bit 0 HueSatMap, 1 LookTable, 2 tone (the packers' non-empty verdicts)
+    static constexpr int kDcpHueSatUnit = 2;
+    static constexpr int kDcpLookUnit = 4;
+    static constexpr int kDcpToneUnit = 6;
+
+    // Looks the DCP uniforms up on [prog] (current) and pins the sampler units.
+    void lookupDcp(GLuint prog, DcpLocs* l) {
+        l->on = glGetUniformLocation(prog, "uDcpOn");
+        l->cam = glGetUniformLocation(prog, "uDcpCamToProPhoto");
+        l->work = glGetUniformLocation(prog, "uDcpProPhotoToWorking");
+        l->gain = glGetUniformLocation(prog, "uDcpEvGain");
+        l->flags = glGetUniformLocation(prog, "uDcpFlags");
+        l->hsDims = glGetUniformLocation(prog, "uDcpHsDims");
+        l->hsEnc = glGetUniformLocation(prog, "uDcpHsEncoding");
+        l->lookDims = glGetUniformLocation(prog, "uDcpLookDims");
+        l->lookEnc = glGetUniformLocation(prog, "uDcpLookEncoding");
+        l->toneSize = glGetUniformLocation(prog, "uDcpToneSize");
+        l->hueSat = glGetUniformLocation(prog, "uHueSat");
+        l->look = glGetUniformLocation(prog, "uLook");
+        l->tone = glGetUniformLocation(prog, "uToneLut");
+        // Pinned even when no profile is ever set: a sampler left on unit 0
+        // would share it with uCfa's usampler2D (an ES draw-time error).
+        if (l->hueSat >= 0) glUniform1i(l->hueSat, kDcpHueSatUnit);
+        if (l->look >= 0) glUniform1i(l->look, kDcpLookUnit);
+        if (l->tone >= 0) glUniform1i(l->tone, kDcpToneUnit);
+        if (l->on >= 0) glUniform1i(l->on, 0);
+    }
+
+    // Uploads [d]'s tables when the params changed (pointer identity; the
+    // cache hands out one immutable object per solve) and binds the three
+    // textures on their units' 3D targets. The active unit is restored.
+    bool bindDcpTables(const std::shared_ptr<const rawedit::DcpRenderParams>& d, std::string* detail) {
+        GLint active = GL_TEXTURE0;
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        const bool fresh = d.get() != dcpUploaded;
+        auto one = [&](GLuint* tex, int unit, const rawedit::DcpGpuTexture& t, bool rgba) {
+            glActiveTexture(GL_TEXTURE0 + unit);
+            if (*tex == 0) glGenTextures(1, tex);
+            glBindTexture(GL_TEXTURE_3D, *tex);
+            if (!fresh) return;
+            // RGBA16F is filterable in ES 3.0 (the hardware trilinear the
+            // layout is built for); R32F is not, so the tone LUT is NEAREST
+            // (texelFetch reads it; a LINEAR filter would make it incomplete).
+            const GLint filter = rgba ? GL_LINEAR : GL_NEAREST;
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, filter);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, filter);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            static const float kDummy[4] = {0.0f, 1.0f, 1.0f, 0.0f};  // identity entry (flag bit off anyway)
+            const bool empty = t.empty();
+            glTexImage3D(GL_TEXTURE_3D, 0, rgba ? GL_RGBA16F : GL_R32F,
+                         empty ? 1 : t.width, empty ? 1 : t.height, empty ? 1 : t.depth, 0,
+                         rgba ? GL_RGBA : GL_RED, GL_FLOAT, empty ? kDummy : t.texels.data());
+        };
+        int flags = dcpFlags;
+        if (fresh) {
+            const rawedit::DcpGpuTexture hs = rawedit::dcpGpuPackHsvTable(d->hueSat);
+            const rawedit::DcpGpuTexture lk = rawedit::dcpGpuPackHsvTable(d->look);
+            const rawedit::DcpGpuTexture tn = rawedit::dcpGpuPackToneLut(d->toneLut);
+            one(&dcpHueSatTex, kDcpHueSatUnit, hs, true);
+            one(&dcpLookTex, kDcpLookUnit, lk, true);
+            one(&dcpToneTex, kDcpToneUnit, tn, false);
+            flags = (hs.empty() ? 0 : 1) | (lk.empty() ? 0 : 2) | (tn.empty() ? 0 : 4);
+        } else {
+            const rawedit::DcpGpuTexture none;
+            one(&dcpHueSatTex, kDcpHueSatUnit, none, true);
+            one(&dcpLookTex, kDcpLookUnit, none, true);
+            one(&dcpToneTex, kDcpToneUnit, none, false);
+        }
+        glActiveTexture(static_cast<GLenum>(active));
+        if (glErrorAfter("dcp tables", detail) != GL_NO_ERROR) {
+            dcpUploaded = nullptr;
+            dcpHold.reset();
+            return false;
+        }
+        dcpUploaded = d.get();
+        dcpHold = d;
+        dcpFlags = flags;
+        return true;
+    }
+
+    // Sets [l]'s DCP uniforms for [req] on the CURRENT program (PRE or the
+    // recovery composite). No profile: uDcpOn = 0 and nothing else.
+    bool setDcpUniforms(const DcpLocs& l, const DevelopFrameRequest& req, std::string* detail) {
+        if (req.dcp == nullptr) {
+            if (l.on >= 0) glUniform1i(l.on, 0);
+            return true;
+        }
+        if (l.on < 0) {
+            *detail = "dcp: the pass carries no DCP block (shader-contract)";
+            return false;
+        }
+        const rawedit::DcpRenderParams& d = *req.dcp;
+        // Both passes see white-balanced camera RGB (x uWb): fold the as-shot
+        // neutral back into the columns — developCpu's recovery fold, so the
+        // profile sees un-balanced camera RGB like the CPU chain.
+        float m[9];
+        for (int i = 0; i < 9; ++i) m[i] = d.cameraToProPhoto[i];
+        for (int c = 0; c < 3; ++c) {
+            const float n = req.meta->asShotNeutral[c] > 0.0f ? req.meta->asShotNeutral[c] : 1.0f;
+            m[c] *= n;
+            m[3 + c] *= n;
+            m[6 + c] *= n;
+        }
+        glUniform1i(l.on, 1);
+        glUniformMatrix3fv(l.cam, 1, GL_TRUE, m);
+        glUniformMatrix3fv(l.work, 1, GL_TRUE, d.proPhotoToWorking);
+        glUniform1f(l.gain, d.exposureGain);
+        glUniform1i(l.flags, dcpFlags);
+        glUniform3i(l.hsDims, d.hueSat.hueDiv, d.hueSat.satDiv, std::max(d.hueSat.valDiv, 1));
+        glUniform1i(l.hsEnc, d.hueSat.encoding);
+        glUniform3i(l.lookDims, d.look.hueDiv, d.look.satDiv, std::max(d.look.valDiv, 1));
+        glUniform1i(l.lookEnc, d.look.encoding);
+        glUniform1i(l.toneSize, static_cast<GLint>(d.toneLut.size()));
+        return true;
+    }
     // The LUT revision cache: [lutUploadedPath] is the path whose table is
     // CURRENTLY in [lutTex] ("" = the dummy is bound); [lutParsedPath]/
     // [lutParsed] hold the last parse (kept so a strength step across 0
@@ -1103,6 +1237,7 @@ bool GpuDevelopPipeline::Impl::init(
     glUseProgram(preProgram);
     glUniform1i(cfaLoc, 0);      // CFA: GL_TEXTURE0
     glUniform1i(shadingLoc, 3);  // shading: GL_TEXTURE3
+    lookupDcp(preProgram, &preDcp);  // WP 6.4: DCP samplers on units 2/4/6 (3D targets)
     glUseProgram(postProgram);
     glUniform1i(postSrcLoc, 1); // post source: GL_TEXTURE1 (the chain's
                                 // intermediate, rebound per frame)
@@ -1411,14 +1546,17 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     };
     // Stage 6's matrix (the documented buildCameraToRec709 copy).
     float cam2rgb[9];
-    const bool hasProfile = buildCameraToRec709(*req.meta, cam2rgb);
+    // WP 6.4: a DCP profile replaces stage 6 (the DCP_BLOCK runs instead).
+    const bool hasProfile = buildCameraToRec709(*req.meta, cam2rgb) && req.dcp == nullptr;
     // Stage 14: exposure = 2^ev (developCpu's own convention; ev==0 gives
     // exactly 1.0f, matching the CPU's neutral gate).
     const float exposure = std::pow(2.0f, req.exposureEv);
     // Stages 16/17's asShot gate: the CPU's own `if (!grade.asShot)` branch,
     // hoisted to the int uniform the shader branches on (1 = run the manual
     // temp/tint path). Same shape as the shading gate above.
-    const int wbManual = req.asShot ? 0 : 1;
+    // WP 6.4: a DCP profile skips stages 16/17 too (developCpu's own gate:
+    // the user's white went into the profile solve).
+    const int wbManual = (req.asShot || req.dcp != nullptr) ? 0 : 1;
     // Stage 19's own guard: the CPU's `if (splitShadowHue >= 0 ||
     // splitHighlightHue >= 0)` branch, hoisted to the int uniform.
     const int splitActive =
@@ -1928,6 +2066,9 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
             useHr = false;
         }
     }
+    // WP 6.4: the DCP tables (re-uploaded only when the params change). A YUV
+    // source has no camera RGB: the profile is a RAW-only stage.
+    if (!yuvIn && req.dcp != nullptr && !bindDcpTables(req.dcp, &r.detail)) return r;
     if (yuvIn) {
         // E0b-4b: pass 1 is the YUV pass, into the same texA the PRE pass fills (reduced dims).
         glUseProgram(yuvProgram);
@@ -1974,6 +2115,7 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     // transpose=GL_TRUE: row-major upload, the CPU contract.
     glUniformMatrix3fv(camLoc, 1, GL_TRUE, cam2rgb);
     glUniform1i(hasProfileLoc, hasProfile ? 1 : 0);
+    if (!setDcpUniforms(preDcp, req, &r.detail)) return r;
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (glErrorAfter("glDrawArrays(pre)", &r.detail) != GL_NO_ERROR) return r;
     if (preTiming) {
@@ -2695,6 +2837,7 @@ bool GpuDevelopPipeline::Impl::ensureRecovery(uint32_t w, uint32_t h, std::strin
         glUseProgram(recCompositeProgram);
         glUniform1i(rcSrc, 1);
         for (int k = 0; k < 4; ++k) glUniform1i(rcL[k], 12 + k);
+        lookupDcp(recCompositeProgram, &compDcp);  // WP 6.4
         glUseProgram(0);
         recoveryReady = true;
     }
@@ -2833,6 +2976,7 @@ bool GpuDevelopPipeline::Impl::recoveryDraw(const DevelopFrameRequest& req, cons
     glUniform2i(rcSize, static_cast<GLint>(w), static_cast<GLint>(h));
     glUniformMatrix3fv(rcCam, 1, GL_TRUE, cam2rgb);
     glUniform1i(rcHasProfile, hasProfile ? 1 : 0);
+    if (!setDcpUniforms(compDcp, req, detail)) return false;
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (glErrorAfter("glDrawArrays(recovery-composite)", detail) != GL_NO_ERROR) return false;
     if (timing) {
@@ -2883,6 +3027,12 @@ void GpuDevelopPipeline::Impl::teardown() {
     if (developTex != 0) { glDeleteTextures(1, &developTex); developTex = 0; }
     if (shadingTex != 0) { glDeleteTextures(1, &shadingTex); shadingTex = 0; }
     if (lutTex != 0) { glDeleteTextures(1, &lutTex); lutTex = 0; }
+    if (dcpHueSatTex != 0) { glDeleteTextures(1, &dcpHueSatTex); dcpHueSatTex = 0; }
+    if (dcpLookTex != 0) { glDeleteTextures(1, &dcpLookTex); dcpLookTex = 0; }
+    if (dcpToneTex != 0) { glDeleteTextures(1, &dcpToneTex); dcpToneTex = 0; }
+    dcpUploaded = nullptr;
+    dcpHold.reset();
+    dcpFlags = 0;
     if (cfaTex != 0) { glDeleteTextures(1, &cfaTex); cfaTex = 0; }
     if (outBuf != 0) { glDeleteBuffers(1, &outBuf); outBuf = 0; }
     if (yuvYTex != 0) { glDeleteTextures(1, &yuvYTex); yuvYTex = 0; }

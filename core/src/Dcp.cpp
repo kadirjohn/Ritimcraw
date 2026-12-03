@@ -1208,4 +1208,59 @@ void DcpRenderCache::clear() {
     entries_.clear();
 }
 
+// ===================================================================
+// GPU texture layout (WP 6.4)
+// ===================================================================
+
+DcpGpuTexture dcpGpuPackHsvTable(const HsvTable& t) {
+    DcpGpuTexture out;
+    if (t.empty() || t.satDiv < 2 || t.valDiv < 1 ||
+        t.data.size() < static_cast<size_t>(t.hueDiv) * t.satDiv * t.valDiv * 3) {
+        return out;
+    }
+    out.width = t.hueDiv + kDcpGpuHuePad;
+    out.height = t.satDiv;
+    out.depth = t.valDiv;
+    out.channels = 4;
+    out.texels.assign(static_cast<size_t>(out.width) * out.height * out.depth * 4, 0.0f);
+    for (int v = 0; v < t.valDiv; ++v) {
+        for (int s = 0; s < t.satDiv; ++s) {
+            for (int x = 0; x < out.width; ++x) {
+                const int h = x % t.hueDiv; // the pad column repeats hue 0
+                const float* e =
+                    t.data.data() + 3 * ((static_cast<size_t>(v) * t.hueDiv + h) * t.satDiv + s);
+                float* o = out.texels.data() +
+                           4 * ((static_cast<size_t>(v) * out.height + s) * out.width + x);
+                o[0] = e[0];
+                o[1] = e[1];
+                o[2] = e[2];
+            }
+        }
+    }
+    return out;
+}
+
+DcpGpuTexture dcpGpuPackToneLut(const std::vector<float>& lut) {
+    DcpGpuTexture out;
+    if (lut.size() < 2) return out;
+    out.width = kDcpGpuToneRowWidth;
+    out.height = static_cast<int>((lut.size() + kDcpGpuToneRowWidth - 1) / kDcpGpuToneRowWidth);
+    out.depth = 1;
+    out.channels = 1;
+    out.texels.assign(static_cast<size_t>(out.width) * out.height, lut.back());
+    std::copy(lut.begin(), lut.end(), out.texels.begin());
+    return out;
+}
+
+void dcpGpuHsvCoord(const HsvTable& t, float h, float sLook, float vLook, float uvw[3]) {
+    // applyHueSatMapProPhoto's scaled indices, same float expressions.
+    const float hScale = t.hueDiv < 2 ? 0.0f : t.hueDiv * (1.0f / 6.0f);
+    const float hS = h * hScale;
+    const float sS = sLook * static_cast<float>(t.satDiv - 1);
+    const float vS = t.valDiv > 1 ? vLook * static_cast<float>(t.valDiv - 1) : 0.0f;
+    uvw[0] = (hS + kDcpGpuTexelCenter) / static_cast<float>(t.hueDiv + kDcpGpuHuePad);
+    uvw[1] = (sS + kDcpGpuTexelCenter) / static_cast<float>(t.satDiv);
+    uvw[2] = (vS + kDcpGpuTexelCenter) / static_cast<float>(t.valDiv);
+}
+
 } // namespace rawedit

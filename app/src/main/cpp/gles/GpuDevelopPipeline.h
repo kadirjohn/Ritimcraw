@@ -318,6 +318,17 @@ struct DevelopFrameRequest {
     // -1 = default rule (mcrawProxyEncode ? 2 : (logBypassTail ? 0 : 1)),
     //  3 = HDR10 (BT.2020 ST.2084 PQ), 4 = HLG (BT.2020 ARIB STD-B67).
     int outputOetf = -1;
+    // feature-expansion WP 6.4: the DCP camera profile (rawedit/Dcp.h,
+    // solved once per (profile, white, options) by rawedit::DcpRenderCache —
+    // the caller, the JNI profile selection of WP 6.5, fills it). null (the
+    // default) = today's stage-6 camera matrix, the chain's text and uniforms
+    // unchanged. Set: the PRE / recovery-composite DCP_BLOCK replaces stage 6
+    // (uHasProfile = 0) and stages 16-17 are skipped (uWbManual = 0: the
+    // user's white went into the solve, rawedit::dcpWhiteForGrade) — the GPU
+    // twin of developCpu with Grade::dcp. The pipeline re-uploads the tables
+    // only when the pointer changes and holds a reference while they are
+    // bound. Not a grade-parcel field (applyGradeToRequest leaves it alone).
+    std::shared_ptr<const rawedit::DcpRenderParams> dcp;
 };
 
 class GpuDevelopPipeline {

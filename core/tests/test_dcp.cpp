@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -309,4 +310,106 @@ TEST_CASE("dcp_render_cache_rounds_white_and_skips_user_wb") {
     const ImageF m = developCpu(f.cfa.data(), f.info, f.meta, manual);
     const ImageF s = developCpu(f.cfa.data(), f.info, f.meta, asShotGrade);
     CHECK(std::memcmp(m.rgb.data(), s.rgb.data(), m.rgb.size() * sizeof(float)) == 0);
+}
+
+// ---- WP 6.4: GPU texture layout (the one coordinate source) ----
+
+namespace {
+
+// GL_LINEAR + CLAMP_TO_EDGE along one axis of n texels.
+void glLinearAxis(float u, int n, int& i0, int& i1, float& f) {
+    const float x = u * static_cast<float>(n) - 0.5f;
+    const float fl = std::floor(x);
+    f = x - fl;
+    i0 = std::min(std::max(static_cast<int>(fl), 0), n - 1);
+    i1 = std::min(std::max(static_cast<int>(fl) + 1, 0), n - 1);
+}
+
+// What the shader's textureLod returns for the packed table at uvw.
+void sampleGpu(const DcpGpuTexture& t, const float uvw[3], float out[3]) {
+    int x0, x1, y0, y1, z0, z1;
+    float fx, fy, fz;
+    glLinearAxis(uvw[0], t.width, x0, x1, fx);
+    glLinearAxis(uvw[1], t.height, y0, y1, fy);
+    glLinearAxis(uvw[2], t.depth, z0, z1, fz);
+    auto at = [&](int x, int y, int z, int c) {
+        return t.texels[4 * ((static_cast<size_t>(z) * t.height + y) * t.width + x) + c];
+    };
+    for (int c = 0; c < 3; ++c) {
+        auto lerpX = [&](int y, int z) { return at(x0, y, z, c) * (1 - fx) + at(x1, y, z, c) * fx; };
+        auto lerpY = [&](int z) { return lerpX(y0, z) * (1 - fy) + lerpX(y1, z) * fy; };
+        out[c] = lerpY(z0) * (1 - fz) + lerpY(z1) * fz;
+    }
+}
+
+} // namespace
+
+TEST_CASE("dcp_gpu_layout_matches_cpu_lookup") {
+    // A non-trivial 6x3x3 linear table: every entry distinct, so a wrong
+    // column/row/slice or a broken hue seam shows up in the result.
+    HsvTable t;
+    t.hueDiv = 6;
+    t.satDiv = 3;
+    t.valDiv = 3;
+    for (int v = 0; v < 3; ++v)
+        for (int h = 0; h < 6; ++h)
+            for (int s = 0; s < 3; ++s)
+                t.data.insert(t.data.end(), {7.0f * h - 20.0f + 2.0f * v, 0.8f + 0.05f * h + 0.1f * s,
+                                             0.9f + 0.03f * s + 0.04f * v + 0.01f * h});
+    const DcpGpuTexture tex = dcpGpuPackHsvTable(t);
+    REQUIRE(tex.width == 6 + kDcpGpuHuePad);
+    REQUIRE(tex.height == 3);
+    REQUIRE(tex.depth == 3);
+
+    // Pixels across the hue circle (both sides of the seam), saturations and values.
+    const float px[][3] = {{0.9f, 0.1f, 0.12f}, {0.9f, 0.12f, 0.1f}, {0.2f, 0.7f, 0.3f},
+                           {0.3f, 0.35f, 0.8f}, {0.5f, 0.5f, 0.05f}, {0.05f, 0.6f, 0.6f},
+                           {0.4f, 0.41f, 0.405f}, {0.95f, 0.02f, 0.9f}, {0.6f, 0.0f, 0.0001f}};
+    for (const auto& p : px) {
+        float cpu[3] = {p[0], p[1], p[2]};
+        applyHueSatMapProPhoto(t, cpu, 1);
+
+        // The shader's steps: rgb -> hsv, coordinate, filtered fetch, apply, hsv -> rgb.
+        const float r = p[0], g = p[1], b = p[2];
+        const float v = std::max(r, std::max(g, b));
+        const float gap = v - std::min(r, std::min(g, b));
+        float h = 0.0f, s = 0.0f;
+        if (gap > 0.0f) {
+            if (r == v) {
+                h = (g - b) / gap;
+                if (h < 0.0f) h += 6.0f;
+            } else if (g == v) {
+                h = 2.0f + (b - r) / gap;
+            } else {
+                h = 4.0f + (r - g) / gap;
+            }
+            s = gap / v;
+        }
+        float uvw[3], e[3];
+        dcpGpuHsvCoord(t, h, std::min(s, 1.0f), std::min(v, 1.0f), uvw);
+        sampleGpu(tex, uvw, e);
+        float hh = h + e[0] * (6.0f / 360.0f);
+        const float ss = std::min(s * e[1], std::max(s, 1.0f));
+        const float vv = v * e[2];
+        if (hh < 0.0f) hh += 6.0f;
+        if (hh >= 6.0f) hh -= 6.0f;
+        const int i = std::min(5, std::max(0, static_cast<int>(hh)));
+        const float f = hh - static_cast<float>(i);
+        const float pp = vv * (1 - ss), q = vv * (1 - ss * f), tt = vv * (1 - ss * (1 - f));
+        const float rgb[6][3] = {{vv, tt, pp}, {q, vv, pp}, {pp, vv, tt},
+                                 {pp, q, vv}, {tt, pp, vv}, {vv, pp, q}};
+        for (int c = 0; c < 3; ++c) CHECK(rgb[i][c] == doctest::Approx(cpu[c]).epsilon(1e-5));
+    }
+
+    // valDiv = 1 -> depth 1; tone LUT rows of kDcpGpuToneRowWidth with entry i at (i % W, i / W).
+    HsvTable flat = t;
+    flat.valDiv = 1;
+    flat.data.resize(6 * 3 * 3);
+    CHECK(dcpGpuPackHsvTable(flat).depth == 1);
+    std::vector<float> lut(kDcpToneLutSize);
+    for (size_t i = 0; i < lut.size(); ++i) lut[i] = static_cast<float>(i) / (lut.size() - 1);
+    const DcpGpuTexture tone = dcpGpuPackToneLut(lut);
+    CHECK(tone.width == kDcpGpuToneRowWidth);
+    CHECK(static_cast<size_t>(tone.width) * tone.height >= lut.size());
+    CHECK(tone.texels[(4000 / kDcpGpuToneRowWidth) * tone.width + 4000 % kDcpGpuToneRowWidth] == lut[4000]);
 }
