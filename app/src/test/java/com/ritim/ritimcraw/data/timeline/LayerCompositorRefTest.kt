@@ -27,6 +27,18 @@ class LayerCompositorRefTest {
 
     private fun codeOf(linear: Double) = DiLog.workingCode(DiLog.encode(linear)).toShort()
 
+    /** WP 4.5: the frame-blend pair is exactly A at w = 0 and exactly B at w = 1. */
+    @Test
+    fun blend_pair_w0_is_a_and_w1_is_b() {
+        val a = LayerCompositorRef.Source(flat(4, 4, 0.2), 4, 4, identity(4, 4))
+        val b = LayerCompositorRef.Source(flat(4, 4, 0.7), 4, 4, identity(4, 4))
+        for ((w, want) in listOf(0.0 to a.codes, 1.0 to b.codes)) {
+            val cv = LayerCompositorRef.begin(4, 4, bg)
+            LayerCompositorRef.drawBlendPair(cv, a, b, w, 1.0, CompositeMode.NORMAL)
+            assertEquals(want.toList(), LayerCompositorRef.readWorking16(cv).toList())
+        }
+    }
+
     @Test
     fun normal_full_and_half_opacity_in_scene_linear() {
         val codes = flat(4, 4, 0.5)

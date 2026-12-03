@@ -891,6 +891,7 @@
     <string name="timeline_settings_help_orientation">Swaps the width and height of the output. Fit and Fill clips re-fit the new frame on their own; a custom placement keeps its relative position.</string>
     <string name="timeline_settings_help_background">Fills the canvas wherever no picture covers it (letterbox bars and gaps), in the preview and the export.</string>
     <string name="timeline_clip_info">Selected clip: %1$s</string>
+    <string name="timeline_reverse_proxy_hint">Proxy recommended for reverse preview</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
     <string name="timeline_audio">Audio</string>

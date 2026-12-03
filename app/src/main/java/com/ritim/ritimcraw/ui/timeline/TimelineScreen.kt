@@ -348,6 +348,9 @@ fun TimelineScreen(
     // import and management stay in the Library clip editor).
     lutEntries: List<com.ritim.ritimcraw.data.LutInfo> = emptyList(),
     cameraProfileEntries: List<com.ritim.ritimcraw.data.CameraProfileInfo> = emptyList(),
+    // WP 4.4: the source's proxy state and the shortcut into the existing proxy build (the reverse-preview hint).
+    proxyStatusFor: (String) -> com.ritim.ritimcraw.proxy.ProxyStatus = { com.ritim.ritimcraw.proxy.ProxyStatus.None },
+    onCreateProxy: ((sourceId: String) -> Unit)? = null,
     onBack: () -> Unit,
     onExportTimeline: (TimelineProject) -> Unit = {},
 ) {
@@ -986,6 +989,19 @@ fun TimelineScreen(
                 }
             }
         }
+        // (WP 4.4) A reversed compressed clip whose reverse preview cannot keep real time: recommend a proxy.
+        val reverseHintSourceId: String? = selected
+            ?.takeIf { displayProject.track(it.trackId)?.kind == TrackKind.VIDEO }
+            ?.takeIf { c -> c.timeMap?.let { com.ritim.ritimcraw.data.timeline.ClipTimeMapWire.decode(it) }?.reverse == true }
+            ?.sourceId
+            ?.takeIf { id ->
+                val rec = metadata.get(id)
+                val size = ClipInfoChip.parseResolution(rec?.resolution?.value)
+                ReverseProxyHint.show(
+                    sources.firstOrNull { it.id == id }?.kind, true,
+                    size?.first, size?.second, rec?.fpsMeasured?.value, proxyStatusFor(id),
+                )
+            }
         val sourceNames = remember(sources) {
             sources.associate { it.id to it.displayOrId }
         }
@@ -3063,7 +3079,12 @@ fun TimelineScreen(
                                 .heightIn(min = ClipInfoRowMinHeight),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (clipInfoText != null) ClipInfoChipRow(clipInfoText)
+                                if (reverseHintSourceId != null) {
+                                    ReverseProxyHintRow(onCreateProxy?.let { create -> { create(reverseHintSourceId) } })
+                                }
+                            }
                         }
                     }
                     if (frameClip != null) {

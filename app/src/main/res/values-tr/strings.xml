@@ -884,6 +884,7 @@
     <string name="timeline_settings_help_orientation">Çıktının genişlik ve yüksekliğini yer değiştirir. Sığdır ve Doldur klipleri yeni kareye kendiliğinden yeniden oturur; özel yerleşim göreli konumunu korur.</string>
     <string name="timeline_settings_help_background">Kanvasta resmin örtmediği her yeri (sinema şeritleri ve boşluklar) önizlemede ve dışa aktarmada doldurur.</string>
     <string name="timeline_clip_info">Seçili klip: %1$s</string>
+    <string name="timeline_reverse_proxy_hint">Ters önizleme için proxy önerilir</string>
 
     <!-- Timeline: audio settings sheet (AUD-02/AUD-03) -->
     <string name="timeline_audio">Ses</string>

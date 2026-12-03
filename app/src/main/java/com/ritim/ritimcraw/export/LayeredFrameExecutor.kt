@@ -252,13 +252,35 @@ class LayeredFrameExecutor(
                     }
                 }
                 is FrameSamples.Blend -> {
+                    val w = s.w[k]
+                    // WP 4.5: a pair that collapses to one sample (w = 0 / 1, or a == b at the clip's
+                    // covered edges) draws that sample alone; the other is never developed.
+                    val single = when {
+                        w <= 0f || s.a[k] == s.b[k] -> s.a[k]
+                        w >= 1f -> s.b[k]
+                        else -> -1
+                    }
+                    if (single >= 0) {
+                        val f = fetchClip(layer.clipId, layer.sourceId, single, i) ?: return
+                        guarded(layer.clipId) {
+                            val base = nextSlot
+                            nextSlot += 2 // the pair's two slots stay reserved (the slot layout is fixed per run)
+                            val slot = if (slotFrames.getOrNull(base + 1) === f) base + 1 else base
+                            compositor.drawLayer(pairSlot(slot, f), placementOf(layer.transform, f), opacity, mode)
+                            counted(f)
+                        }
+                        return
+                    }
+                    // Both samples come from THIS clip's source (never a neighbour across a cut); the
+                    // frame cache serves the one the previous output frame already developed.
                     val fa = fetchClip(layer.clipId, layer.sourceId, s.a[k], i)
                     val fb = fetchClip(layer.clipId, layer.sourceId, s.b[k], i)
                     guarded(layer.clipId) {
                         if (fa != null && fb != null) {
-                            val sa = slotFor(fa)
-                            val sb = slotFor(fb)
-                            compositor.drawBlendPair(sa, sb, s.w[k], placementOf(layer.transform, fa), opacity, mode)
+                            val base = nextSlot
+                            nextSlot += 2
+                            val (sa, sb) = pairSlots(base, fa, fb)
+                            compositor.drawBlendPair(sa, sb, w, placementOf(layer.transform, fa), opacity, mode)
                             counted(fa)
                         } else {
                             // One side failed: the surviving sample alone (never a half-dark blend).
@@ -349,6 +371,31 @@ class LayeredFrameExecutor(
         check(slot < slotFrames.size) { "layer slots exhausted ($slot >= ${slotFrames.size})" }
         if (slotFrames[slot] !== f) {
             slotFrames[slot] = null // unknown content if the upload fails
+            compositor.upload(slot, f.codes, f.width, f.height)
+            slotFrames[slot] = f
+        }
+        return slot
+    }
+
+    /**
+     * WP 4.5: the two slots [base], [base] + 1 for a blend pair, keeping a frame where it already is: a
+     * playback's next pair (a+1, a+2) after (a, a+1) re-uploads ONE frame, not two.
+     */
+    private fun pairSlots(base: Int, fa: LayerFrame, fb: LayerFrame): Pair<Int, Int> {
+        check(base + 1 < slotFrames.size) { "layer slots exhausted (${base + 1} >= ${slotFrames.size})" }
+        val swap = slotFrames[base + 1] === fa || slotFrames[base] === fb
+        val sa = if (swap) base + 1 else base
+        val sb = if (swap) base else base + 1
+        pairSlot(sa, fa)
+        pairSlot(sb, fb)
+        return sa to sb
+    }
+
+    /** Uploads [f] into [slot] unless that slot already holds this very frame. */
+    private fun pairSlot(slot: Int, f: LayerFrame): Int {
+        check(slot < slotFrames.size) { "layer slots exhausted ($slot >= ${slotFrames.size})" }
+        if (slotFrames[slot] !== f) {
+            slotFrames[slot] = null
             compositor.upload(slot, f.codes, f.width, f.height)
             slotFrames[slot] = f
         }
