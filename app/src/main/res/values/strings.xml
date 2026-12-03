@@ -1023,6 +1023,11 @@
     <string name="settings_capability_not_measured">Not measured yet</string>
     <string name="settings_capability_decoders_none">Decoder concurrency: not measured (preview assumes %1$d)</string>
     <string name="settings_capability_no_gl">No GL context on this device (CPU paths only)</string>
+    <string name="settings_gpu_parity_section">GPU parity</string>
+    <string name="settings_gpu_parity_not_run">Not run yet. Compares the GPU compositor, transitions and DCP develop with their CPU references (about a second).</string>
+    <string name="settings_gpu_parity_run">Run</string>
+    <string name="settings_gpu_parity_running">Running…</string>
+    <string name="settings_gpu_parity_copy">Copy GPU parity report</string>
     <string name="settings_codec_measure_summary_drift">VBR drift: median %1$s%% · max %2$s%%</string>
     <string name="settings_codec_measure_summary_uncapped">Above-ceiling bitrates accepted: %1$d of %2$d</string>
     <string name="settings_codec_measure_summary_rejected">Configure refusals: %1$d of %2$d</string>

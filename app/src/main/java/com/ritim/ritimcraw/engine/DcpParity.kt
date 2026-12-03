@@ -30,16 +30,25 @@ object DcpParity {
         GlesShaderSources.CLL_REDUCE_FRAGMENT,
     )
 
-    /** Measure-leg entry: never throws for a GPU failure (ran = false + the detail instead). */
-    fun run(): Pair<GlesParityResult, String?> = try {
+    /** One run's numbers: the 4-value parity result, the 8-bit |diff| sum (null when absent) and the detail. */
+    class Outcome(val result: GlesParityResult, val sumAbsDiff: Double?, val detail: String?)
+
+    /** Never throws for a GPU failure (ran = false + the detail instead). */
+    fun measure(): Outcome = try {
         val a = NativeSource.jniGlesDcpParity(sources())
         if (a == null) {
-            GlesParityResult(ran = false, maxDiffLsb = 0, mismatchCount = 0, samples = 0) to
-                (NativeSource.jniGlesDcpParityLastError() ?: "jni failure")
+            Outcome(NOT_RAN, null, NativeSource.jniGlesDcpParityLastError() ?: "jni failure")
         } else {
-            GlesParityResult.fromArray(a) to NativeSource.jniGlesDcpParityLastError()
+            // The JNI array grew a fifth value (WP 13.1: sumAbsDiff); the first four keep fromArray's contract.
+            require(a.size >= 4) { "dcp parity array must hold at least 4 values (got ${a.size})" }
+            Outcome(GlesParityResult.fromArray(a.copyOfRange(0, 4)), a.getOrNull(4), NativeSource.jniGlesDcpParityLastError())
         }
     } catch (e: IllegalStateException) {
-        GlesParityResult(ran = false, maxDiffLsb = 0, mismatchCount = 0, samples = 0) to e.message
+        Outcome(NOT_RAN, null, e.message)
     }
+
+    /** Measure-leg entry: never throws for a GPU failure (ran = false + the detail instead). */
+    fun run(): Pair<GlesParityResult, String?> = measure().let { it.result to it.detail }
+
+    private val NOT_RAN = GlesParityResult(ran = false, maxDiffLsb = 0, mismatchCount = 0, samples = 0)
 }

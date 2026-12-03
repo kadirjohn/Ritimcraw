@@ -3587,7 +3587,10 @@ class NativeSource private constructor(
         @JvmStatic private external fun nativeGlesDcpParity(sources: Array<String>): DoubleArray?
         @JvmStatic private external fun nativeGlesDcpParityLastError(): String?
 
-        /** [ran, maxDiffLsb, mismatchCount, samples] (GlesParityResult.fromArray); null = JNI contract failure. */
+        /**
+         * [ran, maxDiffLsb, mismatchCount, samples, sumAbsDiff]: the first four are GlesParityResult.fromArray's
+         * contract (DcpParity slices them), the fifth is the suite's mean numerator (WP 13.1). null = JNI contract failure.
+         */
         internal fun jniGlesDcpParity(sources: Array<String>): DoubleArray? {
             if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
             return nativeGlesDcpParity(sources)

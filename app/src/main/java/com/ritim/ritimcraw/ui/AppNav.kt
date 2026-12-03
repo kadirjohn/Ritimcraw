@@ -127,6 +127,8 @@ import com.ritim.ritimcraw.engine.CodecMeasurer
 import com.ritim.ritimcraw.engine.CodecProbe
 import com.ritim.ritimcraw.engine.DeviceCapabilityProfile
 import com.ritim.ritimcraw.engine.DeviceCapabilityProfiles
+import com.ritim.ritimcraw.engine.GpuParitySuite
+import com.ritim.ritimcraw.engine.ParitySuiteReport
 import com.ritim.ritimcraw.engine.ExportAbSweep
 import com.ritim.ritimcraw.engine.FolderThumbnails
 import com.ritim.ritimcraw.engine.GradeParitySweep
@@ -1306,6 +1308,12 @@ fun AppNav(
             } ?: capabilityProfile
         }
     }
+    // WP 13.1: the GPU parity suite's last report (process-wide cache, so a
+    // reopened Device report shows it) and its one-at-a-time run flag. The
+    // run is user-triggered from the Device report and stays off the main
+    // thread (each case opens its own throwaway EGL context).
+    var parityReport by remember { mutableStateOf<ParitySuiteReport?>(GpuParitySuite.latest()) }
+    var parityRunning by remember { mutableStateOf(false) }
     var codecMeasureReport by remember {
         mutableStateOf(codecMeasureStore.latest(Build.FINGERPRINT ?: ""))
     }
@@ -3455,6 +3463,31 @@ fun AppNav(
                     // clipboard + snackbar seam as the codec report copy.
                     measureReport = codecMeasureReport,
                     capabilityProfile = capabilityProfile,
+                    parityReport = parityReport,
+                    parityRunning = parityRunning,
+                    onRunParity = {
+                        if (!parityRunning) {
+                            parityRunning = true
+                            scope.launch {
+                                try {
+                                    parityReport = withContext(Dispatchers.IO) {
+                                        runCatching { GpuParitySuite.run() }.getOrNull()
+                                    } ?: parityReport
+                                } finally {
+                                    parityRunning = false
+                                }
+                            }
+                        }
+                    },
+                    onCopyParity = { text ->
+                        clipboardManager.setText(AnnotatedString(text))
+                        scope.launch {
+                            exportSnackbar.showSnackbar(
+                                reportCopiedText,
+                                duration = SnackbarDuration.Short,
+                            )
+                        }
+                    },
                     onCopyMeasureJson = { text ->
                         clipboardManager.setText(AnnotatedString(text))
                         scope.launch {
