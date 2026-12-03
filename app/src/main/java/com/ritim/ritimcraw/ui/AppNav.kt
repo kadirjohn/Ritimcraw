@@ -698,6 +698,12 @@ fun AppNav(
                         com.ritim.ritimcraw.film.FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)),
                     ).lookup(packId, pairCode)
                 },
+                // (WP 5.3) Title clips: laid out and rasterized on the platform text stack (bundled
+                // Inter), composited over the delivery signal at graphics white. Used only by a
+                // project with titles; every other export never touches it.
+                titleRasterizer = com.ritim.ritimcraw.export.TitleRasterizer(
+                    com.ritim.ritimcraw.export.TitleLayoutEngine(context.applicationContext),
+                ),
             ),
             io = object : ExportIo {
                 override fun sourceFd(job: ExportJob): Int {

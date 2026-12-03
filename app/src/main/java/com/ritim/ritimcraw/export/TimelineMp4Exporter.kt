@@ -254,6 +254,12 @@ class TimelineMp4Exporter(
     private val layerCompositorFactory: (canvasW: Int, canvasH: Int, maxSlots: Int) -> LayerCompositor = { w, h, n ->
         NativeLayerCompositor(com.ritim.ritimcraw.engine.NativeCompositor.create(w, h, n, preferFloat32 = true))
     },
+    /**
+     * (WP 5.3, plan F2/D4) The title rasterizer of a LAYERED project with titles: its sprites go through
+     * [TitleGraphicsSource] -> [NativeGraphicsOverStage] over the delivery signal. Null (JVM default) or a
+     * plan without titles = no graphics stage at all: the frames are byte-identical to before.
+     */
+    private val titleRasterizer: TitleRasterizer? = null,
 ) {
 
     /**
@@ -1150,7 +1156,10 @@ class TimelineMp4Exporter(
             compositor = compositor,
             stage = projectStage,
             output = output,
-            graphics = null, // WP 1.5 / 5.x: the title graphics pass
+            // (WP 5.3) The title graphics pass: only a plan with titles gets one (no titles = null, untouched).
+            graphics = titleRasterizer?.takeIf { plan.titles.isNotEmpty() }?.let { r ->
+                NativeGraphicsOverStage(output.delivery, TitleGraphicsSource(plan, r, stageLog))
+            },
             frameCache = LayerFrameCache(),
             log = stageLog,
             postComposite = post,

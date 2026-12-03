@@ -2730,6 +2730,13 @@ fun TimelineScreen(
                             frameMode = framedSource != null && !layeredFrame,
                             backgroundRgb = com.ritim.ritimcraw.data.timeline.TimelineOutputFields.backgroundRgb(displayProject.output),
                         ) {
+                            // (WP 5.3) Title clips: the export's sprite + frame state (TitleFrameSchedule),
+                            // under the captions as in the export. A plan without titles composes nothing.
+                            TitleOverlay(
+                                plan = plan,
+                                playheadFrame = playheadFrame,
+                                modifier = Modifier.fillMaxSize(),
+                            )
                             // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.
                             if (framedSource != null && frameClip != null) {
                                 FrameModeCanvasOverlay(
