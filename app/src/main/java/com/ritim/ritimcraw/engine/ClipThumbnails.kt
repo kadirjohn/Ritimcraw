@@ -146,7 +146,8 @@ class ClipThumbnails(
             SourceKind.IMAGE -> generateImage(clip)
             // Audio shows a glyph (a real waveform is WP 4.5's); an unknown
             // kind is never opened.
-            SourceKind.AUDIO, SourceKind.UNKNOWN -> Unit
+            // kind is never opened; a DNG sequence's thumbnail is WP 7.6's.
+            SourceKind.AUDIO, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> Unit
         }
     }
 

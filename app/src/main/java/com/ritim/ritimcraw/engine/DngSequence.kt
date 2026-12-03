@@ -190,6 +190,29 @@ data class DngFrames(
 }
 
 /**
+ * One sequence a folder holds (WP 7.3, [DngSequence.groupFolder]): its raw
+ * name prefix, its file count, and either the built frames or the
+ * duplicate rejection that refused them. [wav] is the stem-bound pairing.
+ */
+data class DngSequenceCandidate(
+    val prefix: String,
+    val fileCount: Int,
+    val frames: DngFrames?,
+    val error: DngSequenceException?,
+    val wav: WavBinding,
+) {
+    /** Usable: built without a duplicate rejection. */
+    val isValid: Boolean get() = frames != null
+}
+
+/** A folder's grouping result: the sequences (largest first), lone frames, and names that claim no slot. */
+data class DngFolderScan(
+    val candidates: List<DngSequenceCandidate>,
+    val stills: List<String>,
+    val unparsed: List<String>,
+)
+
+/**
  * The sequence's CFR presentation grid: frame i presents at
  * floor(i * 1e6 / [fps]) microseconds (the exact rule in the file KDoc,
  * half 3). Built through [DngSequence.timelineOf]/[DngSequence.timeline]
@@ -692,6 +715,49 @@ object DngSequence {
      * name with no dot — or a single LEADING dot — has no extension; the
      * whole name is the base (the GyroMatcher.baseName rule).
      */
+    // ---- 5. folder grouping (feature-expansion WP 7.3) ----
+
+    /**
+     * Pure: splits a folder listing into its DNG sequences (WP 7.3 — a
+     * CinemaDNG card folder often holds several takes side by side).
+     *
+     * Only names ending ".dng" (case-insensitive) are frames; ".wav" names
+     * are the pairing candidates; everything else is ignored. Frames group
+     * by their RAW prefix (the [build] pattern rule: "A001_C001_" and
+     * "A001_C002_" are two sequences) and each group goes through [build]
+     * unchanged, so ordering, gaps and the duplicate rejection stay the one
+     * rule. A group of TWO or more frames is a [DngSequenceCandidate] (a
+     * duplicate rejection stays on its candidate as [DngSequenceCandidate.error],
+     * it never fails the whole folder); a lone frame is a still and lands in
+     * [DngFolderScan.stills]; names that claim no slot land in
+     * [DngFolderScan.unparsed]. Each candidate gets its stem-bound WAV
+     * ([bindWav]). Candidates come back largest first (ties by prefix) — the
+     * picker's default is the first one.
+     */
+    fun groupFolder(names: List<String>): DngFolderScan {
+        val dngs = names.filter { it.endsWith(".dng", ignoreCase = true) }
+        val wavs = names.filter { it.endsWith(".wav", ignoreCase = true) }
+        val groups = LinkedHashMap<String, MutableList<String>>()
+        val unparsed = ArrayList<String>()
+        for (n in dngs) {
+            if (frameNumberOf(n) == null) unparsed.add(n)
+            else groups.getOrPut(rawPrefixOf(n)) { ArrayList() }.add(n)
+        }
+        val candidates = ArrayList<DngSequenceCandidate>()
+        val stills = ArrayList<String>()
+        for ((prefix, group) in groups) {
+            if (group.size < 2) { stills.addAll(group); continue }
+            val built = try { build(group) } catch (e: DngSequenceException) {
+                candidates.add(DngSequenceCandidate(prefix, group.size, null, e, WavBinding.None))
+                continue
+            }
+            val stem = built.wavStem().orEmpty()
+            candidates.add(DngSequenceCandidate(prefix, group.size, built, null, bindWav(stem, wavs)))
+        }
+        candidates.sortWith(compareByDescending<DngSequenceCandidate> { it.fileCount }.thenBy { it.prefix })
+        return DngFolderScan(candidates, stills, unparsed)
+    }
+
     private fun baseName(name: String): String {
         val dot = name.lastIndexOf('.')
         return if (dot <= 0) name else name.substring(0, dot)

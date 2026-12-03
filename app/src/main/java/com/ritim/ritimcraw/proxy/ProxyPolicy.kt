@@ -17,6 +17,7 @@ enum class ProxySourceKind {
             com.ritim.ritimcraw.data.SourceKind.MCRAW -> MCRAW
             com.ritim.ritimcraw.data.SourceKind.AUDIO,
             com.ritim.ritimcraw.data.SourceKind.IMAGE,
+            com.ritim.ritimcraw.data.SourceKind.DNG_SEQUENCE,
             com.ritim.ritimcraw.data.SourceKind.UNKNOWN -> null
         }
     }

@@ -32,6 +32,7 @@
     <string name="library_row_kind_audio">Ses</string>
     <string name="library_row_kind_image">Resim</string>
     <string name="library_row_kind_unknown">Desteklenmeyen kaynak</string>
+    <string name="library_row_kind_dng_sequence">DNG dizisi</string>
     <string name="library_import_done_audio">Ses içe aktarıldı</string>
     <string name="library_import_done_image">Resim içe aktarıldı</string>
     <string name="import_image_unreadable">İçe aktarılmadı: resim bozuk ya da bu uygulamanın okuyabildiği bir resim değil.</string>

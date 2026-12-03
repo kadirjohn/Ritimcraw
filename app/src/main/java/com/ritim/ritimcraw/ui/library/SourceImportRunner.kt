@@ -85,7 +85,7 @@ internal object SourceImportRunner {
         when (source.kind) {
             SourceKind.AUDIO -> persistAudio(context, repo, source)
             SourceKind.IMAGE -> persistImage(context, repo, source)
-            SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.UNKNOWN -> null
+            SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> null
         }
 
     private suspend fun persistAudio(context: Context, repo: SourceRepository, source: MediaSource): MediaSource? {

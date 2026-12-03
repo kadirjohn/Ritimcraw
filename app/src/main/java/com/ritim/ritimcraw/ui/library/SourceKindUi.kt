@@ -123,6 +123,10 @@ object SourceInfoModel {
                 }
                 im?.colorSpace?.takeIf { it.isNotBlank() }?.let { out += Line(Label.COLOR_SPACE, it) }
             }
+            SourceKind.DNG_SEQUENCE -> {
+                LibraryRowModel.kindBadge(source)?.let { out += Line(Label.FORMAT, it.text) }
+                if (source.width > 0 && source.height > 0) out += Line(Label.SIZE, "${source.width}×${source.height}")
+            }
             SourceKind.UNKNOWN -> out += Line(Label.KIND_VALUE, source.unknownKind)
             SourceKind.MCRAW, SourceKind.ENCODED -> Unit // never shown: video opens the editor
         }
@@ -134,7 +138,7 @@ object SourceInfoModel {
         SourceKind.IMAGE ->
             (if (source.image?.animated == true) listOf(Note.ANIMATED) else emptyList()) + Note.EDITOR_VIDEO_ONLY
         SourceKind.UNKNOWN -> listOf(Note.UNSUPPORTED_KIND)
-        SourceKind.MCRAW, SourceKind.ENCODED -> emptyList()
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.DNG_SEQUENCE -> emptyList()
     }
 
     /** ChannelLayout wire name → the universal layout token ("Stereo", "5.1"). */
@@ -155,6 +159,7 @@ internal fun sourceKindText(kind: SourceKind): String = stringResource(
         SourceKind.ENCODED -> R.string.library_row_kind_encoded
         SourceKind.AUDIO -> R.string.library_row_kind_audio
         SourceKind.IMAGE -> R.string.library_row_kind_image
+        SourceKind.DNG_SEQUENCE -> R.string.library_row_kind_dng_sequence
         SourceKind.UNKNOWN -> R.string.library_row_kind_unknown
     },
 )
@@ -170,7 +175,7 @@ internal fun sourceKindText(kind: SourceKind): String = stringResource(
 @Composable
 internal fun SourceKindGlyph(kind: SourceKind, modifier: Modifier = Modifier) {
     when (kind) {
-        SourceKind.MCRAW, SourceKind.ENCODED -> ClipPlaceholderGlyph(modifier)
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.DNG_SEQUENCE -> ClipPlaceholderGlyph(modifier)
         SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.UNKNOWN -> Box(
             modifier = modifier
                 .fillMaxSize()

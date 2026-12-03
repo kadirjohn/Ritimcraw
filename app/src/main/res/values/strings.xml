@@ -32,6 +32,7 @@
     <string name="library_row_kind_audio">Audio</string>
     <string name="library_row_kind_image">Image</string>
     <string name="library_row_kind_unknown">Unsupported source</string>
+    <string name="library_row_kind_dng_sequence">DNG sequence</string>
     <string name="library_import_done_audio">Audio imported</string>
     <string name="library_import_done_image">Image imported</string>
     <string name="import_image_unreadable">Not imported: the image is damaged or not an image this app can read.</string>

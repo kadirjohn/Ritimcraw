@@ -194,7 +194,8 @@ class MetadataExtractor {
         // WP 2.2: the video probes never open an audio / image / unknown
         // source; their facts live on the source record itself
         // (docs/SOURCE_KINDS.md). The honest all-UNKNOWN record keeps the kind.
-        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.UNKNOWN ->
+        // DNG_SEQUENCE (WP 7.3): a folder, not one fd — its probe is WP 7.6's.
+        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN ->
             MetadataBuilder.notVideo(sourceId, kind)
     }
 
