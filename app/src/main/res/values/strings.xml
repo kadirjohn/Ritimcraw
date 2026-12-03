@@ -1902,4 +1902,20 @@
     <string name="ml_preview_backend">Processed on %1$s</string>
     <string name="exports_report_ml">ML noise reduction: %1$s, %2$s ops delegated</string>
     <string name="exports_report_ml_note">ML noise reduction: %1$s</string>
+    <!-- WP 13.5: TalkBack names, values and gesture alternatives for the feature-expansion UI. -->
+    <string name="a11y_value_percent">%1$d%%</string>
+    <string name="a11y_value_times">%1$s×</string>
+    <string name="a11y_disabled_reason">%1$s. %2$s</string>
+    <string name="timeline_a11y_clip_title">Title</string>
+    <string name="speed_a11y_boundary_earlier">Move boundary %1$d earlier</string>
+    <string name="speed_a11y_boundary_later">Move boundary %1$d later</string>
+    <string name="title_a11y_preview">Title on the preview. Drag to move, pinch to resize.</string>
+    <string name="title_a11y_move_left">Move title left</string>
+    <string name="title_a11y_move_right">Move title right</string>
+    <string name="title_a11y_move_up">Move title up</string>
+    <string name="title_a11y_move_down">Move title down</string>
+    <string name="title_a11y_larger">Make title larger</string>
+    <string name="title_a11y_smaller">Make title smaller</string>
+    <string name="stack_sheet_frames_a11y">%1$d frames</string>
+    <string name="photo_export_quality_label">Quality</string>
 </resources>

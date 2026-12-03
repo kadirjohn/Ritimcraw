@@ -54,6 +54,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -2970,8 +2974,39 @@ fun TimelineScreen(
                                 playheadFrame >= it.timelineRange.start && playheadFrame < it.timelineRange.end
                         }
                         if (dragTitle != null) {
+                            // WP 13.5: the drag / pinch's TalkBack alternative — step the title
+                            // (5 % of the canvas, or ×1.1 size) through the same applyGesture,
+                            // each action ONE style edit (one undo step).
+                            val titleA11y = stringResource(R.string.title_a11y_preview)
+                            val titleSteps = listOf(
+                                R.string.title_a11y_move_left to doubleArrayOf(-TITLE_A11Y_STEP, 0.0, 1.0),
+                                R.string.title_a11y_move_right to doubleArrayOf(TITLE_A11Y_STEP, 0.0, 1.0),
+                                R.string.title_a11y_move_up to doubleArrayOf(0.0, -TITLE_A11Y_STEP, 1.0),
+                                R.string.title_a11y_move_down to doubleArrayOf(0.0, TITLE_A11Y_STEP, 1.0),
+                                R.string.title_a11y_larger to doubleArrayOf(0.0, 0.0, TITLE_A11Y_ZOOM),
+                                R.string.title_a11y_smaller to doubleArrayOf(0.0, 0.0, 1.0 / TITLE_A11Y_ZOOM),
+                            ).map { (res, step) -> stringResource(res) to step }
+                            val titleActions = titleSteps.map { (label, step) ->
+                                CustomAccessibilityAction(label) {
+                                    val current = project.clip(dragTitle.id) ?: return@CustomAccessibilityAction false
+                                    val s0 = com.ritim.ritimcraw.data.timeline.TitleStyleWire.decode(current.titleStyle)
+                                    val s1 = TitleSheetModel.applyGesture(s0, 1.0, 1.0, step[0], step[1], step[2])
+                                    if (s1 == s0) return@CustomAccessibilityAction false
+                                    applyEdit(
+                                        TimelineEdit.SetClipTitleStyle(
+                                            current.id,
+                                            com.ritim.ritimcraw.data.timeline.TitleStyleWire.encode(s1, current.titleStyle),
+                                        ),
+                                    )
+                                    true
+                                }
+                            }
                             FrameModeGestureLayer(
                                 canvasAspect = canvas.aspect,
+                                modifier = Modifier.semantics {
+                                    contentDescription = titleA11y
+                                    customActions = titleActions
+                                },
                                 onStart = {
                                     val s = com.ritim.ritimcraw.data.timeline.TitleStyleWire.decode(dragTitle.titleStyle)
                                     titleRaw[0] = s
@@ -3796,6 +3831,10 @@ private class ScrubGestureState {
     var last: Double? = null
     var edges: List<Double> = emptyList()
 }
+
+/** WP 13.5: a title's TalkBack move step (fraction of the canvas) and size step (factor). */
+private const val TITLE_A11Y_STEP = 0.05
+private const val TITLE_A11Y_ZOOM = 1.1
 
 /** WP 3.2: the preview's small "Preview at lower resolution (3 layers)" chip (read by TalkBack). */
 @Composable

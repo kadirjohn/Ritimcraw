@@ -42,9 +42,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
@@ -311,12 +314,34 @@ private fun SpeedCurve(segs: List<Seg>, frames: List<Double>, onSegments: (List<
     val guideColor = MaterialTheme.colorScheme.outlineVariant
     val handleColor = MaterialTheme.colorScheme.onSurface
     val description = stringResource(R.string.speed_ramp_curve)
+    // WP 13.5: the drag's TalkBack alternative — each movable boundary steps one
+    // MIN_WEIGHT share earlier / later (the same moveBoundary the drag uses).
+    val resources = LocalContext.current.resources
+    val boundaryActions = segs.indices
+        .filter { it < segs.size - 1 && SpeedSheetModel.draggable(segs, it) }
+        .flatMap { b ->
+            listOf(
+                CustomAccessibilityAction(resources.getString(R.string.speed_a11y_boundary_earlier, b + 1)) {
+                    val next = SpeedSheetModel.moveBoundary(segsNow, b, -SpeedSheetModel.MIN_WEIGHT)
+                    if (next != segsNow) onSegmentsNow(next)
+                    next != segsNow
+                },
+                CustomAccessibilityAction(resources.getString(R.string.speed_a11y_boundary_later, b + 1)) {
+                    val next = SpeedSheetModel.moveBoundary(segsNow, b, SpeedSheetModel.MIN_WEIGHT)
+                    if (next != segsNow) onSegmentsNow(next)
+                    next != segsNow
+                },
+            )
+        }
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(120.dp)
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .semantics { contentDescription = description }
+            .semantics {
+                contentDescription = description
+                if (boundaryActions.isNotEmpty()) customActions = boundaryActions
+            }
             .pointerInput(Unit) {
                 var boundary = -1
                 var lastFrame = 0.0

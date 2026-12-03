@@ -1889,4 +1889,20 @@
     <string name="ml_preview_backend">%1$s üzerinde işlendi</string>
     <string name="exports_report_ml">ML gürültü azaltma: %1$s, %2$s işlem devredildi</string>
     <string name="exports_report_ml_note">ML gürültü azaltma: %1$s</string>
+    <!-- WP 13.5: TalkBack names, values and gesture alternatives for the feature-expansion UI. -->
+    <string name="a11y_value_percent">%%%1$d</string>
+    <string name="a11y_value_times">%1$s×</string>
+    <string name="a11y_disabled_reason">%1$s. %2$s</string>
+    <string name="timeline_a11y_clip_title">Başlık</string>
+    <string name="speed_a11y_boundary_earlier">%1$d. sınırı daha erkene taşı</string>
+    <string name="speed_a11y_boundary_later">%1$d. sınırı daha geçe taşı</string>
+    <string name="title_a11y_preview">Önizlemedeki başlık. Taşımak için sürükleyin, boyutlandırmak için iki parmakla sıkıştırın.</string>
+    <string name="title_a11y_move_left">Başlığı sola taşı</string>
+    <string name="title_a11y_move_right">Başlığı sağa taşı</string>
+    <string name="title_a11y_move_up">Başlığı yukarı taşı</string>
+    <string name="title_a11y_move_down">Başlığı aşağı taşı</string>
+    <string name="title_a11y_larger">Başlığı büyüt</string>
+    <string name="title_a11y_smaller">Başlığı küçült</string>
+    <string name="stack_sheet_frames_a11y">%1$d kare</string>
+    <string name="photo_export_quality_label">Kalite</string>
 </resources>

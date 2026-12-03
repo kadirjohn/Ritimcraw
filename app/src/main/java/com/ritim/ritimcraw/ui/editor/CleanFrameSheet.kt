@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.ui.components.RitimSheet
@@ -72,22 +74,28 @@ internal fun CleanFrameSheet(
                 Text(stringResource(R.string.stack_sheet_frames), style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (n in StackDngSettings.FRAME_COUNTS) {
+                        val framesA11y = stringResource(R.string.stack_sheet_frames_a11y, n)
                         FilterChip(
                             selected = frameCount == n,
                             onClick = { frameCount = n },
                             label = { Text(n.toString()) },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            // WP 13.5: "8 frames", not a bare "8".
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = framesA11y },
                         )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(stringResource(R.string.stack_sheet_ghost), style = MaterialTheme.typography.bodyMedium)
                 val ghostLabel = stringResource(R.string.stack_sheet_ghost)
+                val ghostValue = stringResource(R.string.a11y_value_percent, (protection * 100f).roundToInt())
                 Slider(
                     value = protection,
                     onValueChange = { protection = it },
                     valueRange = 0f..1f,
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = ghostLabel },
+                    modifier = Modifier.fillMaxWidth().semantics {
+                        contentDescription = ghostLabel
+                        stateDescription = ghostValue
+                    },
                 )
                 Text(
                     stringResource(R.string.stack_sheet_ghost_detail),

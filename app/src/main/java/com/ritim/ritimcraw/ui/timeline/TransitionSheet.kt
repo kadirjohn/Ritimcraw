@@ -38,6 +38,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,6 +138,8 @@ internal fun TransitionSheet(
                     stringResource(R.string.transition_freeze),
                     transition.freezeHandles,
                     enabled = !(freezeNeeded && transition.freezeHandles),
+                    // WP 13.5: a locked switch says why (the note under it).
+                    disabledReason = stringResource(R.string.transition_freeze_needed),
                 ) { onUpdate(transition.copy(freezeHandles = it)) }
                 if (freezeNeeded) {
                     Text(
@@ -258,12 +262,21 @@ private fun DurationRow(t: TimelineTransition, fps: Double, maxFrames: Int, onCo
     if (sliderMax > 1) {
         val label = stringResource(R.string.transition_duration)
         var v by remember(t.durationFrames, sliderMax) { mutableFloatStateOf(min(t.durationFrames, sliderMax).toFloat()) }
+        // WP 13.5: TalkBack reads the frames + seconds the drag would commit.
+        val valueText = stringResource(
+            R.string.transition_duration_value,
+            v.roundToInt(),
+            TransitionUi.secondsText(v.roundToInt(), fps),
+        )
         Slider(
             value = v,
             onValueChange = { v = it },
             valueRange = 1f..sliderMax.toFloat(),
             onValueChangeFinished = { onCommit(v.roundToInt()) },
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = label
+                stateDescription = valueText
+            },
         )
     }
     if (maxFrames < TransitionHandlesUnlimited) {
@@ -281,9 +294,17 @@ private val TransitionHandlesUnlimited = com.ritim.ritimcraw.data.timeline.Trans
 @Composable
 private fun FamilyParams(t: TimelineTransition, onUpdate: (TimelineTransition) -> Unit) {
     val p = t.params
+    // WP 13.5: the sliders' spoken values (fractions of the frame as a percent, intensity as a factor).
+    val percentRes = R.string.a11y_value_percent
+    val timesRes = R.string.a11y_value_times
+    val resources = LocalContext.current.resources
+    val percentText: (Float) -> String = { resources.getString(percentRes, (it * 100f).roundToInt()) }
+    val timesText: (Float) -> String = {
+        resources.getString(timesRes, String.format(java.util.Locale.getDefault(), "%.2f", it))
+    }
     when (t.type.family) {
         TransitionType.Family.MASK -> {
-            ParamSlider(stringResource(R.string.transition_softness), p.softness, 0f..0.2f) {
+            ParamSlider(stringResource(R.string.transition_softness), p.softness, 0f..0.2f, percentText) {
                 onUpdate(t.copy(params = p.copy(softness = it)))
             }
             if (t.type == TransitionType.LUMA_WIPE) {
@@ -297,7 +318,7 @@ private fun FamilyParams(t: TimelineTransition, onUpdate: (TimelineTransition) -
         }
         TransitionType.Family.MIX -> {
             if (t.type == TransitionType.DIP_WHITE || t.type == TransitionType.FLASH) {
-                ParamSlider(stringResource(R.string.transition_intensity), p.intensity, 0.25f..4f) {
+                ParamSlider(stringResource(R.string.transition_intensity), p.intensity, 0.25f..4f, timesText) {
                     onUpdate(t.copy(params = p.copy(intensity = it)))
                 }
             }
@@ -308,11 +329,11 @@ private fun FamilyParams(t: TimelineTransition, onUpdate: (TimelineTransition) -
         TransitionType.Family.MOTION -> Unit
         TransitionType.Family.HEAVY -> {
             if (t.type == TransitionType.BLUR_DISSOLVE) {
-                ParamSlider(stringResource(R.string.transition_radius), p.radiusFraction, 0.005f..0.1f) {
+                ParamSlider(stringResource(R.string.transition_radius), p.radiusFraction, 0.005f..0.1f, percentText) {
                     onUpdate(t.copy(params = p.copy(radiusFraction = it)))
                 }
             } else {
-                ParamSlider(stringResource(R.string.transition_blur_length), p.blurLengthFraction, 0.05f..1f) {
+                ParamSlider(stringResource(R.string.transition_blur_length), p.blurLengthFraction, 0.05f..1f, percentText) {
                     onUpdate(t.copy(params = p.copy(blurLengthFraction = it)))
                 }
             }
@@ -321,15 +342,25 @@ private fun FamilyParams(t: TimelineTransition, onUpdate: (TimelineTransition) -
 }
 
 @Composable
-private fun ParamSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onCommit: (Float) -> Unit) {
+private fun ParamSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: (Float) -> String,
+    onCommit: (Float) -> Unit,
+) {
     SectionLabel(label)
     var v by remember(value) { mutableFloatStateOf(value.coerceIn(range.start, range.endInclusive)) }
+    val spoken = valueText(v)
     Slider(
         value = v,
         onValueChange = { v = it },
         valueRange = range,
         onValueChangeFinished = { onCommit(v) },
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = label
+            stateDescription = spoken
+        },
     )
 }
 
@@ -347,7 +378,18 @@ private fun <T> ChoiceRow(options: List<Pair<T, Int>>, selected: T, onPick: (T) 
 }
 
 @Composable
-private fun SwitchRow(text: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(
+    text: String,
+    checked: Boolean,
+    enabled: Boolean,
+    disabledReason: String? = null,
+    onChange: (Boolean) -> Unit,
+) {
+    val description = if (!enabled && disabledReason != null) {
+        stringResource(R.string.a11y_disabled_reason, text, disabledReason)
+    } else {
+        text
+    }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -357,7 +399,7 @@ private fun SwitchRow(text: String, checked: Boolean, enabled: Boolean, onChange
             checked = checked,
             onCheckedChange = onChange,
             enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = text },
+            modifier = Modifier.semantics { contentDescription = description },
         )
     }
 }

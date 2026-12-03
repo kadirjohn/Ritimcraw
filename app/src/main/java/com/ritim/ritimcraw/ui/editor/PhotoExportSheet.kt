@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.export.HdrDelivery
@@ -88,12 +89,16 @@ internal fun PhotoExportSheet(
             Text(stringResource(R.string.photo_export_format), style = MaterialTheme.typography.bodyMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (entry in entries) {
+                    // WP 13.5: a disabled format chip says why (the note under the row).
+                    val name = stringResource(formatLabel(entry.format))
+                    val reason = if (entry.enabled) null else stringResource(unavailableReason(entry.unavailable))
+                    val chipA11y = if (reason != null) stringResource(R.string.a11y_disabled_reason, name, reason) else name
                     FilterChip(
                         selected = format == entry.format,
                         enabled = entry.enabled,
                         onClick = { picked = entry.format },
-                        label = { Text(stringResource(formatLabel(entry.format))) },
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        label = { Text(name) },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = chipA11y },
                     )
                 }
             }
@@ -161,11 +166,17 @@ internal fun PhotoExportSheet(
                 Spacer(Modifier.height(12.dp))
                 val qualityLabel = stringResource(R.string.photo_export_quality, quality.roundToInt())
                 Text(qualityLabel, style = MaterialTheme.typography.bodyMedium)
+                // WP 13.5: the slider speaks the quality number (not a percent of its 50-100 track).
+                val qualityName = stringResource(R.string.photo_export_quality_label)
+                val qualityValue = quality.roundToInt().toString()
                 Slider(
                     value = quality,
                     onValueChange = { quality = it },
                     valueRange = PhotoExportModel.MIN_QUALITY.toFloat()..PhotoExportModel.MAX_QUALITY.toFloat(),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = qualityLabel },
+                    modifier = Modifier.fillMaxWidth().semantics {
+                        contentDescription = qualityName
+                        stateDescription = qualityValue
+                    },
                 )
             }
             if (PhotoExportModel.mlDenoise(format)) {

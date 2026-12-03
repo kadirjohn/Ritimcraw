@@ -1418,6 +1418,8 @@ private fun clipBlockA11y(
         when {
             StillClips.isStill(clip) -> R.string.timeline_a11y_clip_image
             trackKind == TrackKind.AUDIO -> R.string.timeline_a11y_clip_audio
+            // WP 13.5: a Titles-lane clip is a title, not a video clip.
+            trackKind == TrackKind.TEXT -> R.string.timeline_a11y_clip_title
             else -> R.string.timeline_a11y_clip_video
         },
     )
