@@ -147,6 +147,12 @@ object TimelineTracks {
             is TimelineEdit.FreezeFrameAt -> withLink(edit.clipId)
             is TimelineEdit.DeleteTrack -> locked(edit.trackId)
             is TimelineEdit.SetClipTransform -> clipTrack(edit.clipId)
+            // WP 2.1: a transition belongs to its track.
+            is TimelineEdit.AddTransition -> locked(edit.transition.trackId)
+            is TimelineEdit.UpdateTransition -> locked(edit.transition.trackId)
+                ?: locked(project.transition(edit.transition.id)?.trackId)
+            is TimelineEdit.RemoveTransition -> locked(project.transition(edit.transitionId)?.trackId)
+            is TimelineEdit.ApplyTransitionToAllCuts -> locked(edit.trackId)
             is TimelineEdit.Batch -> {
                 var p = project
                 for (e in edit.edits) {

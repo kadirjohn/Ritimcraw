@@ -88,7 +88,7 @@ data class UnknownTrack(
 )
 
 /** Where a quarantined row came from. */
-enum class QuarantineSlot { TRACK, CLIP }
+enum class QuarantineSlot { TRACK, CLIP, TRANSITION }
 
 /** Why a row was quarantined (stable codes; [Quarantined.reason] is the human sentence). */
 enum class QuarantineCode {
@@ -101,6 +101,9 @@ enum class QuarantineCode {
     UNKNOWN_CLIP_KIND,
     ON_UNKNOWN_TRACK,
     NON_FINITE_NUMBER,
+
+    /** WP 2.1: a transition row this build cannot fully interpret (unknown type / easing / param, missing id). */
+    UNREADABLE_TRANSITION,
 }
 
 /**
@@ -401,11 +404,18 @@ data class TimelineProject(
      * clip `grade` pattern); typed through [ProjectGrades] / [ProjectGradeWire]. Null = none (pre-5.2).
      */
     val projectGrade: JsonValue? = null,
+    /**
+     * WP 2.1 (D7): transitions between neighbouring clips (section member `transitions`). Empty = none: the
+     * member is omitted and the project serializes and renders exactly as before.
+     */
+    val transitions: List<TimelineTransition> = emptyList(),
 ) {
     /** Clip lookup by stable id — edits address clips by id, never position. */
     fun clip(id: String): TimelineClip? = clips.firstOrNull { it.id == id }
 
     fun track(id: String): TimelineTrack? = tracks.firstOrNull { it.id == id }
+
+    fun transition(id: String): TimelineTransition? = transitions.firstOrNull { it.id == id }
 }
 
 /**

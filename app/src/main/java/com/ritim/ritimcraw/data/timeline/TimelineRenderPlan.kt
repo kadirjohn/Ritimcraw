@@ -47,8 +47,9 @@ object RenderPathSelector {
                     ClipTimeMapWire.decode(it.timeMap)?.frameInterp == FrameInterp.BLEND
             }
         ) return RenderPath.LAYERED
+        // (d) WP 2.1: transitions are drawn only by the layered compositor.
+        if (project.transitions.isNotEmpty()) return RenderPath.LAYERED
         // EXTENSION POINTS (each adds one `|| ...` once its model field exists):
-        //  - WP 2.1: project.transitions.isNotEmpty()
         //  - WP 3.1: a rendered clip's compositing is not ClipCompositing.isDefault
         //  - WP 5.x: a TEXT track holds a title clip
         return RenderPath.LEGACY
@@ -149,12 +150,11 @@ data class TimelineRenderPlan(
 
             // 1. Each rendered track walked on its own (the export walk, per track).
             val skips = ArrayList<TimelineExportPlan.ClipSkip>()
+            // WP 2.1: each transition's interval replaces the clip spans under it with a span of its own.
             val tracks = renderedVideoTracks(project).map { t ->
-                t.id to walkTrack(project, t.id, facts, rate.value, totalFrames, skips)
+                val spans = walkTrack(project, t.id, facts, rate.value, totalFrames, skips)
+                t.id to withTransitions(project, t.id, spans, facts, rate.value, totalFrames)
             }
-            // EXTENSION POINT (WP 2.1): resolve each transition's [tStart, tEnd)
-            // with TransitionHandles and add it as a TrackSpan of its own that
-            // replaces the two clip spans over that interval.
 
             // 2. Every span edge is a run boundary; each interval is one run.
             val edges = java.util.TreeSet<Int>()
@@ -195,19 +195,28 @@ data class TimelineRenderPlan(
             )
         }
 
+        /** A track's covered stretch [start, end) of output frames: a clip, or a transition. */
+        private sealed class Span(val start: Int, val end: Int) {
+            abstract fun layer(trackId: String, a: Int, b: Int): LayerTrack
+        }
+
         /**
          * One clip's covered span on its track: [start, end) output frames;
-         * [frames] = source frame per output frame (null for a still).
+         * [samples] = source frame per output frame (null for a still).
          */
         private class TrackSpan(
-            val start: Int,
-            val end: Int,
+            start: Int,
+            end: Int,
             val clip: TimelineClip,
             val sourceId: String,
             /** The whole span's samples (null for a still); a run takes its slice. */
             val samples: FrameSamples?,
-        ) {
-            fun layer(trackId: String, a: Int, b: Int): LayerTrack {
+        ) : Span(start, end) {
+            /** The piece [from, to) of this span (a transition cut the rest away). */
+            fun sub(from: Int, to: Int): TrackSpan =
+                TrackSpan(from, to, clip, sourceId, samples?.slice(from - start, to - start))
+
+            override fun layer(trackId: String, a: Int, b: Int): LayerTrack {
                 val transform = ClipTransformWire.decode(clip.transform)
                 // EXTENSION POINT (WP 3.1): ClipCompositingWire.decode(clip.compositing).
                 val compositing = ClipCompositing.DEFAULT
@@ -217,6 +226,113 @@ data class TimelineRenderPlan(
                     LayerTrack.Clip(trackId, clip.id, sourceId, samples.slice(a - start, b - start), transform, compositing)
                 }
             }
+        }
+
+        /**
+         * A transition's span (WP 2.1): output frames [start, end) of the
+         * interval that begins at [intervalStart] and lasts [n] frames (the
+         * span is the part inside the movie). Sides are the clips sampled over
+         * the span with handles; null = black (an edge transition, or a side
+         * whose clip renders as nothing).
+         */
+        private class TransitionSpan(
+            start: Int,
+            end: Int,
+            val transition: TimelineTransition,
+            val intervalStart: Int,
+            val n: Int,
+            val a: TrackSpan?,
+            val b: TrackSpan?,
+        ) : Span(start, end) {
+            override fun layer(trackId: String, a: Int, b: Int): LayerTrack = LayerTrack.Transition(
+                trackId = trackId,
+                transitionId = transition.id,
+                type = transition.type,
+                params = transition.params,
+                easing = transition.easing,
+                a = this.a?.layer(trackId, a, b),
+                b = this.b?.layer(trackId, a, b),
+                progressStart = (a - intervalStart).toDouble() / n,
+                progressStep = 1.0 / n,
+                compositing = ClipCompositing.DEFAULT,
+            )
+        }
+
+        /**
+         * [spans] with every transition on [trackId] cut in (WP 2.1). A track
+         * without transitions returns [spans] itself (no change at all). An
+         * interval that overlaps an earlier one is skipped (the integrity pass
+         * never leaves one; this is only a guard).
+         */
+        private fun withTransitions(
+            project: TimelineProject,
+            trackId: String,
+            spans: List<TrackSpan>,
+            facts: TimelineSourceFacts,
+            projectRateValue: Double,
+            totalFrames: Int,
+        ): List<Span> {
+            val onTrack = project.transitions.filter { it.trackId == trackId }
+            if (onTrack.isEmpty()) return spans
+            val resolved = onTrack
+                .mapNotNull { t -> TransitionGeometry.interval(project, t)?.let { t to it } }
+                .filter { (_, iv) -> iv.length >= 1 }
+                .sortedBy { it.second.start }
+            val tSpans = ArrayList<TransitionSpan>()
+            var lastEnd = Int.MIN_VALUE
+            for ((t, iv) in resolved) {
+                val from = maxOf(iv.start, 0)
+                val to = minOf(iv.end, totalFrames)
+                if (iv.start < lastEnd || to <= from) continue
+                lastEnd = iv.end
+                fun side(id: String?) = id?.let { project.clip(it) }
+                    ?.let { sideSpan(it, from, to, facts, projectRateValue) }
+                tSpans += TransitionSpan(from, to, t, iv.start, iv.length, side(t.leftClipId), side(t.rightClipId))
+            }
+            if (tSpans.isEmpty()) return spans
+            val out = ArrayList<Span>(spans.size + tSpans.size * 2)
+            for (s in spans) {
+                var cur = s.start
+                for (ts in tSpans) {
+                    if (ts.end <= cur || ts.start >= s.end) continue
+                    if (ts.start > cur) out += s.sub(cur, ts.start)
+                    cur = maxOf(cur, ts.end)
+                }
+                if (cur < s.end) out += if (cur == s.start) s else s.sub(cur, s.end)
+            }
+            out += tSpans
+            out.sortBy { it.start }
+            return out
+        }
+
+        /**
+         * One transition side: [clip] sampled over output frames [from, to),
+         * reaching past its edges into the handle media (the time map's edge
+         * extension for a retimed clip; source frames clamp to the real ones,
+         * which holds the edge frame when handles run out). Null when the clip
+         * renders as nothing (the walk's own gates, silently: the walk already
+         * reported the skip).
+         */
+        private fun sideSpan(
+            clip: TimelineClip,
+            from: Int,
+            to: Int,
+            facts: TimelineSourceFacts,
+            projectRateValue: Double,
+        ): TrackSpan? {
+            val sid = clip.sourceId ?: return null
+            val src = facts.sources[sid] ?: return null
+            if (StillClips.isStill(clip)) {
+                return if (StillClips.canPlaceAsStill(src.kind)) TrackSpan(from, to, clip, sid, null) else null
+            }
+            val fps = facts.fpsMeasured(sid)?.takeIf { it > 0.0 } ?: return null
+            val frames = facts.frameCount(sid)?.takeIf { it > 0 } ?: return null
+            val grid = SourceGridMap(fps, projectRateValue, frames)
+            val j0 = from - clip.timelineRange.start.roundToInt()
+            val count = to - from
+            val samples = ClipTimeSampler.forClip(clip, grid)?.handleSamples(j0, count)
+                ?: FrameSamples.Nearest(IntArray(count) { i -> grid.sourceFrameAt(clip.sourceRange.start + (j0 + i)) })
+            return TrackSpan(from, to, clip, sid, samples)
         }
 
         /**

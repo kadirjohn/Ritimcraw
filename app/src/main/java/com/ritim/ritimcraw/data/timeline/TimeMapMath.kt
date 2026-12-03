@@ -186,7 +186,7 @@ object TimeMapMath {
 class ClipTimeSampler(
     val map: ClipTimeMap,
     /** The clip's timeline duration D (project frames). */
-    clipDuration: Double,
+    private val clipDuration: Double,
     /** The clip's `sourceRange.start` (project grid). */
     private val sourceStart: Double,
     private val grid: SourceGridMap,
@@ -230,6 +230,44 @@ class ClipTimeSampler(
             w[i] = if (b[i] == fa) 0f else fw.toFloat()
         }
         return FrameSamples.Blend(a, b, w)
+    }
+
+    /**
+     * WP 2.1 (transition handles): the nearest source frame for clip-local
+     * frame [k] that may lie OUTSIDE the clip — [nearest] inside it, the
+     * time map's edge extension outside, clamped only to the source's real
+     * frames (so a source that runs out holds its edge frame).
+     */
+    fun handleNearest(k: Int): Int =
+        if (k >= 0 && k < clipDuration) nearest(k)
+        else grid.sourceFrameAt(sourceStart + position(k) + TimeMapMath.EPS)
+
+    /**
+     * [samples] for clip-local frames [from, from + count) that may reach past
+     * the clip's edges (transition handles). Frames outside the clip are
+     * single source frames (a blend side gets weight 0 there).
+     */
+    fun handleSamples(from: Int, count: Int): FrameSamples {
+        val inside = { k: Int -> k >= 0 && k < clipDuration }
+        return when (map.frameInterp) {
+            FrameInterp.NEAREST -> FrameSamples.Nearest(IntArray(count) { handleNearest(from + it) })
+            FrameInterp.BLEND -> {
+                val a = IntArray(count)
+                val b = IntArray(count)
+                val w = FloatArray(count)
+                for (i in 0 until count) {
+                    val k = from + i
+                    if (inside(k)) {
+                        val one = blend(k, 1)
+                        a[i] = one.a[0]; b[i] = one.b[0]; w[i] = one.w[0]
+                    } else {
+                        val f = handleNearest(k)
+                        a[i] = f; b[i] = f; w[i] = 0f
+                    }
+                }
+                FrameSamples.Blend(a, b, w)
+            }
+        }
     }
 
     /** The samples [map.frameInterp] asks for over clip-local frames [from, from + count). */

@@ -404,10 +404,12 @@ object RetimeOps {
 
     /**
      * HOOK (WP 2.1): a retime edit changes clip edges and the source a clip
-     * consumes, so the transition handles around [clipIds] must be
-     * re-validated here — `TransitionIntegrity` (WP 2.1) plugs in at this one
-     * call. Transitions do not exist yet: identity today.
+     * consumes, so the transitions around [clipIds] are re-validated here
+     * with [TransitionIntegrity] (no source facts at this level: adjacency
+     * and clip-length limits; the history's pass with facts clamps handles).
+     * A project without transitions comes back as the same instance.
      */
     @Suppress("UNUSED_PARAMETER")
-    internal fun transitionHook(project: TimelineProject, clipIds: List<String>): TimelineProject = project
+    internal fun transitionHook(project: TimelineProject, clipIds: List<String>): TimelineProject =
+        TransitionIntegrity.reconcile(project, null).first
 }

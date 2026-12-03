@@ -14,15 +14,17 @@ import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOutput
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.data.timeline.TimelineTrack
+import com.ritim.ritimcraw.data.timeline.TimelineTransition
+import com.ritim.ritimcraw.data.timeline.TransitionType
 import com.ritim.ritimcraw.data.timeline.TrackKind
 
 /**
  * Sample [TimelineProject] values for tests (feature-expansion WP 0.1). Test code only.
  *
  * Every fixture uses only fields the model has TODAY. The feature-expansion
- * fields (transitions WP 2.1, compositing WP 3.1, title style/animation
- * WP 5.1) do not exist yet (time maps, WP 4.1, are in: [speedBase] carries
- * one): the `*Base` fixtures below build
+ * fields (compositing WP 3.1, title style/animation WP 5.1) do not exist yet
+ * (time maps, WP 4.1, and transitions, WP 2.1, are in: [speedBase] and
+ * [transitionPairBase] carry them): the `*Base` fixtures below build
  * the clip layout each of those WPs needs (adjacent clips with handle media,
  * overlapping clips on two video tracks, a long-source clip, a text clip),
  * and the WP that adds the field extends its fixture at the marked TODO.
@@ -127,13 +129,19 @@ object ProjectFixtures {
     /**
      * Two adjacent clips on V1 with 30 frames of handle media on both sides of
      * the cut (A's source runs on past its out point, B starts 30 frames into
-     * its source). TODO(WP 2.1): add the TimelineTransition between "a" and "b".
+     * its source), joined by a 30-frame centred CROSSFADE "t-ab" (WP 2.1).
      */
     fun transitionPairBase(): TimelineProject = TimelineProject(
         tracks = tracks(),
         clips = listOf(
             clip("a", timelineStart = 0.0, duration = 90.0, sourceStart = 30.0),
             clip("b", timelineStart = 90.0, duration = 90.0, sourceStart = 30.0),
+        ),
+        transitions = listOf(
+            TimelineTransition(
+                id = "t-ab", trackId = V1, leftClipId = "a", rightClipId = "b",
+                type = TransitionType.CROSSFADE, durationFrames = 30,
+            ),
         ),
     )
 
