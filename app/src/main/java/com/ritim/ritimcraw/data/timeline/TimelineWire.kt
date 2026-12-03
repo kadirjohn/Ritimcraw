@@ -334,7 +334,9 @@ internal object TimelineWire {
                 id,
             )
         }
-        if (timelineEnd - timelineStart != sourceEnd - sourceStart) {
+        // WP 4.1 (D16): a readable time map is the one licence for the two
+        // durations to differ; an unreadable one keeps the old quarantine.
+        if (timelineEnd - timelineStart != sourceEnd - sourceStart && ClipTimeMapWire.decode(o["timeMap"]) == null) {
             return bad(
                 QuarantineCode.DURATION_MISMATCH,
                 "clip '$id': source and timeline ranges differ in length",
@@ -362,6 +364,7 @@ internal object TimelineWire {
         val linkId = r.string("linkId")
         val grade = r.any("grade")
         val transform = r.any("transform")
+        val timeMap = r.any("timeMap")
 
         // Cues: row-tolerant like before, but a damaged cue row is kept
         // (extras["quarantinedCues"]) instead of silently dropped.
@@ -410,6 +413,7 @@ internal object TimelineWire {
                 linkId = linkId,
                 grade = grade,
                 transform = transform,
+                timeMap = timeMap,
                 extras = extras,
             ),
         )
@@ -619,6 +623,7 @@ internal object TimelineWire {
         c.linkId?.let { f["linkId"] = Str(it) }
         c.grade?.let { f["grade"] = it }
         c.transform?.let { f["transform"] = it }
+        c.timeMap?.let { f["timeMap"] = it }
         putExtras(f, c.extras)
         return Obj(f)
     }

@@ -20,7 +20,10 @@ import kotlin.math.roundToInt
  *
  *   sourceFrame(j) = round((sourceRange.start + j) * sourceFps / projectFps)
  *
- * clamped to [0, realFrameCount - 1]. This is FRAME-NEAREST MAPPING, not
+ * clamped to [0, realFrameCount - 1] ([SourceGridMap.sourceFrameAt], WP 4.1 —
+ * the one conversion both plans share). A clip with a time map (WP 4.1)
+ * replaces `sourceRange.start + j` with its centre-sampled position
+ * ([ClipTimeSampler.nearest]); v = 1 gives the very same numbers. This is FRAME-NEAREST MAPPING, not
  * resampling (v1, documented): at equal rates it is the identity, at
  * 24 fps in a 30 fps project the nearest source frame repeats where the
  * output grid is denser (output frame 30 -> source frame 24 — one real
@@ -266,15 +269,18 @@ data class TimelineExportPlan(
                 // output frame j sits at sourceRange.start + j on the project
                 // grid; the source frame there is round(pos * fps ratio),
                 // clamped to the source's real bounds.
-                val sourceFps = gate.fps
-                val realFrames = gate.frames
                 // The gate validated sourceId non-null and in the Library.
+                // WP 4.1: the conversion is the shared SourceGridMap (the same
+                // expression as before); a time-mapped clip feeds its centre-
+                // sampled position through it (nearest — F3 on the legacy path).
+                val grid = SourceGridMap(gate.fps, projectRateValue, gate.frames)
+                val sampler = ClipTimeSampler.forClip(clip, grid)
                 val j0 = outStart - clipOutStart
                 val sourceFrames = ArrayList<Int>(outEnd - outStart)
                 for (i in 0 until (outEnd - outStart)) {
-                    val pos = clip.sourceRange.start + (j0 + i)
-                    val f = (pos * sourceFps / projectRateValue).roundToInt()
-                    sourceFrames.add(f.coerceIn(0, realFrames - 1))
+                    sourceFrames.add(
+                        sampler?.nearest(j0 + i) ?: grid.sourceFrameAt(clip.sourceRange.start + (j0 + i)),
+                    )
                 }
                 entries.add(Entry.Clip(clip.id, gate.sourceId, outStart, sourceFrames))
                 cursor = outEnd

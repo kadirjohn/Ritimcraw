@@ -24,8 +24,9 @@ enum class RenderPath {
  * empty extra track draws nothing, so it does not leave the legacy path),
  * and (b) a video solo that hides the one visible layer — the legacy walk
  * ignores solo, the layered plan honours it
- * ([TimelineRenderPlan.renderedVideoTracks]). So for every LEGACY project
- * both plans walk the very same clips.
+ * ([TimelineRenderPlan.renderedVideoTracks]), and (c) a rendered clip whose
+ * time map asks for frame BLEND (WP 4.1; nearest retime stays LEGACY). So for
+ * every LEGACY project both plans walk the very same clips.
  */
 object RenderPathSelector {
 
@@ -40,10 +41,15 @@ object RenderPathSelector {
         // visible layer, only the layered path can honour it.
         val rendered = TimelineRenderPlan.renderedVideoTracks(project).map { it.id }.filter { it in withClips }.toSet()
         if (rendered != visible) return RenderPath.LAYERED
+        // (c) WP 4.1: frame blend is drawn only by the layered compositor.
+        if (project.clips.any {
+                it.trackId in rendered && it.timeMap != null &&
+                    ClipTimeMapWire.decode(it.timeMap)?.frameInterp == FrameInterp.BLEND
+            }
+        ) return RenderPath.LAYERED
         // EXTENSION POINTS (each adds one `|| ...` once its model field exists):
         //  - WP 2.1: project.transitions.isNotEmpty()
         //  - WP 3.1: a rendered clip's compositing is not ClipCompositing.isDefault
-        //  - WP 4.5: a rendered clip's timeMap.frameInterp == FrameInterp.BLEND
         //  - WP 5.x: a TEXT track holds a title clip
         return RenderPath.LEGACY
     }
@@ -198,19 +204,17 @@ data class TimelineRenderPlan(
             val end: Int,
             val clip: TimelineClip,
             val sourceId: String,
-            val frames: IntArray?,
+            /** The whole span's samples (null for a still); a run takes its slice. */
+            val samples: FrameSamples?,
         ) {
             fun layer(trackId: String, a: Int, b: Int): LayerTrack {
                 val transform = ClipTransformWire.decode(clip.transform)
                 // EXTENSION POINT (WP 3.1): ClipCompositingWire.decode(clip.compositing).
                 val compositing = ClipCompositing.DEFAULT
-                return if (frames == null) {
+                return if (samples == null) {
                     LayerTrack.Still(trackId, clip.id, sourceId, transform, compositing)
                 } else {
-                    // EXTENSION POINT (WP 4.1/4.5): a time-mapped clip samples
-                    // through TimeMapMath (Nearest, or Blend when frameInterp == BLEND).
-                    val samples = FrameSamples.Nearest(frames.copyOfRange(a - start, b - start))
-                    LayerTrack.Clip(trackId, clip.id, sourceId, samples, transform, compositing)
+                    LayerTrack.Clip(trackId, clip.id, sourceId, samples.slice(a - start, b - start), transform, compositing)
                 }
             }
         }
@@ -275,14 +279,17 @@ data class TimelineRenderPlan(
                 val outStart = maxOf(cursor, clipOutStart)
                 val outEnd = minOf(clipOutEnd, totalFrames)
                 if (outEnd <= outStart) continue
-                // The export plan's frame-nearest mapping, the exact same expression
-                // (WP 4.1 moves both plans onto one SourceGridMap function).
+                // The export plan's frame-nearest mapping through the one shared
+                // SourceGridMap; a time-mapped clip samples through its map
+                // (Nearest, or Blend when frameInterp == BLEND).
+                val grid = SourceGridMap(fps, projectRateValue, frames)
+                val sampler = ClipTimeSampler.forClip(clip, grid)
                 val j0 = outStart - clipOutStart
-                val idx = IntArray(outEnd - outStart) { i ->
-                    val pos = clip.sourceRange.start + (j0 + i)
-                    (pos * fps / projectRateValue).roundToInt().coerceIn(0, frames - 1)
-                }
-                spans.add(TrackSpan(outStart, outEnd, clip, sid, idx))
+                val samples = sampler?.samples(j0, outEnd - outStart)
+                    ?: FrameSamples.Nearest(
+                        IntArray(outEnd - outStart) { i -> grid.sourceFrameAt(clip.sourceRange.start + (j0 + i)) },
+                    )
+                spans.add(TrackSpan(outStart, outEnd, clip, sid, samples))
                 cursor = outEnd
             }
             return spans
@@ -340,6 +347,12 @@ sealed interface LayerTrack {
 sealed interface FrameSamples {
     val size: Int
 
+    /** Samples [from, to) of this one (a run's slice of a clip span). */
+    fun slice(from: Int, to: Int): FrameSamples = when (this) {
+        is Nearest -> Nearest(frames.copyOfRange(from, to))
+        is Blend -> Blend(a.copyOfRange(from, to), b.copyOfRange(from, to), w.copyOfRange(from, to))
+    }
+
     /** k -> source frame [frames][k]. */
     class Nearest(val frames: IntArray) : FrameSamples {
         override val size: Int get() = frames.size
@@ -348,7 +361,7 @@ sealed interface FrameSamples {
         override fun toString() = "Nearest(${frames.contentToString()})"
     }
 
-    /** k -> (1 - [w][k]) * source[a[k]] + w[k] * source[b[k]] (WP 4.5 populates it). */
+    /** k -> (1 - [w][k]) * source[a[k]] + w[k] * source[b[k]] (WP 4.1 builds it, WP 4.5 draws it). */
     class Blend(val a: IntArray, val b: IntArray, val w: FloatArray) : FrameSamples {
         init {
             require(a.size == b.size && a.size == w.size) { "blend arrays differ in size" }

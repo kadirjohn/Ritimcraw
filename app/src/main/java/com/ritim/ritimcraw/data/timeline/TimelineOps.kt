@@ -55,7 +55,7 @@ object TimelineOps {
         val start = clip.timelineRange.start + delta
         val moved = clip.copy(
             trackId = trackId ?: clip.trackId,
-            timelineRange = FrameRange(start, start + clip.sourceRange.duration),
+            timelineRange = FrameRange(start, start + clip.timelineRange.duration),
         )
         return project.copy(
             clips = project.clips.map {
