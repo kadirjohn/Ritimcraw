@@ -63,7 +63,9 @@ add_library(rawedit STATIC
     src/OrientationEstimate.cpp
     src/Sync.cpp
     src/OpticalSync.cpp
+    src/BlockMatch.cpp
     src/Temporal.cpp
+    src/Stack.cpp
     src/Stabilization.cpp
     src/Warp.cpp
     src/RawStats.cpp

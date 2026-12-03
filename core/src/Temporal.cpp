@@ -8,6 +8,7 @@
 // contract (one Source per thread; the JNI bridge is single-thread).
 
 #include <rawedit/Temporal.h>
+#include <rawedit/BlockMatch.h>
 #include <rawedit/Parallel.h>
 
 #include <algorithm>
@@ -360,21 +361,14 @@ namespace {
 // SAD of the 16x16 block at proxy origin (bx, by) of `a` against `b`
 // shifted by (dx, dy), on the 2x2-subsampled lattice (64 samples).
 // Out-of-bounds b samples edge-replicate (only edge blocks ever hit it).
+inline bm::PlaneView proxyView(const LumaProxy& p) {
+    return bm::PlaneView{p.v.data(), p.w, p.h};
+}
+
 float blockSadSub(const LumaProxy& a, const LumaProxy& b,
                   uint32_t bx, uint32_t by, int dx, int dy) {
-    float sad = 0.0f;
-    for (int y = 0; y < kBlockSize; y += 2) {
-        int sy = static_cast<int>(by) + y + dy;
-        sy = std::min(std::max(sy, 0), static_cast<int>(b.h) - 1);
-        const float* aRow = &a.v[static_cast<size_t>(by + y) * a.w + bx];
-        const float* bRow = &b.v[static_cast<size_t>(sy) * b.w];
-        for (int x = 0; x < kBlockSize; x += 2) {
-            int sx = static_cast<int>(bx) + x + dx;
-            sx = std::min(std::max(sx, 0), static_cast<int>(b.w) - 1);
-            sad += std::fabs(aRow[x] - bRow[sx]);
-        }
-    }
-    return sad;
+    return bm::blockSad(proxyView(a), proxyView(b), bx, by, kBlockSize, 2,
+                        dx, dy);
 }
 
 // Full-sampling mean absolute difference for the winner (256 samples).
@@ -394,18 +388,8 @@ float blockSadSub(const LumaProxy& a, const LumaProxy& b,
 float blockMadFull(const LumaProxy& a, const LumaProxy& b,
                    uint32_t bx, uint32_t by, int dx, int dy,
                    float meanOffset) {
-    float sad = 0.0f;
-    for (int y = 0; y < kBlockSize; ++y) {
-        int sy = static_cast<int>(by) + y + dy;
-        sy = std::min(std::max(sy, 0), static_cast<int>(b.h) - 1);
-        const float* aRow = &a.v[static_cast<size_t>(by + y) * a.w + bx];
-        const float* bRow = &b.v[static_cast<size_t>(sy) * b.w];
-        for (int x = 0; x < kBlockSize; ++x) {
-            int sx = static_cast<int>(bx) + x + dx;
-            sx = std::min(std::max(sx, 0), static_cast<int>(b.w) - 1);
-            sad += std::fabs((aRow[x] - bRow[sx]) - meanOffset);
-        }
-    }
+    const float sad = bm::blockSad(proxyView(a), proxyView(b), bx, by,
+                                   kBlockSize, 1, dx, dy, meanOffset);
     return sad / float(kBlockSize * kBlockSize);
 }
 
@@ -507,24 +491,15 @@ void matchProxyBlocks(const LumaProxy& center, const LumaProxy& neighbor,
         for (uint32_t bx = 0; bx < outW; ++bx) {
             const uint32_t ox = bx * kBlockSize;
             const uint32_t oy = by * kBlockSize;
-            int bestDx = 0, bestDy = 0;
-            float bestSad = blockSadSub(center, neighbor, ox, oy, 0, 0);
-            for (int dy = -kSearchRadius; dy <= kSearchRadius; ++dy) {
-                for (int dx = -kSearchRadius; dx <= kSearchRadius; ++dx) {
-                    if (dx == 0 && dy == 0)
-                        continue;
-                    const float sad = blockSadSub(center, neighbor, ox, oy, dx, dy);
-                    if (sad < bestSad) {
-                        bestSad = sad;
-                        bestDx = dx;
-                        bestDy = dy;
-                    }
-                }
-            }
+            const bm::IntMatch best = bm::searchArgmin(
+                [&](int dx, int dy) {
+                    return blockSadSub(center, neighbor, ox, oy, dx, dy);
+                },
+                0, 0, kSearchRadius);
             MotionVector mv;
-            mv.dx = bestDx;
-            mv.dy = bestDy;
-            mv.mad = blockMadFull(center, neighbor, ox, oy, bestDx, bestDy,
+            mv.dx = best.dx;
+            mv.dy = best.dy;
+            mv.mad = blockMadFull(center, neighbor, ox, oy, best.dx, best.dy,
                                   meanOffset);
             out[static_cast<size_t>(by) * outW + bx] = mv;
         }
@@ -589,19 +564,17 @@ void matchProxyBlocksSeeded(const LumaProxy& center, const LumaProxy& neighbor,
                 early = bestSad * invSub <= thresh;
             }
             if (!early) {
-                for (int dy = -kSearchRadius; dy <= kSearchRadius; ++dy) {
-                    for (int dx = -kSearchRadius; dx <= kSearchRadius; ++dx) {
-                        if (dx == 0 && dy == 0)
-                            continue;
-                        const float sad = blockSadSub(center, neighbor,
-                                                       ox, oy, dx, dy);
-                        if (sad < bestSad) {
-                            bestSad = sad;
-                            bestDx = dx;
-                            bestDy = dy;
-                        }
-                    }
-                }
+                bm::IntMatch best;
+                best.dx = bestDx;
+                best.dy = bestDy;
+                best.cost = bestSad;
+                bm::scanWindow(
+                    [&](int dx, int dy) {
+                        return blockSadSub(center, neighbor, ox, oy, dx, dy);
+                    },
+                    0, 0, kSearchRadius, best);
+                bestDx = best.dx;
+                bestDy = best.dy;
             }
             MotionVector mv;
             mv.dx = bestDx;
@@ -981,8 +954,8 @@ FineMotionResult refineBlockMotionCfa(const uint16_t* center,
             }
         }
     }
-    res.fbConsistent = std::abs(bestDx + bBestDx) <= kFbTolCfa
-                    && std::abs(bestDy + bBestDy) <= kFbTolCfa;
+    res.fbConsistent = bm::fbConsistent(bestDx, bestDy, bBestDx, bBestDy,
+                                        kFbTolCfa);
     return res;
 }
 

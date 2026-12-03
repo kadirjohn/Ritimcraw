@@ -42,7 +42,7 @@ done
 
 echo "== building rawedit core =="
 CORE_OBJS=()
-for src in Source.cpp DngSequenceBackend.cpp DngPrefetcher.cpp DngReader.cpp Lj92.cpp Develop.cpp Transfer.cpp DngWriter.cpp DngSequenceWriter.cpp WavWriter.cpp Gyro.cpp Orientation.cpp OrientationEstimate.cpp Thumbnail.cpp Lut.cpp Color.cpp ColorModel.cpp OpenDrt.cpp OpenDrtAsync.cpp Sync.cpp OpticalSync.cpp Temporal.cpp Stabilization.cpp Warp.cpp RawStats.cpp Parallel.cpp ImageStab.cpp ImageStabSource.cpp CubeExport.cpp ProjectStage.cpp FilmStage.cpp Dcp.cpp GraphicsOver.cpp; do
+for src in Source.cpp DngSequenceBackend.cpp DngPrefetcher.cpp DngReader.cpp Lj92.cpp Develop.cpp Transfer.cpp DngWriter.cpp DngSequenceWriter.cpp WavWriter.cpp Gyro.cpp Orientation.cpp OrientationEstimate.cpp Thumbnail.cpp Lut.cpp Color.cpp ColorModel.cpp OpenDrt.cpp OpenDrtAsync.cpp Sync.cpp OpticalSync.cpp BlockMatch.cpp Temporal.cpp Stack.cpp Stabilization.cpp Warp.cpp RawStats.cpp Parallel.cpp ImageStab.cpp ImageStabSource.cpp CubeExport.cpp ProjectStage.cpp FilmStage.cpp Dcp.cpp GraphicsOver.cpp; do
   obj="$BUILD/core_${src%.cpp}.o"
   "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -c "$ROOT/core/src/$src" -o "$obj"
   CORE_OBJS+=("$obj")
@@ -149,6 +149,11 @@ echo "== building tests =="
 # round-trip via the fixture writer, white/weight solve, HueSatMap hue wrap.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dcp.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dcp"
+# test_stack: RAW stacking core (feature-expansion WP 10.2) - identical
+# copies stack to the input, known integer shifts align and the noise
+# variance drops ~1/N. Synthetic in-memory source only.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_stack.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_stack"
 # test_lut runs from the repo root so it finds the vendor cube fixture.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_lut.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_lut"
@@ -570,6 +575,8 @@ echo "== running test_golden_frames =="
 "$BUILD/test_golden_frames"
 echo "== running test_film_stage =="
 "$BUILD/test_film_stage"
+echo "== running test_stack =="
+"$BUILD/test_stack"
 echo "== running test_graphics_over =="
 "$BUILD/test_graphics_over"
 echo "== running bench_develop (real-clip case needs RAWEDIT_REALCLIP=1) =="

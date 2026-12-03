@@ -18,7 +18,8 @@ enum class ErrorCode {
     Truncated,
     BadHeader,
     IoError,
-    Unsupported
+    Unsupported,
+    Cancelled // a cooperative cancel stopped the operation (WP 10.2)
 };
 
 inline const char* errorName(ErrorCode code) {
@@ -28,6 +29,7 @@ inline const char* errorName(ErrorCode code) {
         case ErrorCode::BadHeader:  return "badHeader";
         case ErrorCode::IoError:    return "ioError";
         case ErrorCode::Unsupported: return "unsupported";
+        case ErrorCode::Cancelled:  return "cancelled";
     }
     return "unknown";
 }
