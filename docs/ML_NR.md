@@ -36,8 +36,8 @@ Plan: `FEATURE_EXPANSION_PLAN.md` F7, D12. Kotlin paths are relative to
     `published == false` and a download fails cleanly. The owner must publish the
     asset and fill in the pin.
 - The `ml-models` release **must not be marked "latest"**: the STABLE update check
-  reads the latest release for `update.json`. Create it once, before the next app
-  release. The PRERELEASE channel has a further catch; see `UPDATES.md` §5.
+  reads the latest release for `update.json`. The PRERELEASE channel skips
+  releases without `update.json`, so it is unaffected; see `UPDATES.md` §5.
 - `.rmlp` = zip with `model.tflite` + `manifest.json` (`ml/MlModelManifest.kt`):
   id, sha256 of the model, input `[1,256,256,3]`, float16/32, domain `srgb-0-1`,
   recommended strength.

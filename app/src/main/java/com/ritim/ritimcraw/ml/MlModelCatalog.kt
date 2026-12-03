@@ -33,10 +33,9 @@ data class MlCatalogEntry(
  * byte size of that exact file. Until then a download attempt fails cleanly
  * (HTTP 404 or a size/hash mismatch) and nothing is stored.
  *
- * Create the [RELEASE_TAG] release once, before the next app release, and
- * NOT as "latest": the update checker reads the newest release for an
- * `update.json`, so a model-only release newer than the app release makes
- * the update check fail until the next app release.
+ * Create the [RELEASE_TAG] release NOT as "latest": the STABLE update check
+ * reads only the latest release for an `update.json`. (The PRERELEASE check
+ * skips releases without `update.json`, so it is unaffected.)
  */
 object MlModelCatalog {
 

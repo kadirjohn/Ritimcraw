@@ -24,7 +24,8 @@ sealed interface CheckResult {
  * - STABLE: `GET /repos/{repo}/releases/latest` (GitHub excludes drafts and
  *   pre-releases there).
  * - PRERELEASE: `GET /repos/{repo}/releases?per_page=10`, the first non-draft
- *   entry (pre-releases included; GitHub lists newest first).
+ *   entry that carries `update.json` (pre-releases included; GitHub lists
+ *   newest first; data-only releases such as `ml-models` are skipped).
  * - `ETag` is cached per channel and sent as `If-None-Match`; a 304 reuses
  *   the cached body.
  * - Rate limit: a 403/429 with `X-RateLimit-Remaining: 0` or `Retry-After`
@@ -98,10 +99,15 @@ class UpdateChecker(
             Channel.STABLE -> parsed as? JsonValue.Obj ?: throw UpdateException("release json shape")
             Channel.PRERELEASE -> (parsed as? JsonValue.Arr)?.items
                 ?.filterIsInstance<JsonValue.Obj>()
-                ?.firstOrNull { (it["draft"] as? JsonValue.Bool)?.value != true }
+                ?.firstOrNull { (it["draft"] as? JsonValue.Bool)?.value != true && hasManifest(it) }
                 ?: throw UpdateException("no release")
         }
     }
+
+    /** True when the release carries `update.json`: data-only releases (e.g. `ml-models`) are skipped. */
+    private fun hasManifest(release: JsonValue.Obj): Boolean =
+        (release["assets"] as? JsonValue.Arr)?.items?.filterIsInstance<JsonValue.Obj>().orEmpty()
+            .any { (it["name"] as? JsonValue.Str)?.value == UpdateManifest.ASSET_NAME }
 
     private fun resolve(release: JsonValue.Obj): CheckResult {
         val tag = (release["tag_name"] as? JsonValue.Str)?.value ?: ""

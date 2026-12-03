@@ -18,7 +18,8 @@ and `ui/settings/UpdatesScreen.kt`.
 
 - **STABLE**: `GET /repos/{repo}/releases/latest`.
 - **PRERELEASE**: `GET /repos/{repo}/releases?per_page=10`, then the **first
-  non-draft** entry.
+  non-draft entry that carries `update.json`** (data-only releases such as
+  `ml-models` are skipped).
 - Requests send the ETag as `If-None-Match`, per channel. A rate limit (403/429
   with `Retry-After` or `X-RateLimit-Remaining: 0`) stores a backoff deadline, and
   checks answer `RateLimited` until it passes.
@@ -63,19 +64,14 @@ and `ui/settings/UpdatesScreen.kt`.
    GitHub release. Publish it as the latest release (or as a pre-release for the
    PRERELEASE channel).
 - Other releases in the repo (for example `ml-models`, see `ML_NR.md`) must never
-  be newer than the app release on the lookup path. A newer release without
-  `update.json` breaks the check (see the limits below).
+  be marked "latest": the STABLE lookup reads only that release (see the limits
+  below). PRERELEASE skips releases without `update.json`.
 
 ## 5. Limits
 
-- The update check looks at **one** release per channel and does not skip
-  releases that lack `update.json`:
-  - STABLE breaks if a release without the asset is marked "latest".
-  - **PRERELEASE breaks whenever the newest non-draft release lacks it.** For
-    example, an `ml-models` release created after the last app release breaks
-    this channel even when it is not "latest". Avoid this in the release process
-    (create `ml-models` before an app release) until the checker skips such
-    releases.
+- STABLE looks at **one** release (`/releases/latest`) and breaks if a release
+  without `update.json` is marked "latest". PRERELEASE scans the newest 10 and
+  takes the first non-draft one that has `update.json`.
 - No delta updates and no background download.
 - Only arm64 release APKs; `minSdk` in `update.json` is checked against the device.
 
