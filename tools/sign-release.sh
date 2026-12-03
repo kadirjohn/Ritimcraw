@@ -35,7 +35,7 @@ done
 [ -f "$KS" ] || die "release keystore not found: $KS"
 
 if [ -n "${RITIMCRAW_KS_PASS:-}" ]; then NEW_PASS=(--ks-pass env:RITIMCRAW_KS_PASS); else NEW_PASS=(); fi
-NEW_SIGNER=(--ks "$KS" --ks-key-alias "$ALIAS" "${NEW_PASS[@]}")
+NEW_SIGNER=(--ks "$KS" --ks-key-alias "$ALIAS" ${NEW_PASS[@]+"${NEW_PASS[@]}"})
 OLD_SIGNER=(--ks "$DEBUG_KS" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
 
 if [ "${1:-}" = "--make-lineage" ]; then
