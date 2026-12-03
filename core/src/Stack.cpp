@@ -596,4 +596,26 @@ Result<StackResult> stackCfa(Source& src, const StackParams& params,
     return Result<StackResult>::ok(std::move(res));
 }
 
+Result<void> writeStackDng(const std::string& path, const StackResult& r,
+                           DngExtraMeta extra) {
+    if (r.w <= 0 || r.h <= 0 ||
+        r.cfa.size() != static_cast<size_t>(r.w) * static_cast<size_t>(r.h))
+        return Result<void>::fail(ErrorCode::Unsupported,
+                                  "writeStackDng: empty or mis-sized stack");
+    FrameInfo info = r.info;
+    info.width = static_cast<uint32_t>(r.w);
+    info.height = static_cast<uint32_t>(r.h);
+    info.bitDepth = 16;
+    for (int s = 0; s < 4; ++s) info.dynamicBlack[s] = -1;
+    info.dynamicWhite = -1;
+    RawMeta meta = r.meta;
+    for (int s = 0; s < 4; ++s) meta.black[s] = 0;
+    meta.white = 65535;
+    extra.imageDescription =
+        stackDngDescription(r.stats.used + r.stats.rejected, r.stats.used);
+    extra.hasNoiseProfile =
+        dngNoiseProfilePlanes(r.noise, info.cfa, extra.noiseProfile);
+    return writeCfaDng(path, r.cfa.data(), info, meta, extra);
+}
+
 } // namespace rawedit

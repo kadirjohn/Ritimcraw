@@ -2167,6 +2167,57 @@ class NativeSource private constructor(
         ): Boolean =
             nativeLinearDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle)
 
+        // ---- Stacked "Clean frame" DNG export JNI (feature-expansion WP 10.3) ----
+
+        /**
+         * Merges [frameCount] frames around [frameIndex] (rawedit::stackCfa,
+         * [robustness] = ghost protection) and writes the 16-bit CFA DNG at
+         * [outPath] (rawedit::writeStackDng). The crop / manual rotation /
+         * DCP follow the single-frame DNG export. [progress] hears [0, 1] on
+         * the calling thread; returning false cancels (the call then fails
+         * with code 5 = cancelled). Returns {used, rejected, meanEffective,
+         * rejected frame indices...} or null on failure (error accessors say
+         * why). Must run on the export engine thread.
+         */
+        @JvmStatic private external fun nativeStackDngExport(
+            fd: Int,
+            frameIndex: Int,
+            frameCount: Int,
+            robustness: Float,
+            manualRotationDeg: Int,
+            cropX: Float,
+            cropY: Float,
+            cropW: Float,
+            cropH: Float,
+            outPath: String,
+            dcpHandle: Int,
+            progress: java.util.function.DoublePredicate?,
+        ): FloatArray?
+
+        /** JNI bridge: see [nativeStackDngExport]. Throws IllegalStateException when the .so is absent. */
+        internal fun jniStackDngExport(
+            fd: Int,
+            frameIndex: Int,
+            frameCount: Int,
+            robustness: Float,
+            manualRotationDeg: Int,
+            cropX: Float,
+            cropY: Float,
+            cropW: Float,
+            cropH: Float,
+            outPath: String,
+            dcpHandle: Int,
+            progress: java.util.function.DoublePredicate?,
+        ): FloatArray? {
+            if (!nativeAvailable) {
+                throw IllegalStateException(nativeUnavailableMessage)
+            }
+            return nativeStackDngExport(
+                fd, frameIndex, frameCount, robustness, manualRotationDeg,
+                cropX, cropY, cropW, cropH, outPath, dcpHandle, progress,
+            )
+        }
+
         // ---- CinemaDNG sequence export JNI (night E-F, docs/CINEMADNG_EXPORT_PLAN.md) ----
 
         /**

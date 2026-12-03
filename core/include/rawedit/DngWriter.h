@@ -110,7 +110,9 @@ void smpteFpsFlags(double fps, uint8_t flagsOut[2]);
 void smpteTimeCodesRaw(const uint8_t in[8], int frameOffset, double fps,
                        uint8_t out[8]);
 
-// NOISE (G4, the deliberate omission): neither arm writes NoiseProfile
+// NOISE (G4, the deliberate omission; WP 10.3 exception: the stacked CFA
+// file, whose caller sets DngExtraMeta::noiseProfile from the merged
+// frame's own profile): neither arm writes NoiseProfile
 // (51041) or a noise opcode. The source's NoiseProfile is per CFA slot in
 // the normalized-signal domain; for the CFA file it would need a
 // per-plane DNG remap, and for the Linear file (demosaiced, WB-scaled RGB)
@@ -131,7 +133,31 @@ struct DngExtraMeta {
     // Optional DCP camera profile (WP 6.5). nullptr = omit (byte-identical).
     // Embedded when non-null and dcpAllowsEmbedding(dcpProfile->embedPolicy).
     const DcpProfile* dcpProfile = nullptr;
+
+    // Stacked-frame tags (feature-expansion WP 10.3), CFA arms ONLY (the
+    // Linear arm owns its ImageDescription and never writes NoiseProfile —
+    // see the NOISE note above). Both default to absent: no tag, bytes
+    // unchanged.
+    //  - imageDescription: ImageDescription (270), e.g.
+    //    "Ritimcraw stack: 8 frames (7 used)" (stackDngDescription).
+    //  - noiseProfile: NoiseProfile (51041, DOUBLE x 6) = (S, O) per DNG
+    //    colour plane R, G, B, normalized-signal domain. The stacked file's
+    //    pixels ARE the merged 16-bit CFA (black 0, white 65535), so the
+    //    reference profile divided by N_eff describes them exactly; the
+    //    per-slot -> per-plane remap is dngNoiseProfilePlanes.
+    std::string imageDescription; // empty = omit
+    bool hasNoiseProfile = false;
+    double noiseProfile[6] = {0, 0, 0, 0, 0, 0};
 };
+
+// "Ritimcraw stack: N frames (M used)" — the stacked DNG's ImageDescription.
+std::string stackDngDescription(int frames, int used);
+
+// Per-CFA-slot NoiseProfile (RawMeta::black slot order) -> DNG NoiseProfile
+// planes R, G, B as (S, O) pairs: each plane averages the slots of its
+// colour under pattern. False (out untouched) when np is not valid.
+bool dngNoiseProfilePlanes(const NoiseProfile& np, CfaPattern pattern,
+                           double out[6]);
 
 // "YYYY:MM:DD HH:MM:SS" (the TIFF/EXIF DateTime layout, 19 chars) for an
 // epoch-milliseconds instant in UTC. Returns "" for a negative instant

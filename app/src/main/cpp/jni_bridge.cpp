@@ -51,6 +51,7 @@
 #include <rawedit/DngReader.h>
 #include <rawedit/DngPrefetcher.h>
 #include <rawedit/Stabilization.h>
+#include <rawedit/Stack.h>
 #include <rawedit/CubeExport.h>
 #include <thread>
 #include <unistd.h>
@@ -8346,6 +8347,127 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
         return JNI_FALSE;
     }
     return JNI_TRUE;
+}
+
+// Stacked "Clean frame" DNG export (feature-expansion WP 10.3) ----------------
+//
+// Same one-shot shape as nativeDngExport (open from fd, no handle
+// registry, runs on the export engine thread): rawedit::stackCfa merges
+// frameCount frames around frameIndex (robustness = the sheet's ghost
+// protection), the result is cut by the job's crop (RAW-09, the same
+// dngCropCut) and written by rawedit::writeStackDng — 16-bit CFA, black 0 /
+// white 65535, NoiseProfile / N_eff, ImageDescription "Ritimcraw stack: N
+// frames (M used)", the container's camera identity, and the DCP when F5
+// is active and its policy allows embedding.
+//
+// progress (may be null) is a java.util.function.DoublePredicate: test(f)
+// hears [0, 1] on THIS thread (stackCfa reports on the caller's thread);
+// false — or a thrown exception — sets the CancelToken, and the stack stops
+// at its next poll with ErrorCode::Cancelled (code 5, stage frame read).
+// Returns float[] {used, rejected, meanEffectiveFrames, rejected frame
+// indices...} on success, null on failure (code/stage/detail as usual).
+JNIEXPORT jfloatArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeStackDngExport(
+        JNIEnv* env, jclass, jint fd, jint frameIndex, jint frameCount,
+        jfloat robustness, jint manualRotationDeg,
+        jfloat cropX, jfloat cropY, jfloat cropW, jfloat cropH,
+        jstring outPath, jint dcpHandle, jobject progress) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageOpen;
+    const char* pathChars = env->GetStringUTFChars(outPath, nullptr);
+    if (pathChars == nullptr) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDngWrite,
+                 "stack dng export: out of memory reading the output path "
+                 "(recovery: free memory and retry)");
+        return nullptr;
+    }
+    const std::string path(pathChars);
+    env->ReleaseStringUTFChars(outPath, pathChars);
+
+    auto opened = openClipFd(static_cast<int>(fd));
+    if (!opened.isOk()) {
+        setError(static_cast<int>(opened.code), kStageOpen,
+                 std::string("open: ") + rawedit::errorName(opened.code) +
+                     " — " + opened.detail);
+        return nullptr;
+    }
+    std::unique_ptr<rawedit::Source> src = std::move(*opened.value);
+
+    jmethodID test = nullptr;
+    if (progress != nullptr) {
+        jclass cls = env->GetObjectClass(progress);
+        test = env->GetMethodID(cls, "test", "(D)Z");
+        env->DeleteLocalRef(cls);
+        if (test == nullptr) env->ExceptionClear();
+    }
+    rawedit::CancelToken token;
+    auto onProgress = [&](float f) {
+        if (test == nullptr || token.cancelled()) return;
+        const jboolean keepGoing =
+            env->CallBooleanMethod(progress, test, static_cast<jdouble>(f));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            token.cancel();
+        } else if (!keepGoing) {
+            token.cancel();
+        }
+    };
+
+    gLastErrorStage = kStageFrameRead;
+    rawedit::StackParams params;
+    params.frameCount = std::max(2, static_cast<int>(frameCount));
+    params.refIndex = static_cast<size_t>(std::max(0, static_cast<int>(frameIndex)));
+    params.robustness = std::max(0.05f, static_cast<float>(robustness));
+    auto stacked = rawedit::stackCfa(*src, params, onProgress, token);
+    if (!stacked.isOk()) {
+        setError(static_cast<int>(stacked.code), kStageFrameRead,
+                 std::string("stack: ") + rawedit::errorName(stacked.code) +
+                     " — " + stacked.detail);
+        return nullptr;
+    }
+    rawedit::StackResult& r = *stacked.value;
+
+    // Orientation and crop: the single-frame export's rules (section 5 +
+    // RAW-09) applied to the merged mosaic.
+    const int effectiveDeg =
+        (((r.info.orientationDeg + manualRotationDeg) % 360) + 360) % 360;
+    r.info.orientationDeg = effectiveDeg;
+    r.info.width = static_cast<uint32_t>(r.w);
+    r.info.height = static_cast<uint32_t>(r.h);
+    if (dngCropCut(r.cfa, r.info, effectiveDeg, cropX, cropY, cropW, cropH)) {
+        r.w = static_cast<int>(r.info.width);
+        r.h = static_cast<int>(r.info.height);
+    }
+
+    // Camera identity: only what the container really carries (the
+    // DngExtraMeta honesty rule — absent stays absent).
+    gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    const rawedit::ContainerIdentity& id = src->containerIdentity();
+    extra.make = id.manufacturer;
+    extra.model = !id.buildModel.empty() ? id.buildModel : id.deviceModel;
+    extra.uniqueCameraModel = id.uniqueCameraModel;
+    extra.fNumber = id.aperture;
+    extra.focalLength35mm = src->rawMeta().focalLengthMm;
+    extra.captureTimeUtc = rawedit::dngDateTimeUtc(r.info.recvdMs);
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
+    rawedit::Result<void> written = rawedit::writeStackDng(path, r, extra);
+    if (!written.isOk()) {
+        setError(static_cast<int>(written.code), kStageDngWrite,
+                 std::string("dng write: ") + rawedit::errorName(written.code) +
+                     " — " + written.detail);
+        return nullptr;
+    }
+
+    std::vector<jfloat> report;
+    report.push_back(static_cast<jfloat>(r.stats.used));
+    report.push_back(static_cast<jfloat>(r.stats.rejected));
+    report.push_back(static_cast<jfloat>(r.stats.meanEffectiveFrames));
+    for (size_t i : r.stats.rejectedFrames) report.push_back(static_cast<jfloat>(i));
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(report.size()));
+    if (out == nullptr) return nullptr;
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(report.size()), report.data());
+    return out;
 }
 
 // Linear DNG export ---------------------------------------------------------------

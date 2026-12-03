@@ -251,6 +251,11 @@ class ExportStore(private val file: File) {
                 if (j.cinemaDng != null) {
                     sb.append(",\"cinemaDng\":").append(CinemaDngSettingsWire.render(j.cinemaDng))
                 }
+                // stack (WP 10.3): omit-when-null — every other job keeps
+                // the field absent, so earlier files stay byte-identical.
+                if (j.stack != null) {
+                    sb.append(",\"stack\":").append(StackDngWire.render(j.stack))
+                }
                 sb.append('}')
             }
             sb.append(']')
@@ -312,7 +317,12 @@ class ExportStore(private val file: File) {
                 val cinemaUnreadable = cinemaParsed as? CinemaDngSettingsWire.Parsed.Unsupported
                 val parsedState = enumOrNullOr(idx, m["state"], State.QUEUED)
                 val runnable = parsedState == State.QUEUED || parsedState == State.RUNNING
-                val failedUnreadable = (unreadable != null && runnable) || (cinemaUnreadable != null && runnable)
+                // stack (WP 10.3): a present value this build cannot read
+                // fails a runnable row honestly (the settings rule).
+                val stackParsed = if (m.containsKey("stack")) StackDngWire.parse(m["stack"]) else null
+                val stackUnreadable = m.containsKey("stack") && stackParsed == null
+                val failedUnreadable = (unreadable != null && runnable) || (cinemaUnreadable != null && runnable) ||
+                    (stackUnreadable && runnable)
                 val parsedV2 = parseSnapshotV2(m["snapshot"])
                 ExportJob(
                     id = m["id"] as? String ?: return@mapIndexedNotNull null,
@@ -325,7 +335,7 @@ class ExportStore(private val file: File) {
                     target = enumOrNullOr(idx, m["target"], Target.DNG),
                     state = if (failedUnreadable) State.FAILED else parsedState,
                     detail = if (failedUnreadable) {
-                        val reason = unreadable?.reason ?: cinemaUnreadable!!.reason
+                        val reason = unreadable?.reason ?: cinemaUnreadable?.reason ?: "unreadable stack settings"
                         "Export settings could not be read ($reason) - recovery: queue the export again"
                     } else {
                         m["detail"] as? String
@@ -383,6 +393,7 @@ class ExportStore(private val file: File) {
                     report = ExportReportWire.parse(m["report"]),
                     // cinemaDng (night E-F): null = not a sequence job.
                     cinemaDng = (cinemaParsed as? CinemaDngSettingsWire.Parsed.Ok)?.settings,
+                    stack = stackParsed,
                 )
             }
         }

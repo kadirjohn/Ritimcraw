@@ -410,5 +410,8 @@ class DngExporter(
                 Thread(r, "rawedit-export").apply { isDaemon = true }
             }
         }
+
+        /** The same engine thread for the stacked DNG export (WP 10.3). */
+        internal val sharedEngine: ExecutorService get() = exportEngine
     }
 }
