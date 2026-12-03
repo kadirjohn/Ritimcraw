@@ -3420,5 +3420,37 @@ class NativeSource private constructor(
         internal fun jniCompositorDestroy(handle: Long) = nativeCompositorDestroy(handle)
 
         internal fun jniCompositorLastError(): String? = if (nativeAvailable) nativeCompositorLastError() else null
+
+        // ---- WP 1.5: graphics over the delivery frame (jni_graphics.cpp, core GraphicsOver.h) ----
+        @JvmStatic private external fun nativeGraphicsOver16(
+            frame: ShortArray, w: Int, h: Int, transfer: Int, primaries: Int,
+            pqWhite: Float, hlgWhite: Float,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean
+        @JvmStatic private external fun nativeGraphicsOver8(
+            frame: ByteArray, w: Int, h: Int, transfer: Int,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean
+
+        internal fun jniGraphicsOver16(
+            frame: ShortArray, w: Int, h: Int, transfer: Int, primaries: Int,
+            pqWhite: Float, hlgWhite: Float,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean {
+            requireNative()
+            return nativeGraphicsOver16(frame, w, h, transfer, primaries, pqWhite, hlgWhite, sprite, spriteW, spriteH, x, y, scale, alpha)
+        }
+
+        internal fun jniGraphicsOver8(
+            frame: ByteArray, w: Int, h: Int, transfer: Int,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean {
+            requireNative()
+            return nativeGraphicsOver8(frame, w, h, transfer, sprite, spriteW, spriteH, x, y, scale, alpha)
+        }
     }
 }
