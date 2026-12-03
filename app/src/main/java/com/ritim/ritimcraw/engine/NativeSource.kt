@@ -3502,5 +3502,25 @@ class NativeSource private constructor(
             requireNative()
             return nativeGraphicsOver8(frame, w, h, transfer, sprite, spriteW, spriteH, x, y, scale, alpha)
         }
+
+        // ---- WP 5.2: per-frame title composition (jni_graphics.cpp, core GraphicsOver.h) ----
+        @JvmStatic private external fun nativeComposeGlyphs(
+            sprite: ByteArray, spriteW: Int, spriteH: Int, rects: IntArray,
+            alpha: FloatArray?, dy: FloatArray?, reveal: Int, out: ByteArray,
+        ): Boolean
+        @JvmStatic private external fun nativeBoxBlur3(rgba: ByteArray, w: Int, h: Int, radius: Float): Boolean
+
+        internal fun jniComposeGlyphs(
+            sprite: ByteArray, spriteW: Int, spriteH: Int, rects: IntArray,
+            alpha: FloatArray?, dy: FloatArray?, reveal: Int, out: ByteArray,
+        ): Boolean {
+            requireNative()
+            return nativeComposeGlyphs(sprite, spriteW, spriteH, rects, alpha, dy, reveal, out)
+        }
+
+        internal fun jniBoxBlur3(rgba: ByteArray, w: Int, h: Int, radius: Float): Boolean {
+            requireNative()
+            return nativeBoxBlur3(rgba, w, h, radius)
+        }
     }
 }

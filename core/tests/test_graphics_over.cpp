@@ -77,3 +77,44 @@ TEST_CASE("alpha 0 leaves the background bit-identical (16-bit HLG, scaled; 8-bi
     CHECK(frame16 == before16);
     CHECK(frame8 == before8);
 }
+
+// WP 5.2 — per-frame title composition on sprite-sized buffers.
+TEST_CASE("composeGlyphs alpha 0 and boxBlur3 radius 0 leave the buffer bit-identical; alpha 1 copies the tiles") {
+    const int w = 8, h = 6;
+    std::vector<uint8_t> sprite(static_cast<size_t>(w) * h * 4);
+    for (size_t i = 0; i < sprite.size(); i += 4) {
+        const uint8_t a = static_cast<uint8_t>(40 + (i * 7) % 200);
+        sprite[i] = sprite[i + 1] = sprite[i + 2] = static_cast<uint8_t>(a / 2);
+        sprite[i + 3] = a;
+    }
+    const SpriteView s{sprite.data(), w, h, w * 4};
+    const int rects[8] = {0, 0, 4, 6, 4, 0, 8, 6}; // two tiles covering the sprite
+    std::vector<uint8_t> out(sprite.size(), 17);
+    const std::vector<uint8_t> before = out;
+
+    const float zero[2] = {0.0f, 0.0f};
+    const float dy[2] = {1.5f, -0.25f};
+    composeGlyphs(s, rects, 2, zero, dy, -1, out.data());
+    CHECK(out == before);
+
+    const float one[2] = {1.0f, 1.0f};
+    composeGlyphs(s, rects, 2, one, dy, 0, out.data()); // reveal 0: nothing drawn
+    CHECK(out == before);
+
+    boxBlur3(out.data(), w, h, 0.0f);
+    boxBlur3(out.data(), w, h, 0.4f); // rounds to r = 0
+    CHECK(out == before);
+
+    std::vector<uint8_t> cleared(sprite.size(), 0);
+    composeGlyphs(s, rects, 2, one, nullptr, -1, cleared.data());
+    CHECK(cleared == sprite);
+
+    // A blur keeps an opaque flat interior flat and stays premultiplied.
+    std::vector<uint8_t> flat(static_cast<size_t>(32) * 32 * 4, 0);
+    for (int y = 8; y < 24; ++y)
+        for (int x = 8; x < 24; ++x)
+            for (int c = 0; c < 4; ++c) flat[(static_cast<size_t>(y) * 32 + x) * 4 + c] = 255;
+    boxBlur3(flat.data(), 32, 32, 1.0f);
+    CHECK(flat[(static_cast<size_t>(16) * 32 + 16) * 4 + 3] == 255);
+    for (size_t i = 0; i < flat.size(); i += 4) CHECK(flat[i] <= flat[i + 3]);
+}

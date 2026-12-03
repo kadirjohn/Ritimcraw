@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include <rawedit/Transfer.h>
 
@@ -206,6 +207,112 @@ void graphicsOver8(uint8_t* rgb, int w, int h, const SpriteView& s, const Sprite
             d[i] = static_cast<uint8_t>(e * 255.0f + 0.5f);
         }
     });
+}
+
+// ---- WP 5.2 -----------------------------------------------------------------
+
+void composeGlyphs(const SpriteView& sprite, const int* rects, int count, const float* alpha, const float* dy,
+                   int reveal, uint8_t* out) {
+    if (!validSprite(sprite) || rects == nullptr || count < 0 || out == nullptr) return;
+    const int w = sprite.w, h = sprite.h;
+    const int n = reveal < 0 ? count : std::min(count, reveal);
+    for (int g = 0; g < n; ++g) {
+        const float a = alpha == nullptr ? 1.0f : alpha[g];
+        if (!(a > 0.0f)) continue; // also NaN
+        const float ga = std::min(a, 1.0f);
+        const float d = dy == nullptr ? 0.0f : dy[g];
+        if (!std::isfinite(d)) continue;
+        const int x0 = std::max(0, rects[4 * g]), y0 = std::max(0, rects[4 * g + 1]);
+        const int x1 = std::min(w, rects[4 * g + 2]), y1 = std::min(h, rects[4 * g + 3]);
+        if (x0 >= x1 || y0 >= y1) continue;
+        const int oy0 = std::max(0, static_cast<int>(std::floor(static_cast<float>(y0) + d)));
+        const int oy1 = std::min(h, static_cast<int>(std::ceil(static_cast<float>(y1) + d)));
+        for (int oy = oy0; oy < oy1; ++oy) {
+            const float fy = static_cast<float>(oy) - d;
+            const int r0 = static_cast<int>(std::floor(fy));
+            const float t = fy - static_cast<float>(r0);
+            const uint8_t* row0 = (r0 >= y0 && r0 < y1) ? sprite.rgbaPremul + static_cast<size_t>(r0) * sprite.stride : nullptr;
+            const int r1 = r0 + 1;
+            const uint8_t* row1 =
+                (t > 0.0f && r1 >= y0 && r1 < y1) ? sprite.rgbaPremul + static_cast<size_t>(r1) * sprite.stride : nullptr;
+            if (row0 == nullptr && row1 == nullptr) continue;
+            uint8_t* o = out + static_cast<size_t>(oy) * w * 4;
+            for (int x = x0; x < x1; ++x) {
+                float sp[4];
+                for (int c = 0; c < 4; ++c) {
+                    const float v0 = row0 == nullptr ? 0.0f : static_cast<float>(row0[x * 4 + c]);
+                    const float v1 = row1 == nullptr ? 0.0f : static_cast<float>(row1[x * 4 + c]);
+                    sp[c] = ((1.0f - t) * v0 + t * v1) * ga;
+                }
+                if (sp[3] <= 0.0f && sp[0] <= 0.0f && sp[1] <= 0.0f && sp[2] <= 0.0f) continue;
+                const float keep = 1.0f - sp[3] / 255.0f;
+                uint8_t* px = o + x * 4;
+                for (int c = 0; c < 4; ++c) {
+                    float v = sp[c] + keep * static_cast<float>(px[c]);
+                    v = std::min(255.0f, std::max(0.0f, v));
+                    px[c] = static_cast<uint8_t>(v + 0.5f);
+                }
+            }
+        }
+    }
+}
+
+namespace {
+
+// One box pass over [n] RGBA pixels: dst[i] = mean of src[i - r .. i + r]
+// (zero outside). src != dst.
+void boxPass(const uint8_t* src, uint8_t* dst, int n, int r) {
+    const int d = 2 * r + 1;
+    int sum[4] = {0, 0, 0, 0};
+    for (int k = 0; k <= std::min(r, n - 1); ++k) {
+        for (int c = 0; c < 4; ++c) sum[c] += src[k * 4 + c];
+    }
+    for (int i = 0; i < n; ++i) {
+        for (int c = 0; c < 4; ++c) dst[i * 4 + c] = static_cast<uint8_t>((sum[c] + d / 2) / d);
+        const int add = i + r + 1;
+        if (add < n) {
+            for (int c = 0; c < 4; ++c) sum[c] += src[add * 4 + c];
+        }
+        const int rem = i - r;
+        if (rem >= 0) {
+            for (int c = 0; c < 4; ++c) sum[c] -= src[rem * 4 + c];
+        }
+    }
+}
+
+// Three box passes over one line held in [a] (result back in [a]).
+void box3(std::vector<uint8_t>& a, std::vector<uint8_t>& b, int n, int r) {
+    boxPass(a.data(), b.data(), n, r);
+    boxPass(b.data(), a.data(), n, r);
+    boxPass(a.data(), b.data(), n, r);
+    std::copy(b.begin(), b.begin() + static_cast<size_t>(n) * 4, a.begin());
+}
+
+} // namespace
+
+void boxBlur3(uint8_t* rgba, int w, int h, float radius) {
+    if (rgba == nullptr || w <= 0 || h <= 0 || !std::isfinite(radius)) return;
+    const int r = static_cast<int>(std::lround(std::min(radius, 4096.0f)));
+    if (r <= 0) return;
+    const size_t line = static_cast<size_t>(std::max(w, h)) * 4;
+    std::vector<uint8_t> a(line), b(line);
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = rgba + static_cast<size_t>(y) * w * 4;
+        std::copy(row, row + static_cast<size_t>(w) * 4, a.begin());
+        box3(a, b, w, r);
+        std::copy(a.begin(), a.begin() + static_cast<size_t>(w) * 4, row);
+    }
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* p = rgba + (static_cast<size_t>(y) * w + x) * 4;
+            std::copy(p, p + 4, a.begin() + static_cast<size_t>(y) * 4);
+        }
+        box3(a, b, h, r);
+        for (int y = 0; y < h; ++y) {
+            uint8_t* p = rgba + (static_cast<size_t>(y) * w + x) * 4;
+            std::copy(a.begin() + static_cast<size_t>(y) * 4, a.begin() + static_cast<size_t>(y) * 4 + 4, p);
+        }
+    }
 }
 
 } // namespace rawedit

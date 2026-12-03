@@ -69,4 +69,27 @@ void graphicsOver16(uint16_t* rgb, int w, int h, DeliveryTransfer t, const float
 void graphicsOver8(uint8_t* rgb, int w, int h, const SpriteView& s, const SpritePlacement& p,
                    DeliveryTransfer t = DeliveryTransfer::Sdr709Gamma24);
 
+// ---- WP 5.2: per-frame title composition on sprite-sized buffers ----------
+//
+// Both work in the sprite's own domain (sRGB-coded, premultiplied RGBA8,
+// tightly packed, stride = w * 4) BEFORE graphicsOver16/8 places the result.
+
+// Composites the grapheme tiles of [sprite] over [out] (same w x h as the
+// sprite, premultiplied RGBA8, caller-initialised - normally cleared). Tile g
+// is the sprite rectangle rects[4g..4g+3] = x0, y0, x1, y1 (half-open, sprite
+// pixels); it lands at the same place shifted down by dy[g] sprite pixels
+// (fractional: rows are linearly interpolated), scaled by alpha[g] (0..1) and
+// composited premultiplied-over: o = s * a + o * (1 - s.a * a).
+// [alpha] / [dy] may be null (1 / 0). Only tiles g < reveal are drawn
+// (reveal < 0 = all). Empty tiles are skipped; alpha <= 0 leaves [out]
+// bit-identical. Invalid arguments leave [out] unchanged.
+void composeGlyphs(const SpriteView& sprite, const int* rects, int count, const float* alpha, const float* dy,
+                   int reveal, uint8_t* out);
+
+// In-place blur of a premultiplied RGBA8 buffer (stride w * 4): three box
+// passes per axis of width 2r + 1, r = round(radius) (sigma ~ sqrt(r(r+1))
+// ~ radius, a Gaussian approximation). Pixels outside the buffer count as
+// transparent. r <= 0 or invalid arguments leave the buffer unchanged.
+void boxBlur3(uint8_t* rgba, int w, int h, float radius);
+
 } // namespace rawedit
