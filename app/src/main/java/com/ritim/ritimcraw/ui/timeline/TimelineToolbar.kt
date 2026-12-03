@@ -85,10 +85,12 @@ internal fun TimelineToolbar(
     canColor: Boolean = false,
     // WP 3.2: the opacity / blend tool.
     canComposite: Boolean = false,
+    // WP 4.6: the speed / freeze tools.
+    canRetime: Boolean = false,
     // WP 7.2: the Settings tool is the settings sheet's opener (focus returns to it).
     settingsTrigger: RitimSheetTrigger? = null,
 ) {
-    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack, canColor, canComposite) {
+    val items by remember(selected, hasAudioHalf, hasClips, playhead, audioClip, linked, audioEditable, canMoveTrack, canColor, canComposite, canRetime) {
         derivedStateOf {
             TimelineToolbarModel.items(
                 TimelineToolbarModel.State(
@@ -103,6 +105,7 @@ internal fun TimelineToolbar(
                     canMoveTrack = canMoveTrack,
                     canColor = canColor,
                     canComposite = canComposite,
+                    canRetime = canRetime,
                 ),
             )
         }
@@ -226,6 +229,8 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.MOVE_TRACK -> R.string.timeline_tool_move_track
     Action.COLOR -> R.string.timeline_tool_color
     Action.COMPOSITE -> R.string.timeline_tool_composite
+    Action.SPEED -> R.string.timeline_tool_speed
+    Action.FREEZE -> R.string.timeline_tool_freeze
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -250,6 +255,8 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.MOVE_TRACK -> R.string.timeline_audio_move_desc
     Action.COLOR -> R.string.color_copy_title
     Action.COMPOSITE -> R.string.timeline_composite_title
+    Action.SPEED -> R.string.timeline_speed_desc
+    Action.FREEZE -> R.string.timeline_freeze_desc
 }
 
 @Composable
@@ -274,6 +281,8 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.MOVE_TRACK -> rememberVectorPainter(AudioGlyphs.moveTrack)
     Action.COLOR -> painterResource(R.drawable.ic_editor_nav_color)
     Action.COMPOSITE -> painterResource(R.drawable.ic_composite)
+    Action.SPEED -> rememberVectorPainter(RetimeGlyphs.speed)
+    Action.FREEZE -> rememberVectorPainter(RetimeGlyphs.freeze)
 }
 
 /** WP 4.6: the audio clip tools' 24-unit stroke glyphs (icons-core has no audio set). */

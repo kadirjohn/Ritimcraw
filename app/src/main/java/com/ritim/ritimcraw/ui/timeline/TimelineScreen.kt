@@ -2386,6 +2386,8 @@ fun TimelineScreen(
         var showColorSheet by remember { mutableStateOf(false) }
         // (WP 3.2) The "Opacity and blend" sheet's clip (null = closed).
         var compositeClipId by remember { mutableStateOf<String?>(null) }
+        // (WP 4.6) The Speed sheet's clip (the pair's VIDEO half); null = closed.
+        var speedClipId by remember { mutableStateOf<String?>(null) }
         var pasteScopes by remember { mutableStateOf(com.ritim.ritimcraw.data.timeline.GradePasteScope.DEFAULT) }
         var clipboardRevision by remember { mutableStateOf(0) }
         val copiedMessage = stringResource(R.string.color_copied)
@@ -2469,6 +2471,19 @@ fun TimelineScreen(
                         playheadFrame = it.timelineRange.start
                     }
                     compositeClipId = it.id
+                }
+                TimelineToolbarModel.Action.SPEED -> sel?.let {
+                    isPlaying = false
+                    speedClipId = (TimelineOps.boundVideo(project, it.id) ?: it).id
+                }
+                // (WP 4.6) Freeze frame at the playhead: 2 s (plan Q4), one undo step.
+                TimelineToolbarModel.Action.FREEZE -> sel?.let {
+                    val clip = TimelineOps.boundVideo(project, it.id) ?: it
+                    isPlaying = false
+                    val local = playheadFrame - clip.timelineRange.start
+                    if (local >= 0.0 && local < clip.timelineRange.duration) {
+                        applyEdit(TimelineEdit.FreezeFrameAt.withDefaultHold(project, clip.id, local))
+                    }
                 }
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
                 TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
@@ -3112,6 +3127,7 @@ fun TimelineScreen(
                                 com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.wantsSnapshot(displayProject, selected),
                             canComposite = selected != null && FrameModeMath.canFrame(selected) &&
                                 displayProject.track(selected.trackId)?.kind == TrackKind.VIDEO,
+                            canRetime = selected != null && SpeedSheetModel.canRetime(displayProject, selected),
                             settingsTrigger = settingsTrigger,
                         )
                     }
@@ -3392,6 +3408,29 @@ fun TimelineScreen(
         } else if (compositeClipId != null) {
             history.closeMerge()
             compositeClipId = null
+        }
+        // (WP 4.6) The Speed sheet: a local draft, applied once (ONE undo step).
+        val speedClip = speedClipId?.let { project.clip(it) }
+        if (speedClip != null) {
+            androidx.compose.runtime.key(speedClip.id) {
+                val ripple = com.ritim.ritimcraw.data.timeline.RetimeOps.defaultRipple(project, speedClip.id)
+                SpeedSheet(
+                    initial = SpeedSheetModel.fromMap(
+                        com.ritim.ritimcraw.data.timeline.RetimeOps.mapOf(speedClip),
+                        ripple,
+                    ),
+                    consumedFrames = speedClip.sourceRange.duration,
+                    fps = project.output.rate.value,
+                    onApply = { d ->
+                        val map = SpeedSheetModel.toTimeMap(d, speedClip.sourceRange.duration)
+                        applyEdit(TimelineEdit.SetClipTimeMap(speedClip.id, map, d.ripple))
+                        speedClipId = null
+                    },
+                    onDismiss = { speedClipId = null },
+                )
+            }
+        } else if (speedClipId != null) {
+            speedClipId = null
         }
         if (showMoveTrack && selectedIsAudio && selected != null) {
             val clip = selected

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1109,6 +1111,7 @@ private fun ClipBlock(
     // WP 7.2: the block's TalkBack node — kind, name, start, length, state — and
     // gesture-free edit actions (the toolbar's edits, one frame at a time).
     val a11y = clipBlockA11y(clip, label, trackKind, fps.nominal, offline)
+    val badges = remember(clip.timeMap) { SpeedBadges.of(com.ritim.ritimcraw.data.timeline.RetimeOps.mapOf(clip)) }
     val a11yActions = clipBlockActions(video = trackKind == TrackKind.VIDEO) { action ->
         actions.value.onClipAction(clip.id, action)
     }
@@ -1321,6 +1324,8 @@ private fun ClipBlock(
                             modifier = Modifier.padding(end = 4.dp),
                         )
                     }
+                    // WP 4.6: the retime badges (speed, ramp, reverse, freeze) before the name.
+                    if (badges.any) SpeedBadgeRow(badges, labelColor)
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
@@ -1365,6 +1370,35 @@ private fun ClipBlock(
             }
         }
     }
+}
+
+/** WP 4.6: a retimed clip's badges: "2×", then the ramp / reverse / freeze marks. */
+@Composable
+private fun SpeedBadgeRow(badges: SpeedBadges, tint: Color) {
+    badges.speed?.let {
+        Text(
+            text = stringResource(R.string.speed_value, SpeedSheetModel.formatSpeed(it)),
+            style = MaterialTheme.typography.labelSmall.merge(Tnum),
+            color = tint,
+            maxLines = 1,
+            modifier = Modifier.padding(end = 4.dp),
+        )
+    }
+    if (badges.ramp) SpeedBadgeIcon(RetimeGlyphs.ramp, stringResource(R.string.speed_badge_ramp), tint)
+    if (badges.reverse) SpeedBadgeIcon(RetimeGlyphs.reverse, stringResource(R.string.speed_badge_reverse), tint)
+    if (badges.freeze) SpeedBadgeIcon(RetimeGlyphs.freeze, stringResource(R.string.speed_badge_freeze), tint)
+}
+
+@Composable
+private fun SpeedBadgeIcon(glyph: androidx.compose.ui.graphics.vector.ImageVector, description: String, tint: Color) {
+    Icon(
+        imageVector = glyph,
+        contentDescription = description,
+        tint = tint,
+        modifier = Modifier
+            .padding(end = 4.dp)
+            .size(12.dp),
+    )
 }
 
 /** WP 7.2: the clip block's spoken name/state and its select label. */
