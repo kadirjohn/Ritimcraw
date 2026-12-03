@@ -55,6 +55,7 @@ class LayeredFrameExecutorTest {
             aSlot: Int, aPlacement: CompositorPlacement?,
             bSlot: Int, bPlacement: CompositorPlacement?,
             opacity: Float, mode: CompositeMode,
+            params: TransitionParams,
         ) {
             transitions += Triple(slotTag.getValue(aSlot), slotTag.getValue(bSlot), progress)
         }

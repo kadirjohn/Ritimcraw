@@ -190,6 +190,13 @@ object GpuParityRules {
 
     fun skippedCompositorLine(reason: String): String = "compositor parity: skipped ($reason)"
 
+    /** WP 2.2: the transition catalog's parity line (CompositorParity.runTransitions vs TransitionRef). */
+    fun transitionParityLine(p: GlesParityResult): String =
+        "transition parity: ran=${bit(p.ran)} maxDiffLsb=${p.maxDiffLsb}" +
+            " mismatch=${p.mismatchCount} samples=${p.samples}"
+
+    fun skippedTransitionLine(reason: String): String = "transition parity: skipped ($reason)"
+
     fun verdictLine(v: ParityVerdict): String =
         "verdict: ${v.status.name} (${v.reason})"
 

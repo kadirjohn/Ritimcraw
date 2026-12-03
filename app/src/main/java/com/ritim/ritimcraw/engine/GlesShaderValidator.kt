@@ -139,8 +139,26 @@ object GlesShaderValidator {
         /** COMPOSITOR_LAYER - GLSL ES 3.00 fragment, the layered composite's placement sample (cpp/gles/CompositorShaders.h). */
         COMPOSITOR_LAYER("#version 300 es"),
 
-        /** COMPOSITOR_TRANSITION - GLSL ES 3.00 fragment, the two-sided transition mix (CROSSFADE in WP 1.2). */
+        /** COMPOSITOR_TRANSITION - GLSL ES 3.00 fragment, the premultiplied linear pair mix (the F3 frame-blend pair). */
         COMPOSITOR_TRANSITION("#version 300 es"),
+
+        /** WP 2.2 transition catalog (cpp/gles/TransitionShaders.h): MIX family + BLUR_DISSOLVE's final mix. */
+        TRANSITION_MIX("#version 300 es"),
+
+        /** WP 2.2: WIPE_*, IRIS_*, LUMA_WIPE. */
+        TRANSITION_MASK("#version 300 es"),
+
+        /** WP 2.2: PUSH_* selection over the shifted sides. */
+        TRANSITION_PUSH("#version 300 es"),
+
+        /** WP 2.2: WHIP_PAN_* (24 fixed taps). */
+        TRANSITION_WHIP("#version 300 es"),
+
+        /** WP 2.2: BLUR_DISSOLVE's 13-tap pyramid downsample. */
+        TRANSITION_BLUR_DOWN("#version 300 es"),
+
+        /** WP 2.2: BLUR_DISSOLVE's two-level resolve. */
+        TRANSITION_BLUR_RESOLVE("#version 300 es"),
 
         /** COMPOSITOR_BLEND - GLSL ES 3.00 fragment, layer over the ping-pong accumulation (8 modes). */
         COMPOSITOR_BLEND("#version 300 es"),
@@ -224,6 +242,14 @@ object GlesShaderValidator {
             Kind.COMPOSITOR_TRANSITION -> requireAll(stripped, out, COMPOSITOR_TRANSITION_CONTRACT)
             Kind.COMPOSITOR_BLEND -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_BLEND_CONTRACT)
             Kind.COMPOSITOR_STORE -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_STORE_CONTRACT)
+            Kind.TRANSITION_MIX ->
+                requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + TRANSITION_COMMON_CONTRACT + TRANSITION_SPACE_CONTRACT + TRANSITION_MIX_CONTRACT)
+            Kind.TRANSITION_MASK ->
+                requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + TRANSITION_COMMON_CONTRACT + TRANSITION_SPACE_CONTRACT + TRANSITION_MASK_CONTRACT)
+            Kind.TRANSITION_PUSH -> requireAll(stripped, out, TRANSITION_COMMON_CONTRACT + TRANSITION_PUSH_CONTRACT)
+            Kind.TRANSITION_WHIP -> requireAll(stripped, out, TRANSITION_COMMON_CONTRACT + TRANSITION_BILINEAR_CONTRACT + TRANSITION_WHIP_CONTRACT)
+            Kind.TRANSITION_BLUR_DOWN -> requireAll(stripped, out, TRANSITION_BILINEAR_CONTRACT + TRANSITION_BLUR_DOWN_CONTRACT)
+            Kind.TRANSITION_BLUR_RESOLVE -> requireAll(stripped, out, TRANSITION_BILINEAR_CONTRACT + TRANSITION_BLUR_RESOLVE_CONTRACT)
         }
         return out
     }
@@ -2645,6 +2671,87 @@ object GlesShaderValidator {
         "uniform int uType;" to "the transition type",
         "uniform float uP;" to "the eased progress",
         "oCol = a + (b - a) * uP;" to "CROSSFADE: premultiplied linear mix",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    /**
+     * WP 2.2 transition catalog contracts (cpp/gles/TransitionShaders.h). Uniform names are
+     * TimelineCompositor::catalog's lookups; the math lines are the ones TransitionRef mirrors.
+     */
+    private val TRANSITION_COMMON_CONTRACT = listOf(
+        "uniform highp sampler2D uA;" to "side A on unit 0",
+        "uniform highp sampler2D uB;" to "side B on unit 1",
+        "uniform int uType;" to "rc::TransitionKind",
+        "uniform float uP;" to "the eased progress",
+        "uniform ivec2 uSize;" to "the canvas size",
+        "vec2 uvOf(ivec2 g) { return (vec2(g) + 0.5) / vec2(uSize); }" to "uv at pixel centers, y down",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val TRANSITION_SPACE_CONTRACT = listOf(
+        "uniform int uLogSpace;" to "MixSpace.LOG",
+        "return vec4(diEncode3(c.rgb / c.a) * c.a, c.a);" to "premultiplied DI-log codes",
+        "return vec4(diDecode3(c.rgb / c.a) * c.a, c.a);" to "back to premultiplied linear",
+    )
+
+    private val TRANSITION_BILINEAR_CONTRACT = listOf(
+        "vec4 bilin(highp sampler2D t, ivec2 size, vec2 pos) {" to "manual bilinear",
+        "vec2 f = clamp(pos - 0.5, vec2(0.0), vec2(size - 1));" to "pixel centers, edge clamp",
+    )
+
+    private val TRANSITION_MIX_CONTRACT = listOf(
+        "uniform float uIntensity;" to "DIP_WHITE / FLASH white",
+        "float wa = clamp(1.0 - 2.0 * uP, 0.0, 1.0);" to "DIP: A weight",
+        "float wb = clamp(2.0 * uP - 1.0, 0.0, 1.0);" to "DIP: B weight",
+        "o = wa * a + wb * b + (1.0 - wa - wb) * toSpace(vec4(w, w, w, 1.0));" to "DIP: the opaque black / white frame",
+        "o = min(1.0, 2.0 * (1.0 - uP)) * a + min(1.0, 2.0 * uP) * b;" to "ADDITIVE_DISSOLVE",
+        "float f = uIntensity * exp(-z * z);" to "FLASH pulse",
+        "o = a + (b - a) * uP;" to "CROSSFADE",
+        "oCol = fromSpace(o);" to "back from the mix space",
+    )
+
+    private val TRANSITION_MASK_CONTRACT = listOf(
+        "uniform float uSoft;" to "edge softness",
+        "uniform vec2 uDir;" to "the wipe direction",
+        "uniform float uAspect;" to "canvas aspect (iris)",
+        "uniform int uLumaFromB;" to "LUMA_WIPE source side",
+        "uniform int uInvert;" to "LUMA_WIPE invert",
+        "const vec3 kLumaY = vec3(0.27411851, 0.87363190, -0.14775041);" to "the DWG Y row",
+        "float s = max(uSoft, 0.0001);" to "TransitionRef.MIN_SOFTNESS",
+        "float e = uP * (1.0 + 2.0 * s) - s;" to "the edge position (p = 0 -> A, p = 1 -> B)",
+        "float r = length((uv - 0.5) * k) / length(k * 0.5);" to "iris radius (1 at the corner)",
+        "float l = clamp(diEncode(dot(kLumaY, col)), 0.0, 1.0);" to "DI-log luma",
+        "float c = dot(uv - 0.5, uDir) + 0.5;" to "wipe coordinate",
+        "oCol = fromSpace(ta + (tb - ta) * mB);" to "the masked mix",
+    )
+
+    private val TRANSITION_PUSH_CONTRACT = listOf(
+        "uniform vec2 uDir;" to "the motion direction",
+        "vec2 qa = uv - uDir * uP;" to "A's position after the push",
+        "oCol = inA ? texelFetch(uA, g, 0) : texelFetch(uB, g, 0);" to "selection over the shifted sides",
+    )
+
+    private val TRANSITION_WHIP_CONTRACT = listOf(
+        "uniform float uQ;" to "EASE_IN_OUT(p)",
+        "uniform float uLen;" to "the blur length",
+        "for (int j = 0; j < 24; ++j) {" to "24 fixed taps",
+        "float t = (float(j) + 0.5) / 24.0 - 0.5;" to "tap positions",
+        "oCol = acc / 24.0;" to "equal weights",
+    )
+
+    private val TRANSITION_BLUR_DOWN_CONTRACT = listOf(
+        "uniform highp sampler2D uSrc;" to "the finer level",
+        "uniform vec2 uRatio;" to "source / level size",
+        "oCol = e * 0.125 + (a + cc + gg + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;" to
+            "the 13-tap weights (TransitionRef.BLUR_DOWN_TAPS)",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val TRANSITION_BLUR_RESOLVE_CONTRACT = listOf(
+        "uniform highp sampler2D uL0;" to "level floor(L)",
+        "uniform highp sampler2D uL1;" to "the next level",
+        "uniform float uW;" to "frac(L)",
+        "oCol = x0 + (x1 - x0) * uW;" to "linear blend between levels",
         "out vec4 oCol;" to "the single color output",
     )
 
