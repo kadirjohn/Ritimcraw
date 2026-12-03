@@ -279,6 +279,8 @@ class TimelineMp4Exporter(
     private val encodedStreamFor: (String) -> DecoderStream? = { id -> DecoderAllocator.readStream(sourceFdFor(id)) },
     /** (WP 3.3) The layered export's concurrent decoder budget (device profile + software decoder lookup). */
     private val decoderAllocator: DecoderAllocator = DecoderAllocator(),
+    /** (WP 8.2) The writer of a job whose settings pick [ExportCodec.PRORES] (the .mov writer). */
+    private val proResWriterFactory: () -> Mp4MediaWriter = { ProResMediaWriter() },
 ) {
 
     /**
@@ -564,7 +566,7 @@ class TimelineMp4Exporter(
         // converter is resolved (below), through the same RGB -> I420 seam.
         var black = blackI420(plan.width, plan.height)
         val rawWriter = try {
-            writerFactory()
+            if (planRun?.settings?.codec == ExportCodec.PRORES) proResWriterFactory() else writerFactory()
         } catch (e: Throwable) {
             audioSession?.close()
             films.close()
@@ -677,6 +679,7 @@ class TimelineMp4Exporter(
             // touches any of it.
             val black10: ShortArray? = if (hdr) Yuv10.black(plan.width, plan.height) else null
             val captionOverlay = if (hdr) HdrCaptionOverlay(delivery) else null
+            val rgbWriter = writer.takesRgbFrames()
             fun writeBlack(i: Int) {
                 if (black10 != null) writer.writeVideoFrame10(pts(i, plan.rate), black10)
                 else writer.writeVideoFrame(pts(i, plan.rate), black)
@@ -688,7 +691,15 @@ class TimelineMp4Exporter(
                         burn(buf, plan.width, plan.height, i, plan.rate, projectCues)
                     }
                 }
+                // (WP 8.2) A writer that converts the delivery frame itself (ProRes) takes the 16-bit signal.
+                if (rgbWriter && writer.writeVideoFrameRgb16(pts(i, plan.rate), rgb16, plan.width, plan.height)) return
                 writer.writeVideoFrame10(pts(i, plan.rate), Yuv10.fromRgb16(rgb16, plan.width, plan.height))
+            }
+            // (WP 8.2) The SDR delivery frame: the RGB itself to a writer that converts it (ProRes), else the
+            // converter's I420 exactly as before.
+            fun writeSdr(rgb: ByteArray, i: Int) {
+                if (rgbWriter && writer.writeVideoFrameRgb(pts(i, plan.rate), rgb, plan.width, plan.height)) return
+                writer.writeVideoFrame(pts(i, plan.rate), convertFrame(effectiveConverter, rgb, plan.width, plan.height).i420)
             }
             val gapRgb16: ShortArray? = if (hdr && plan.entries.any { e -> e is TimelineExportPlan.Entry.Black }) {
                 projectStage.projectToHdr(
@@ -722,8 +733,7 @@ class TimelineMp4Exporter(
                                     if (burn != null && projectCues.isNotEmpty()) {
                                         burn(o.rgb, plan.width, plan.height, done, plan.rate, projectCues)
                                     }
-                                    val conv = convertFrame(effectiveConverter, o.rgb, plan.width, plan.height)
-                                    writer.writeVideoFrame(pts(done, plan.rate), conv.i420)
+                                    writeSdr(o.rgb, done)
                                 }
                                 is LayeredFrameOutcome.Failed -> {
                                     stageLog?.invoke("timeline layered: frame=$done ${o.reason} — black")
@@ -791,8 +801,7 @@ class TimelineMp4Exporter(
                                             ByteArray(plan.width * plan.height * 3).also { java.util.Arrays.fill(it, 16.toByte()) }
                                         }
                                         burnIn!!(rgb, plan.width, plan.height, done, plan.rate, projectCues)
-                                        val converted = convertFrame(effectiveConverter, rgb, plan.width, plan.height)
-                                        writer.writeVideoFrame(pts(done, plan.rate), converted.i420)
+                                        writeSdr(rgb, done)
                                     } else {
                                         writer.writeVideoFrame(pts(done, plan.rate), gapI420)
                                     }
@@ -987,8 +996,7 @@ class TimelineMp4Exporter(
                                     if (burnInW != null && projectCues.isNotEmpty()) {
                                         burnInW(out, plan.width, plan.height, done, plan.rate, projectCues)
                                     }
-                                    val convertedW = convertFrame(effectiveConverter, out, plan.width, plan.height)
-                                    writer.writeVideoFrame(pts(done, plan.rate), convertedW.i420)
+                                    writeSdr(out, done)
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                     continue
@@ -1082,10 +1090,7 @@ class TimelineMp4Exporter(
                                         done, plan.rate, projectCues,
                                     )
                                 }
-                                val converted = convertFrame(
-                                    effectiveConverter, scaled, plan.width, plan.height,
-                                )
-                                writer.writeVideoFrame(pts(done, plan.rate), converted.i420)
+                                writeSdr(scaled, done)
                                 done++
                                 onProgress?.invoke(done, plan.totalFrames)
                             }
@@ -1572,16 +1577,35 @@ class TimelineMp4Exporter(
             val overlay = HdrCaptionOverlay(delivery)
             var yuv: ShortArray? = null
             val burnIn = captionBurnIn
+            val rgbWriter = writer.takesRgbFrames()
             for (i in 0 until entry.frameCount) {
+                val captioned = signal != null && burnIn != null && projectCues.isNotEmpty() &&
+                    SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
+                if (rgbWriter && signal != null) {
+                    // (WP 8.2) The writer converts the 16-bit signal itself (ProRes).
+                    val rgb16 = if (captioned) {
+                        val copy = signal.copyOf()
+                        val idx = done
+                        overlay.apply(copy, plan.width, plan.height) { buf ->
+                            burnIn!!(buf, plan.width, plan.height, idx, plan.rate, projectCues)
+                        }
+                        copy
+                    } else {
+                        signal
+                    }
+                    if (writer.writeVideoFrameRgb16(pts(done, plan.rate), rgb16, plan.width, plan.height)) {
+                        done++
+                        onProgress?.invoke(done, plan.totalFrames)
+                        continue
+                    }
+                }
                 val frame = if (signal == null) {
                     black10!!
-                } else if (burnIn != null && projectCues.isNotEmpty() &&
-                    SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
-                ) {
+                } else if (captioned) {
                     val copy = signal.copyOf()
                     val idx = done
                     overlay.apply(copy, plan.width, plan.height) { buf ->
-                        burnIn(buf, plan.width, plan.height, idx, plan.rate, projectCues)
+                        burnIn!!(buf, plan.width, plan.height, idx, plan.rate, projectCues)
                     }
                     Yuv10.fromRgb16(copy, plan.width, plan.height)
                 } else {
@@ -1607,9 +1631,19 @@ class TimelineMp4Exporter(
         )
         var i420: ByteArray? = null
         val burnIn = captionBurnIn
+        val rgbWriter = writer.takesRgbFrames()
         for (i in 0 until entry.frameCount) {
             val captioned = burnIn != null && projectCues.isNotEmpty() &&
                 SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
+            if (rgbWriter) {
+                // (WP 8.2) The writer converts the RGB itself (ProRes); a captioned frame paints a copy.
+                val rgb = if (captioned) composed.copyOf().also { burnIn!!(it, plan.width, plan.height, done, plan.rate, projectCues) } else composed
+                if (writer.writeVideoFrameRgb(pts(done, plan.rate), rgb, plan.width, plan.height)) {
+                    done++
+                    onProgress?.invoke(done, plan.totalFrames)
+                    continue
+                }
+            }
             val frame = if (captioned) {
                 val rgb = composed.copyOf()
                 burnIn!!(rgb, plan.width, plan.height, done, plan.rate, projectCues)

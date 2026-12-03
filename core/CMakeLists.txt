@@ -78,6 +78,7 @@ add_library(rawedit STATIC
     src/Dynamics.cpp
     src/Ducking.cpp
     src/Yuv.cpp
+    src/Yuv422.cpp
     src/CubeExport.cpp
     src/ProjectStage.cpp
     src/FilmStage.cpp
@@ -91,6 +92,9 @@ add_library(rawedit STATIC
 # multiply-add chain must round exactly where the Kotlin float ops round,
 # so this TU alone opts out of FMA contraction (-ffp-contract=off).
 set_source_files_properties(src/Yuv.cpp PROPERTIES
+    COMPILE_OPTIONS "-ffp-contract=off")
+# Yuv422.cpp (WP 8.2, ProRes): NEON and scalar rows must give the same samples.
+set_source_files_properties(src/Yuv422.cpp PROPERTIES
     COMPILE_OPTIONS "-ffp-contract=off")
 # ImageStabPlan.cpp: a pure double-precision plan that must round the same
 # on every target (preview == export == timeline); same opt-out.
@@ -203,6 +207,9 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     target_include_directories(test_yuv PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_yuv PRIVATE rawedit)
     target_compile_options(test_yuv PRIVATE -ffp-contract=off)
+    add_executable(test_yuv422 tests/test_yuv422.cpp)
+    target_include_directories(test_yuv422 PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_yuv422 PRIVATE rawedit)
     # test_color: managed LUT color model (gamuts, transfers, Bradford CAT,
     # compiled bindings, evaluateManagedLut) — synthetic fixtures only.
     add_executable(test_color tests/test_color.cpp)

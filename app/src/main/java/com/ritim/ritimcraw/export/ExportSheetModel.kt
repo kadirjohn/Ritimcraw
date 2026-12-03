@@ -119,6 +119,8 @@ object ExportSheetModel {
     fun profileChoices(codec: ExportCodec): List<Int?> = when (codec) {
         ExportCodec.AVC -> listOf(null, 2, 8)
         ExportCodec.HEVC -> listOf(null, 1)
+        // (WP 8.2) null = the default (422 HQ); the sheet's ProRes list is WP 8.4's.
+        ExportCodec.PRORES -> listOf(null) + ProResProfile.entries.map { it.id }
     }
 
     /** Short name of a profile int for [codec] (not localized: proper names). */
@@ -129,6 +131,7 @@ object ExportSheetModel {
         ExportCodec.HEVC -> when (profile) {
             1 -> "Main"; 2 -> "Main 10"; else -> "#$profile"
         }
+        ExportCodec.PRORES -> ProResProfile.of(profile)?.label ?: "#$profile"
     }
 
     /**

@@ -3653,5 +3653,53 @@ class NativeSource private constructor(
             requireNative()
             return nativeBoxBlur3(rgba, w, h, radius)
         }
+
+        // ---- WP 8.2: ProRes .mov writer (jni_prores.cpp, prores/ProResEncoder.h, core Yuv422.h) ----
+        @JvmStatic private external fun nativeProResAvailable(): Boolean
+        @JvmStatic private external fun nativeProResLastError(): String?
+        @JvmStatic private external fun nativeProResOpen(fd: Int, wire: IntArray): Long
+        @JvmStatic private external fun nativeProResConvertRgb8(handle: Long, slot: Int, rgb: ByteArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResConvertRgb16(handle: Long, slot: Int, rgb: ShortArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResConvertI420(handle: Long, slot: Int, i420: ByteArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResConvertYuv10(handle: Long, slot: Int, yuv: ShortArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResEncodeSlot(handle: Long, slot: Int, pts: Long): Boolean
+        @JvmStatic private external fun nativeProResWriteAudio(handle: Long, pcm: ShortArray, frames: Int, ptsSamples: Long): Boolean
+        @JvmStatic private external fun nativeProResFinish(handle: Long): Boolean
+        @JvmStatic private external fun nativeProResRelease(handle: Long)
+
+        /** True when the library is loaded AND was built with FFmpeg's prores_ks + mov (RITIM_HAVE_FFMPEG=1). */
+        internal fun jniProResAvailable(): Boolean =
+            nativeAvailable && runCatching { nativeProResAvailable() }.getOrDefault(false)
+
+        internal fun jniProResLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else runCatching { nativeProResLastError() }.getOrNull()
+
+        /** Opens the writer on [fd] (ownership passes to native, closed on every path). 0 = failure. */
+        internal fun jniProResOpen(fd: Int, wire: IntArray): Long {
+            requireNative()
+            return nativeProResOpen(fd, wire)
+        }
+
+        internal fun jniProResConvertRgb8(handle: Long, slot: Int, rgb: ByteArray, w: Int, h: Int): Boolean =
+            nativeProResConvertRgb8(handle, slot, rgb, w, h)
+
+        internal fun jniProResConvertRgb16(handle: Long, slot: Int, rgb: ShortArray, w: Int, h: Int): Boolean =
+            nativeProResConvertRgb16(handle, slot, rgb, w, h)
+
+        internal fun jniProResConvertI420(handle: Long, slot: Int, i420: ByteArray, w: Int, h: Int): Boolean =
+            nativeProResConvertI420(handle, slot, i420, w, h)
+
+        internal fun jniProResConvertYuv10(handle: Long, slot: Int, yuv: ShortArray, w: Int, h: Int): Boolean =
+            nativeProResConvertYuv10(handle, slot, yuv, w, h)
+
+        internal fun jniProResEncodeSlot(handle: Long, slot: Int, pts: Long): Boolean =
+            nativeProResEncodeSlot(handle, slot, pts)
+
+        internal fun jniProResWriteAudio(handle: Long, pcm: ShortArray, frames: Int, ptsSamples: Long): Boolean =
+            nativeProResWriteAudio(handle, pcm, frames, ptsSamples)
+
+        internal fun jniProResFinish(handle: Long): Boolean = nativeProResFinish(handle)
+
+        internal fun jniProResRelease(handle: Long) = nativeProResRelease(handle)
     }
 }

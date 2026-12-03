@@ -221,7 +221,7 @@ data class ExportJob(
      * them.
      */
     val fileName: String
-        get() = outputName ?: ExportQueue.outputName(sourceId, target)
+        get() = outputName ?: ExportQueue.outputName(sourceId, target, settings)
     /**
      * Retry source: the same job re-queued with the same snapshot. The id and
      * queued state stay; the old failure detail, the progress and the old

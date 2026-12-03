@@ -1112,6 +1112,21 @@ interface Mp4MediaWriter {
     fun writeVideoFrameRgb(ptsUs: Long, rgb: ByteArray, width: Int, height: Int): Boolean = false
 
     /**
+     * WP 8.2: true = this writer converts the delivery frame itself (the ProRes writer: 10-bit 4:2:2
+     * from the RGB frame, never through the 4:2:0 I420 step). The exporters then OFFER every SDR frame
+     * through [writeVideoFrameRgb] and every HDR frame through [writeVideoFrameRgb16] before converting;
+     * pre-converted frames (gap/black) still arrive as I420 / 10-bit 4:2:0. The default false keeps
+     * every existing writer and JVM fake on exactly its old calls.
+     */
+    fun takesRgbFrames(): Boolean = false
+
+    /**
+     * WP 8.2: the HDR delivery frame (16-bit signal RGB, w*h*3, the Yuv10.fromRgb16 input) at [ptsUs].
+     * True = taken; false (the default) = convert to 10-bit 4:2:0 and call [writeVideoFrame10] as before.
+     */
+    fun writeVideoFrameRgb16(ptsUs: Long, rgb16: ShortArray, width: Int, height: Int): Boolean = false
+
+    /**
      * True once start() brought the encoder-Surface input mode up (frames
      * feed the encoder through its input Surface). The default false = a
      * CPU-input writer; the pipeline reads this only for honest stage-log
@@ -2290,7 +2305,11 @@ class ExportPipeline(
                 // every grade stage on the GPU) AND an RGBA1010102 EGL config
                 // the device actually offers (probed by query, never assumed).
                 // Anything else plans 8-bit with TEN_BIT_UNAVAILABLE on the report.
-                val wantsTen = run.current.bitDepth == 10
+                // (WP 8.2) ProRes is always a 10-bit file, but this per-clip path has no 16-bit delivery
+                // frame for it: the writer converts the 8-bit RGB frame, so the GPU 10-bit door stays shut
+                // (an HLG/HDR10 ProRes request plans SDR here, with the issue on the report).
+                val proRes = run.current.codec == ExportCodec.PRORES
+                val wantsTen = run.current.bitDepth == 10 && !proRes
                 val tenBitPath = wantsTen && renderBackend == RenderBackend.GPU_EXPERIMENTAL &&
                     encoderDrawEligible && try {
                         gpuDevelop.tenBitProbe()
@@ -2339,7 +2358,7 @@ class ExportPipeline(
                 // plus one period of the OUTPUT fps (the §4.2 count rule:
                 // the last frame is displayed, never a short tail frame).
                 run.durationSec = (videoSamples.last().ptsUs / 1_000_000.0) + 1.0 / fps
-                tenBit = verified.bitDepth == 10
+                tenBit = verified.bitDepth == 10 && verified.effective.codec != ExportCodec.PRORES
                 outputOetf = when (verified.effective.dynamicRange) {
                     ExportDynamicRange.HDR10 -> 3
                     ExportDynamicRange.HLG -> 4
@@ -3030,7 +3049,10 @@ class ExportPipeline(
                         // stays 0, honestly: no conversion ran). False (a
                         // writer without the mode) falls through to the
                         // byte-identical I420 path.
-                        if ((renderBackend == RenderBackend.GPU_EXPERIMENTAL || sessionDrawEligible) &&
+                        // (WP 8.2) A writer that converts the delivery frame itself (ProRes) takes
+                        // every frame here too; the MediaCodec writer answers false to takesRgbFrames.
+                        if ((renderBackend == RenderBackend.GPU_EXPERIMENTAL || sessionDrawEligible ||
+                                writer.takesRgbFrames()) &&
                             writer.writeVideoFrameRgb(s.ptsUs, scaled, frameW, frameH)
                         ) {
                             timing?.endFrame()
@@ -3526,6 +3548,8 @@ class Mp4Exporter(
      */
     private val exposureLaneFor: (String) -> com.ritim.ritimcraw.data.ExposureKeyframes =
         { com.ritim.ritimcraw.data.ExposureKeyframes() },
+    /** (WP 8.2) The writer of a job whose settings pick [ExportCodec.PRORES] (the .mov writer). */
+    private val proResWriterFactory: () -> Mp4MediaWriter = { ProResMediaWriter() },
 ) {
 
     /**
@@ -3784,7 +3808,7 @@ class Mp4Exporter(
     ) {
         ExportPipeline(
             session,
-            writerFactory(),
+            if (planRun?.settings?.codec == ExportCodec.PRORES) proResWriterFactory() else writerFactory(),
             stageLog,
             renderBackend = renderBackend,
             gpuDevelop = gpuDevelop,

@@ -652,10 +652,10 @@ class ExportQueue(
          * rows queued before display names existed and by clips the resolver
          * could not name — see [displayOutputName].
          */
-        fun outputName(sourceId: String, target: Target): String =
+        fun outputName(sourceId: String, target: Target, settings: ExportSettings? = null): String =
             sourceId + "-" + target.name.lowercase() + "." + when (target) {
                 Target.DNG -> "dng"
-                Target.MP4 -> "mp4"
+                Target.MP4 -> movieExtension(settings)
                 Target.PHOTO -> "png"
                 // RAW-13: a Linear DNG is still a .dng file — the target
                 // name ("clip1-linear") disambiguates the legacy name.
@@ -696,7 +696,11 @@ class ExportQueue(
          * opens via the job's own [ExportJob.publishedUri], so a suffixed
          * rename never misroutes an open.
          */
-        fun displayOutputName(display: String, target: Target): String? {
+        /** (WP 8.2) The movie file's extension: "mov" for a ProRes job, "mp4" for everything else. */
+        fun movieExtension(settings: ExportSettings?): String =
+            if (settings?.codec == ExportCodec.PRORES) "mov" else "mp4"
+
+        fun displayOutputName(display: String, target: Target, settings: ExportSettings? = null): String? {
             // Swap the source's extension for the target's: the output wears
             // the format it is written in, not the format it came from.
             val base = display.substringBeforeLast('.', display)
@@ -734,7 +738,7 @@ class ExportQueue(
             if (cleaned.isBlank()) return null
             return cleaned + "." + when (target) {
                 Target.DNG -> "dng"
-                Target.MP4 -> "mp4"
+                Target.MP4 -> movieExtension(settings)
                 Target.PHOTO -> "png"
                 // RAW-13: the display-derived Linear DNG name wears the .dng
                 // extension it is written in (the format, not the pipeline).
