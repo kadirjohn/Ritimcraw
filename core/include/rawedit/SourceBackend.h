@@ -7,8 +7,9 @@
 //  - DngSequenceBackend (DngSequenceBackend.cpp) serves a sequence of DNG CFA
 //    frames via FrameFileProvider + DngFrameReader.
 //
-// WP 7.2 plugs the full DngReader (probeDng / readDngCfa / Lj92) into
-// DngSequenceBackend through the DngFrameReader seam below.
+// WP 7.2 plugged the full DngReader (probeDng / readDngCfa / Lj92,
+// rawedit/DngReader.h) into DngSequenceBackend through the DngFrameReader
+// seam below (createDngFrameReader, the default).
 
 #pragma once
 
@@ -41,7 +42,7 @@ public:
 };
 
 // Metadata and geometry returned by probing one DNG frame.
-// Designed as the clean plug-in point for WP 7.2's DngReader::probeDng.
+// Filled from DngReader's probeDng (WP 7.2).
 struct DngProbedFrame {
     FrameInfo frameInfo;
     RawMeta rawMeta;
@@ -52,22 +53,22 @@ struct DngProbedFrame {
 
 // Frame-level DNG reader hook consumed by DngSequenceBackend.
 // Implementations read from an open POSIX fd (never closing it; ownership
-// stays with DngSequenceBackend). WP 7.1 provides createMinimalDngFrameReader()
-// for uncompressed CFA DNGs; WP 7.2 swaps in the full DngReader/Lj92 decoder.
+// stays with DngSequenceBackend).
 struct DngFrameReader {
     virtual ~DngFrameReader() = default;
     virtual Result<DngProbedFrame> probe(int fd) = 0;
     virtual Result<std::vector<uint16_t>> readCfa(int fd) = 0;
 };
 
-// Minimal uncompressed CFA DNG reader (8..16-bit strip/tile via Dcp.h TiffIfd).
-std::unique_ptr<DngFrameReader> createMinimalDngFrameReader();
+// The DngReader-backed frame reader (WP 7.2: CFA, Compression 1 and 7,
+// strips/tiles, 8..16 bit; defined in DngReader.cpp).
+std::unique_ptr<DngFrameReader> createDngFrameReader();
 
 // SourceBackend for a DNG/CinemaDNG frame sequence.
 class DngSequenceBackend final : public SourceBackend {
 public:
     // Opens and probes the first readable frame in the sequence.
-    // When `reader` is null, createMinimalDngFrameReader() is used.
+    // When `reader` is null, createDngFrameReader() is used.
     static Result<std::unique_ptr<DngSequenceBackend>> open(
         std::unique_ptr<FrameFileProvider> provider,
         const DngSequenceSpec& spec,
