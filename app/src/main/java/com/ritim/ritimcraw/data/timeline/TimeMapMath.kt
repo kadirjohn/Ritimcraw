@@ -118,17 +118,24 @@ object TimeMapMath {
     fun delta(seg: SpeedSegment, tau: Double): Double = when (seg) {
         is SpeedSegment.Constant -> seg.speed * tau
         is SpeedSegment.Freeze -> 0.0
-        is SpeedSegment.Ramp -> {
-            val a = seg.from
-            val b = seg.to
-            val d = seg.durationFrames
-            when (seg.curve) {
-                RampCurve.LINEAR -> a * tau + (b - a) * tau * tau / (2.0 * d)
-                RampCurve.SMOOTH -> {
-                    val x = tau / d
-                    a * tau + (b - a) * d * (x * x * x - x * x * x * x / 2.0)
-                }
+        is SpeedSegment.Ramp ->
+            if (!seg.isWindowed) {
+                rampDelta(seg.from, seg.to, seg.durationFrames, seg.curve, tau)
+            } else {
+                // WP 4.2: a window of the parent ramp (parent length P = d / (p1 - p0)):
+                // the consumption between the window's start and tau into it.
+                val p = seg.durationFrames / (seg.phaseEnd - seg.phaseStart)
+                val u0 = seg.phaseStart * p
+                rampDelta(seg.from, seg.to, p, seg.curve, u0 + tau) - rampDelta(seg.from, seg.to, p, seg.curve, u0)
             }
+    }
+
+    /** The full ramp a→b over [d]: consumption [tau] into it (the closed forms above). */
+    private fun rampDelta(a: Double, b: Double, d: Double, curve: RampCurve, tau: Double): Double = when (curve) {
+        RampCurve.LINEAR -> a * tau + (b - a) * tau * tau / (2.0 * d)
+        RampCurve.SMOOTH -> {
+            val x = tau / d
+            a * tau + (b - a) * d * (x * x * x - x * x * x * x / 2.0)
         }
     }
 
@@ -137,12 +144,9 @@ object TimeMapMath {
         is SpeedSegment.Constant -> seg.speed
         is SpeedSegment.Freeze -> 0.0
         is SpeedSegment.Ramp -> {
-            val x = (tau / seg.durationFrames).coerceIn(0.0, 1.0)
-            val shape = when (seg.curve) {
-                RampCurve.LINEAR -> x
-                RampCurve.SMOOTH -> x * x * (3.0 - 2.0 * x)
-            }
-            seg.from + (seg.to - seg.from) * shape
+            val f = (tau / seg.durationFrames).coerceIn(0.0, 1.0)
+            val x = if (seg.isWindowed) seg.phaseStart + (seg.phaseEnd - seg.phaseStart) * f else f
+            seg.speedAtPhase(x)
         }
     }
 

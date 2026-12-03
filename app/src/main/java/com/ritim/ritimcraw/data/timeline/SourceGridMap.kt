@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.data.timeline
 
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -33,12 +34,19 @@ class SourceGridMap(
 
     /**
      * The source frames a project-grid range [start, start + length) covers:
-     * from the frame shown at [start] to the last frame that begins before the
-     * range ends (never below the frame the identity mapping would show at
+     * from the frame that CONTAINS [start] to the last frame that begins before
+     * the range ends (never below the frame the identity mapping would show at
      * `start + length - 1`), clamped to the real bounds.
+     *
+     * WP 4.2: the low edge is the frame containing [start] (floor), not the
+     * frame rounded to it: a split of a retimed clip starts its right piece at
+     * a fractional source position, and the frame the unsplit clip showed
+     * there must stay reachable (the pieces' frames concatenate to the
+     * unsplit clip's). It differs from the old rounded bound only when the
+     * start falls past a frame's middle (fractional starts, retimed pieces).
      */
     fun coveredFrames(start: Double, length: Double): IntRange {
-        val lo = sourceFrameAt(start)
+        val lo = floor(sourcePosAt(start) + 1e-9).toInt().coerceIn(0, frameCount - 1)
         val endSrc = ceil(sourcePosAt(start + length) - 1e-9).toInt() - 1
         val hi = maxOf(lo, sourceFrameAt(start + length - 1.0), endSrc).coerceIn(0, frameCount - 1)
         return lo..maxOf(lo, hi)

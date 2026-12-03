@@ -143,6 +143,8 @@ object TimelineTracks {
             is TimelineEdit.ReplaceAudioSource -> withLink(edit.clipId)
             is TimelineEdit.TrimClip -> withLink(edit.clipId)
             is TimelineEdit.SplitClip -> withLink(edit.clipId)
+            is TimelineEdit.SetClipTimeMap -> withLink(edit.clipId)
+            is TimelineEdit.FreezeFrameAt -> withLink(edit.clipId)
             is TimelineEdit.DeleteTrack -> locked(edit.trackId)
             is TimelineEdit.SetClipTransform -> clipTrack(edit.clipId)
             is TimelineEdit.Batch -> {
