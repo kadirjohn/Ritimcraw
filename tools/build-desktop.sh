@@ -133,6 +133,11 @@ echo "== building tests =="
 # Synthetic only, no cwd needs.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dng_sequence.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dng_sequence"
+# test_fixture_writers: smoke checks for the test-only fixture writers in
+# core/tests/fixtures (DCP, CFA DNG strip/tile, LJ92 test encoder;
+# feature-expansion WP 0.1). Links the core for the DngWriter route.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_fixture_writers.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_fixture_writers"
 # test_lut runs from the repo root so it finds the vendor cube fixture.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_lut.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_lut"
@@ -448,6 +453,8 @@ echo "== running test_dng =="
 "$BUILD/test_dng"
 echo "== running test_dng_sequence =="
 "$BUILD/test_dng_sequence"
+echo "== running test_fixture_writers =="
+"$BUILD/test_fixture_writers"
 echo "== running test_lut =="
 (cd "$ROOT" && "$BUILD/test_lut")
 echo "== running test_highlight_recovery =="
