@@ -19,7 +19,8 @@
 // Processing order (D8, scene-referred) for the later Develop wiring:
 // camera -> XYZ D50 -> linear ProPhoto -> HueSatMap -> x exposureGain ->
 // [LookTable] -> [ToneCurve] -> ProPhoto -> XYZ D50 -> Bradford D50->D65 ->
-// working gamut. Nothing here is wired into Develop yet (WP 6.3 / 6.4).
+// working gamut. WP 6.3 wires this into developCpu (DcpRenderParams /
+// DcpRenderCache below, Grade::dcp); the GPU twin is WP 6.4.
 //
 // Known deviations from the SDK (overrange-preserving, scene-referred):
 //   * applyHueSatMapProPhoto keeps V > 1 (the SDK pins V to [0, 1]); the
@@ -36,7 +37,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -243,5 +247,87 @@ void dcpIlluminantWeights(const DcpProfile&, DcpXy white, double w[3]);
 void dcpXyzToCamera(const DcpProfile&, DcpXy white, double out[9]);
 // SDK NeutralToXY.
 DcpXy dcpNeutralToXy(const DcpProfile&, const double neutral[3]);
+
+// ---- Develop render params (WP 6.3, CPU develop path) ----
+//
+// What developCpu needs from one solved profile: the solve folded into the
+// two matrices the stage-5/6 replacement runs, plus the tables. Built once
+// per (profile, white, options) by DcpRenderCache and handed to developCpu
+// through Grade::dcp (nullptr = today's camera-matrix path, byte-identical).
+//
+// Per pixel, on demosaiced camera RGB (NOT white-balanced; highlight
+// reconstruction already ran in camera RGB):
+//   ProPhoto = cameraToProPhoto * camera      (WB included)
+//   HueSatMap -> x exposureGain -> [LookTable] -> [ToneCurve]
+//   working  = proPhotoToWorking * ProPhoto   (ProPhoto -> XYZ D50 ->
+//              Bradford D50->D65 -> linear Rec.709, the develop working
+//              space stage 6 has always produced)
+// The user temperature/tint (develop stages 16-17) are skipped while a DCP
+// is active: the user's white goes into the solve as WhiteSpec::TempTint
+// (dcpWhiteForGrade) so the profile's white balance is the DNG one.
+struct DcpRenderParams {
+    float cameraToProPhoto[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // row-major
+    float proPhotoToWorking[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; // row-major
+    HsvTable hueSat;
+    HsvTable look;              // empty unless DcpOptions::useLook
+    std::vector<float> toneLut; // empty unless DcpOptions::useTone
+    float exposureGain = 1.0f;
+    // The solved white (for UI readback) and the profile's unsupported bits.
+    float xy[2] = {0, 0};
+    float cct = 0, tint = 0;
+    uint32_t unsupported = 0;
+};
+
+// The SDK ProPhoto (ROMM) RGB -> XYZ D50 matrix (dng_space_ProPhoto).
+extern const float kDcpProPhotoToXyzD50[9];
+
+// Folds a solution into render params (ProPhoto and working-space matrices
+// computed in double, stored as float).
+DcpRenderParams makeDcpRenderParams(const DcpSolution&);
+
+// In place, interleaved RGB: camera RGB -> working space through the chain
+// above. `cameraToProPhoto` overrides params.cameraToProPhoto when non-null
+// (developCpu passes a column-scaled copy when highlight recovery already
+// divided the image by the as-shot neutral).
+void applyDcpCameraToWorking(const DcpRenderParams&, float* rgb, size_t pixelCount,
+                             const float* cameraToProPhoto = nullptr);
+
+// The develop grade's white for the solver: as-shot -> AsShotNeutral (the
+// clip's neutral); manual -> TempTint with the grade's temperature and the
+// grade tint negated (Grade tint + = green, DNG tint + = magenta; the
+// slider's +-100 maps 1:1 onto DNG tint units).
+WhiteSpec dcpWhiteForGrade(bool asShot, float tempK, float tint);
+
+// Solve-once cache. Key: (profileId, white, options) with the white rounded
+// before the solve — temperature to 1 K and tint to 0.1 (TempTint), neutral
+// and xy to 1e-6 — so every white inside one bucket renders identically
+// whichever one filled it. Small LRU, thread-safe; the returned params stay
+// valid while the caller holds the pointer.
+class DcpRenderCache {
+public:
+    explicit DcpRenderCache(size_t capacity = 8) : capacity_(capacity ? capacity : 1) {}
+    Result<std::shared_ptr<const DcpRenderParams>> get(const std::string& profileId,
+                                                       const DcpProfile& profile,
+                                                       const RawMeta& meta,
+                                                       const WhiteSpec& white,
+                                                       const DcpOptions& options);
+    size_t size() const;
+    void clear();
+
+private:
+    struct Key {
+        std::string profileId;
+        int kind = 0;
+        long long a = 0, b = 0, c = 0;
+        unsigned options = 0;
+        bool operator==(const Key& o) const {
+            return kind == o.kind && a == o.a && b == o.b && c == o.c &&
+                   options == o.options && profileId == o.profileId;
+        }
+    };
+    size_t capacity_;
+    mutable std::mutex mutex_;
+    std::list<std::pair<Key, std::shared_ptr<const DcpRenderParams>>> entries_; // MRU first
+};
 
 } // namespace rawedit

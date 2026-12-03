@@ -2,6 +2,7 @@
 // WP 6.1). Solver math in double, following the reference DNG SDK 1.7.1.
 
 #include <rawedit/Dcp.h>
+#include <rawedit/Develop.h>
 
 #include <algorithm>
 #include <array>
@@ -1061,6 +1062,150 @@ void applyRgbTone(const std::vector<float>& lut, float* rgb, size_t pixelCount) 
         p[1] = gg;
         p[2] = bb;
     }
+}
+
+// ===================================================================
+// Develop render params + cache (WP 6.3)
+// ===================================================================
+
+const float kDcpProPhotoToXyzD50[9] = {
+    0.7977f, 0.1352f, 0.0313f,
+    0.2880f, 0.7119f, 0.0001f,
+    0.0000f, 0.0000f, 0.8249f,
+};
+
+DcpRenderParams makeDcpRenderParams(const DcpSolution& s) {
+    DcpRenderParams r;
+    const M3 pp = fromFloat(kDcpProPhotoToXyzD50);
+    const M3 cam = fromFloat(s.cameraToXyzD50);
+    const M3 camToPp = mul(invertOrIdentity(pp), cam);
+    float rec[9];
+    xyzD50ToRec709Matrix(rec);
+    const M3 ppToWork = mul(fromFloat(rec), pp);
+    for (int i = 0; i < 9; ++i) {
+        r.cameraToProPhoto[i] = static_cast<float>(camToPp[i]);
+        r.proPhotoToWorking[i] = static_cast<float>(ppToWork[i]);
+    }
+    r.hueSat = s.hueSat;
+    r.look = s.look;
+    r.toneLut = s.toneLut;
+    r.exposureGain = s.exposureGain;
+    r.xy[0] = s.xy[0];
+    r.xy[1] = s.xy[1];
+    r.cct = s.cct;
+    r.tint = s.tint;
+    r.unsupported = s.unsupported;
+    return r;
+}
+
+void applyDcpCameraToWorking(const DcpRenderParams& d, float* rgb, size_t pixelCount,
+                             const float* cameraToProPhoto) {
+    const float* m = cameraToProPhoto != nullptr ? cameraToProPhoto : d.cameraToProPhoto;
+    for (size_t i = 0; i < pixelCount; ++i) {
+        float* p = rgb + 3 * i;
+        const float r = p[0], g = p[1], b = p[2];
+        p[0] = m[0] * r + m[1] * g + m[2] * b;
+        p[1] = m[3] * r + m[4] * g + m[5] * b;
+        p[2] = m[6] * r + m[7] * g + m[8] * b;
+    }
+    applyHueSatMapProPhoto(d.hueSat, rgb, pixelCount);
+    if (d.exposureGain != 1.0f) {
+        for (size_t i = 0; i < 3 * pixelCount; ++i) rgb[i] *= d.exposureGain;
+    }
+    applyHueSatMapProPhoto(d.look, rgb, pixelCount);
+    applyRgbTone(d.toneLut, rgb, pixelCount);
+    const float* o = d.proPhotoToWorking;
+    for (size_t i = 0; i < pixelCount; ++i) {
+        float* p = rgb + 3 * i;
+        const float r = p[0], g = p[1], b = p[2];
+        p[0] = o[0] * r + o[1] * g + o[2] * b;
+        p[1] = o[3] * r + o[4] * g + o[5] * b;
+        p[2] = o[6] * r + o[7] * g + o[8] * b;
+    }
+}
+
+WhiteSpec dcpWhiteForGrade(bool asShot, float tempK, float tint) {
+    WhiteSpec w;
+    if (asShot) {
+        w.kind = WhiteSpec::Kind::AsShotNeutral; // neutral all 0 = meta.asShotNeutral
+    } else {
+        w.kind = WhiteSpec::Kind::TempTint;
+        w.tempK = tempK;
+        w.tint = -tint;
+    }
+    return w;
+}
+
+Result<std::shared_ptr<const DcpRenderParams>> DcpRenderCache::get(
+    const std::string& profileId, const DcpProfile& profile, const RawMeta& meta,
+    const WhiteSpec& white, const DcpOptions& options) {
+    using Out = Result<std::shared_ptr<const DcpRenderParams>>;
+    // Round the white first; the solve uses the rounded value.
+    WhiteSpec ws = white;
+    Key key;
+    key.profileId = profileId;
+    key.kind = static_cast<int>(ws.kind);
+    key.options = (options.useLook ? 1u : 0u) | (options.useTone ? 2u : 0u) |
+                  (options.useExposureOffset ? 4u : 0u);
+    auto q6 = [](float v) { return std::llround(static_cast<double>(v) * 1e6); };
+    switch (ws.kind) {
+        case WhiteSpec::Kind::AsShotNeutral: {
+            const float* src = ws.neutral;
+            if (src[0] == 0.0f && src[1] == 0.0f && src[2] == 0.0f) src = meta.asShotNeutral;
+            key.a = q6(src[0]);
+            key.b = q6(src[1]);
+            key.c = q6(src[2]);
+            ws.neutral[0] = static_cast<float>(key.a * 1e-6);
+            ws.neutral[1] = static_cast<float>(key.b * 1e-6);
+            ws.neutral[2] = static_cast<float>(key.c * 1e-6);
+            break;
+        }
+        case WhiteSpec::Kind::Xy:
+            key.a = q6(ws.xy[0]);
+            key.b = q6(ws.xy[1]);
+            ws.xy[0] = static_cast<float>(key.a * 1e-6);
+            ws.xy[1] = static_cast<float>(key.b * 1e-6);
+            break;
+        case WhiteSpec::Kind::TempTint:
+            key.a = std::llround(static_cast<double>(ws.tempK));
+            key.b = std::llround(static_cast<double>(ws.tint) * 10.0);
+            ws.tempK = static_cast<float>(key.a);
+            ws.tint = static_cast<float>(key.b * 0.1);
+            break;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->first == key) {
+                entries_.splice(entries_.begin(), entries_, it);
+                return Out::ok(entries_.front().second);
+            }
+        }
+    }
+    // Solve outside the lock; a racing duplicate solve is harmless.
+    auto solved = solveDcp(profile, meta, ws, options);
+    if (!solved) return Out::fail(solved.code, solved.detail);
+    auto params = std::make_shared<const DcpRenderParams>(makeDcpRenderParams(*solved));
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (it->first == key) {
+            entries_.splice(entries_.begin(), entries_, it);
+            return Out::ok(entries_.front().second);
+        }
+    }
+    entries_.emplace_front(std::move(key), params);
+    while (entries_.size() > capacity_) entries_.pop_back();
+    return Out::ok(std::move(params));
+}
+
+size_t DcpRenderCache::size() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return entries_.size();
+}
+
+void DcpRenderCache::clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    entries_.clear();
 }
 
 } // namespace rawedit

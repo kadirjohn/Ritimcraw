@@ -5,9 +5,11 @@
 #include <doctest.h>
 
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 #include <rawedit/Dcp.h>
+#include <rawedit/Develop.h>
 
 #include "fixtures/DcpFixtureWriter.h"
 
@@ -184,4 +186,127 @@ TEST_CASE("dcp_huesat_hue_wrap_is_continuous") {
     const float ref[6] = {0.2f, 0.5f, 0.1f, 2.0f, 1.0f, 0.5f};
     applyHueSatMapProPhoto(id, px, 2);
     for (int i = 0; i < 6; ++i) CHECK(px[i] == doctest::Approx(ref[i]).epsilon(1e-5));
+}
+
+// ---- WP 6.3: DCP in the CPU develop path ----
+
+namespace {
+
+struct DevelopFixture {
+    std::vector<uint16_t> cfa;
+    FrameInfo info;
+    RawMeta meta;
+};
+
+// 16x16 RGGB frame with deterministic varied colours, a few sites clipped
+// (stage 3 runs), real-clip neutral and a ForwardMatrix normalised so it
+// maps camera white onto D50 (what the profile solve normalises to).
+DevelopFixture developFixture() {
+    DevelopFixture f;
+    const uint32_t w = 16, h = 16;
+    f.info.width = w;
+    f.info.height = h;
+    f.info.bitDepth = 16;
+    f.info.cfa = CfaPattern::RGGB;
+    f.info.activeArea = Rect{0, 0, static_cast<int>(w), static_cast<int>(h)};
+    for (int i = 0; i < 4; ++i) f.meta.black[i] = 64;
+    f.meta.white = 1023;
+    const float n[3] = {0.336914f, 1.0f, 0.568359f};
+    for (int c = 0; c < 3; ++c) {
+        f.meta.asShotNeutral[c] = n[c];
+        f.meta.wbGains[c] = 1.0f / n[c];
+    }
+    const double fm[9] = {0.6328125, 0.109375, 0.21875, 0.21875, 0.7578125, 0.0234375,
+                          -0.0390625, -0.453125, 1.3203125};
+    const double d50[3] = {0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585};
+    for (int r = 0; r < 3; ++r) {
+        const double sum = fm[r * 3] + fm[r * 3 + 1] + fm[r * 3 + 2];
+        for (int c = 0; c < 3; ++c)
+            f.meta.forwardMatrix[r * 3 + c] = static_cast<float>(fm[r * 3 + c] * d50[r] / sum);
+    }
+    std::memset(f.meta.colorMatrix, 0, sizeof(f.meta.colorMatrix));
+    std::memset(f.meta.calibration, 0, sizeof(f.meta.calibration));
+    for (int i = 0; i < 3; ++i) {
+        f.meta.colorMatrix[i * 4] = 1.0f;
+        f.meta.calibration[i * 4] = 1.0f;
+    }
+    f.cfa.resize(static_cast<size_t>(w) * h);
+    uint32_t seed = 12345;
+    for (size_t i = 0; i < f.cfa.size(); ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        f.cfa[i] = static_cast<uint16_t>(64 + (seed >> 8) % 960);
+    }
+    f.cfa[5 * w + 6] = 1023; // clipped sites
+    f.cfa[5 * w + 7] = 1023;
+    return f;
+}
+
+// The "identity" profile for this camera: the camera's own matrices, one
+// illuminant, no tables, no tone, no exposure offset — it must add nothing.
+DcpProfile identityProfile(const RawMeta& meta) {
+    DcpProfile p;
+    p.illuminantCount = 1;
+    p.illuminant[0].code = 21; // D65
+    std::memcpy(p.colorMatrix[0], meta.colorMatrix, sizeof(float) * 9);
+    p.hasForward = true;
+    std::memcpy(p.forwardMatrix[0], meta.forwardMatrix, sizeof(float) * 9);
+    return p;
+}
+
+} // namespace
+
+TEST_CASE("dcp_identity_profile_matches_develop_within_1_lsb") {
+    const DevelopFixture f = developFixture();
+    Grade g;
+    const ImageF base = developCpu(f.cfa.data(), f.info, f.meta, g);
+
+    DcpRenderCache cache;
+    auto params = cache.get("identity", identityProfile(f.meta), f.meta,
+                            dcpWhiteForGrade(true, g.tempK, g.tint), DcpOptions{});
+    REQUIRE(params.isOk());
+    for (bool recovery : {false, true}) {
+        Grade gr = g;
+        gr.highlightRecovery = recovery;
+        const ImageF ref = developCpu(f.cfa.data(), f.info, f.meta, gr);
+        gr.dcp = params->get();
+        const ImageF out = developCpu(f.cfa.data(), f.info, f.meta, gr);
+        REQUIRE(out.rgb.size() == ref.rgb.size());
+        float worst = 0.0f;
+        for (size_t i = 0; i < ref.rgb.size(); ++i) {
+            const float tol = std::max(1.0f, std::fabs(ref.rgb[i])) / 65535.0f;
+            worst = std::max(worst, std::fabs(out.rgb[i] - ref.rgb[i]) / tol);
+        }
+        CHECK(worst <= 1.0f); // in 16-bit LSBs
+    }
+    // dcp = nullptr stays the byte-identical legacy path.
+    Grade nullDcp = g;
+    nullDcp.dcp = nullptr;
+    const ImageF again = developCpu(f.cfa.data(), f.info, f.meta, nullDcp);
+    CHECK(std::memcmp(again.rgb.data(), base.rgb.data(), base.rgb.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("dcp_render_cache_rounds_white_and_skips_user_wb") {
+    const DevelopFixture f = developFixture();
+    const DcpProfile p = identityProfile(f.meta);
+    DcpRenderCache cache(2);
+    auto a = cache.get("id", p, f.meta, dcpWhiteForGrade(false, 4300.2f, 10.04f), DcpOptions{});
+    auto b = cache.get("id", p, f.meta, dcpWhiteForGrade(false, 4299.8f, 9.96f), DcpOptions{});
+    REQUIRE(a.isOk());
+    REQUIRE(b.isOk());
+    CHECK(a->get() == b->get()); // same 1 K / 0.1 tint bucket
+    CHECK(cache.size() == 1);
+    CHECK((*a)->cct == doctest::Approx(4300.0).epsilon(1e-3));
+
+    // With a DCP the user temperature/tint are the solve's white, so the
+    // develop's own WB stages 16-17 do not run on top of it.
+    Grade manual;
+    manual.asShot = false;
+    manual.tempK = 4300.0f;
+    manual.tint = -10.0f;
+    manual.dcp = a->get();
+    Grade asShotGrade = manual;
+    asShotGrade.asShot = true;
+    const ImageF m = developCpu(f.cfa.data(), f.info, f.meta, manual);
+    const ImageF s = developCpu(f.cfa.data(), f.info, f.meta, asShotGrade);
+    CHECK(std::memcmp(m.rgb.data(), s.rgb.data(), m.rgb.size() * sizeof(float)) == 0);
 }
