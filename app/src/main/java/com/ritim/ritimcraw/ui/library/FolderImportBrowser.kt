@@ -73,7 +73,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -126,11 +128,12 @@ private sealed interface FolderListing {
  * [com.ritim.ritimcraw.data.SourceRepository.import]'s existing-record
  * branch and just refreshes.
  *
- * Naming: a TAP opens the import dialog with the file's display name
+ * Naming: Import (the preview's footer or the item menu — see PREVIEW +
+ * ITEM MENU below) opens the import dialog with the file's display name
  * pre-filled in an editable field — confirm imports and the edited name
  * lands on the record through [onImport]'s editedName (the rename seam,
  * applied AFTER the import so the in-flight gyro auto-match pairs the
- * file's REAL name with its sibling .gcsv). A LONG-PRESS enters
+ * file's REAL name with its sibling .gcsv). The menu's Select enters
  * multi-select (the pure [LibrarySelection] rules, on document URIs);
  * bulk import takes each file's OWN display name — no rename dialog per
  * file in bulk mode.
@@ -160,7 +163,7 @@ private sealed interface FolderListing {
  * Size/Date — the document columns the SAF query reports; the pure
  * [FolderSort] rule, nulls last in both directions) and the view toggle
  * (the pre-existing GRID tile rendering — the takeover's own identity,
- * the default — or the compact LIST row with the size · date line).
+ * the default — or the compact LIST row with the date + size line).
  * The pair is rememberSaveable (session-scoped: the owner asked for the
  * controls, not cross-session persistence — the LibraryPrefsStore seam
  * is where persistence would land if ever wanted).
@@ -188,6 +191,19 @@ private sealed interface FolderListing {
  * tint drift on the filled mark while the outlined pair fades — the
  * filled/outlined glyph swap reads as one continuous check, not a
  * blink.
+ *
+ * PREVIEW + ITEM MENU (owner request 2026-12-04: "import from folder
+ * menüsünde, file delete özelliği de olsun (diskten) … user basılı
+ * tutunca silebilsin, ve import etmeden önce user tek kere bir videoya
+ * tıklar ise preview edebilsin"): a TAP (outside selection) opens the
+ * [FolderPreviewSheet] — the file plays / shows WITHOUT importing, with
+ * Import (the name dialog above) and Delete from disk in its footer. A
+ * LONG-PRESS opens the item menu (Import / Select / Delete from disk);
+ * Select enters the multi-select mode, inside which long-press keeps
+ * toggling. Every delete — the menu's, the preview's and the selection
+ * bar's — runs the SAME [FolderDelete] plan through the SAME confirm
+ * dialog; a delete that removed anything re-enumerates the folder. The
+ * menu is mirrored as TalkBack custom actions on the item.
  */
 @Composable
 fun FolderImportBrowser(
@@ -242,11 +258,10 @@ fun FolderImportBrowser(
     // (record + grade + thumbnail + image-stab analysis). The callback
     // is the caller's because it owns the resolver, the stores and the
     // list refresh; the browser feeds it the plan and renders the
-    // verdict (the BulkImportOutcome message shape). Default keeps
-    // every other caller compiling (a failed outcome, honestly).
-    onDeleteFromDisk: (targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome = {
-        FolderDeleteOutcome(0, it.size, null)
-    },
+    // verdict (the BulkImportOutcome message shape). Null = the caller
+    // cannot delete: every delete affordance (trash, menu item, preview
+    // button) is hidden rather than failing on tap.
+    onDeleteFromDisk: ((targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome)? = null,
     // Change folder (owner request 2026-11-16): "sonrasında folder
     // menüsünde de değiştirmek isterse folder değiştir butonu olmalı" —
     // the top bar's folder button opens the SAF tree picker again. The
@@ -277,11 +292,15 @@ fun FolderImportBrowser(
     // uri (the same file through two grants lists once) and skips a
     // failing EXTRA tree (the KDoc contract): only the FIRST tree's
     // failure fails the browser.
+    // A delete that removed files bumps [deleteGeneration] so the listing
+    // re-reads the folder (the removed files leave the grid).
+    var deleteGeneration by remember { mutableStateOf(0) }
     val listing by produceState<FolderListing?>(
         initialValue = null,
         treeUri,
         extraTreeUris,
         listingGeneration,
+        deleteGeneration,
     ) {
         value = withContext(Dispatchers.IO) {
             try {
@@ -343,10 +362,14 @@ fun FolderImportBrowser(
     val selecting = selection.isNotEmpty()
 
     // The delete-from-disk confirm (owner request 2026-11-28): armed by
-    // the selection bar's trash, confirmed through the dialog stating
-    // how many videos leave the disk — irreversible, unlike the
-    // Library's record-only trash, so the confirm is mandatory.
-    var confirmDeleteOpen by remember { mutableStateOf(false) }
+    // the selection bar's trash (the selection), the item menu or the
+    // preview (one document), confirmed through the dialog stating what
+    // leaves the disk — irreversible, unlike the Library's record-only
+    // trash, so the confirm is mandatory. Holds the document uris.
+    var pendingDelete by remember { mutableStateOf<List<String>?>(null) }
+
+    // The single-tap preview's document (owner request 2026-12-04).
+    var previewTarget by remember { mutableStateOf<VideoTree.VideoDocument?>(null) }
 
     // The import dialog's target + the editable name draft. The target
     // is the document (not just a uri): the confirm needs the FILE's
@@ -491,11 +514,13 @@ fun FolderImportBrowser(
                                     .weight(1f)
                                     .padding(start = 8.dp),
                             )
-                            IconButton(onClick = { confirmDeleteOpen = true }) {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = deleteDescription,
-                                )
+                            if (onDeleteFromDisk != null) {
+                                IconButton(onClick = { pendingDelete = selection.toList() }) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = deleteDescription,
+                                    )
+                                }
                             }
                             TextButton(
                                 onClick = {
@@ -587,14 +612,22 @@ fun FolderImportBrowser(
                                     selected = doc.uri in selection,
                                     previewAt = folderPreviewAt,
                                     onGeneratePreview = onGenerateFolderPreview,
-                                    onOpen = {
-                                        nameTarget = doc
-                                        nameDraft = doc.displayName
-                                    },
-                                    onToggleSelected = {
-                                        selectedUris =
-                                            LibrarySelection.toggle(selectedUris, doc.uri)
-                                    },
+                                    actions = FolderItemActions(
+                                        onPreview = { previewTarget = doc },
+                                        onImport = {
+                                            nameTarget = doc
+                                            nameDraft = doc.displayName
+                                        },
+                                        onToggleSelected = {
+                                            selectedUris =
+                                                LibrarySelection.toggle(selectedUris, doc.uri)
+                                        },
+                                        onDelete = if (onDeleteFromDisk != null) {
+                                            { pendingDelete = listOf(doc.uri) }
+                                        } else {
+                                            null
+                                        },
+                                    ),
                                 )
                             }
                         }
@@ -603,12 +636,12 @@ fun FolderImportBrowser(
                         // a compact row per document — the SAME preview
                         // the tile develops (the document-keyed folder
                         // namespace, produceState'd ONCE per row), the
-                        // name, and the "size · date" supporting line the
+                        // name, and the date-left / size-right line the
                         // SAF columns fill (either part hides when the
                         // provider did not report it — null is not a fake
-                        // number). Selection is the SAME gesture pair
-                        // (tap toggles while selecting, long-press
-                        // enters) with the CheckCircle pair at the row's
+                        // number). Gestures are the tile's own
+                        // (tap previews, long-press opens the item menu;
+                        // both toggle while selecting) with the CheckCircle pair at the row's
                         // end, the FileListRow affordance shape.
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -630,14 +663,22 @@ fun FolderImportBrowser(
                                     selected = doc.uri in selection,
                                     previewAt = folderPreviewAt,
                                     onGeneratePreview = onGenerateFolderPreview,
-                                    onOpen = {
-                                        nameTarget = doc
-                                        nameDraft = doc.displayName
-                                    },
-                                    onToggleSelected = {
-                                        selectedUris =
-                                            LibrarySelection.toggle(selectedUris, doc.uri)
-                                    },
+                                    actions = FolderItemActions(
+                                        onPreview = { previewTarget = doc },
+                                        onImport = {
+                                            nameTarget = doc
+                                            nameDraft = doc.displayName
+                                        },
+                                        onToggleSelected = {
+                                            selectedUris =
+                                                LibrarySelection.toggle(selectedUris, doc.uri)
+                                        },
+                                        onDelete = if (onDeleteFromDisk != null) {
+                                            { pendingDelete = listOf(doc.uri) }
+                                        } else {
+                                            null
+                                        },
+                                    ),
                                 )
                             }
                         }
@@ -710,26 +751,40 @@ fun FolderImportBrowser(
     // A permission denial (the read-only tree grant's
     // SecurityException) gets its own recovery message: re-pick the
     // folder, not "try again".
-    if (confirmDeleteOpen && selecting) {
+    val deleting = pendingDelete
+    val deleteRun = onDeleteFromDisk
+    val deleteDocs = deleting?.let { uris -> docs.filter { it.uri in uris } }.orEmpty()
+    if (deleting != null && deleteRun != null && deleteDocs.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { confirmDeleteOpen = false },
+            onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.library_folder_delete_title)) },
             text = {
-                Text(stringResource(R.string.library_folder_delete_message, selection.size))
+                // One document (the item menu / the preview) is named; a
+                // selection states the count.
+                Text(
+                    if (deleteDocs.size == 1) {
+                        stringResource(
+                            R.string.library_folder_delete_message_one,
+                            deleteDocs.single().displayName,
+                        )
+                    } else {
+                        stringResource(R.string.library_folder_delete_message, deleteDocs.size)
+                    },
+                )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        confirmDeleteOpen = false
-                        // The plan pairs every checked document with the
+                        pendingDelete = null
+                        // The plan pairs every armed document with the
                         // records bound to it — the PURE rule, so the
                         // caller receives intent, not a re-derivation.
-                        val targets = FolderDelete.targets(
-                            docs.filter { it.uri in selection },
-                            sources,
-                        )
-                        selectedUris = emptySet() // exit selection mode first
-                        val outcome = onDeleteFromDisk(targets)
+                        val targets = FolderDelete.targets(deleteDocs, sources)
+                        // The deleted documents leave the selection (a bulk
+                        // delete empties it: exit selection mode first).
+                        selectedUris = selectedUris - deleting.toSet()
+                        val outcome = deleteRun(targets)
+                        if (outcome.deleted > 0) deleteGeneration++
                         val text = if (outcome.permissionDenied) {
                             val cause = outcome.firstError
                                 ?.let { it.message ?: it.javaClass.simpleName }
@@ -765,10 +820,36 @@ fun FolderImportBrowser(
                 // Cancel keeps the selection (the browser's own rule:
                 // only delete, or the bar's close, exits the mode — the
                 // user may just have wanted to look).
-                TextButton(onClick = { confirmDeleteOpen = false }) {
+                TextButton(onClick = { pendingDelete = null }) {
                     Text(stringResource(R.string.library_folder_delete_cancel))
                 }
             },
+        )
+    }
+
+    // The single-tap preview (owner request 2026-12-04): plays / shows the
+    // file WITHOUT importing it; Import hands over to the name dialog,
+    // Delete arms the same confirm as every other delete.
+    previewTarget?.let { doc ->
+        FolderPreviewSheet(
+            doc = doc,
+            mode = FolderPreview.modeFor(kindOf(doc.displayName)),
+            previewAt = folderPreviewAt,
+            onGeneratePreview = onGenerateFolderPreview,
+            onImport = {
+                previewTarget = null
+                nameTarget = doc
+                nameDraft = doc.displayName
+            },
+            onDelete = if (onDeleteFromDisk != null) {
+                {
+                    previewTarget = null
+                    pendingDelete = listOf(doc.uri)
+                }
+            } else {
+                null
+            },
+            onDismiss = { previewTarget = null },
         )
     }
 }
@@ -809,93 +890,97 @@ private fun FolderVideoCell(
     selected: Boolean,
     previewAt: (uri: String) -> String?,
     onGeneratePreview: suspend (uri: String, displayName: String) -> Unit,
-    onOpen: () -> Unit,
-    onToggleSelected: () -> Unit,
+    actions: FolderItemActions,
 ) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .then(
-                if (imported) {
-                    // Dimmed, non-interactive: the cell is context
-                    // ("already in the library"), not an action.
-                    Modifier.alpha(0.4f)
-                } else {
-                    Modifier.combinedClickable(
-                        onClick = { if (selecting) onToggleSelected() else onOpen() },
-                        onLongClick = onToggleSelected,
-                    )
-                },
-            ),
-    ) {
-        Box(
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Column(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(MaterialTheme.shapes.small)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
+                .then(
+                    if (imported) {
+                        // Dimmed, non-interactive: the cell is context
+                        // ("already in the library"), not an action.
+                        Modifier.alpha(0.4f)
+                    } else {
+                        folderItemGestures(selecting, actions) { menuOpen = true }
+                    },
+                ),
         ) {
-            // The preview slot: the persisted folder-namespace PNG when
-            // one exists, else ONE bounded generation then the fresh
-            // file — the glyph stays underneath as the placeholder
-            // (decode ONCE, persisted, never re-developed per
-            // composition).
-            val bitmap by produceState<Bitmap?>(initialValue = null, doc.uri) {
-                var path = previewAt(doc.uri)
-                if (path == null) {
-                    onGeneratePreview(doc.uri, doc.displayName)
-                    path = previewAt(doc.uri)
-                }
-                if (path != null) {
-                    value = withContext(Dispatchers.IO) {
-                        try {
-                            BitmapFactory.decodeFile(path)
-                        } catch (e: Exception) {
-                            null
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                // The preview slot: the persisted folder-namespace PNG when
+                // one exists, else ONE bounded generation then the fresh
+                // file — the glyph stays underneath as the placeholder
+                // (decode ONCE, persisted, never re-developed per
+                // composition).
+                val bitmap by produceState<Bitmap?>(initialValue = null, doc.uri) {
+                    var path = previewAt(doc.uri)
+                    if (path == null) {
+                        onGeneratePreview(doc.uri, doc.displayName)
+                        path = previewAt(doc.uri)
+                    }
+                    if (path != null) {
+                        value = withContext(Dispatchers.IO) {
+                            try {
+                                BitmapFactory.decodeFile(path)
+                            } catch (e: Exception) {
+                                null
+                            }
                         }
                     }
                 }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (imported) {
+                    Text(
+                        text = stringResource(R.string.library_folder_imported),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp),
+                    )
+                }
+                if (selecting && !imported) {
+                    FolderCheckMark(
+                        selected = selected,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp),
+                    )
+                }
             }
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (imported) {
-                Text(
-                    text = stringResource(R.string.library_folder_imported),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 6.dp),
-                )
-            }
-            if (selecting && !imported) {
-                FolderCheckMark(
-                    selected = selected,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp),
-                )
-            }
+            Text(
+                text = doc.displayName,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
-        Text(
-            text = doc.displayName,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp),
+        FolderItemMenu(
+            expanded = menuOpen,
+            actions = actions,
+            onDismiss = { menuOpen = false },
         )
     }
 }
@@ -1136,9 +1221,10 @@ private fun FolderBrowserControlRow(
  * One LIST row (owner request 2026-11-28): a compact document row — the
  * same preview the tile develops (the document-keyed folder namespace,
  * ONE produceState per row, the cell's own decode-then-show shape), the
- * file's display name, and the "size · date" supporting line the SAF
- * columns fill. Selection keeps the tile's exact gesture contract (tap
- * toggles while selecting, long-press enters) with the CheckCircle
+ * file's display name, and the date-left / size-right line the SAF
+ * columns fill (date left, size right). Gestures are the tile's
+ * [folderItemGestures] (tap previews, long-press opens the item menu;
+ * both toggle while selecting) with the CheckCircle
  * pair at the row's end — the FileListRow affordance. An
  * already-imported row renders DIMMED and takes NO gestures, the same
  * "visible context, outside the action set" contract as the tile.
@@ -1152,112 +1238,219 @@ private fun FolderVideoRow(
     selected: Boolean,
     previewAt: (uri: String) -> String?,
     onGeneratePreview: suspend (uri: String, displayName: String) -> Unit,
-    onOpen: () -> Unit,
-    onToggleSelected: () -> Unit,
+    actions: FolderItemActions,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .then(
-                if (imported) {
-                    // Dimmed, non-interactive — the tile contract.
-                    Modifier.alpha(0.4f)
-                } else {
-                    Modifier.combinedClickable(
-                        onClick = { if (selecting) onToggleSelected() else onOpen() },
-                        onLongClick = onToggleSelected,
-                    )
-                },
-            )
-            .heightIn(min = 56.dp)
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // The preview: the SAME produceState the cell runs (persisted
-        // file or ONE bounded generation, decode off the UI thread) at a
-        // fixed compact slot — a list row shows a small square, not the
-        // tile's 1:1.
-        val bitmap by produceState<Bitmap?>(initialValue = null, doc.uri) {
-            var path = previewAt(doc.uri)
-            if (path == null) {
-                onGeneratePreview(doc.uri, doc.displayName)
-                path = previewAt(doc.uri)
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(
+                    if (imported) {
+                        // Dimmed, non-interactive — the tile contract.
+                        Modifier.alpha(0.4f)
+                    } else {
+                        folderItemGestures(selecting, actions) { menuOpen = true }
+                    },
+                )
+                .heightIn(min = 56.dp)
+                .clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // The preview: the SAME produceState the cell runs (persisted
+            // file or ONE bounded generation, decode off the UI thread) at a
+            // fixed compact slot — a list row shows a small square, not the
+            // tile's 1:1.
+            val bitmap by produceState<Bitmap?>(initialValue = null, doc.uri) {
+                var path = previewAt(doc.uri)
+                if (path == null) {
+                    onGeneratePreview(doc.uri, doc.displayName)
+                    path = previewAt(doc.uri)
+                }
+                if (path != null) {
+                    value = withContext(Dispatchers.IO) {
+                        try {
+                            BitmapFactory.decodeFile(path)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                }
             }
-            if (path != null) {
-                value = withContext(Dispatchers.IO) {
-                    try {
-                        BitmapFactory.decodeFile(path)
-                    } catch (e: Exception) {
-                        null
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(MaterialTheme.shapes.extraSmall),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    // The honest placeholder (the cell's shape): the glyph
+                    // while missing or loading.
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp, end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = doc.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                // The supporting line (owner request 2026-12-04: "tarih solda
+                // liste modunda iken, boyut sağda olsun"): the DATE at the
+                // start (it takes the spare width and ellipsizes first), the
+                // SIZE at the end (short, never cut). Either part hides when
+                // the provider did not report it (null is not a fake number);
+                // the whole line drops when neither is known.
+                val sizeText = FolderSort.sizeText(doc.sizeBytes)
+                val dateText = FolderSort.dateText(doc.lastModifiedMs)
+                if (sizeText.isNotBlank() || dateText.isNotBlank()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = dateText,
+                            style = MaterialTheme.typography.bodySmall.merge(Tnum),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (sizeText.isNotBlank()) {
+                            Text(
+                                text = sizeText,
+                                style = MaterialTheme.typography.bodySmall.merge(Tnum),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    }
+                }
+                if (imported) {
+                    Text(
+                        text = stringResource(R.string.library_folder_imported),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (selecting && !imported) {
+                FolderCheckMark(selected = selected)
+            }
+        }
+        FolderItemMenu(
+            expanded = menuOpen,
+            actions = actions,
+            onDismiss = { menuOpen = false },
+        )
+    }
+}
+
+/**
+ * What a not-yet-imported item can do (owner request 2026-12-04): the tap
+ * preview, the import dialog, the selection toggle, and the single-file
+ * delete from disk (null when the caller cannot delete).
+ */
+private class FolderItemActions(
+    val onPreview: () -> Unit,
+    val onImport: () -> Unit,
+    val onToggleSelected: () -> Unit,
+    val onDelete: (() -> Unit)?,
+)
+
+/**
+ * The item gestures (owner request 2026-12-04): outside selection a TAP
+ * previews and a LONG-PRESS opens the item menu; inside selection both
+ * toggle (the pre-existing multi-select contract). TalkBack reaches the
+ * menu's actions as custom actions on the item itself.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun folderItemGestures(
+    selecting: Boolean,
+    actions: FolderItemActions,
+    onOpenMenu: () -> Unit,
+): Modifier {
+    val previewLabel = stringResource(R.string.library_folder_item_preview)
+    val menuLabel = stringResource(R.string.library_folder_item_actions)
+    val selectLabel = stringResource(R.string.library_folder_item_select)
+    val importLabel = stringResource(R.string.library_folder_item_import)
+    val deleteLabel = stringResource(R.string.library_folder_item_delete)
+    return Modifier
+        .combinedClickable(
+            onClickLabel = if (selecting) null else previewLabel,
+            onLongClickLabel = if (selecting) null else menuLabel,
+            onClick = { if (selecting) actions.onToggleSelected() else actions.onPreview() },
+            onLongClick = { if (selecting) actions.onToggleSelected() else onOpenMenu() },
+        )
+        .semantics {
+            if (!selecting) {
+                customActions = buildList {
+                    add(CustomAccessibilityAction(importLabel) { actions.onImport(); true })
+                    add(CustomAccessibilityAction(selectLabel) { actions.onToggleSelected(); true })
+                    actions.onDelete?.let { delete ->
+                        add(CustomAccessibilityAction(deleteLabel) { delete(); true })
                     }
                 }
             }
         }
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(MaterialTheme.shapes.extraSmall),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
-                // The honest placeholder (the cell's shape): the glyph
-                // while missing or loading.
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Column(
-            Modifier
-                .weight(1f)
-                .padding(start = 12.dp, end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = doc.displayName,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+}
+
+/** The long-press menu: Import, Select (enters multi-select), Delete from disk. */
+@Composable
+private fun FolderItemMenu(
+    expanded: Boolean,
+    actions: FolderItemActions,
+    onDismiss: () -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.library_folder_item_import)) },
+            onClick = {
+                onDismiss()
+                actions.onImport()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.library_folder_item_select)) },
+            onClick = {
+                onDismiss()
+                actions.onToggleSelected()
+            },
+        )
+        actions.onDelete?.let { delete ->
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.library_folder_item_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    delete()
+                },
             )
-            // The supporting line: "size · date" (the LibraryRowModel
-            // supportingLine join), either part HIDING when the provider
-            // did not report it (null is not a fake number); the whole
-            // line drops when neither is known.
-            val sizeText = FolderSort.sizeText(doc.sizeBytes)
-            val dateText = FolderSort.dateText(doc.lastModifiedMs)
-            val supporting = listOf(sizeText, dateText)
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
-            if (supporting.isNotBlank()) {
-                Text(
-                    text = supporting,
-                    style = MaterialTheme.typography.bodySmall.merge(Tnum),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (imported) {
-                Text(
-                    text = stringResource(R.string.library_folder_imported),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (selecting && !imported) {
-            FolderCheckMark(selected = selected)
         }
     }
 }

@@ -111,6 +111,16 @@
     <string name="library_folder_delete_summary">%1$d deleted, %2$d failed</string>
     <string name="library_folder_delete_summary_all_failed">Delete failed: %1$d of %2$d videos could not be deleted (%3$s)</string>
     <string name="library_folder_delete_no_permission">Delete failed: no write access to the folder (%1$s). Recovery: use the change-folder button to pick the folder again.</string>
+    <string name="library_folder_delete_message_one">“%1$s” will be deleted from the disk. This cannot be undone. If it is in the library, it is removed from the library too.</string>
+    <string name="library_folder_item_preview">Preview</string>
+    <string name="library_folder_item_actions">More actions</string>
+    <string name="library_folder_item_import">Import</string>
+    <string name="library_folder_item_select">Select</string>
+    <string name="library_folder_item_delete">Delete from disk</string>
+    <string name="library_folder_preview_picture">File preview</string>
+    <string name="library_folder_preview_seek">Playback position</string>
+    <string name="library_folder_preview_first_frame_note">RAW file: the first frame is shown. Full playback is available after import.</string>
+    <string name="library_folder_preview_failed">This file could not be previewed (%1$s).</string>
 
     <!-- F-01 Share / "Open with" import: the single-clip dialog
          (editor or timeline), the batch summary snackbar, and the

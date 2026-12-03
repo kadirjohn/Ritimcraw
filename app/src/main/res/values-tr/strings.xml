@@ -111,6 +111,16 @@
     <string name="library_folder_delete_summary">%1$d silindi, %2$d başarısız</string>
     <string name="library_folder_delete_summary_all_failed">Silme başarısız: %2$d videodan %1$d tanesi silinemedi (%3$s)</string>
     <string name="library_folder_delete_no_permission">Silme başarısız: klasöre yazma izni yok (%1$s). Çözüm: klasör değiştir düğmesiyle klasörü yeniden seçin.</string>
+    <string name="library_folder_delete_message_one">“%1$s” diskten silinecek. Bu işlem geri alınamaz. Kitaplıktaysa kitaplıktan da kaldırılır.</string>
+    <string name="library_folder_item_preview">Önizle</string>
+    <string name="library_folder_item_actions">Diğer işlemler</string>
+    <string name="library_folder_item_import">İçe aktar</string>
+    <string name="library_folder_item_select">Seç</string>
+    <string name="library_folder_item_delete">Diskten sil</string>
+    <string name="library_folder_preview_picture">Dosya önizlemesi</string>
+    <string name="library_folder_preview_seek">Oynatma konumu</string>
+    <string name="library_folder_preview_first_frame_note">RAW dosya: ilk kare gösteriliyor. Tam oynatma içe aktardıktan sonra kullanılabilir.</string>
+    <string name="library_folder_preview_failed">Bu dosya önizlenemedi (%1$s).</string>
 
     <!-- F-01 Paylaş / "Birlikte aç" içe aktarma: tek klip diyaloğu
          (editör veya zaman çizelgesi), toplu özet snackbar'ı ve

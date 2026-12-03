@@ -2277,6 +2277,46 @@ fun AppNav(
         }
     }
 
+    // The folder browser's delete-from-disk (owner request 2026-11-28), shared
+    // by the Library's browser and the media panel's Folder tab.
+    fun deleteFromFolder(
+        targets: List<com.ritim.ritimcraw.ui.library.FolderDeleteTarget>,
+    ): com.ritim.ritimcraw.ui.library.FolderDeleteOutcome {
+        return com.ritim.ritimcraw.ui.library.FolderDelete.apply(
+            targets = targets,
+            remover = { uri ->
+                // SAF's own delete (the CinemaDngFolder.deleteChild call
+                // shape): throws SecurityException on a read-only grant (the
+                // browser's re-pick recovery message keys on it). A false
+                // return (a provider that refused without throwing) maps to an
+                // IOException so every failure is an exception for the batch
+                // counter.
+                val deleted = android.provider.DocumentsContract.deleteDocument(
+                    context.contentResolver,
+                    Uri.parse(uri),
+                )
+                if (!deleted) {
+                    throw java.io.IOException("provider refused $uri")
+                }
+            },
+            removeRecords = { ids ->
+                com.ritim.ritimcraw.data.ClipDeletion.delete(
+                    ids = ids,
+                    sources = stores.sources,
+                    grades = stores.grades,
+                    thumbnails = thumbnailStore,
+                    imageStab = imageStabService,
+                )
+                sources = stores.sources.all()
+            },
+            // The document-keyed pre-import preview dies with the file (a
+            // no-op when none was persisted).
+            cleanupPreview = { uri ->
+                thumbnailStore.removeFolder(uri)
+            },
+        )
+    }
+
     // A landed folder pick: release the OLD grant under FolderFlow's guard
     // (the import and gyro folders are often the SAME tree), persist the new
     // tree, and keep the last-used bookkeeping.
@@ -3642,6 +3682,7 @@ fun AppNav(
                             onApplied = { out -> lease.acceptRelinked(out.linked) },
                         ),
                         importDngSequence = launchDngSequenceImport,
+                        deleteFromDisk = ::deleteFromFolder,
                     ),
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
@@ -5039,49 +5080,7 @@ fun AppNav(
                                 // ClipDeletion no-release rule), and the
                                 // per-document persistable grants self-prune
                                 // when the system drops dead entries.
-                                onDeleteFromDisk = { targets ->
-                                    com.ritim.ritimcraw.ui.library.FolderDelete.apply(
-                                        targets = targets,
-                                        remover = { uri ->
-                                            // SAF's own delete (the
-                                            // CinemaDngFolder.deleteChild
-                                            // call shape): throws
-                                            // SecurityException on a
-                                            // read-only grant (the
-                                            // browser's re-pick recovery
-                                            // message keys on it). A
-                                            // false return (a provider
-                                            // that refused without
-                                            // throwing) maps to an
-                                            // IOException so every
-                                            // failure is an exception
-                                            // for the batch counter.
-                                            val deleted = android.provider.DocumentsContract.deleteDocument(
-                                                context.contentResolver,
-                                                Uri.parse(uri),
-                                            )
-                                            if (!deleted) {
-                                                throw java.io.IOException("provider refused $uri")
-                                            }
-                                        },
-                                        removeRecords = { ids ->
-                                            com.ritim.ritimcraw.data.ClipDeletion.delete(
-                                                ids = ids,
-                                                sources = stores.sources,
-                                                grades = stores.grades,
-                                                thumbnails = thumbnailStore,
-                                                imageStab = imageStabService,
-                                            )
-                                            sources = stores.sources.all()
-                                        },
-                                        // The document-keyed pre-import
-                                        // preview dies with the file (a
-                                        // no-op when none was persisted).
-                                        cleanupPreview = { uri ->
-                                            thumbnailStore.removeFolder(uri)
-                                        },
-                                    )
-                                },
+                                onDeleteFromDisk = ::deleteFromFolder,
                             )
                             Destination.PROJECTS -> ProjectsScreen(
                                 binding = timelineBinding,
@@ -5102,6 +5101,7 @@ fun AppNav(
                                         folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
                                         generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
                                         importDngSequence = launchDngSequenceImport,
+                                        deleteFromDisk = ::deleteFromFolder,
                                     ),
                                     encoders = com.ritim.ritimcraw.data.project2.AndroidEncoderCaps,
                                 ),
