@@ -148,6 +148,8 @@ fun SettingsScreen(
     // The hint is the last check time / "off in this build" / a found version.
     onOpenUpdates: (() -> Unit)? = null,
     updatesHint: String = "",
+    // Opens Settings → AI models (WP 11.2); null hides the row (previews).
+    onOpenAiModels: (() -> Unit)? = null,
     onMeasure: (() -> Unit)? = null,
     // Debug-only GPU-vs-CPU per-control parity sweep (2026-11-23, owner
     // report: GPU preview shows no change on slider moves); null in release.
@@ -680,6 +682,20 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_updates),
                     hint = updatesHint,
                     onClick = onOpenUpdates,
+                    index = 0,
+                    count = 1,
+                )
+            }
+        }
+        // ---- AI models (WP 11.2) ----
+        if (onOpenAiModels != null) {
+            SettingsSectionLabel(text = stringResource(R.string.settings_section_ai))
+            SettingsGroup {
+                SettingRowNavigation(
+                    icon = Cpu,
+                    title = stringResource(R.string.settings_ai_models),
+                    hint = stringResource(R.string.settings_ai_models_hint),
+                    onClick = onOpenAiModels,
                     index = 0,
                     count = 1,
                 )
