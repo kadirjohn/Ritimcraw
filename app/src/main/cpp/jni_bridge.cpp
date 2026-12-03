@@ -49,6 +49,7 @@
 #include <rawedit/ScreenOrientation.h>
 #include <rawedit/Source.h>
 #include <rawedit/DngReader.h>
+#include <rawedit/DngPrefetcher.h>
 #include <rawedit/Stabilization.h>
 #include <rawedit/CubeExport.h>
 #include <thread>
@@ -2338,12 +2339,13 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenSource(JNIEnv*, jclass, j
 // WP 7.3: opens a DNG / CinemaDNG sequence as a Source. `provider` is the
 // Kotlin DngSequenceFdProvider (int openFrame(int)); frameNumbers[i] is file
 // i's slot number; slotToFile maps timeline slots onto files (-1 = missing,
-// empty = 1:1); gapPolicy 0 = Hold, 1 = Black. Returns the clip handle, 0 on
+// empty = 1:1); gapPolicy 0 = Hold, 1 = Black; prefetchBudget = the WP 7.4
+// read-ahead ring budget in bytes (0 = off). Returns the clip handle, 0 on
 // failure (detail in nativeLastError).
 JNIEXPORT jlong JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
         JNIEnv* env, jclass, jobject provider, jlongArray frameNumbers, jdouble fps,
-        jint gapPolicy, jintArray slotToFile) {
+        jint gapPolicy, jintArray slotToFile, jlong prefetchBudget) {
     if (provider == nullptr || frameNumbers == nullptr) {
         setError("openDngSequence: no frames (recovery: re-index the folder)");
         return 0;
@@ -2369,6 +2371,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
     rawedit::DngSequenceSpec spec;
     spec.fps = fps;
     spec.gaps = gapPolicy == 1 ? rawedit::GapPolicy::Black : rawedit::GapPolicy::Hold;
+    spec.prefetchBudgetBytes = prefetchBudget > 0 ? static_cast<size_t>(prefetchBudget) : 0;
     if (slotToFile != nullptr) {
         const jsize m = env->GetArrayLength(slotToFile);
         spec.slotToFile.resize(static_cast<size_t>(m));
@@ -2426,6 +2429,27 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCloseSource(JNIEnv*, jclass, 
         // starts fresh) and return their memory.
         clearEntryCaches(e);
     }
+}
+
+// WP 7.4: the DNG sequence prefetch counters, long[9] = opens, openUs,
+// bytesRead, readUs, decodes, decodeUs, hits, misses, wasted; null for a
+// source without the ring (MCRAW, prefetch off) or a closed handle. Thread
+// safe (atomics + the ring's own lock): callable off the engine thread.
+JNIEXPORT jlongArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeIoStats(JNIEnv* env, jclass, jlong handle) {
+    rawedit::Source* s = sourceFor(handle);
+    if (!s) return nullptr;
+    rawedit::DngIoStats st;
+    if (!s->ioStats(st)) return nullptr;
+    const jlong v[9] = {
+        static_cast<jlong>(st.opens), static_cast<jlong>(st.openUs),
+        static_cast<jlong>(st.bytesRead), static_cast<jlong>(st.readUs),
+        static_cast<jlong>(st.decodes), static_cast<jlong>(st.decodeUs),
+        static_cast<jlong>(st.hits), static_cast<jlong>(st.misses),
+        static_cast<jlong>(st.wasted)};
+    jlongArray out = env->NewLongArray(9);
+    if (out) env->SetLongArrayRegion(out, 0, 9, v);
+    return out;
 }
 
 JNIEXPORT jint JNICALL

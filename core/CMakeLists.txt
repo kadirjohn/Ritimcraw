@@ -46,6 +46,7 @@ set_property(TARGET vqf PROPERTY POSITION_INDEPENDENT_CODE ON)
 add_library(rawedit STATIC
     src/Source.cpp
     src/DngSequenceBackend.cpp
+    src/DngPrefetcher.cpp
     src/DngReader.cpp
     src/Lj92.cpp
     src/Develop.cpp

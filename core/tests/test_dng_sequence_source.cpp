@@ -4,11 +4,13 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 
+#include <rawedit/DngPrefetcher.h>
 #include <rawedit/Source.h>
 #include <rawedit/SourceBackend.h>
 
 #include "fixtures/DngFixtureWriter.h"
 
+#include <atomic>
 #include <cstdio>
 #include <fcntl.h>
 #include <memory>
@@ -267,4 +269,51 @@ TEST_CASE("dng_sequence_tiled_12bit_leading_gap_and_unsupported_rejection") {
         defaultSpec);
     CHECK_FALSE(badRes.isOk());
     CHECK(badRes.code == ErrorCode::Unsupported);
+}
+
+// WP 7.4 acceptance: the read-ahead ring stays inside its byte budget, slides
+// with playback, flips for reverse playback and is cleared on a seek.
+TEST_CASE("DngPrefetcher ring budget, slide, reverse and seek with a fake reader") {
+    constexpr size_t kFileBytes = 1000;
+    std::atomic<int> reads{0};
+    DngPrefetcher::ReadFn fake = [&](size_t f) {
+        ++reads;
+        return Result<DngPrefetcher::Bytes>::ok(std::make_shared<const std::vector<uint8_t>>(
+            kFileBytes, static_cast<uint8_t>(f & 0xff)));
+    };
+    std::vector<int32_t> slots(100);
+    for (size_t i = 0; i < slots.size(); ++i) slots[i] = static_cast<int32_t>(i);
+    DngPrefetcher ring(fake, slots, 4500, 2); // room for 4 files
+
+    ring.notePosition(0);
+    ring.waitIdle();
+    CHECK(ring.ringBytes() <= 4500);
+    CHECK(ring.cachedFiles() == std::vector<size_t>{0, 1, 2, 3});
+
+    const int readsBefore = reads.load();
+    auto first = ring.fetch(0);
+    REQUIRE(first.isOk());
+    REQUIRE(*first.value);
+    CHECK((**first.value)[0] == 0);
+    CHECK(reads.load() == readsBefore); // served from the ring
+
+    ring.notePosition(1); // playback: the window slides
+    ring.waitIdle();
+    CHECK(ring.cachedFiles() == std::vector<size_t>{1, 2, 3, 4});
+
+    ring.notePosition(60); // seek: old window cleared
+    ring.waitIdle();
+    CHECK(ring.ringBytes() <= 4500);
+    CHECK(ring.cachedFiles() == std::vector<size_t>{60, 61, 62, 63});
+
+    ring.notePosition(59); // one step back: reverse playback
+    ring.waitIdle();
+    CHECK(ring.direction() == -1);
+    CHECK(ring.cachedFiles() == std::vector<size_t>{56, 57, 58, 59});
+
+    DngIoStats st;
+    ring.addCounters(st);
+    CHECK(st.hits == 1);
+    CHECK(st.misses == 0);
+    CHECK(st.wasted > 0);
 }

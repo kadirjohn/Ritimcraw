@@ -136,6 +136,13 @@ class NativeSource private constructor(
     fun readAudio(): ShortArray =
         requireOpen { nativeReadAudio(handle) ?: error("readAudio returned null") }
 
+    /**
+     * WP 7.4: cumulative prefetch / decode counters of a DNG sequence clip,
+     * null for MCRAW (and when the ring is off). Safe on any thread.
+     */
+    fun ioStats(): DngIoStats? =
+        if (closed || !nativeAvailable) null else ioStatsOf(handle)
+
     override fun close() {
         if (!closed) {
             closed = true
@@ -251,13 +258,15 @@ class NativeSource private constructor(
          * clip, through the same engine-thread + handle model as [open].
          * [provider] hands the native reader one fd per frame file;
          * [slotToFile] is DngSequenceIndex.slotToFile (empty = 1:1);
-         * [gapPolicy] 0 = hold, 1 = black.
+         * [gapPolicy] 0 = hold, 1 = black. [prefetchBudgetBytes] sizes the
+         * WP 7.4 read-ahead ring (default min(256 MB, maxMemory / 4); 0 = off).
          */
         fun openDngSequence(
             provider: DngSequenceFdProvider,
             fps: Double,
             gapPolicy: Int,
             slotToFile: IntArray,
+            prefetchBudgetBytes: Long = DngPlaybackAdvisor.prefetchBudgetBytes(Runtime.getRuntime().maxMemory()),
         ): NativeResult<NativeSource> {
             if (!nativeAvailable) return NativeResult(3, nativeUnavailableMessage, null)
             val engine = Executors.newSingleThreadExecutor { r ->
@@ -265,7 +274,9 @@ class NativeSource private constructor(
             }
             return try {
                 val h = engine.submit<Long> {
-                    nativeOpenDngSequence(provider, provider.frameNumbers, fps, gapPolicy, slotToFile)
+                    nativeOpenDngSequence(
+                        provider, provider.frameNumbers, fps, gapPolicy, slotToFile, prefetchBudgetBytes,
+                    )
                 }.get()
                 if (h == 0L) {
                     engine.shutdown()
@@ -309,7 +320,16 @@ class NativeSource private constructor(
         @JvmStatic private external fun nativeLastError(): String?
         @JvmStatic private external fun nativeOpenDngSequence(
             provider: Any, frameNumbers: LongArray, fps: Double, gapPolicy: Int, slotToFile: IntArray,
+            prefetchBudget: Long,
         ): Long
+        @JvmStatic private external fun nativeIoStats(handle: Long): LongArray?
+
+        /** WP 7.4: [ioStats] by clip handle (a preview session's source); null when absent. */
+        fun ioStatsOf(handle: Long): DngIoStats? {
+            if (!nativeAvailable) return null
+            val a = runCatching { nativeIoStats(handle) }.getOrNull() ?: return null
+            return DngIoStats.fromWire(a)
+        }
         @JvmStatic private external fun nativeProbeDng(fd: Int): IntArray?
 
         /**

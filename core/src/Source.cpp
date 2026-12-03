@@ -568,6 +568,8 @@ FrameInfo Source::frameInfo(size_t i) const { return mBackend->frameInfo(i); }
 
 NoiseProfile Source::noiseProfile(size_t i) const { return mBackend->noiseProfile(i); }
 
+bool Source::ioStats(DngIoStats& out) const { return mBackend->ioStats(out); }
+
 Result<std::vector<uint16_t>> Source::readFrame(size_t i) { return mBackend->readFrame(i); }
 
 Result<AudioInfo> Source::audioInfo() const { return mBackend->audioInfo(); }

@@ -678,6 +678,8 @@
          process priority that keeps a backgrounded proxy build alive — the
          ExportForegroundService shape, its own channel and id. -->
     <string name="proxy_notification_channel">Proxy üretimi</string>
+    <!-- WP 7.4: DNG dizisi gerçek zamandan yavaş okunduğunda gösterilir. -->
+    <string name="dng_playback_proxy_suggestion">Bu klasörden akıcı oynatma için proxy oluşturun</string>
     <string name="proxy_notification_running">Proxy üretiliyor</string>
     <string name="proxy_notification_frames">%1$d / %2$d kare</string>
     <string name="proxy_notification_stopped_timeout">Proxy üretimi durdu — Android\'in arka plan süre sınırı doldu. Uygulama bir sonraki açılışta otomatik devam eder.</string>

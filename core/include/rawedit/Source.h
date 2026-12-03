@@ -175,7 +175,13 @@ struct DngSequenceSpec {
     double fps = 24.0;
     GapPolicy gaps = GapPolicy::Hold;
     std::vector<int32_t> slotToFile;
+    // WP 7.4: read-ahead ring budget in bytes (rawedit/DngPrefetcher.h);
+    // 0 = off (every frame is read on demand). The app passes
+    // min(256 MB, maxMemory / 4).
+    size_t prefetchBudgetBytes = 0;
 };
+
+struct DngIoStats; // rawedit/DngPrefetcher.h
 
 class Source {
 public:
@@ -254,6 +260,10 @@ public:
     // (consistent with frameInfo's zeroed-info policy) — a missing profile
     // degrades to the temporal stage's fallback sigma, never an error.
     NoiseProfile noiseProfile(size_t i) const;
+
+    // WP 7.4: cumulative IO / decode counters of a DNG sequence read through
+    // the prefetch ring; false (out untouched) for every other source.
+    bool ioStats(DngIoStats& out) const;
 
 private:
     explicit Source(std::unique_ptr<SourceBackend> backend);
