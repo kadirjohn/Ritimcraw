@@ -579,6 +579,9 @@ fun AppNav(
                 mlDenoiser = com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
                     com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
                 ),
+                // WP 9.3: 10-bit AVIF; a job resumed in a new process runs the (cached) AV1 trial first.
+                avif = com.ritim.ritimcraw.export.AvifStillWriter(),
+                avifChoice = { com.ritim.ritimcraw.export.AvifTrialRunner.ensure(context) },
             ),
             // Timeline export (TL-EX): the timeline arm — walks the
             // queued project snapshot clip by clip (trims/splits/order,

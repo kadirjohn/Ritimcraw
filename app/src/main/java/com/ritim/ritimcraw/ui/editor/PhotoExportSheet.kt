@@ -42,7 +42,7 @@ import kotlin.math.roundToInt
 /**
  * The photo export sheet (feature-expansion WP 9.4), opened from the clip-info sheet's "Develop frame"
  * row over the transport's current frame. One format list ([PhotoExportModel.formats]: JPEG · Ultra HDR
- * JPEG · AVIF when WP 9.3 says so · PNG · DNG · Stacked DNG) and the options of the picked format
+ * JPEG · AVIF per the WP 9.3 trial · PNG · DNG · Stacked DNG) and the options of the picked format
  * ([PhotoExportModel.options]). Ultra HDR below Android 15 is listed disabled with its reason. Stacked DNG
  * hands over to the Clean frame sheet (its own frame count / ghost controls and progress).
  */
@@ -58,14 +58,21 @@ internal fun PhotoExportSheet(
     onCleanFrame: (frameIndex: Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val entries = remember(apiLevel) { PhotoExportModel.formats(apiLevel) }
+    // (WP 9.3) AVIF follows the AV1 trial (once per process, cached by build fingerprint, off the main
+    // thread): listed "checking" while it runs, enabled after a pass, hidden when it fails.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val avif by androidx.compose.runtime.produceState<com.ritim.ritimcraw.export.AvifChoice>(
+        com.ritim.ritimcraw.export.AvifRegistry.choice ?: com.ritim.ritimcraw.export.AvifChoice.Checking,
+    ) {
+        value = com.ritim.ritimcraw.export.AvifTrialRunner.ensure(context)
+    }
+    val entries = remember(apiLevel, avif) { PhotoExportModel.formats(apiLevel, avif) }
     var picked by rememberSaveable { mutableStateOf(PhotoExportFormat.JPEG) }
     val format = PhotoExportModel.resolve(picked, entries)
     var separate by rememberSaveable { mutableStateOf(false) }
     var hdr by rememberSaveable { mutableStateOf(HdrDelivery.HLG) }
     var quality by rememberSaveable { mutableFloatStateOf(PhotoExportModel.DEFAULT_QUALITY.toFloat()) }
     val options = PhotoExportModel.options(format)
-    val context = androidx.compose.ui.platform.LocalContext.current
     val mlModelId = rememberMlModelId()
     var mlOn by rememberSaveable { mutableStateOf(false) }
     var mlStrength by rememberSaveable { mutableFloatStateOf(com.ritim.ritimcraw.ml.MlDenoisePrefs.load(context).strength) }
@@ -246,4 +253,5 @@ private fun formatDetail(format: PhotoExportFormat): Int = when (format) {
 
 private fun unavailableReason(reason: PhotoExportUnavailable?): Int = when (reason) {
     PhotoExportUnavailable.NEEDS_ANDROID_15, null -> R.string.photo_export_needs_android_15
+    PhotoExportUnavailable.CHECKING -> R.string.photo_export_checking
 }

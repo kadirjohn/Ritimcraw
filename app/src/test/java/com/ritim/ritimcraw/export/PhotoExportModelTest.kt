@@ -43,7 +43,7 @@ class PhotoExportModelTest {
         // WP 9.3's probe result slots AVIF in after Ultra HDR.
         assertEquals(
             PhotoExportFormat.AVIF_HDR,
-            PhotoExportModel.formats(apiLevel = 36, avifAvailable = true)[2].format,
+            PhotoExportModel.formats(apiLevel = 36, avif = AvifChoice.Encoder("c2.test.av1.encoder", hardware = true))[2].format,
         )
     }
 }
