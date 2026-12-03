@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.engine.CodecNames
 import com.ritim.ritimcraw.engine.CodecReport
+import com.ritim.ritimcraw.engine.DeviceCapabilityProfile
+import com.ritim.ritimcraw.engine.LayerBudget
 import com.ritim.ritimcraw.export.CodecMeasurePlanner
 import com.ritim.ritimcraw.export.CodecMeasureReport
 import com.ritim.ritimcraw.export.CodecMeasureWire
@@ -162,6 +164,9 @@ fun DeviceReportScreen(
     // Copies the measurement JSON (the shell's existing clipboard +
     // snackbar path, the same seam as the codec report copy).
     onCopyMeasureJson: (String) -> Unit = {},
+    // WP 0.3: the device capability profile (null = not loaded / measured
+    // yet — the section renders its "not measured" line).
+    capabilityProfile: DeviceCapabilityProfile? = null,
 ) {
     BackHandler { onBack() }
     // The pager (C5): 3 pages — 0 = all, 1 = decoders, 2 = encoders.
@@ -304,6 +309,9 @@ fun DeviceReportScreen(
             if (measureReport != null) {
                 CodecMeasureSection(report = measureReport, onCopyJson = onCopyMeasureJson)
             }
+            // ---- Capability profile (WP 0.3): GL identity, advertised GPU
+            // ops and measured decoder concurrency.
+            CapabilityProfileSection(profile = capabilityProfile)
             // ---- Tabs (C5): PrimaryTabRow under the summary card.
             // containerColor transparent — the screen's surface shows
             // through. The stock indicator, the stock divider (the
@@ -802,6 +810,100 @@ private fun CodecMeasureSection(
                 )
             }
         }
+    }
+}
+
+/**
+ * WP 0.3 capability profile card: the same tonal card as the measurement
+ * section; the data lines are technical identifiers (monospace, not
+ * translated).
+ */
+@Composable
+private fun CapabilityProfileSection(profile: DeviceCapabilityProfile?) {
+    val body = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal)
+    val mono = body.copy(fontFamily = FontFamily.Monospace)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 12.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.settings_capability_section),
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.08.em,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val lines: List<String> = when {
+                profile == null -> listOf(stringResource(R.string.settings_capability_not_measured))
+                !profile.gl.contextOk -> listOf(stringResource(R.string.settings_capability_no_gl))
+                else -> CapabilityRows.glLines(profile)
+            }
+            lines.forEach { line ->
+                Text(
+                    text = line,
+                    style = if (profile?.gl?.contextOk == true) mono else body,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (profile != null) {
+                if (profile.decoders.isEmpty()) {
+                    Text(
+                        text = stringResource(
+                            R.string.settings_capability_decoders_none,
+                            LayerBudget.DEFAULT_PREVIEW_CONCURRENT_DECODERS,
+                        ),
+                        style = body,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                } else {
+                    CapabilityRows.decoderLines(profile).forEach { line ->
+                        Text(
+                            text = line,
+                            style = mono,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Pure line shaping for [CapabilityProfileSection]. */
+internal object CapabilityRows {
+    private fun yn(b: Boolean) = if (b) "yes" else "no"
+
+    fun glLines(p: DeviceCapabilityProfile): List<String> {
+        val g = p.gl
+        val o = p.gpuOps
+        return listOf(
+            "GL ${g.glesMajor}.${g.glesMinor} · ${g.vendor} · ${g.renderer}" +
+                if (g.isAngle) " (ANGLE)" else "",
+            g.version,
+            "maxTex ${g.maxTextureSize} · perfClass ${p.mediaPerformanceClass}",
+            "rgba16f ${yn(o.rgba16fFbo)} · compute ${yn(o.computeOk)} · " +
+                "ahb ${yn(o.ahbImportOk)} · recordable ${yn(o.recordableOk)}",
+        )
+    }
+
+    fun decoderLines(p: DeviceCapabilityProfile): List<String> = p.decoders.map { d ->
+        "${d.mime.substringAfter('/')} ${d.width}x${d.height}@${d.fps}" +
+            (if (d.tenBit) " 10b" else "") +
+            " · ${d.codecName} · x${d.maxConcurrent} (${d.stoppedBy})"
     }
 }
 

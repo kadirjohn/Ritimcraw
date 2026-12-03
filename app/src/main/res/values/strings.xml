@@ -973,6 +973,10 @@
     <string name="settings_codec_measure_empty">No measurable encoder on this device</string>
     <string name="settings_codec_measure_already_running">A measurement is already running</string>
     <string name="settings_codec_measure_section">Codec measurement</string>
+    <string name="settings_capability_section">Capability profile</string>
+    <string name="settings_capability_not_measured">Not measured yet</string>
+    <string name="settings_capability_decoders_none">Decoder concurrency: not measured (preview assumes %1$d)</string>
+    <string name="settings_capability_no_gl">No GL context on this device (CPU paths only)</string>
     <string name="settings_codec_measure_summary_drift">VBR drift: median %1$s%% · max %2$s%%</string>
     <string name="settings_codec_measure_summary_uncapped">Above-ceiling bitrates accepted: %1$d of %2$d</string>
     <string name="settings_codec_measure_summary_rejected">Configure refusals: %1$d of %2$d</string>

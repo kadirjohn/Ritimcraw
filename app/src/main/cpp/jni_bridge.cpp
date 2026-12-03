@@ -3460,6 +3460,64 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesProbe(
     return result;
 }
 
+// nativeGlesInfo (WP 0.3, DeviceCapabilityProfile): the SAME throwaway
+// probe as nativeGlesProbe (one context, read, release), returned as a
+// String[14] so the vendor/renderer/version/extension strings travel too.
+// nativeGlesProbe itself is untouched (its 6-double contract stays):
+//
+//   [0] contextOk "1"/"0"   [1] glesMajor   [2] glesMinor
+//   [3] computeOk "1"/"0"   [4] floatFboOk "1"/"0"   [5] maxTextureSize
+//   [6] GL_VENDOR   [7] GL_RENDERER   [8] GL_VERSION
+//   [9] GL_EXTENSIONS   [10] EGL_EXTENSIONS
+//   [11] GL_EXT_color_buffer_half_float "1"/"0"
+//   [12] EGL_ANDROID_get_native_client_buffer "1"/"0"
+//   [13] EGL_ANDROID_recordable "1"/"0"
+//
+// contextOk=0 is an honest report (failing EGL step in nativeLastError);
+// nullptr only on a JNI-level failure. Stateless, safe from any thread.
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesInfo(
+        JNIEnv* env, jclass) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageOpen;
+    std::string detail;
+    const gles::Capabilities caps = gles::probeCapabilities(&detail);
+    if (!caps.contextOk) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
+                 "gles info: no context at " + detail +
+                     " (recovery: the CPU render path stays the default)");
+    }
+    const auto flag = [](bool b) { return std::string(b ? "1" : "0"); };
+    const std::string values[14] = {
+        flag(caps.contextOk),
+        std::to_string(caps.glesMajor),
+        std::to_string(caps.glesMinor),
+        flag(caps.computeOk),
+        flag(caps.floatFboOk),
+        std::to_string(caps.maxTextureSize),
+        caps.vendor,
+        caps.renderer,
+        caps.version,
+        caps.extensions,
+        caps.eglExtensions,
+        flag(caps.halfFloatFboOk),
+        flag(caps.nativeClientBufferOk),
+        flag(caps.recordableOk),
+    };
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (stringClass == nullptr) return nullptr;
+    jobjectArray result = env->NewObjectArray(14, stringClass, nullptr);
+    if (result == nullptr) return nullptr;
+    for (int i = 0; i < 14; ++i) {
+        jstring js = env->NewStringUTF(values[i].c_str());
+        if (js == nullptr) return nullptr;
+        env->SetObjectArrayElement(result, i, js);
+        env->DeleteLocalRef(js);
+    }
+    return result;
+}
+
 // nativeGlesParity: opens the clip behind [fd], decodes frame 0, and runs
 // the CALLER-PROVIDED GLSL ES 3.10 compute source [computeSource] — the
 // Kotlin single source of truth (GlesShaderSources.DEMOSAIC_COMPUTE; the

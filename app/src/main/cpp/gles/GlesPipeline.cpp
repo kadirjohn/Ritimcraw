@@ -266,6 +266,22 @@ void EglSession::release() {
     config = nullptr;
 }
 
+// Whole-token match in a space-separated extension list (a plain find()
+// would let a longer name that merely starts with [name] count). Used by
+// the WP 0.3 additive flags only; floatFboOk keeps its original find().
+static bool hasExtensionToken(const std::string& list, const char* name) {
+    const std::string token(name);
+    size_t pos = 0;
+    while ((pos = list.find(token, pos)) != std::string::npos) {
+        const bool startOk = pos == 0 || list[pos - 1] == ' ';
+        const size_t end = pos + token.size();
+        const bool endOk = end == list.size() || list[end] == ' ';
+        if (startOk && endOk) return true;
+        pos = end;
+    }
+    return false;
+}
+
 Capabilities probeCapabilities(std::string* detail) {
     Capabilities caps;
     EglSession egl;
@@ -318,6 +334,17 @@ Capabilities probeCapabilities(std::string* detail) {
     caps.maxWorkGroupSize.assign(groupSize, groupSize + 3);
 
     caps.floatFboOk = caps.extensions.find("GL_EXT_color_buffer_float") != std::string::npos;
+
+    // WP 0.3 additive reads (the 6-value probe door ignores them).
+    const GLubyte* vendor = glGetString(GL_VENDOR);
+    if (vendor != nullptr) caps.vendor = reinterpret_cast<const char*>(vendor);
+    const char* eglExt = eglQueryString(egl.display, EGL_EXTENSIONS);
+    if (eglExt != nullptr) caps.eglExtensions = eglExt;
+    caps.halfFloatFboOk =
+        hasExtensionToken(caps.extensions, "GL_EXT_color_buffer_half_float");
+    caps.nativeClientBufferOk =
+        hasExtensionToken(caps.eglExtensions, "EGL_ANDROID_get_native_client_buffer");
+    caps.recordableOk = hasExtensionToken(caps.eglExtensions, "EGL_ANDROID_recordable");
 
     return caps;
 }

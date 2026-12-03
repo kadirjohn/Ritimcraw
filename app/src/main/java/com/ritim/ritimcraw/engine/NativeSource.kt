@@ -1274,6 +1274,7 @@ class NativeSource private constructor(
          * any thread. Runtime behavior is device-test-pending.
          */
         @JvmStatic private external fun nativeGlesProbe(): DoubleArray?
+        @JvmStatic private external fun nativeGlesInfo(): Array<String>?
 
         /**
          * Single-frame demosaic parity (deliverable C): statelessly opens
@@ -2869,6 +2870,20 @@ class NativeSource private constructor(
                 throw IllegalStateException(nativeUnavailableMessage)
             }
             return nativeGlesProbe()
+        }
+
+        /**
+         * JNI bridge: see nativeGlesInfo (WP 0.3). The same throwaway probe
+         * as [jniGlesProbe] plus the GL/EGL strings and the three
+         * advertised-extension flags, as the 14-entry String array
+         * [GlInfo.fromNative] maps. Throws IllegalStateException when the
+         * .so is absent.
+         */
+        internal fun jniGlesInfo(): Array<String>? {
+            if (!nativeAvailable) {
+                throw IllegalStateException(nativeUnavailableMessage)
+            }
+            return nativeGlesInfo()
         }
 
         /**
