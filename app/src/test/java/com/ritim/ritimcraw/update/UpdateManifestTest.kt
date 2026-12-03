@@ -50,4 +50,37 @@ class UpdateManifestTest {
             }
         }
     }
+
+    /**
+     * WP 12.2 acceptance: the exact shape tools/make-release-manifest.sh
+     * writes (python json.dump, indent=2, ensure_ascii=False, lowercase hex,
+     * multi-line UTF-8 notes) is accepted by the parser.
+     */
+    @Test
+    fun acceptsReleaseToolOutput() {
+        val sample = """
+            {
+              "versionCode": 12,
+              "versionName": "1.4.0-rc1",
+              "minSdk": 34,
+              "apkName": "Ritimcraw-1.4.0-rc1.apk",
+              "apkSha256": "${"0f".repeat(32)}",
+              "apkSize": 48213377,
+              "signingCertSha256": [
+                "${"a1".repeat(32)}",
+                "${"b2".repeat(32)}"
+              ],
+              "notes": "- Geçişler\n- \"Quoted\" fix"
+            }
+        """.trimIndent() + "\n"
+        val m = UpdateManifest.parse(sample)
+        assertEquals(12L, m.versionCode)
+        assertEquals("1.4.0-rc1", m.versionName)
+        assertEquals(34, m.minSdk)
+        assertEquals("Ritimcraw-1.4.0-rc1.apk", m.apkName)
+        assertEquals("0f".repeat(32), m.apkSha256)
+        assertEquals(48213377L, m.apkSize)
+        assertEquals(listOf("a1".repeat(32), "b2".repeat(32)), m.signingCertSha256)
+        assertEquals("- Geçişler\n- \"Quoted\" fix", m.notes)
+    }
 }

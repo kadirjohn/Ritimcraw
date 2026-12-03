@@ -53,6 +53,7 @@ import com.ritim.ritimcraw.ui.components.readableWidth
 import com.ritim.ritimcraw.ui.components.AppSegmentedControl
 import com.ritim.ritimcraw.ui.components.Contrast
 import com.ritim.ritimcraw.ui.components.Cpu
+import com.ritim.ritimcraw.ui.components.Download
 import com.ritim.ritimcraw.ui.components.Eye
 import com.ritim.ritimcraw.ui.components.Folder
 import com.ritim.ritimcraw.ui.components.Gauge
@@ -143,6 +144,10 @@ fun SettingsScreen(
     // folders list. AppNav owns the route flag (the device-report
     // pattern) and the whole wiring — stores, probes, launchers.
     onOpenSources: () -> Unit = {},
+    // Opens Settings → Updates (WP 12.2); null hides the row (previews).
+    // The hint is the last check time / "off in this build" / a found version.
+    onOpenUpdates: (() -> Unit)? = null,
+    updatesHint: String = "",
     onMeasure: (() -> Unit)? = null,
     // Debug-only GPU-vs-CPU per-control parity sweep (2026-11-23, owner
     // report: GPU preview shows no change on slider moves); null in release.
@@ -661,6 +666,20 @@ fun SettingsScreen(
                     },
                     checked = previewStats,
                     onCheckedChange = onPreviewStatsChange,
+                    index = 0,
+                    count = 1,
+                )
+            }
+        }
+        // ---- Updates (WP 12.2) ----
+        if (onOpenUpdates != null) {
+            SettingsSectionLabel(text = stringResource(R.string.settings_section_updates))
+            SettingsGroup {
+                SettingRowNavigation(
+                    icon = Download,
+                    title = stringResource(R.string.settings_updates),
+                    hint = updatesHint,
+                    onClick = onOpenUpdates,
                     index = 0,
                     count = 1,
                 )

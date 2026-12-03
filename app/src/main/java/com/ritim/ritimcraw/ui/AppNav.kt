@@ -179,6 +179,7 @@ import com.ritim.ritimcraw.ui.projects.ProjectsScreen
 import com.ritim.ritimcraw.ui.settings.DeviceReportScreen
 import com.ritim.ritimcraw.ui.settings.LicensesScreen
 import com.ritim.ritimcraw.ui.settings.SettingsScreen
+import com.ritim.ritimcraw.update.releaseOrNull
 import com.ritim.ritimcraw.ui.theme.SystemBarIconsEffect
 import com.ritim.ritimcraw.ui.theme.SystemBars
 import com.ritim.ritimcraw.ui.theme.ThemePalettes
@@ -1177,6 +1178,13 @@ fun AppNav(
     // bottom-bar gate below hides the NavigationBar while it is open.
     var deviceReportOpen by rememberSaveable { mutableStateOf(false) }
     var licensesOpen by rememberSaveable { mutableStateOf(false) }
+    // Settings → Updates (WP 12.2): the same full-screen route pattern.
+    // The controller is process-wide (the app-level sheet and the screen
+    // share it); the opt-in weekly check runs once per launch, off the main
+    // thread, and only when the toggle is on (D14).
+    var updatesOpen by rememberSaveable { mutableStateOf(false) }
+    val updateController = remember { com.ritim.ritimcraw.update.UpdateController.get(context) }
+    LaunchedEffect(Unit) { updateController.maybeWeeklyCheck() }
     // The Sources route (brief 04 storage, A1): the SAME full-screen
     // pattern as the Device report — rememberSaveable Boolean (rotation
     // keeps the screen open), the branch below sits FIRST in the chain,
@@ -2555,6 +2563,9 @@ fun AppNav(
     // WP 2.1: a bottom sheet now (the shared RitimSheet shell — pickers
     // open from the bottom, only short confirms stay dialogs); the same
     // preview, body copy, two rows and "Later" action as the old dialog.
+    // The found-update sheet (WP 12.2): drawn once here so the Updates
+    // screen and the weekly launch check share it.
+    com.ritim.ritimcraw.ui.settings.UpdateSheetHost(updateController)
     shareDialog?.let { shared ->
         RitimSheet(
             title = stringResource(R.string.share_dialog_title),
@@ -3174,7 +3185,7 @@ fun AppNav(
     // screen without nav; the browse destinations show it (bottom bar on
     // phones, rail on wide windows).
     val showNav = editorRoute == null && !timelineOpen && !deviceReportOpen &&
-        !licensesOpen && !sourcesOpen
+        !licensesOpen && !sourcesOpen && !updatesOpen
     val wideNav = LocalConfiguration.current.screenWidthDp >= WIDE_NAV_MIN_WIDTH_DP
     // Status/navigation bar icon colors follow the APP's resolved theme, not
     // the system's (owner report 2026-11-23); the editor and timeline are
@@ -3261,7 +3272,12 @@ fun AppNav(
             // here and confirms through the shell's snackbar (the
             // screen stays presentation-only, no Android clipboard type
             // in its API).
-            if (licensesOpen) {
+            if (updatesOpen) {
+                com.ritim.ritimcraw.ui.settings.UpdatesScreen(
+                    controller = updateController,
+                    onBack = { updatesOpen = false },
+                )
+            } else if (licensesOpen) {
                 LicensesScreen(onBack = { licensesOpen = false })
             } else if (sourcesOpen) {
                 // The Sources screen (brief 04 storage, A1-A4): the saved
@@ -4957,6 +4973,8 @@ fun AppNav(
                                 onOpenDeviceReport = { deviceReportOpen = true },
                                 onOpenSources = { sourcesOpen = true },
                                 onOpenLicenses = { licensesOpen = true },
+                                onOpenUpdates = { updatesOpen = true },
+                                updatesHint = updatesHint(updateController),
                                 onMeasure = if (BuildConfig.DEBUG) {
                                     {
                                         if (!measuring) {
@@ -5309,3 +5327,17 @@ private class Stores(
     // A2 (12-parity): the ENCODED clip's input transform choice, per sourceId.
     val inputProfiles: com.ritim.ritimcraw.data.ClipInputProfileStore,
 )
+
+/** The Settings → Updates row hint (WP 12.2). */
+@Composable
+private fun updatesHint(controller: com.ritim.ritimcraw.update.UpdateController): String {
+    val state by controller.state.collectAsState()
+    val lastCheck by controller.lastCheckMs.collectAsState()
+    if (!controller.enabled) return stringResource(R.string.settings_updates_hint_off)
+    state.releaseOrNull()?.let {
+        return stringResource(R.string.settings_updates_hint_available, it.manifest.versionName)
+    }
+    return com.ritim.ritimcraw.ui.settings.formatUpdateTime(lastCheck)
+        ?.let { stringResource(R.string.settings_updates_hint_last, it) }
+        ?: stringResource(R.string.settings_updates_hint_never)
+}
