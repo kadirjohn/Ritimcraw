@@ -81,6 +81,9 @@ import com.ritim.ritimcraw.data.timeline.RenderPath
 import com.ritim.ritimcraw.data.timeline.RenderPathSelector
 import com.ritim.ritimcraw.data.timeline.TimelineRenderPlan
 import com.ritim.ritimcraw.data.timeline.TimelineSourceFacts
+import com.ritim.ritimcraw.data.timeline.TimelineTransition
+import com.ritim.ritimcraw.data.timeline.TransitionGeometry
+import com.ritim.ritimcraw.data.timeline.TransitionType
 import com.ritim.ritimcraw.engine.DeviceCapabilityProfiles
 import com.ritim.ritimcraw.engine.LayerBudget
 import com.ritim.ritimcraw.engine.LayeredPreviewExecutor
@@ -347,11 +350,30 @@ fun TimelineScreen(
 ) {
     RitimTheme(editor = true) {
         // ---- state holder (see KDoc) ----
-        val history = remember(store) { TimelineHistory(store.load()) }
+        // WP 2.3 (closes the WP 2.1 gap): the transition integrity pass clamps to REAL handles —
+        // the Library's sources and the measured fps / frame counts, read at edit time.
+        val sourcesNow by rememberUpdatedState(sources)
+        val metadataNow by rememberUpdatedState(metadata)
+        val sourceFacts: () -> TimelineSourceFacts = remember {
+            {
+                TimelineSourceFacts(
+                    sourcesNow.associateBy { it.id },
+                    fpsMeasured = { id -> metadataNow.get(id)?.fpsMeasured?.value },
+                    frameCount = { id -> metadataNow.get(id)?.frameCount?.value },
+                )
+            }
+        }
+        val history = remember(store) { TimelineHistory(store.load(), sourceFacts) }
         var project by remember(store) { mutableStateOf(history.project) }
         var canUndo by remember { mutableStateOf(history.canUndo) }
         var canRedo by remember { mutableStateOf(history.canRedo) }
         var selectedClipId by rememberSaveable { mutableStateOf<String?>(null) }
+        // WP 2.3: the selected transition chip (exclusive with the clip selection), the open
+        // transition sheet's slot and the clip-edge fade menu (session state, every action committed).
+        var selectedTransitionId by rememberSaveable { mutableStateOf<String?>(null) }
+        var transitionSheetSlot by remember { mutableStateOf<TransitionSlot?>(null) }
+        var edgeMenuSlot by remember { mutableStateOf<TransitionSlot?>(null) }
+        val edgeArm = remember { EdgeLongPressArm() }
         // The playhead frame IS the horizontal scroll position (TL-M4a): the
         // MutableState itself is kept so draw/layout/placement code can read
         // it through a stable provider (no recomposition per playback frame).
@@ -851,6 +873,39 @@ fun TimelineScreen(
             drag.reset()
         }
 
+        /** WP 2.3: a selected chip's edge handle drag starts (token "x:<id>"). */
+        fun transitionResizeStart(id: String, @Suppress("UNUSED_PARAMETER") atStart: Boolean) {
+            val t = project.transition(id) ?: return
+            project.track(t.trackId)?.takeIf { it.locked }?.let {
+                tellLocked(it)
+                return
+            }
+            isPlaying = false
+            cancelMotion()
+            gestureStart("x:$id", emptyList())
+            drag.lastSnap = t.durationFrames.toDouble()
+        }
+
+        /**
+         * WP 2.3: the handle follows the finger; the duration is clamped to the
+         * handles ([TransitionUi.withDuration]) and every new frame ticks. The
+         * preview is the one-edit drag preview; the release commits it once.
+         */
+        fun transitionResize(id: String, atStart: Boolean, fingerX: Float) {
+            if (drag.token != "x:$id") return
+            val t = project.transition(id) ?: return
+            val iv = TransitionGeometry.interval(project, t) ?: return
+            val finger = TimelineViewport.screenXToFrame(fingerX, playheadFrame, centerXNow(), currentPxPerFrame())
+            val want = TransitionUi.durationFromHandle(t, iv.cut, atStart, finger)
+            val next = TransitionUi.withDuration(project, sourceFacts(), t, want) ?: return
+            val frames = next.durationFrames.toDouble()
+            if (drag.lastSnap != frames) tick()
+            drag.lastSnap = frames
+            val edit = TimelineEdit.UpdateTransition(next)
+            pendingEdit = edit
+            dragPreview = edit.apply(project)
+        }
+
         // Everything renders the DISPLAY project — the preview during a
         // gesture, the committed project otherwise (see GESTURE RULE).
         val displayProject = dragPreview ?: project
@@ -1076,6 +1131,9 @@ fun TimelineScreen(
 
         // ---- the single hit test (TimelineGestures.targetAt per lane) ----
         val trimZonePx = with(density) { TrimHitZone.toPx() }
+        // WP 2.3: the bare cut's tap zone and a transition chip's minimum touch width.
+        val cutZonePx = with(density) { TransitionUi.CUT_ZONE_DP.dp.toPx() }
+        val chipTouchPx = with(density) { TransitionUi.CHIP_MIN_TOUCH_DP.dp.toPx() }
         // TL-S2: a clip's touch target is at least this wide (hit-test only).
         val minTouchWidthPx = with(density) { TimelineGestures.MIN_TOUCH_WIDTH_DP.dp.toPx() }
         val rulerHeightPx = with(density) { rulerHeight.toPx() }
@@ -1097,16 +1155,44 @@ fun TimelineScreen(
             )
             val track = ((videoRows + audioRows).getOrNull(index) as? TimelineTracks.Row.Real)?.track
                 ?: return TimelineGestures.Target(TimelineGestures.Hit.EMPTY)
-            return TimelineGestures.targetAt(
-                clips = TimelineGeometry.trackClips(shown, track.id),
+            val clips = TimelineGeometry.trackClips(shown, track.id)
+            val px = currentPxPerFrame()
+            val cx = centerXNow()
+            // WP 2.3: a video lane's transition chips (the selected one's handles first) win.
+            if (track.kind == TrackKind.VIDEO) {
+                TransitionUi.chipAt(
+                    TransitionUi.chips(shown, track.id), selectedTransitionId, x, playheadFrame, cx, px,
+                    trimZonePx, chipTouchPx,
+                )?.let { h ->
+                    val hit = when (h.handle) {
+                        TransitionUi.Handle.START -> TimelineGestures.Hit.TRANSITION_START
+                        TransitionUi.Handle.END -> TimelineGestures.Hit.TRANSITION_END
+                        null -> TimelineGestures.Hit.TRANSITION
+                    }
+                    return TimelineGestures.Target(hit, transitionId = h.transitionId)
+                }
+            }
+            val base = TimelineGestures.targetAt(
+                clips = clips,
                 selectedId = selectedClipId,
                 x = x,
                 playhead = playheadFrame,
-                centerX = centerXNow(),
-                pxPerFrame = currentPxPerFrame(),
+                centerX = cx,
+                pxPerFrame = px,
                 zonePx = trimZonePx,
                 minWidthPx = minTouchWidthPx,
             )
+            if (track.kind != TrackKind.VIDEO) return base
+            // WP 2.3: a bare cut (a selected clip's trim zone over it keeps the drag = trim).
+            val cut = TransitionUi.cutAt(
+                clips, x, playheadFrame, cx, px, cutZonePx, TransitionUi.occupiedCuts(shown, track.id),
+            )
+            if (cut != null) {
+                val trim = base.hit == TimelineGestures.Hit.TRIM_START || base.hit == TimelineGestures.Hit.TRIM_END
+                return if (trim) base.copy(cut = cut) else TimelineGestures.Target(TimelineGestures.Hit.CUT, cut = cut)
+            }
+            val clip = base.clipId?.let { shown.clip(it) } ?: return base
+            return base.copy(edgeSlot = TransitionUi.openEdgeAt(clips, clip, x, playheadFrame, cx, px, trimZonePx))
         }
 
         // The pinch callbacks (see TimelineGestures: two fingers = pinch).
@@ -1132,6 +1218,11 @@ fun TimelineScreen(
             lastZoomLimit = limit
         }
 
+        // WP 2.3: the transition chips' TalkBack actions; bound below with the transition edits.
+        var runTransitionA11y: (String, TransitionA11yAction) -> Boolean = { _, _ -> false }
+        var openCutSheet: (CutTarget) -> Unit = {}
+        var openTransitionById: (String) -> Unit = {}
+        val touchSlopPx = androidx.compose.ui.platform.LocalViewConfiguration.current.touchSlop
         // WP 7.2: the clip blocks' TalkBack actions; bound below, once the edit
         // functions (split, remove) exist. Read at event time, never stale.
         var runClipA11y: (String, ClipA11yAction) -> Boolean = { _, _ -> false }
@@ -1157,8 +1248,16 @@ fun TimelineScreen(
                         TimelineGestures.Action.SelectTap ->
                             target.clipId?.let { id ->
                                 selectedClipId = if (selectedClipId == id) null else id
+                                selectedTransitionId = null
                             }
                         TimelineGestures.Action.Seek -> seekTo(x)
+                        // WP 2.3: a cut opens its sheet; a chip selects (and opens) / deselects.
+                        TimelineGestures.Action.CutTap -> target.cut?.let { openCutSheet(it) }
+                        TimelineGestures.Action.TransitionTap -> target.transitionId?.let { id ->
+                            if (selectedTransitionId == id) selectedTransitionId = null else openTransitionById(id)
+                        }
+                        // A tap on a selected clip's trim zone covering a cut.
+                        TimelineGestures.Action.None -> target.cut?.let { openCutSheet(it) }
                         else -> Unit
                     }
                 },
@@ -1167,17 +1266,44 @@ fun TimelineScreen(
                     if (id != null) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         selectedClipId = id
+                        selectedTransitionId = null
+                        // WP 2.3: released in place on an open edge = the fade menu.
+                        edgeArm.slot = target.edgeSlot
+                        edgeArm.downX = x
                         moveStart(id, x)
                     }
                 },
                 onScrubStart = ::scrubStart,
                 onScrub = ::scrubBy,
                 onScrubEnd = ::scrubEnd,
-                onMoveDrag = ::moveDragTo,
+                onMoveDrag = { id, x ->
+                    if (edgeArm.slot != null && kotlin.math.abs(x - edgeArm.downX) > touchSlopPx) edgeArm.slot = null
+                    moveDragTo(id, x)
+                },
                 onTrimStart = ::trimStart,
                 onTrimDrag = ::trimDrag,
-                onGestureEnd = ::gestureEnd,
-                onGestureCancel = ::gestureCancel,
+                onGestureEnd = { token ->
+                    val slot = edgeArm.slot?.takeIf { token.startsWith("m:") }
+                    edgeArm.slot = null
+                    if (slot != null) {
+                        // The long press never moved: no move, the fade menu instead.
+                        gestureCancel(token)
+                        edgeMenuSlot = slot
+                    } else {
+                        gestureEnd(token)
+                    }
+                },
+                onGestureCancel = { token ->
+                    edgeArm.slot = null
+                    gestureCancel(token)
+                },
+                onTransitionResizeStart = ::transitionResizeStart,
+                onTransitionResize = ::transitionResize,
+                onEdgeLongPress = { slot ->
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    edgeMenuSlot = slot
+                },
+                onTransitionA11y = { id, action -> runTransitionA11y(id, action) },
                 onPinchStart = ::pinchStart,
                 onPinch = ::pinchBy,
                 // F6: TalkBack scroll = move the playhead (the scroll position).
@@ -1939,6 +2065,97 @@ fun TimelineScreen(
             if (project !== before && selectedClipId == clipId) selectedClipId = null
         }
 
+        // ---- WP 2.3: transitions (D7) ----
+
+        /** Opens the sheet for [slot]; its transition (if any) becomes the selection. */
+        fun openTransitionSheet(slot: TransitionSlot) {
+            isPlaying = false
+            selectedClipId = null
+            selectedTransitionId = slot.find(project)?.id
+            transitionSheetSlot = slot
+        }
+        openCutSheet = { cut ->
+            project.clip(cut.leftId)?.let { openTransitionSheet(TransitionSlot(it.trackId, cut.leftId, cut.rightId)) }
+        }
+        openTransitionById = { id -> project.transition(id)?.let { openTransitionSheet(TransitionSlot.of(it)) } }
+
+        /** Commits [t] (add or update), its duration clamped to the handles; no room = no-op. */
+        fun commitTransition(t: TimelineTransition) {
+            val clamped = TransitionUi.withDuration(project, sourceFacts(), t, t.durationFrames) ?: return
+            applyEdit(
+                if (project.transition(t.id) == null) TimelineEdit.AddTransition(clamped)
+                else TimelineEdit.UpdateTransition(clamped),
+            )
+        }
+
+        /** The slot's transition takes [type]; a bare slot gets a new one (§10 Q1 defaults). */
+        fun pickTransitionType(slot: TransitionSlot, type: TransitionType) {
+            val existing = slot.find(project)
+            if (existing != null) {
+                commitTransition(existing.copy(type = type))
+            } else {
+                val t = TransitionUi.create(project, sourceFacts(), slot, type, TimelineIds.newId("tr"))
+                applyEdit(TimelineEdit.AddTransition(t))
+            }
+            selectedTransitionId = slot.find(project)?.id
+        }
+
+        fun removeTransition(id: String) {
+            applyEdit(TimelineEdit.RemoveTransition(id))
+            if (project.transition(id) == null && selectedTransitionId == id) selectedTransitionId = null
+        }
+
+        /** An open edge's fade (CROSSFADE against black), selected once added. */
+        fun addFade(slot: TransitionSlot) {
+            if (slot.find(project) == null) {
+                applyEdit(TimelineEdit.AddTransition(TransitionUi.create(project, sourceFacts(), slot, TransitionType.CROSSFADE, TimelineIds.newId("tr"))))
+            }
+            selectedClipId = null
+            selectedTransitionId = slot.find(project)?.id
+        }
+
+        runTransitionA11y = { id, action ->
+            val t = project.transition(id)
+            if (t == null) {
+                false
+            } else {
+                val before = project
+                when (action) {
+                    TransitionA11yAction.OPEN -> openTransitionSheet(TransitionSlot.of(t))
+                    TransitionA11yAction.LONGER -> commitTransition(t.copy(durationFrames = t.durationFrames + 1))
+                    TransitionA11yAction.SHORTER -> if (t.durationFrames > 1) {
+                        commitTransition(t.copy(durationFrames = t.durationFrames - 1))
+                    }
+                    TransitionA11yAction.REMOVE -> removeTransition(id)
+                }
+                action == TransitionA11yAction.OPEN || project !== before
+            }
+        }
+
+        /** A video clip's TalkBack transition actions: the cut after it, or its open-edge fades. */
+        fun clipTransitionA11y(clip: TimelineClip, action: ClipA11yAction): Boolean {
+            if (project.track(clip.trackId)?.kind != TrackKind.VIDEO) return false
+            val others = project.clips.filter { it.trackId == clip.trackId && it.id != clip.id }
+            return when (action) {
+                ClipA11yAction.TRANSITION_AFTER -> {
+                    val next = others.firstOrNull { TransitionGeometry.adjacent(clip, it) } ?: return false
+                    openTransitionSheet(TransitionSlot(clip.trackId, clip.id, next.id))
+                    true
+                }
+                ClipA11yAction.FADE_IN -> {
+                    if (others.any { TransitionGeometry.adjacent(it, clip) }) return false
+                    addFade(TransitionSlot(clip.trackId, null, clip.id))
+                    true
+                }
+                ClipA11yAction.FADE_OUT -> {
+                    if (others.any { TransitionGeometry.adjacent(clip, it) }) return false
+                    addFade(TransitionSlot(clip.trackId, clip.id, null))
+                    true
+                }
+                else -> false
+            }
+        }
+
         // WP 7.2: the clip block's TalkBack actions — the toolbar's edits on THAT
         // clip (it becomes the selection), trim/move by exactly one frame.
         runClipA11y = { clipId, action ->
@@ -1971,8 +2188,13 @@ fun TimelineScreen(
                     ClipA11yAction.TRIM_END_FORWARD -> trimBy(TrimEdge.END, 1.0)
                     ClipA11yAction.MOVE_BACK -> moveBy(-1.0)
                     ClipA11yAction.MOVE_FORWARD -> moveBy(1.0)
+                    ClipA11yAction.TRANSITION_AFTER, ClipA11yAction.FADE_IN, ClipA11yAction.FADE_OUT -> Unit
                 }
-                action == ClipA11yAction.SELECT || project !== before
+                when (action) {
+                    ClipA11yAction.TRANSITION_AFTER, ClipA11yAction.FADE_IN, ClipA11yAction.FADE_OUT ->
+                        clipTransitionA11y(clip, action)
+                    else -> action == ClipA11yAction.SELECT || project !== before
+                }
             }
         }
 
@@ -2700,6 +2922,7 @@ fun TimelineScreen(
                                     audioProject = audioProject,
                                     audioScroll = audioScroll,
                                     offline = clipLooks,
+                                    selectedTransitionId = selectedTransitionId,
                                 )
                                 // The round "+" at the last video clip's end: a
                                 // SIBLING overlay of the surface (never under its
@@ -2909,6 +3132,58 @@ fun TimelineScreen(
             )
         } else if (paramNow != null) {
             audioParam = null
+        }
+        // WP 2.3: the transition sheet (a cut, a chip, or an edge fade) — closes itself when its clips go.
+        val sheetSlot = transitionSheetSlot
+        if (sheetSlot != null) {
+            val clipsThere = (sheetSlot.leftId == null || project.clip(sheetSlot.leftId) != null) &&
+                (sheetSlot.rightId == null || project.clip(sheetSlot.rightId) != null)
+            if (!clipsThere) {
+                transitionSheetSlot = null
+            } else {
+                val current = sheetSlot.find(project)
+                val facts = remember(project, sources) { sourceFacts() }
+                TransitionSheet(
+                    slot = sheetSlot,
+                    transition = current,
+                    fps = project.output.rate.value,
+                    maxFrames = current?.let { TransitionUi.maxDuration(project, facts, it) } ?: 0,
+                    freezeNeeded = current != null &&
+                        TransitionUi.maxDuration(project, facts, current.copy(freezeHandles = false)) < 1,
+                    onPickType = { pickTransitionType(sheetSlot, it) },
+                    onUpdate = ::commitTransition,
+                    onApplyAll = {
+                        current?.let { applyEdit(TimelineEdit.ApplyTransitionToAllCuts(it.trackId, it)) }
+                        selectedTransitionId = sheetSlot.find(project)?.id
+                    },
+                    onRemove = {
+                        current?.let { removeTransition(it.id) }
+                        transitionSheetSlot = null
+                    },
+                    onDismiss = { transitionSheetSlot = null },
+                )
+            }
+        }
+        val edgeSlot = edgeMenuSlot
+        if (edgeSlot != null) {
+            val existing = edgeSlot.find(project)
+            TransitionEdgeMenu(
+                slot = edgeSlot,
+                exists = existing != null,
+                onFade = {
+                    addFade(edgeSlot)
+                    edgeMenuSlot = null
+                },
+                onEdit = {
+                    edgeMenuSlot = null
+                    openTransitionSheet(edgeSlot)
+                },
+                onRemove = {
+                    existing?.let { removeTransition(it.id) }
+                    edgeMenuSlot = null
+                },
+                onDismiss = { edgeMenuSlot = null },
+            )
         }
         // (WP 5.6) The colour copy / paste sheet: the selected graded video clip.
         val colorClip = project.clip(selectedClipId ?: "")
