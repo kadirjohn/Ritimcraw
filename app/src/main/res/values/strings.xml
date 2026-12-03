@@ -1177,6 +1177,16 @@
     <string name="export_option_unavailable">Not available on this phone</string>
     <string name="export_codec_avc_hint">Plays on almost every device</string>
     <string name="export_codec_hevc_hint">Smaller files, needs a newer player</string>
+    <string name="export_codec_prores_hint">Editing master (.mov), very large files</string>
+    <string name="export_codec_apv_hint">Editing master (.mp4), 10-bit 4:2:2</string>
+    <string name="export_codec_apv_checking">Checking on this device…</string>
+    <string name="export_codec_apv_hardware">Hardware</string>
+    <string name="export_codec_apv_software">Software (slow)</string>
+    <string name="export_codec_apv_unavailable">Not on this device</string>
+    <string name="export_bit_depth_intra_reason">ProRes and APV are always 10-bit</string>
+    <string name="export_dynamic_range_intra_hint">HLG and PQ in this codec come from a timeline project\'s HDR delivery. A clip export is SDR.</string>
+    <string name="export_gb_per_minute">≈ %1$s GB/min</string>
+    <string name="export_low_space">Free space may not be enough: about %1$s needed</string>
     <string name="export_bit_depth_8_hint">Works everywhere</string>
     <string name="export_bit_depth_10_hint">Smooth gradients, GPU path only</string>
     <string name="export_bit_depth_encoded_reason">Encoded clips export as 8-bit</string>

@@ -119,11 +119,83 @@ object ExportSheetModel {
     fun profileChoices(codec: ExportCodec): List<Int?> = when (codec) {
         ExportCodec.AVC -> listOf(null, 2, 8)
         ExportCodec.HEVC -> listOf(null, 1)
-        // (WP 8.2) null = the default (422 HQ); the sheet's ProRes list is WP 8.4's.
-        ExportCodec.PRORES -> listOf(null) + ProResProfile.entries.map { it.id }
+        // (WP 8.4) The sheet's ProRes list: LT / 422 / 422 HQ / 4444 (no AUTO: null IS 422 HQ, [profileSelected]).
+        ExportCodec.PRORES -> PRORES_SHEET_PROFILES.map { it.id }
         // (WP 8.3) The APV profile follows the range (422-10, or its HDR10 variant for PQ): no choice.
         ExportCodec.APV -> listOf(null)
     }
+
+    /** (WP 8.4) The ProRes profiles the sheet offers, in its order. */
+    val PRORES_SHEET_PROFILES = listOf(ProResProfile.LT, ProResProfile.STANDARD, ProResProfile.HQ, ProResProfile.P4444)
+
+    /** (WP 8.4) True when [choice] is the profile [settings] resolve to (ProRes null = [ProResProfile.DEFAULT]). */
+    fun profileSelected(settings: ExportSettings, choice: Int?): Boolean =
+        settings.profile == choice ||
+            (settings.codec == ExportCodec.PRORES && settings.profile == null && choice == ProResProfile.DEFAULT.id)
+
+    // ---- WP 8.4: ProRes + APV in the sheet ----
+
+    /**
+     * The codecs the sheet lists, in order: H.264 · HEVC · ProRes (.mov, only when this build carries
+     * the FFmpeg encoder — [proResBuilt] is NativeSource.jniProResAvailable) · APV (.mp4, API 36+ only;
+     * below it the option is hidden, plan WP 8.3).
+     */
+    fun codecChoices(sdkInt: Int, proResBuilt: Boolean): List<ExportCodec> = buildList {
+        add(ExportCodec.AVC)
+        add(ExportCodec.HEVC)
+        if (proResBuilt) add(ExportCodec.PRORES)
+        if (sdkInt >= Apv.MIN_SDK) add(ExportCodec.APV)
+    }
+
+    /** ProRes and APV are all-intra codecs whose quality is the profile, not a user bitrate. */
+    fun intraCodec(codec: ExportCodec): Boolean = codec == ExportCodec.PRORES || codec == ExportCodec.APV
+
+    /**
+     * Bitrate, rate mode and keyframe controls apply to H.264 / HEVC only: ProRes / APV hide them
+     * (the profile sets the rate, every frame is a keyframe).
+     */
+    fun bitrateControlsVisible(codec: ExportCodec): Boolean = !intraCodec(codec)
+
+    /** The APV option's badge on this device. */
+    enum class ApvBadge { CHECKING, HARDWARE, SOFTWARE, UNAVAILABLE }
+
+    /**
+     * The badge from the encoder trial's verdict: null = the trial has not answered yet (CHECKING); a
+     * hardware MediaCodec encoder = HARDWARE; the OpenAPV encoder or a platform software MediaCodec
+     * encoder = SOFTWARE (slow); any Unavailable = UNAVAILABLE.
+     */
+    fun apvBadge(choice: ApvEncoderChoice?): ApvBadge = when (choice) {
+        null -> ApvBadge.CHECKING
+        is ApvEncoderChoice.MediaCodec -> if (choice.hardware) ApvBadge.HARDWARE else ApvBadge.SOFTWARE
+        ApvEncoderChoice.Software -> ApvBadge.SOFTWARE
+        is ApvEncoderChoice.Unavailable -> ApvBadge.UNAVAILABLE
+    }
+
+    /** True when the APV option can be picked (a verified encoder exists). */
+    fun apvSelectable(badge: ApvBadge): Boolean = badge == ApvBadge.HARDWARE || badge == ApvBadge.SOFTWARE
+
+    /**
+     * The sheet's plan context for [codec]: the single-clip exporter has no 16-bit delivery frame for
+     * ProRes / APV (Mp4Exporter shuts the 10-bit door for them), so the sheet plans them without it —
+     * their HLG / HDR10 rows then show the honest "SDR here" state the export will really produce.
+     * The timeline export carries HLG / PQ from the project's [HdrDelivery].
+     */
+    fun sheetContext(codec: ExportCodec, context: ExportContext): ExportContext =
+        if (intraCodec(codec)) context.copy(tenBitPathAvailable = false) else context
+
+    /**
+     * The settings an HDR range pick produces — [HdrDelivery.settingsFor], the SAME fold the timeline
+     * export applies (ProRes keeps codec + profile, APV keeps its codec, H.264 / HEVC move to HEVC
+     * 10-bit). SDR only changes the range.
+     */
+    fun withRange(settings: ExportSettings, range: ExportDynamicRange): ExportSettings = when (range) {
+        ExportDynamicRange.HLG -> HdrDelivery.settingsFor(settings, HdrDelivery.HLG)
+        ExportDynamicRange.HDR10 -> HdrDelivery.settingsFor(settings, HdrDelivery.PQ)
+        else -> settings.copy(dynamicRange = range)
+    }
+
+    /** Decimal GB per minute of [plan] (video + audio rate): the sheet's "GB/min" line. */
+    fun gbPerMinute(plan: ExportPlan): Double = plan.estimatedBytes(60.0) / 1e9
 
     /** Short name of a profile int for [codec] (not localized: proper names). */
     fun profileName(codec: ExportCodec, profile: Int): String = when (codec) {

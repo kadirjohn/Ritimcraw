@@ -1164,6 +1164,16 @@
     <string name="export_option_unavailable">Bu telefonda yok</string>
     <string name="export_codec_avc_hint">Hemen her cihazda oynar</string>
     <string name="export_codec_hevc_hint">Daha küçük dosya, yeni oynatıcı ister</string>
+    <string name="export_codec_prores_hint">Kurgu ana kopyası (.mov), çok büyük dosyalar</string>
+    <string name="export_codec_apv_hint">Kurgu ana kopyası (.mp4), 10-bit 4:2:2</string>
+    <string name="export_codec_apv_checking">Bu cihazda deneniyor…</string>
+    <string name="export_codec_apv_hardware">Donanım</string>
+    <string name="export_codec_apv_software">Yazılım (yavaş)</string>
+    <string name="export_codec_apv_unavailable">Bu cihazda yok</string>
+    <string name="export_bit_depth_intra_reason">ProRes ve APV her zaman 10-bit</string>
+    <string name="export_dynamic_range_intra_hint">Bu codec\'te HLG ve PQ, timeline projesinin HDR teslim ayarından gelir. Klip export\'u SDR olur.</string>
+    <string name="export_gb_per_minute">≈ %1$s GB/dk</string>
+    <string name="export_low_space">Boş alan yetmeyebilir: yaklaşık %1$s gerekiyor</string>
     <string name="export_bit_depth_8_hint">Her yerde çalışır</string>
     <string name="export_bit_depth_10_hint">Yumuşak geçişler, yalnızca GPU yolunda</string>
     <string name="export_bit_depth_encoded_reason">Kodlanmış klipler 8-bit dışa aktarılır</string>

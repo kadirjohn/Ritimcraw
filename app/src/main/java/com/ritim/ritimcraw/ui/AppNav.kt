@@ -1242,6 +1242,15 @@ fun AppNav(
     var updatesOpen by rememberSaveable { mutableStateOf(false) }
     val updateController = remember { com.ritim.ritimcraw.update.UpdateController.get(context) }
     LaunchedEffect(Unit) { updateController.maybeWeeklyCheck() }
+    // (WP 8.4) A saved APV codec (the timeline export reads the last sheet settings) needs this process's
+    // APV verdict before a job plans: run the trial once now, off the main thread (cached after the first).
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= com.ritim.ritimcraw.export.Apv.MIN_SDK &&
+            ExportSettingsPrefs.load(context).codec == com.ritim.ritimcraw.export.ExportCodec.APV
+        ) {
+            com.ritim.ritimcraw.export.ApvTrialRunner.ensure(context)
+        }
+    }
     // Settings → AI models (WP 11.2): the same full-screen route pattern.
     var aiModelsOpen by rememberSaveable { mutableStateOf(false) }
     // The Sources route (brief 04 storage, A1): the SAME full-screen
