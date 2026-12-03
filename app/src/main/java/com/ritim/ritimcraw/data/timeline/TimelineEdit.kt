@@ -224,6 +224,8 @@ sealed interface TimelineEdit {
             val c = project.clip(clipId) ?: return NoOp
             // WP 3.2: a still trim (which may EXTEND) is undone by the exact pre-edit clip.
             if (StillClips.isStill(c)) return RestoreClip(c)
+            // WP 4.2: a retimed trim rewrites the map (and the pair's audio): undone by the pre-edit project.
+            if (RetimeOps.isRetimed(project, clipId)) return RestoreProject(project)
             val oldPosition = when (edge) {
                 TimelineOps.TrimEdge.START -> c.sourceRange.start
                 TimelineOps.TrimEdge.END -> c.sourceRange.end
@@ -316,6 +318,48 @@ sealed interface TimelineEdit {
             // The history never calls this on RestoreSplit directly;
             // redo re-applies the STORED original SplitClip instead.
             return NoOp
+        }
+    }
+
+    // -------------------------------------------------------------
+    // WP 4.2: retimed clips (speed / ramp / freeze / reverse)
+    // -------------------------------------------------------------
+
+    /**
+     * Sets [clipId]'s time map ([RetimeOps.setTimeMap]); null removes it (1x).
+     * The consumed source is kept and the duration follows from the map; with
+     * [ripple] later clips on the track move by the change, without it a longer
+     * clip is clamped to the gap before the next one. The linked audio gets the
+     * same map (either half may be given). ONE undo step (the pre-edit project).
+     */
+    data class SetClipTimeMap(val clipId: String, val timeMap: ClipTimeMap?, val ripple: Boolean) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            RetimeOps.setTimeMap(project, clipId, timeMap, ripple) ?: project
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+
+        companion object {
+            /** With the plan's ripple default: on for the main video track, off for upper tracks ([RetimeOps.defaultRipple]). */
+            fun withDefaultRipple(project: TimelineProject, clipId: String, timeMap: ClipTimeMap?): SetClipTimeMap =
+                SetClipTimeMap(clipId, timeMap, RetimeOps.defaultRipple(project, clipId))
+        }
+    }
+
+    /**
+     * Holds clip-local frame [localFrame] of [clipId] for [holdFrames] more frames
+     * ([RetimeOps.freezeFrameAt]: split + Freeze + ripple). Default hold:
+     * [RetimeOps.defaultFreezeFrames] (2 s). ONE undo step.
+     */
+    data class FreezeFrameAt(val clipId: String, val localFrame: Double, val holdFrames: Double) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            RetimeOps.freezeFrameAt(project, clipId, localFrame, holdFrames) ?: project
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+
+        companion object {
+            /** A freeze of the plan's default length (2 s on [project]'s grid). */
+            fun withDefaultHold(project: TimelineProject, clipId: String, localFrame: Double): FreezeFrameAt =
+                FreezeFrameAt(clipId, localFrame, RetimeOps.defaultFreezeFrames(project))
         }
     }
 

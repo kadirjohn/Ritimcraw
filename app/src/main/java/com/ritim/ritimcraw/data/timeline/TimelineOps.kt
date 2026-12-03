@@ -133,6 +133,8 @@ object TimelineOps {
             sourceId = sourceId,
             sourceRange = FrameRange(0.0, duration),
             timelineRange = FrameRange(clip.timelineRange.start, clip.timelineRange.start + duration),
+            // WP 4.2: the new file plays from its start at 1x (the old map described the old source).
+            timeMap = null,
         )
         if (replaced == clip && base === project) return null
         return base.copy(clips = base.clips.map { if (it.id == clipId) replaced else it })
@@ -238,6 +240,12 @@ object TimelineOps {
             val vEdge = if (edge == TrimEdge.START) v.sourceRange.start else v.sourceRange.end
             return trim(project, v.id, edge, vEdge + d)
         }
+        // WP 4.2: a RETIMED clip trims on its timeline axis — the delta (newPosition
+        // minus the edge's current source position, the UI's "one delta") is
+        // TIMELINE frames, cut off the segment list; the source edge follows s(t).
+        RetimeOps.mapOf(clip)?.let { map ->
+            return RetimeOps.trim(project, clip, map, edge, deltaFor(edge, clip.sourceRange, newPosition))
+        }
         val range = clip.sourceRange
         // Both edges share ONE validity rule (the TL-04 contract, made
         // symmetric): the new edge position must be STRICTLY inside the
@@ -328,7 +336,7 @@ object TimelineOps {
         }
 
     /** Trims one clip (no linked-audio follow) by a delta at an edge. */
-    private fun trimClipOnly(clip: TimelineClip, edge: TrimEdge, delta: Double): TimelineClip {
+    internal fun trimClipOnly(clip: TimelineClip, edge: TrimEdge, delta: Double): TimelineClip {
         val s = clip.sourceRange
         val t = clip.timelineRange
         return when (edge) {
@@ -428,7 +436,8 @@ object TimelineOps {
                 }
             }
         }
-        return project.copy(clips = clips)
+        val result = project.copy(clips = clips)
+        return if (clip.timeMap != null) RetimeOps.transitionHook(result, listOf(clipId, splitPair.right.id)) else result
     }
 
     /**
@@ -447,15 +456,19 @@ object TimelineOps {
         // Offset of the split inside the clip — identical in both grids
         // (the timebase contract), so one offset splits both ranges.
         val offset = frame - t.start
+        // WP 4.2: a RETIMED clip splits its segment list at the offset (left =
+        // prefix, right = suffix) and its source at s(offset), reverse-aware.
+        val retimed = RetimeOps.mapOf(clip)?.let { RetimeOps.split(clip, it, offset) }
         val left = clip.copy(
-            sourceRange = FrameRange(s.start, s.start + offset),
+            sourceRange = retimed?.leftSource ?: FrameRange(s.start, s.start + offset),
             timelineRange = FrameRange(t.start, frame),
+            timeMap = if (retimed != null) retimed.leftMap else clip.timeMap,
         )
         val right = TimelineClip(
             id = rightId,
             trackId = clip.trackId,
             sourceId = clip.sourceId,
-            sourceRange = FrameRange(s.start + offset, s.end),
+            sourceRange = retimed?.rightSource ?: FrameRange(s.start + offset, s.end),
             timelineRange = FrameRange(frame, t.end),
             colorDefinition = clip.colorDefinition,
             text = clip.text,
@@ -467,6 +480,8 @@ object TimelineOps {
             kind = clip.kind,
             grade = clip.grade,
             transform = clip.transform,
+            // An unreadable map (plays 1x) is carried verbatim to both halves.
+            timeMap = if (retimed != null) retimed.rightMap else clip.timeMap,
             extras = clip.extras,
         )
         return SplitResult(left, right)
@@ -574,6 +589,18 @@ object TimelineOps {
             if (t.duration <= 0.0) end = start
             // WP 3.2: a still's source offset stays 0 (it has no source timeline).
             val srcStart = if (StillClips.isStill(clip)) 0.0 else grid(clip.sourceRange.start)
+            // WP 4.2: a retimed clip's map stretches with its new duration (speeds
+            // are grid-free ratios); the consumed source follows from the map.
+            val tm = if (StillClips.isStill(clip) || t.duration <= 0.0) null else RetimeOps.mapOf(clip)
+            if (tm != null) {
+                val scaled = RetimeOps.scaled(tm, (end - start) / t.duration)
+                val consumed = TimeMapMath.Table(scaled).s(end - start)
+                return@map clip.copy(
+                    timelineRange = FrameRange(start, end),
+                    sourceRange = FrameRange(srcStart, srcStart + consumed),
+                    timeMap = ClipTimeMapWire.encode(scaled, clip.timeMap),
+                )
+            }
             clip.copy(
                 timelineRange = FrameRange(start, end),
                 sourceRange = FrameRange(srcStart, srcStart + (end - start)),
