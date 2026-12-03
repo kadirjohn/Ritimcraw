@@ -44,6 +44,8 @@ object TimelineToolbarModel {
         COMPOSITE,
         /** WP 4.6: the Speed sheet and "Freeze frame" at the playhead (a retimable video clip). */
         SPEED, FREEZE,
+        /** WP 5.4: the Title sheet (a title clip on the TEXT track). */
+        TITLE,
     }
 
     /** One toolbar slot: what it does and whether it can run right now. */
@@ -90,6 +92,19 @@ object TimelineToolbarModel {
             }
         }
         val ph = state.playheadFrame
+        if (TitleSheetModel.isTitle(clip)) {
+            // WP 5.4: a title clip — the sheet first, then the timing tools.
+            return buildList {
+                add(Item(Action.TITLE, enabled = true))
+                add(Item(Action.SPLIT, enabled = TimelineGeometry.canSplit(clip, ph)))
+                add(Item(Action.TRIM_START, enabled = TimelineGeometry.trimToPlayheadEdit(clip, TrimEdge.START, ph) != null))
+                add(Item(Action.TRIM_END, enabled = TimelineGeometry.trimToPlayheadEdit(clip, TrimEdge.END, ph) != null))
+                add(Item(Action.DUPLICATE, enabled = true))
+                add(Item(Action.REMOVE, enabled = true))
+                add(Item(Action.ADD, enabled = true))
+                add(Item(Action.SETTINGS, enabled = true))
+            }
+        }
         if (state.audioClip) {
             // WP 4.6: an audio clip gets its OWN bar — sound tools first.
             return buildList {

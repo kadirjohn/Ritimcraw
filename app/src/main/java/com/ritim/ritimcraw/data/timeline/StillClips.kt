@@ -42,6 +42,13 @@ object StillClips {
     /** True when [clip] is a still (its kind, never its track or source guess). */
     fun isStill(clip: TimelineClip): Boolean = clip.kind == ClipKind.IMAGE
 
+    /**
+     * WP 5.4: a clip whose length is free (no source timeline to run out of): a still,
+     * or a title (a TEXT clip with no media source). Its edges trim AND extend ([trim]).
+     */
+    fun isFreeLength(clip: TimelineClip): Boolean =
+        isStill(clip) || (clip.kind == ClipKind.TEXT && clip.sourceId == null)
+
     /** May [kind] be placed as a still clip. */
     fun canPlaceAsStill(kind: SourceKind): Boolean = kind == SourceKind.IMAGE
 
@@ -151,7 +158,7 @@ object StillClips {
         newPosition: Double,
     ): TimelineProject? {
         val clip = project.clip(clipId) ?: return null
-        if (!isStill(clip) || !newPosition.isFinite()) return null
+        if (!isFreeLength(clip) || !newPosition.isFinite()) return null
         val s = clip.sourceRange
         val t = clip.timelineRange
         val (prevEnd, nextStart) = neighbours(project, clip)

@@ -231,6 +231,7 @@ private fun toolLabelRes(action: Action): Int = when (action) {
     Action.COMPOSITE -> R.string.timeline_tool_composite
     Action.SPEED -> R.string.timeline_tool_speed
     Action.FREEZE -> R.string.timeline_tool_freeze
+    Action.TITLE -> R.string.timeline_tool_title
 }
 
 /** The tool's FULL accessible name (what the short label alone does not say). */
@@ -257,6 +258,7 @@ private fun toolDescriptionRes(action: Action): Int = when (action) {
     Action.COMPOSITE -> R.string.timeline_composite_title
     Action.SPEED -> R.string.timeline_speed_desc
     Action.FREEZE -> R.string.timeline_freeze_desc
+    Action.TITLE -> R.string.timeline_title_desc
 }
 
 @Composable
@@ -283,6 +285,7 @@ private fun toolIcon(action: Action): Painter = when (action) {
     Action.COMPOSITE -> painterResource(R.drawable.ic_composite)
     Action.SPEED -> rememberVectorPainter(RetimeGlyphs.speed)
     Action.FREEZE -> rememberVectorPainter(RetimeGlyphs.freeze)
+    Action.TITLE -> painterResource(R.drawable.ic_title)
 }
 
 /** WP 4.6: the audio clip tools' 24-unit stroke glyphs (icons-core has no audio set). */

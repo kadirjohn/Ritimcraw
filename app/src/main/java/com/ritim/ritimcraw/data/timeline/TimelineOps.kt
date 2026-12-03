@@ -232,7 +232,7 @@ object TimelineOps {
         val clip = project.clip(clipId) ?: return null
         // WP 3.2: a still has no source-duration limit — its edges trim AND
         // extend (clamped to 0 / the neighbours, >= 1 frame), see StillClips.trim.
-        if (StillClips.isStill(clip)) return StillClips.trim(project, clipId, edge, newPosition)
+        if (StillClips.isFreeLength(clip)) return StillClips.trim(project, clipId, edge, newPosition)
         // WP 4.3: trimming the AUDIO half of a pair trims the pair — the video drives
         // (same edge, same delta), and the video's own rule drags the audio along.
         boundVideo(project, clipId)?.takeIf { !StillClips.isStill(it) }?.let { v ->

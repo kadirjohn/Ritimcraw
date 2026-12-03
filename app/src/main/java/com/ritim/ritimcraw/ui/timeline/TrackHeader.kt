@@ -135,6 +135,7 @@ internal fun trackLabel(row: TimelineTracks.Row): String {
     return when {
         name != null -> name
         row.kind == TrackKind.VIDEO -> stringResource(R.string.timeline_track_video_n, row.ordinal)
+        row.kind == TrackKind.TEXT -> stringResource(R.string.timeline_track_titles)
         else -> TimelineTracks.shortLabel(row)
     }
 }
@@ -160,7 +161,7 @@ private fun TrackHeaderRow(
 ) {
     val track = (row as? TimelineTracks.Row.Real)?.track
     val label = trackLabel(row)
-    val isVideo = row.kind == TrackKind.VIDEO
+    val isVideo = row.kind != TrackKind.AUDIO // video and title rows: the eye
     val off = if (isVideo) track?.hidden == true else track?.muted == true
     val locked = track?.locked == true
     val solo = track?.solo == true

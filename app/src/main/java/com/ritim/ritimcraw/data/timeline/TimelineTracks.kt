@@ -130,8 +130,19 @@ object TimelineTracks {
         return real + virtual
     }
 
-    /** Every row top to bottom: video (highest layer first), then audio. */
-    fun rows(project: TimelineProject): List<Row> = videoRows(project) + audioRows(project)
+    /**
+     * WP 5.4: the TEXT (title) rows, shown ABOVE the video rows (titles composite over
+     * every video layer). Empty until a title is added (no project has a TEXT track
+     * before that), so a project without titles keeps its rows exactly.
+     */
+    fun textRows(project: TimelineProject): List<Row> =
+        ofKind(project, TrackKind.TEXT).mapIndexed { i, t -> Row.Real(t, i + 1) }
+
+    /** The fixed (non-scrolling) rows: the title rows, then the video rows. */
+    fun topRows(project: TimelineProject): List<Row> = textRows(project) + videoRows(project)
+
+    /** Every row top to bottom: titles, video (highest layer first), then audio. */
+    fun rows(project: TimelineProject): List<Row> = topRows(project) + audioRows(project)
 
     /** "V1" / "A2" — the short generated label (the UI shows [TimelineTrack.name] when set). */
     fun shortLabel(row: Row): String = when (row.kind) {

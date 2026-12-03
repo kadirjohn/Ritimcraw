@@ -365,7 +365,8 @@ internal fun TimelineSurface(
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
-    val videoRows = remember(project) { TimelineTracks.videoRows(project) }
+    // WP 5.4: the title rows sit on top of the fixed video rows.
+    val videoRows = remember(project) { TimelineTracks.topRows(project) }
     val audioRows = remember(project) { TimelineTracks.audioRows(project) }
     val scrollLabel = stringResource(R.string.timeline_scroll)
     // The total readout yields to the playhead timecode when a big font makes
@@ -406,7 +407,7 @@ internal fun TimelineSurface(
             fun lane(row: TimelineTracks.Row) {
                 val track = (row as? TimelineTracks.Row.Real)?.track
                 val dimmed = track != null &&
-                    ((row.kind == TrackKind.VIDEO && track.hidden) || (row.kind == TrackKind.AUDIO && track.muted))
+                    ((row.kind != TrackKind.AUDIO && track.hidden) || (row.kind == TrackKind.AUDIO && track.muted))
                 key(track?.id ?: "virtual-${row.ordinal}") {
                     TimelineTrackLane(
                         clips = remember(project, track?.id) {
@@ -1026,6 +1027,7 @@ private fun TimelineTrackLane(
                     // no source (a text clip one day) → the clip's id.
                     label = clip.sourceId
                         ?.let { sourceNames[it] ?: it }
+                        ?: clip.text.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }
                         ?: clip.id,
                     filmstripCache = filmstripCache,
                     filmstripInFlight = filmstripInFlight,

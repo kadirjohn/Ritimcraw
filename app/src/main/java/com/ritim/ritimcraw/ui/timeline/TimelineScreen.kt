@@ -1197,7 +1197,7 @@ fun TimelineScreen(
         fun rowTrackAt(shown: TimelineProject, y: Float): com.ritim.ritimcraw.data.timeline.TimelineTrack? {
             if (y < rulerHeightPx) return null
             // WP 3.1: fixed video rows, then the audio rows under the shared vertical scroll.
-            val videoRows = TimelineTracks.videoRows(shown)
+            val videoRows = TimelineTracks.topRows(shown) // WP 5.4: title rows on top
             val audioRows = TimelineTracks.audioRows(shown)
             val index = TimelineTracks.rowIndexAt(
                 y = y - rulerHeightPx - laneSpacingPx,
@@ -2292,7 +2292,7 @@ fun TimelineScreen(
         /** The header's eye (video: hidden) / speaker (audio: muted) toggle. */
         fun toggleTrack(row: TimelineTracks.Row) {
             val t = (row as? TimelineTracks.Row.Real)?.track
-            if (row.kind == TrackKind.VIDEO) {
+            if (row.kind != TrackKind.AUDIO) { // video and title rows: the eye
                 onRow(row) { id -> TimelineEdit.SetTrackFlags(id, hidden = !(t?.hidden ?: false)) }
             } else {
                 onRow(row) { id -> TimelineEdit.SetTrackFlags(id, muted = !(t?.muted ?: false)) }
@@ -2388,6 +2388,30 @@ fun TimelineScreen(
         var compositeClipId by remember { mutableStateOf<String?>(null) }
         // (WP 4.6) The Speed sheet's clip (the pair's VIDEO half); null = closed.
         var speedClipId by remember { mutableStateOf<String?>(null) }
+        // (WP 5.4) The Title sheet's clip (null = closed) and a running preview drag / pinch.
+        var titleClipId by remember { mutableStateOf<String?>(null) }
+        var titleLive by remember { mutableStateOf<TitleLive?>(null) }
+        val titleRaw = remember { arrayOfNulls<com.ritim.ritimcraw.data.timeline.TitleStyle>(1) }
+        val defaultTitleText = stringResource(R.string.title_default_text)
+        /** The preview must show the title (live preview): park the playhead inside it. */
+        fun showTitle(clip: com.ritim.ritimcraw.data.timeline.TimelineClip) {
+            isPlaying = false
+            if (playheadFrame < clip.timelineRange.start || playheadFrame >= clip.timelineRange.end) {
+                playheadFrame = clip.timelineRange.start
+            }
+        }
+        /** (WP 5.4) Add > Title: a 3 s title at the playhead on the TEXT track, then its sheet. */
+        fun addTitle() {
+            val id = TimelineIds.newId()
+            val edit = TitleSheetModel.addTitleEdit(
+                project, playheadFrame, defaultTitleText, id, TimelineIds.newId("t"),
+            ) ?: return
+            applyEdit(edit)
+            val clip = project.clip(id) ?: return
+            selectedClipId = id
+            showTitle(clip)
+            titleClipId = id
+        }
         var pasteScopes by remember { mutableStateOf(com.ritim.ritimcraw.data.timeline.GradePasteScope.DEFAULT) }
         var clipboardRevision by remember { mutableStateOf(0) }
         val copiedMessage = stringResource(R.string.color_copied)
@@ -2486,6 +2510,10 @@ fun TimelineScreen(
                     }
                 }
                 TimelineToolbarModel.Action.CAPTIONS -> showCaptionSheet = true
+                TimelineToolbarModel.Action.TITLE -> sel?.let {
+                    showTitle(it)
+                    titleClipId = it.id
+                }
                 TimelineToolbarModel.Action.SETTINGS -> showSettingsSheet = true
                 TimelineToolbarModel.Action.FRAME -> sel?.let {
                     // The preview must show the clip: park the playhead inside it.
@@ -2839,6 +2867,7 @@ fun TimelineScreen(
                                 plan = plan,
                                 playheadFrame = playheadFrame,
                                 modifier = Modifier.fillMaxSize(),
+                                live = titleLive,
                             )
                             // (WP 3.4) Frame mode's outline / uncovered warning / snap guides.
                             if (framedSource != null && frameClip != null) {
@@ -2918,6 +2947,42 @@ fun TimelineScreen(
                                     frameRaw[0] = null
                                     frameLive = null
                                     frameGuides = emptySet()
+                                },
+                            )
+                        }
+                        // (WP 5.4) A selected title under the playhead: drag moves it, pinch sizes it
+                        // (the Frame mode gesture layer); the release commits ONE style edit.
+                        val dragTitle = selected?.takeIf {
+                            TitleSheetModel.isTitle(it) && framedSource == null && it.text.isNotBlank() &&
+                                playheadFrame >= it.timelineRange.start && playheadFrame < it.timelineRange.end
+                        }
+                        if (dragTitle != null) {
+                            FrameModeGestureLayer(
+                                canvasAspect = canvas.aspect,
+                                onStart = {
+                                    val s = com.ritim.ritimcraw.data.timeline.TitleStyleWire.decode(dragTitle.titleStyle)
+                                    titleRaw[0] = s
+                                    titleLive = TitleLive(dragTitle.id, s)
+                                },
+                                onGesture = { g ->
+                                    val raw = titleRaw[0] ?: return@FrameModeGestureLayer
+                                    val next = TitleSheetModel.applyGesture(raw, g.boxW, g.boxH, g.panX, g.panY, g.zoom)
+                                    titleRaw[0] = next
+                                    titleLive = TitleLive(dragTitle.id, next)
+                                },
+                                onEnd = {
+                                    val s = titleRaw[0]
+                                    val current = project.clip(dragTitle.id)
+                                    if (s != null && current != null) {
+                                        applyEdit(
+                                            TimelineEdit.SetClipTitleStyle(
+                                                current.id,
+                                                com.ritim.ritimcraw.data.timeline.TitleStyleWire.encode(s, current.titleStyle),
+                                            ),
+                                        )
+                                    }
+                                    titleRaw[0] = null
+                                    titleLive = null
                                 },
                             )
                         }
@@ -3012,7 +3077,7 @@ fun TimelineScreen(
                         ) {
                             // The pinned track headers (WP 3.1, TrackHeader.kt): outside the
                             // horizontal scroll; their audio section drives the shared vertical one.
-                            val headerVideoRows = TimelineTracks.videoRows(displayProject)
+                            val headerVideoRows = TimelineTracks.topRows(displayProject)
                             val headerAudioRows = TimelineTracks.audioRows(displayProject)
                             TrackHeaderColumn(
                                 videoRows = headerVideoRows,
@@ -3224,6 +3289,7 @@ fun TimelineScreen(
                 MediaPanelPlanner.canPlaceAbove(project, mediaSelectedVideoTrack),
             placement = mediaPlacement,
             onPlacement = { mediaPlacement = it },
+            onAddTitle = if (mediaTarget == null) ::addTitle else null,
         )
         LaunchedEffect(mediaStage) {
             if (mediaStage == null) {
@@ -3408,6 +3474,31 @@ fun TimelineScreen(
         } else if (compositeClipId != null) {
             history.closeMerge()
             compositeClipId = null
+        }
+        // (WP 5.4) The Title sheet: every change applied at once (the preview renders the
+        // committed project = live) and MERGED into one history step per visit.
+        val titleClip = titleClipId?.let { project.clip(it) }?.takeIf { TitleSheetModel.isTitle(it) }
+        if (titleClip != null) {
+            androidx.compose.runtime.key(titleClip.id) {
+                val fps = project.output.rate.value
+                TitleSheet(
+                    initial = remember { TitleSheetModel.fromClip(titleClip, fps) },
+                    clipFrames = titleClip.timelineRange.duration.toInt().coerceAtLeast(1),
+                    fps = fps,
+                    onChange = { d ->
+                        val current = project.clip(titleClip.id) ?: return@TitleSheet
+                        // A clip property: editable on a locked track too (docs/TRACKS.md).
+                        onHistoryProject(history.applyMerging(TitleSheetModel.edit(current, d), "title:${titleClip.id}"))
+                    },
+                    onDismiss = {
+                        history.closeMerge()
+                        titleClipId = null
+                    },
+                )
+            }
+        } else if (titleClipId != null) {
+            history.closeMerge()
+            titleClipId = null
         }
         // (WP 4.6) The Speed sheet: a local draft, applied once (ONE undo step).
         val speedClip = speedClipId?.let { project.clip(it) }
