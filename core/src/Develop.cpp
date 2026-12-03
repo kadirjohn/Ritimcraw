@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 #include <cmath>
+#include <rawedit/Dcp.h>
 #include <rawedit/Lut.h>
 #include <rawedit/Parallel.h>
 #include <rawedit/Transfer.h>
@@ -600,6 +601,12 @@ bool buildCameraToRec709(const RawMeta& meta, float out[9]) {
 
 } // namespace
 
+void xyzD50ToRec709Matrix(float out[9]) {
+    const Mat3 m = xyzD50ToRec709();
+    for (int i = 0; i < 9; ++i)
+        out[i] = m.m[i];
+}
+
 // The develop grade stages 9-20, extracted VERBATIM from developCpu
 // (E7, .cube bake): one shared definition so the grade -> .cube bake
 // evaluates the SAME arithmetic, in the same order, as the render
@@ -805,7 +812,9 @@ if (grade.highlights != 0.0f) {
 // recorded WB, and an as-shot grade is equivalent to tempK 5600 /
 // tint 0 — both stages would be no-ops anyway. Manual values stay
 // stored in tempK/tint and come back the moment asShot is false.
-if (!grade.asShot) {
+// Also skipped while a DCP profile is active (grade.dcp, WP 6.3): the
+// user's temperature/tint went into the profile's white solve instead.
+if (!grade.asShot && grade.dcp == nullptr) {
     const float tempShift =
         grade.tempK > 0.0f ? std::log2(grade.tempK / 5600.0f) : 0.0f;
     if (std::abs(tempShift) > 1e-4f) {
@@ -824,7 +833,7 @@ if (!grade.asShot) {
 // Green/magenta push on the green channel only: negative -> magenta
 // (green down), positive -> green up. Smooth, bounded, neutral-safe.
 // Skipped together with stage 16 when the WB source is as-shot.
-if (!grade.asShot && grade.tint != 0.0f) {
+if (!grade.asShot && grade.dcp == nullptr && grade.tint != 0.0f) {
     const float greenGain = std::pow(2.0f, 0.4f * (grade.tint / 100.0f));
     for (size_t i = 0; i < img.rgb.size(); i += 3)
         img.rgb[i + 1] *= greenGain;
@@ -1958,7 +1967,29 @@ ImageF developCpu(const uint16_t* cfa, const FrameInfo& info, const RawMeta& met
     // XYZ = (CAL * CM)^-1 * cameraNorm (then the same D50/D65 handling; CM is
     // calibrated for the D65-ish illuminant here, which is the best
     // documented approximation).
-    {
+    // WP 6.3: with a DCP profile (grade.dcp) both stages are replaced by the
+    // profile chain — its cameraToXyzD50 already carries the white balance,
+    // so there is no separate asShotNeutral divide. Highlight recovery has
+    // already divided by asShotNeutral; the matrix columns are scaled back
+    // by the same neutral so the profile sees un-balanced camera RGB.
+    if (grade.dcp != nullptr) {
+        const DcpRenderParams& d = *grade.dcp;
+        float m[9];
+        for (int i = 0; i < 9; ++i) m[i] = d.cameraToProPhoto[i];
+        if (recovery) {
+            for (int c = 0; c < 3; ++c) {
+                const float n = meta.asShotNeutral[c] > 0.0f ? meta.asShotNeutral[c] : 1.0f;
+                m[c] *= n;
+                m[3 + c] *= n;
+                m[6 + c] *= n;
+            }
+        }
+        // Parallel: per-output-row; every step of the chain is per pixel.
+        parallelForRows(h, [&](size_t y0, size_t y1) {
+            applyDcpCameraToWorking(d, img.rgb.data() + y0 * w * 3,
+                                    (y1 - y0) * static_cast<size_t>(w), m);
+        });
+    } else {
         // Combined camera-normalized -> linear Rec.709 (D65) matrix.
         float cam2rgb[9];
         const bool hasProfile = buildCameraToRec709(meta, cam2rgb);
