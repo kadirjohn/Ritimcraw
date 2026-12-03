@@ -307,7 +307,19 @@ interface EncodedFrameDecoder {
      * the plain dequeue (fakes keep working).
      */
     fun dequeueFrame(timeoutUs: Long, copyPixels: Boolean): YuvPlanes? = dequeueFrame(timeoutUs)
+
+    /**
+     * WP 3.3: [configure] on the codec named [preferredCodecName] (null = the platform's own pick by mime,
+     * exactly [configure]). Default: the name is ignored (fakes keep working).
+     */
+    fun configure(format: EncodedVideoFormat, preferredCodecName: String?): String? = configure(format)
+
+    /** WP 3.3: the codec error code of the last failed [configure] (MediaCodec.CodecException; 0 = none). */
+    val lastErrorCode: Int get() = 0
 }
+
+/** WP 3.3: an open whose decoder could not start; [errorCode] is the codec's code (1100 = insufficient resource). */
+class EncodedDecoderOpenException(val errorCode: Int, message: String) : IllegalStateException(message)
 
 /**
  * The native develop boundary (nativeEncodedDevelop in jni_bridge.cpp), as an
@@ -947,6 +959,12 @@ class EncodedSource(
      * colors from log codes) with the UserOverride provenance.
      */
     private val transferOverride: com.ritim.ritimcraw.data.color.SourceTransfer? = null,
+    /**
+     * WP 3.3: the decoder to open by name (the layered export's [com.ritim.ritimcraw.export.DecoderAllocator]
+     * pins a software decoder past the hardware budget). Null (the default) = the platform's pick by mime,
+     * unchanged for every existing caller.
+     */
+    private val preferredCodecName: String? = null,
 ) : AutoCloseable {
 
     private var format: EncodedVideoFormat? = null
@@ -1026,9 +1044,14 @@ class EncodedSource(
                     )
                 )
             }
-            val cfg = decoder.configure(opened.format)
+            val cfg = if (preferredCodecName == null) {
+                decoder.configure(opened.format)
+            } else {
+                decoder.configure(opened.format, preferredCodecName)
+            }
             if (cfg != null) {
-                throw IllegalStateException(
+                throw EncodedDecoderOpenException(
+                    decoder.lastErrorCode,
                     EncodedErrors.kotlinMessage(
                         EncodedErrors.STAGE_CONFIGURE,
                         "the ${opened.format.mime} decoder could not start",

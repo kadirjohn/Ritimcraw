@@ -704,6 +704,39 @@ fun AppNav(
                 titleRasterizer = com.ritim.ritimcraw.export.TitleRasterizer(
                     com.ritim.ritimcraw.export.TitleLayoutEngine(context.applicationContext),
                 ),
+                // (WP 3.3) The layered walk's encoded sources: decoded through the encoded session
+                // (the per-clip MP4 arm's input profile + warp seams) on the decoder budget's codec
+                // choice. A LEGACY project never reads these.
+                isEncoded = { sourceId ->
+                    val source = stores.sources.get(sourceId)
+                    source != null && com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                        source.kind,
+                        try {
+                            context.contentResolver.getType(Uri.parse(source.uri))
+                        } catch (e: Exception) { null },
+                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                },
+                encodedSessionFor = { sourceId, codec ->
+                    val inputTransfer = stores.inputProfiles.get(sourceId).transferOverride
+                    com.ritim.ritimcraw.export.EncodedMp4Session(
+                        newSource = {
+                            com.ritim.ritimcraw.engine.EncodedSource(
+                                transferOverride = inputTransfer,
+                                preferredCodecName = codec,
+                            )
+                        },
+                        stabWarpFor = { analysisPath, mode, strength, zoomLimit, frameIndex, w, h ->
+                            if (!com.ritim.ritimcraw.engine.NativeSource.nativeAvailable) null
+                            else com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpResolveFile(
+                                analysisPath, mode, strength, zoomLimit, 0, -1, frameIndex, w, h,
+                            )
+                        },
+                        stabWarpArgb = { argb, w, h, verdict ->
+                            com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpArgb(argb, w, h, verdict)
+                                ?: argb
+                        },
+                    )
+                },
             ),
             io = object : ExportIo {
                 override fun sourceFd(job: ExportJob): Int {
