@@ -437,7 +437,12 @@ class TimelineMp4Exporter(
     private fun withMl(r: ExportReport, stage: com.ritim.ritimcraw.ml.MlDenoiseStage?): ExportReport {
         if (stage == null) return r.copy(mlNote = "no ML runtime is wired in this build")
         val ml = stage.run() ?: return r.copy(mlNote = "no frame reached the selected clips")
-        return r.copy(mlBackend = ml.backend, mlDelegatedOps = ml.delegatedOps, mlTotalOps = ml.totalOps, mlNote = ml.note)
+        // (WP 13.2) The denoise ran inside the clip develop: its own "ml" stage, out of develop.
+        val stages = r.stageTimings?.carvedOut(ExportStage.ML, ExportStage.DEVELOP, stage.denoiseNanos / 1_000_000.0)
+        return r.copy(
+            mlBackend = ml.backend, mlDelegatedOps = ml.delegatedOps, mlTotalOps = ml.totalOps, mlNote = ml.note,
+            stageTimings = stages,
+        )
     }
 
     /** One whole-pipeline attempt: plan, walk, encode, finish, release. */
@@ -717,26 +722,42 @@ class TimelineMp4Exporter(
             val black10: ShortArray? = if (hdr) Yuv10.black(plan.width, plan.height) else null
             val captionOverlay = if (hdr) HdrCaptionOverlay(delivery) else null
             val rgbWriter = writer.takesRgbFrames()
+            // (WP 13.2) The walk's stage spans; the totals land on the report (systrace sections only when on).
+            val clock = ExportStageClock(ExportStageClock.systraceEnabled())
             fun writeBlack(i: Int) {
-                if (black10 != null) writer.writeVideoFrame10(pts(i, plan.rate), black10)
-                else writer.writeVideoFrame(pts(i, plan.rate), black)
+                // Every caller is a frame whose render failed (the gap writes its own frame).
+                clock.frameDropped()
+                clock.span(ExportStage.ENCODE) {
+                    if (black10 != null) writer.writeVideoFrame10(pts(i, plan.rate), black10)
+                    else writer.writeVideoFrame(pts(i, plan.rate), black)
+                }
             }
             fun writeHdr(rgb16: ShortArray, i: Int) {
                 val burn = captionBurnIn
                 if (burn != null && projectCues.isNotEmpty() && SubtitleGrid.cuesAt(projectCues, i, plan.rate).isNotEmpty()) {
-                    captionOverlay!!.apply(rgb16, plan.width, plan.height) { buf ->
-                        burn(buf, plan.width, plan.height, i, plan.rate, projectCues)
+                    clock.span(ExportStage.GRAPHICS) {
+                        captionOverlay!!.apply(rgb16, plan.width, plan.height) { buf ->
+                            burn(buf, plan.width, plan.height, i, plan.rate, projectCues)
+                        }
                     }
                 }
                 // (WP 8.2) A writer that converts the delivery frame itself (ProRes) takes the 16-bit signal.
-                if (rgbWriter && writer.writeVideoFrameRgb16(pts(i, plan.rate), rgb16, plan.width, plan.height)) return
-                writer.writeVideoFrame10(pts(i, plan.rate), Yuv10.fromRgb16(rgb16, plan.width, plan.height))
+                if (rgbWriter && clock.span(ExportStage.ENCODE) {
+                        writer.writeVideoFrameRgb16(pts(i, plan.rate), rgb16, plan.width, plan.height)
+                    }
+                ) return
+                val yuv10 = clock.span(ExportStage.YUV) { Yuv10.fromRgb16(rgb16, plan.width, plan.height) }
+                clock.span(ExportStage.ENCODE) { writer.writeVideoFrame10(pts(i, plan.rate), yuv10) }
             }
             // (WP 8.2) The SDR delivery frame: the RGB itself to a writer that converts it (ProRes), else the
             // converter's I420 exactly as before.
             fun writeSdr(rgb: ByteArray, i: Int) {
-                if (rgbWriter && writer.writeVideoFrameRgb(pts(i, plan.rate), rgb, plan.width, plan.height)) return
-                writer.writeVideoFrame(pts(i, plan.rate), convertFrame(effectiveConverter, rgb, plan.width, plan.height).i420)
+                if (rgbWriter && clock.span(ExportStage.ENCODE) {
+                        writer.writeVideoFrameRgb(pts(i, plan.rate), rgb, plan.width, plan.height)
+                    }
+                ) return
+                val i420 = clock.span(ExportStage.YUV) { convertFrame(effectiveConverter, rgb, plan.width, plan.height).i420 }
+                clock.span(ExportStage.ENCODE) { writer.writeVideoFrame(pts(i, plan.rate), i420) }
             }
             val gapRgb16: ShortArray? = if (hdr && plan.entries.any { e -> e is TimelineExportPlan.Entry.Black }) {
                 projectStage.projectToHdr(
@@ -751,6 +772,7 @@ class TimelineMp4Exporter(
             try {
                 var done = 0
                 onProgress?.invoke(0, plan.totalFrames)
+                clock.startLoop()
                 if (layeredPlan != null) {
                     // (WP 1.3) The layered walk: every output frame composed by the executor, then the same
                     // caption / YUV / P010 tail as the walk below. A failed frame is black (logged).
@@ -760,6 +782,7 @@ class TimelineMp4Exporter(
                     val layered = openLayered(
                         layeredPlan, project, library, films, stabAnalyses,
                         LayeredOutput(sp.chainWire, projectFilm, delivery),
+                        clock = clock,
                     )
                     try {
                         for (i in 0 until plan.totalFrames) {
@@ -768,7 +791,9 @@ class TimelineMp4Exporter(
                                 is LayeredFrameOutcome.Sdr -> {
                                     val burn = captionBurnIn
                                     if (burn != null && projectCues.isNotEmpty()) {
-                                        burn(o.rgb, plan.width, plan.height, done, plan.rate, projectCues)
+                                        clock.span(ExportStage.GRAPHICS) {
+                                            burn(o.rgb, plan.width, plan.height, done, plan.rate, projectCues)
+                                        }
                                     }
                                     writeSdr(o.rgb, done)
                                 }
@@ -797,7 +822,7 @@ class TimelineMp4Exporter(
                                     ) {
                                         writeHdr(gapRgb16?.copyOf() ?: ShortArray(plan.width * plan.height * 3), done)
                                     } else {
-                                        writer.writeVideoFrame10(pts(done, plan.rate), gap10!!)
+                                        clock.span(ExportStage.ENCODE) { writer.writeVideoFrame10(pts(done, plan.rate), gap10!!) }
                                     }
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
@@ -818,9 +843,7 @@ class TimelineMp4Exporter(
                                 SubtitleGrid.cuesAt(projectCues, done, plan.rate).isNotEmpty()
                             if (!cueCovered) {
                                 for (i in 0 until entry.frameCount) {
-                                    writer.writeVideoFrame(
-                                        pts(done, plan.rate), gapI420,
-                                    )
+                                    clock.span(ExportStage.ENCODE) { writer.writeVideoFrame(pts(done, plan.rate), gapI420) }
                                     done++
                                     onProgress?.invoke(done, plan.totalFrames)
                                 }
@@ -837,10 +860,10 @@ class TimelineMp4Exporter(
                                         } else {
                                             ByteArray(plan.width * plan.height * 3).also { java.util.Arrays.fill(it, 16.toByte()) }
                                         }
-                                        burnIn!!(rgb, plan.width, plan.height, done, plan.rate, projectCues)
+                                        clock.span(ExportStage.GRAPHICS) { burnIn!!(rgb, plan.width, plan.height, done, plan.rate, projectCues) }
                                         writeSdr(rgb, done)
                                     } else {
-                                        writer.writeVideoFrame(pts(done, plan.rate), gapI420)
+                                        clock.span(ExportStage.ENCODE) { writer.writeVideoFrame(pts(done, plan.rate), gapI420) }
                                     }
                                     done++
                                     f++
@@ -957,12 +980,17 @@ class TimelineMp4Exporter(
                                     } else {
                                         val frameGrade = if (laneNeutral) grade
                                         else ExposureKeyframeUi.gradeAtFrame(grade, lane, f, lanePts)
-                                        val w = renderWorking(handle, f, frameGrade, lutPath, stabArg, inputs, entry.clipId)
+                                        val w = clock.span(ExportStage.DEVELOP) {
+                                            renderWorking(handle, f, frameGrade, lutPath, stabArg, inputs, entry.clipId)
+                                        }
                                         // (WP 6.4) The real frame dims (the spatial passes) and the output
                                         // frame index (the grain).
                                         val dims = placement?.takeIf { p ->
                                             w != null && p.bufferWidth > 0 && w.size == p.bufferWidth * p.bufferHeight * 3
                                         }?.let { it.bufferWidth to it.bufferHeight }
+                                        // (WP 13.2) The clip film + POST_CLIP count as the clip's develop (as on the
+                                        // layered path, where the session runs them inside develop).
+                                        val tPost = clock.begin(ExportStage.DEVELOP)
                                         if (w != null && clipFilm != null && !clipFilmFailed &&
                                             !projectStage.applyFilm(w, dims?.first ?: (w.size / 3), dims?.second ?: 1, clipFilm, done)
                                         ) {
@@ -975,6 +1003,7 @@ class TimelineMp4Exporter(
                                                 StageFrame.Working16(w, dims?.first ?: gi?.width ?: 0, dims?.second ?: gi?.height ?: 0),
                                             )
                                         }
+                                        clock.end(ExportStage.DEVELOP, tPost)
                                         lastFrame = if (w == null) -1 else f
                                         lastWorking = w
                                         w
@@ -984,21 +1013,27 @@ class TimelineMp4Exporter(
                                     val composed = if (working == null || placement == null) {
                                         false
                                     } else {
-                                        CanvasCompositor.composeWorking16(
-                                            working, placement.bufferWidth, placement.bufferHeight,
-                                            placement, canvas, plan.width, plan.height, projectStage.blackCode,
-                                        )
+                                        clock.span(ExportStage.GEOMETRY) {
+                                            CanvasCompositor.composeWorking16(
+                                                working, placement.bufferWidth, placement.bufferHeight,
+                                                placement, canvas, plan.width, plan.height, projectStage.blackCode,
+                                            )
+                                        }
                                         if (stagesActive && activeGraph.compositeStages.any { !it.isIdentity }) {
-                                            activeGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height))
+                                            clock.span(ExportStage.PROJECT) {
+                                                activeGraph.runPostComposite(StageFrame.Working16(canvas, plan.width, plan.height))
+                                            }
                                         }
                                         true
                                     }
                                     if (hdr) {
                                         // (WP 5.9) The ONE output at the delivery: 16-bit signal -> 10-bit.
-                                        val out16 = if (!composed) null else projectStage.projectToHdr(
-                                            canvas, plan.width, plan.height, stagePlan?.chainWire,
-                                            entryProjectFilm, clipFilm != null && !clipFilmFailed, done, delivery,
-                                        )
+                                        val out16 = if (!composed) null else clock.span(ExportStage.PROJECT) {
+                                            projectStage.projectToHdr(
+                                                canvas, plan.width, plan.height, stagePlan?.chainWire,
+                                                entryProjectFilm, clipFilm != null && !clipFilmFailed, done, delivery,
+                                            )
+                                        }
                                         if (out16 == null) {
                                             stageLog?.invoke(
                                                 "timeline render: clip=${entry.clipId} frame=$f hdr project stage " +
@@ -1015,10 +1050,12 @@ class TimelineMp4Exporter(
                                     val out: ByteArray? = if (!composed) {
                                         null
                                     } else {
-                                        projectStage.projectToDisplay(
-                                            canvas, plan.width, plan.height, stagePlan?.chainWire,
-                                            entryProjectFilm, clipFilm != null && !clipFilmFailed, done,
-                                        )
+                                        clock.span(ExportStage.PROJECT) {
+                                            projectStage.projectToDisplay(
+                                                canvas, plan.width, plan.height, stagePlan?.chainWire,
+                                                entryProjectFilm, clipFilm != null && !clipFilmFailed, done,
+                                            )
+                                        }
                                     }
                                     if (out == null) {
                                         stageLog?.invoke(
@@ -1051,9 +1088,9 @@ class TimelineMp4Exporter(
                                     // function the library export uses (an empty lane keeps the grade).
                                     val frameGrade = if (laneNeutral) grade
                                     else ExposureKeyframeUi.gradeAtFrame(grade, lane, f, lanePts)
-                                    val rendered = session.renderFrame(
-                                        handle, f, frameGrade, lutPath, stabArg, chainWire,
-                                    )
+                                    val rendered = clock.span(ExportStage.DEVELOP) {
+                                        session.renderFrame(handle, f, frameGrade, lutPath, stabArg, chainWire)
+                                    }
                                     if (rendered == null) {
                                         // Mid-render failure: this frame
                                         // renders black, the walk continues
@@ -1074,16 +1111,19 @@ class TimelineMp4Exporter(
                                         // POST_CLIP: once per DECODED frame (the
                                         // cached buffer below already carries it).
                                         val gi = geometry[entry.sourceId]
-                                        activeGraph.runPostClip(
-                                            entry.clipId,
-                                            StageFrame.Rgb888(rendered, gi?.width ?: 0, gi?.height ?: 0),
-                                        )
+                                        clock.span(ExportStage.DEVELOP) {
+                                            activeGraph.runPostClip(
+                                                entry.clipId,
+                                                StageFrame.Rgb888(rendered, gi?.width ?: 0, gi?.height ?: 0),
+                                            )
+                                        }
                                     }
                                     lastFrame = f
                                     lastRgb = rendered
                                     rendered
                                 }
                                 val info = geometry[entry.sourceId]
+                                val tGeo = clock.begin(ExportStage.GEOMETRY)
                                 val composed: ByteArray = if (placement == null || placement.legacyFill) {
                                     rotateScaleFrame(
                                         rgb,
@@ -1101,12 +1141,15 @@ class TimelineMp4Exporter(
                                     )
                                     buf
                                 }
+                                clock.end(ExportStage.GEOMETRY, tGeo)
                                 val scaled = if (stagesActive && activeGraph.compositeStages.any { !it.isIdentity }) {
                                     // POST_COMPOSITE mutates in place: never the
                                     // cached decode (the fill seam's same-size
                                     // fast path can hand the input back).
                                     val target = if (composed === rgb) composed.copyOf() else composed
-                                    activeGraph.runPostComposite(StageFrame.Rgb888(target, plan.width, plan.height))
+                                    clock.span(ExportStage.PROJECT) {
+                                        activeGraph.runPostComposite(StageFrame.Rgb888(target, plan.width, plan.height))
+                                    }
                                     target
                                 } else {
                                     composed
@@ -1123,10 +1166,12 @@ class TimelineMp4Exporter(
                                 // call entirely — byte-identical frames.
                                 val burnIn = captionBurnIn
                                 if (burnIn != null && projectCues.isNotEmpty()) {
-                                    burnIn(
-                                        scaled, plan.width, plan.height,
-                                        done, plan.rate, projectCues,
-                                    )
+                                    clock.span(ExportStage.GRAPHICS) {
+                                        burnIn(
+                                            scaled, plan.width, plan.height,
+                                            done, plan.rate, projectCues,
+                                        )
+                                    }
                                 }
                                 writeSdr(scaled, done)
                                 done++
@@ -1135,6 +1180,12 @@ class TimelineMp4Exporter(
                         }
                     }
                 }
+                // (WP 13.2) The walk's stage totals onto the report (+ one stage-log line).
+                clock.endLoop()
+                clock.frameDone(done)
+                val timings = clock.snapshot(if (layeredPlan != null) "layered" else "timeline")
+                planRun?.stageTimings = timings
+                stageLog?.invoke(timings.line(plan.rate.value))
             } finally {
                 // Close only REAL handles: a -1 sentinel is a remembered
                 // failure, never an opened session — closing it would hand
@@ -1196,6 +1247,8 @@ class TimelineMp4Exporter(
         stage: ProjectStageSession = projectStage,
         /** (WP 9.1) False = no title graphics pass (a still capture has no delivery frame to draw on). */
         titles: Boolean = true,
+        /** (WP 13.2) The movie walk's stage clock; null = not measured (a still capture). */
+        clock: ExportStageClock? = null,
     ): LayeredRun {
         val slots = LayeredFrameExecutor.slotsNeeded(plan)
         val compositor = try {
@@ -1241,6 +1294,7 @@ class TimelineMp4Exporter(
             frameCache = LayerFrameCache(),
             log = stageLog,
             postComposite = post,
+            clock = clock,
         )
         return LayeredRun(executor, compositor, sessions)
     }

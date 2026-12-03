@@ -193,6 +193,8 @@ class LayeredFrameExecutor(
     private val frameCache: LayerFrameCache,
     private val log: ((String) -> Unit)? = null,
     private val postComposite: ((ShortArray) -> Unit)? = null,
+    /** (WP 13.2) Stage spans (develop, upload, composite, readback, project, graphics); null = not measured. */
+    private val clock: ExportStageClock? = null,
 ) {
     private val width = plan.width
     private val height = plan.height
@@ -210,7 +212,7 @@ class LayeredFrameExecutor(
         val run = plan.runAt(i) ?: return LayeredFrameOutcome.Failed("empty plan")
         val k = (i - run.outputStart).coerceIn(0, run.frameCount - 1)
         try {
-            compositor.begin(bgLinear)
+            timed(ExportStage.COMPOSITE) { compositor.begin(bgLinear) }
         } catch (e: Exception) {
             return LayeredFrameOutcome.Failed("compositor begin: ${e.message}")
         }
@@ -219,22 +221,25 @@ class LayeredFrameExecutor(
         filmed = 0
         for (layer in run.layers) drawTrack(layer, k, i)
         try {
-            compositor.readWorking16(canvas)
+            timed(ExportStage.READBACK) { compositor.readWorking16(canvas) }
         } catch (e: Exception) {
             return LayeredFrameOutcome.Failed("compositor read: ${e.message}")
         }
-        postComposite?.invoke(canvas)
         val displayEncode = drawn > 0 && filmed == drawn
         val film = if (displayEncode) null else output.projectFilm
         return if (output.delivery != HdrDelivery.NONE) {
-            val sig = stage.projectToHdr(canvas, width, height, output.chainWire, film, displayEncode, i, output.delivery)
-                ?: return LayeredFrameOutcome.Failed("hdr project stage failed")
-            graphics?.applyHdr(sig, width, height, i)
+            val sig = timed(ExportStage.PROJECT) {
+                postComposite?.invoke(canvas)
+                stage.projectToHdr(canvas, width, height, output.chainWire, film, displayEncode, i, output.delivery)
+            } ?: return LayeredFrameOutcome.Failed("hdr project stage failed")
+            graphics?.let { g -> timed(ExportStage.GRAPHICS) { g.applyHdr(sig, width, height, i) } }
             LayeredFrameOutcome.Hdr(sig)
         } else {
-            val rgb = stage.projectToDisplay(canvas, width, height, output.chainWire, film, displayEncode, i)
-                ?: return LayeredFrameOutcome.Failed("project stage failed")
-            graphics?.applySdr(rgb, width, height, i)
+            val rgb = timed(ExportStage.PROJECT) {
+                postComposite?.invoke(canvas)
+                stage.projectToDisplay(canvas, width, height, output.chainWire, film, displayEncode, i)
+            } ?: return LayeredFrameOutcome.Failed("project stage failed")
+            graphics?.let { g -> timed(ExportStage.GRAPHICS) { g.applySdr(rgb, width, height, i) } }
             LayeredFrameOutcome.Sdr(rgb)
         }
     }
@@ -247,7 +252,7 @@ class LayeredFrameExecutor(
                     val f = fetchClip(layer.clipId, layer.sourceId, s.frames[k], i) ?: return
                     guarded(layer.clipId) {
                         val slot = slotFor(f)
-                        compositor.drawLayer(slot, placementOf(layer.transform, f), opacity, mode)
+                        timed(ExportStage.COMPOSITE) { compositor.drawLayer(slot, placementOf(layer.transform, f), opacity, mode) }
                         counted(f)
                     }
                 }
@@ -266,7 +271,8 @@ class LayeredFrameExecutor(
                             val base = nextSlot
                             nextSlot += 2 // the pair's two slots stay reserved (the slot layout is fixed per run)
                             val slot = if (slotFrames.getOrNull(base + 1) === f) base + 1 else base
-                            compositor.drawLayer(pairSlot(slot, f), placementOf(layer.transform, f), opacity, mode)
+                            val ps = pairSlot(slot, f)
+                            timed(ExportStage.COMPOSITE) { compositor.drawLayer(ps, placementOf(layer.transform, f), opacity, mode) }
                             counted(f)
                         }
                         return
@@ -280,12 +286,15 @@ class LayeredFrameExecutor(
                             val base = nextSlot
                             nextSlot += 2
                             val (sa, sb) = pairSlots(base, fa, fb)
-                            compositor.drawBlendPair(sa, sb, w, placementOf(layer.transform, fa), opacity, mode)
+                            timed(ExportStage.COMPOSITE) {
+                                compositor.drawBlendPair(sa, sb, w, placementOf(layer.transform, fa), opacity, mode)
+                            }
                             counted(fa)
                         } else {
                             // One side failed: the surviving sample alone (never a half-dark blend).
                             val one = fa ?: fb ?: return@guarded
-                            compositor.drawLayer(slotFor(one), placementOf(layer.transform, one), opacity, mode)
+                            val os = slotFor(one)
+                            timed(ExportStage.COMPOSITE) { compositor.drawLayer(os, placementOf(layer.transform, one), opacity, mode) }
                             counted(one)
                         }
                     }
@@ -294,7 +303,8 @@ class LayeredFrameExecutor(
             is LayerTrack.Still -> {
                 val f = fetchStill(layer.clipId, layer.sourceId) ?: return
                 guarded(layer.clipId) {
-                    compositor.drawLayer(slotFor(f), placementOf(layer.transform, f), opacity, mode)
+                    val fs = slotFor(f)
+                    timed(ExportStage.COMPOSITE) { compositor.drawLayer(fs, placementOf(layer.transform, f), opacity, mode) }
                     counted(f)
                 }
             }
@@ -306,12 +316,14 @@ class LayeredFrameExecutor(
                 guarded(layer.transitionId) {
                     val sa = a?.let { slotFor(it.first) } ?: -1
                     val sb = b?.let { slotFor(it.first) } ?: -1
-                    compositor.drawTransition(
-                        layer.type, p.toFloat(),
-                        sa, a?.let { placementOf(it.second, it.first) },
-                        sb, b?.let { placementOf(it.second, it.first) },
-                        opacity, mode, layer.params,
-                    )
+                    timed(ExportStage.COMPOSITE) {
+                        compositor.drawTransition(
+                            layer.type, p.toFloat(),
+                            sa, a?.let { placementOf(it.second, it.first) },
+                            sb, b?.let { placementOf(it.second, it.first) },
+                            opacity, mode, layer.params,
+                        )
+                    }
                     if (a != null) counted(a.first)
                     if (b != null) counted(b.first)
                 }
@@ -336,7 +348,7 @@ class LayeredFrameExecutor(
         val key = LayerFrameCache.Key(clipId, frame)
         frameCache.get(key)?.let { return it }
         val f = try {
-            sessions.develop(clipId, sourceId, frame, i)
+            timed(ExportStage.DEVELOP) { sessions.develop(clipId, sourceId, frame, i) }
         } catch (e: Exception) {
             log?.invoke("timeline layered: clip=$clipId frame=$frame develop threw ${e.message}")
             null
@@ -348,7 +360,7 @@ class LayeredFrameExecutor(
         val key = LayerFrameCache.Key(clipId, STILL_FRAME)
         frameCache.get(key)?.let { return it }
         val f = try {
-            sessions.still(clipId, sourceId)
+            timed(ExportStage.DEVELOP) { sessions.still(clipId, sourceId) }
         } catch (e: Exception) {
             log?.invoke("timeline layered: still clip=$clipId threw ${e.message}")
             null
@@ -371,7 +383,7 @@ class LayeredFrameExecutor(
         check(slot < slotFrames.size) { "layer slots exhausted ($slot >= ${slotFrames.size})" }
         if (slotFrames[slot] !== f) {
             slotFrames[slot] = null // unknown content if the upload fails
-            compositor.upload(slot, f.codes, f.width, f.height)
+            timed(ExportStage.UPLOAD) { compositor.upload(slot, f.codes, f.width, f.height) }
             slotFrames[slot] = f
         }
         return slot
@@ -396,7 +408,7 @@ class LayeredFrameExecutor(
         check(slot < slotFrames.size) { "layer slots exhausted ($slot >= ${slotFrames.size})" }
         if (slotFrames[slot] !== f) {
             slotFrames[slot] = null
-            compositor.upload(slot, f.codes, f.width, f.height)
+            timed(ExportStage.UPLOAD) { compositor.upload(slot, f.codes, f.width, f.height) }
             slotFrames[slot] = f
         }
         return slot
@@ -405,6 +417,12 @@ class LayeredFrameExecutor(
     private fun counted(f: LayerFrame) {
         drawn++
         if (f.filmApplied) filmed++
+    }
+
+    /** (WP 13.2) [block] inside a [clock] span; plain [block] when not measuring. */
+    private inline fun <T> timed(stage: ExportStage, block: () -> T): T {
+        val c = clock ?: return block()
+        return c.span(stage, block)
     }
 
     private inline fun guarded(id: String, block: () -> Unit) {

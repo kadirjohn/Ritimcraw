@@ -1179,6 +1179,7 @@ private fun ExportReportBlock(r: ExportReport) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        r.stageTimings?.takeIf { it.frames > 0 }?.let { ExportStageLines(it, r.fps) } // (WP 13.2)
     }
 }
 
@@ -1388,4 +1389,36 @@ private fun SelectionCheckbox(checked: Boolean, onToggleSelected: () -> Unit) {
         onCheckedChange = { onToggleSelected() },
         modifier = Modifier.padding(end = 8.dp),
     )
+}
+
+/**
+ * (WP 13.2) The frame loop's stage times: the mean frame, ms per stage, the upload + readback share
+ * (the WP 13.3 zero-copy decision) and the frames written black.
+ */
+@Composable
+private fun ExportStageLines(t: com.ritim.ritimcraw.export.ExportStageTimings, fps: Double) {
+    val f = com.ritim.ritimcraw.export.ExportStageTimings
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall.merge(Tnum)
+    Column {
+        Text(
+            stringResource(R.string.exports_report_frame_time, f.ms1(t.frameMs), t.stageList()),
+            style = small, color = muted,
+        )
+        val ur = t.uploadReadbackMs
+        val share = t.uploadReadbackShare
+        val budget = t.budgetShare(fps)
+        if (ur != null && share != null && budget != null) {
+            Text(
+                stringResource(
+                    R.string.exports_report_upload_share,
+                    f.ms1(ur), f.pct(share), f.pct(budget), f.ms1(1000.0 / fps),
+                ),
+                style = small, color = muted,
+            )
+        }
+        if (t.dropped > 0) {
+            Text(stringResource(R.string.exports_report_dropped, t.dropped), style = small, color = muted)
+        }
+    }
 }
