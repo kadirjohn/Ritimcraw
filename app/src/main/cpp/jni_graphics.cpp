@@ -1,5 +1,5 @@
 // WP 1.5: JNI entry for rawedit::graphicsOver16 / graphicsOver8 (core
-// GraphicsOver.h, plan D4). Kept out of jni_bridge.cpp (the jni_compositor.cpp
+// GraphicsOver.h, plan D4); WP 5.2 adds composeGlyphs / boxBlur3. Kept out of jni_bridge.cpp (the jni_compositor.cpp
 // precedent): the symbols resolve by name on NativeSource, the Kotlin side is
 // export/NativeGraphicsOverStage.kt.
 //
@@ -8,6 +8,8 @@
 // untouched. Pure CPU, any thread.
 
 #include <jni.h>
+
+#include <vector>
 
 #include <rawedit/GraphicsOver.h>
 
@@ -73,6 +75,59 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGraphicsOver8(
     rawedit::graphicsOver8(rgb, w, h, s, p, static_cast<rawedit::DeliveryTransfer>(transfer));
     env->ReleasePrimitiveArrayCritical(sprite, px, JNI_ABORT);
     env->ReleasePrimitiveArrayCritical(frame, rgb, 0);
+    return JNI_TRUE;
+}
+
+// WP 5.2: rawedit::composeGlyphs over [out] (same w x h as the sprite, RGBA8
+// premultiplied, tightly packed). [rects] = 4 ints per grapheme; [alpha] /
+// [dy] null or one float per grapheme. false = refused sizes, [out] untouched.
+JNIEXPORT jboolean JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeComposeGlyphs(
+        JNIEnv* env, jclass, jbyteArray sprite, jint sw, jint sh, jintArray rects,
+        jfloatArray alpha, jfloatArray dy, jint reveal, jbyteArray out) {
+    if (!spriteOk(env, sprite, sw, sh) || rects == nullptr || out == nullptr) return JNI_FALSE;
+    if (static_cast<long long>(env->GetArrayLength(out)) != static_cast<long long>(sw) * sh * 4) return JNI_FALSE;
+    const jsize n4 = env->GetArrayLength(rects);
+    if (n4 % 4 != 0) return JNI_FALSE;
+    const jsize n = n4 / 4;
+    if (alpha != nullptr && env->GetArrayLength(alpha) < n) return JNI_FALSE;
+    if (dy != nullptr && env->GetArrayLength(dy) < n) return JNI_FALSE;
+    std::vector<jint> r(static_cast<size_t>(n4));
+    if (n4 > 0) env->GetIntArrayRegion(rects, 0, n4, r.data());
+    std::vector<jfloat> a, d;
+    if (alpha != nullptr) {
+        a.resize(static_cast<size_t>(n));
+        if (n > 0) env->GetFloatArrayRegion(alpha, 0, n, a.data());
+    }
+    if (dy != nullptr) {
+        d.resize(static_cast<size_t>(n));
+        if (n > 0) env->GetFloatArrayRegion(dy, 0, n, d.data());
+    }
+    auto* src = static_cast<uint8_t*>(env->GetPrimitiveArrayCritical(sprite, nullptr));
+    if (src == nullptr) return JNI_FALSE;
+    auto* dst = static_cast<uint8_t*>(env->GetPrimitiveArrayCritical(out, nullptr));
+    if (dst == nullptr) {
+        env->ReleasePrimitiveArrayCritical(sprite, src, JNI_ABORT);
+        return JNI_FALSE;
+    }
+    const rawedit::SpriteView s{src, sw, sh, sw * 4};
+    rawedit::composeGlyphs(s, r.data(), n, alpha != nullptr ? a.data() : nullptr,
+                           dy != nullptr ? d.data() : nullptr, reveal, dst);
+    env->ReleasePrimitiveArrayCritical(out, dst, 0);
+    env->ReleasePrimitiveArrayCritical(sprite, src, JNI_ABORT);
+    return JNI_TRUE;
+}
+
+// WP 5.2: rawedit::boxBlur3 in place on a w x h RGBA8 premultiplied buffer.
+JNIEXPORT jboolean JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeBoxBlur3(
+        JNIEnv* env, jclass, jbyteArray rgba, jint w, jint h, jfloat radius) {
+    if (!spriteOk(env, rgba, w, h)) return JNI_FALSE;
+    if (static_cast<long long>(env->GetArrayLength(rgba)) != static_cast<long long>(w) * h * 4) return JNI_FALSE;
+    auto* px = static_cast<uint8_t*>(env->GetPrimitiveArrayCritical(rgba, nullptr));
+    if (px == nullptr) return JNI_FALSE;
+    rawedit::boxBlur3(px, w, h, radius);
+    env->ReleasePrimitiveArrayCritical(rgba, px, 0);
     return JNI_TRUE;
 }
 
