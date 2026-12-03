@@ -43,7 +43,13 @@ class DngSequenceIndexer(private val resolver: ContentResolver) {
 
     /** [probe]'s verdict on a candidate. */
     sealed interface ProbeResult {
-        data class Ok(val first: DngProbeK, val fps: DngFps?, val timecode: ByteArray?) : ProbeResult {
+        data class Ok(
+            val first: DngProbeK,
+            val fps: DngFps?,
+            val timecode: ByteArray?,
+            /** ReelName (51081) of the first frame; blank when absent (WP 7.5). */
+            val reelName: String = "",
+        ) : ProbeResult {
             /** fps to use when the tag is absent and the user has not chosen yet. */
             val fpsOrDefault: DngFps get() = fps ?: DngFps.DEFAULT
             val needsFpsChoice: Boolean get() = fps == null
@@ -101,7 +107,13 @@ class DngSequenceIndexer(private val resolver: ContentResolver) {
             if (f == null) first = p else if (!f.sameShape(p)) return ProbeResult.Inconsistent(name, f, p)
         }
         val f = first!!
-        return ProbeResult.Ok(f, DngFps.fromTag(f.hasFrameRate, f.frameRateNum, f.frameRateDen), f.timeCodes)
+        val reel = listing.doc(frames[0].fileName)?.let { d ->
+            runCatching {
+                resolver.openFileDescriptor(DocumentsContract.buildDocumentUriUsingTree(listing.treeUri, d.docId), "r")
+                    ?.use { NativeSource.probeDngReelName(it.fd) }
+            }.getOrNull()
+        }.orEmpty()
+        return ProbeResult.Ok(f, DngFps.fromTag(f.hasFrameRate, f.frameRateNum, f.frameRateDen), f.timeCodes, reel)
     }
 
     /**

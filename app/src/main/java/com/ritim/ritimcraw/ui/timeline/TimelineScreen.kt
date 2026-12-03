@@ -354,6 +354,8 @@ fun TimelineScreen(
         // the Library's sources and the measured fps / frame counts, read at edit time.
         val sourcesNow by rememberUpdatedState(sources)
         val metadataNow by rememberUpdatedState(metadata)
+        // WP 7.5: where a DNG sequence keeps its paired-WAV sync (sources/<id>/dngseq.meta).
+        val appFilesDir = androidx.compose.ui.platform.LocalContext.current.filesDir
         val sourceFacts: () -> TimelineSourceFacts = remember {
             {
                 TimelineSourceFacts(
@@ -597,6 +599,8 @@ fun TimelineScreen(
                 },
                 sourceFps = { source -> metadata.get(source.id)?.fpsMeasured?.value },
                 targetTrackId = trackId,
+                // WP 7.5: a DNG sequence's paired WAV lands as its linked audio.
+                pairedAudio = { source -> DngAudioPairs.of(appFilesDir, source, sourcesNow) },
             ) ?: return false
             applyEdit(if (adds.isEmpty()) plan.edit else TimelineEdit.Batch(adds + plan.edit))
             selectedClipId = plan.selectClipId

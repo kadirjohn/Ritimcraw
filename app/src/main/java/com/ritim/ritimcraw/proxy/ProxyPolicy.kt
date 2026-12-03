@@ -14,10 +14,11 @@ enum class ProxySourceKind {
          */
         fun of(kind: com.ritim.ritimcraw.data.SourceKind): ProxySourceKind? = when (kind) {
             com.ritim.ritimcraw.data.SourceKind.ENCODED -> ENCODED
-            com.ritim.ritimcraw.data.SourceKind.MCRAW -> MCRAW
+            // WP 7.6: a DNG sequence builds the RAW (neutral develop) proxy.
+            com.ritim.ritimcraw.data.SourceKind.MCRAW,
+            com.ritim.ritimcraw.data.SourceKind.DNG_SEQUENCE -> MCRAW
             com.ritim.ritimcraw.data.SourceKind.AUDIO,
             com.ritim.ritimcraw.data.SourceKind.IMAGE,
-            com.ritim.ritimcraw.data.SourceKind.DNG_SEQUENCE,
             com.ritim.ritimcraw.data.SourceKind.UNKNOWN -> null
         }
     }

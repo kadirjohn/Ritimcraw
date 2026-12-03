@@ -89,6 +89,9 @@ object LibraryRowModel {
      */
     fun listDisplayName(source: MediaSource): String {
         val name = source.displayOrId
+        // WP 7.6: a DNG sequence is named after its frames' prefix — a folder
+        // sequence has no extension to strip ("A001.C003" stays whole).
+        if (source.kind == SourceKind.DNG_SEQUENCE) return name
         val stripped = withoutExtension(name)
         return if (stripped.isBlank()) name else stripped
     }

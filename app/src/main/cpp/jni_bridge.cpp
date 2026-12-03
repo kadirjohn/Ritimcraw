@@ -2319,49 +2319,23 @@ private:
     std::vector<int64_t> frameNumbers_;
 };
 
-} // namespace
-
-extern "C" {
-
-// rawedit::Source* lifecycle -------------------------------------------------
-
-JNIEXPORT jlong JNICALL
-Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenSource(JNIEnv*, jclass, jint fd) {
-    auto result = rawedit::Source::open(static_cast<int>(fd));
-    if (!result.isOk()) {
-        setError(std::string("openSource: ") + rawedit::errorName(result.code) +
-                 " — " + result.detail);
-        return 0;
-    }
-    return insertSource(std::move(*result.value));
-}
-
-// WP 7.3: opens a DNG / CinemaDNG sequence as a Source. `provider` is the
-// Kotlin DngSequenceFdProvider (int openFrame(int)); frameNumbers[i] is file
-// i's slot number; slotToFile maps timeline slots onto files (-1 = missing,
-// empty = 1:1); gapPolicy 0 = Hold, 1 = Black; prefetchBudget = the WP 7.4
-// read-ahead ring budget in bytes (0 = off). Returns the clip handle, 0 on
-// failure (detail in nativeLastError).
-JNIEXPORT jlong JNICALL
-Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
-        JNIEnv* env, jclass, jobject provider, jlongArray frameNumbers, jdouble fps,
+// WP 7.3 / 7.6: a DNG sequence Source over a Kotlin DngSequenceFdProvider.
+// Shared by nativeOpenDngSequence and the index-fd route (openClipFd).
+rawedit::Result<std::unique_ptr<rawedit::Source>> openDngFromProvider(
+        JNIEnv* env, jobject provider, jlongArray frameNumbers, jdouble fps,
         jint gapPolicy, jintArray slotToFile, jlong prefetchBudget) {
+    using R = rawedit::Result<std::unique_ptr<rawedit::Source>>;
     if (provider == nullptr || frameNumbers == nullptr) {
-        setError("openDngSequence: no frames (recovery: re-index the folder)");
-        return 0;
+        return R::fail(rawedit::ErrorCode::BadHeader, "no frames (recovery: re-index the folder)");
     }
     JavaVM* vm = nullptr;
-    if (env->GetJavaVM(&vm) != JNI_OK) {
-        setError("openDngSequence: no JavaVM");
-        return 0;
-    }
+    if (env->GetJavaVM(&vm) != JNI_OK) return R::fail(rawedit::ErrorCode::IoError, "no JavaVM");
     jclass cls = env->GetObjectClass(provider);
     jmethodID openFrame = env->GetMethodID(cls, "openFrame", "(I)I");
     env->DeleteLocalRef(cls);
     if (openFrame == nullptr) {
         env->ExceptionClear();
-        setError("openDngSequence: provider has no openFrame(int)");
-        return 0;
+        return R::fail(rawedit::ErrorCode::Unsupported, "provider has no openFrame(int)");
     }
     const jsize n = env->GetArrayLength(frameNumbers);
     std::vector<int64_t> numbers(static_cast<size_t>(n));
@@ -2381,13 +2355,149 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
     }
     jobject global = env->NewGlobalRef(provider);
     auto jniProvider = std::make_unique<JniFrameFileProvider>(vm, global, openFrame, std::move(numbers));
-    auto result = rawedit::Source::openDngSequence(std::move(jniProvider), spec);
+    return rawedit::Source::openDngSequence(std::move(jniProvider), spec);
+}
+
+// WP 7.6: the DNG sequence clip fd. A DNG_SEQUENCE source's uri is its
+// index file (file://.../sources/<id>/dngseq.idx), so every existing
+// fd-based open (preview, sessions, export, CinemaDNG, proxy, metadata)
+// hands this bridge the INDEX fd. openClipFd recognises the index magic
+// with one pread (the fd offset is untouched; an MCRAW fd fails the magic
+// and takes Source::open exactly as before) and asks the installed Kotlin
+// DngClipOpener for the frame provider + spec.
+struct DngOpenerRef {
+    JavaVM* vm = nullptr;
+    jobject opener = nullptr;
+    jmethodID method = nullptr;
+    jfieldID provider = nullptr, frameNumbers = nullptr, fps = nullptr, gapPolicy = nullptr,
+             slotToFile = nullptr, prefetchBudget = nullptr;
+};
+DngOpenerRef gDngOpener;
+std::mutex gDngOpenerMutex;
+
+bool isDngIndexFd(int fd) {
+    char magic[4] = {};
+    const ssize_t n = ::pread(fd, magic, sizeof magic, 0);
+    return n == 4 && std::memcmp(magic, "RCDQ", 4) == 0;
+}
+
+rawedit::Result<std::unique_ptr<rawedit::Source>> openDngIndexFd(int fd, const DngOpenerRef& ref) {
+    using R = rawedit::Result<std::unique_ptr<rawedit::Source>>;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (ref.vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (ref.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            return R::fail(rawedit::ErrorCode::IoError, "DNG sequence: no JNI thread");
+        }
+        attached = true;
+    }
+    R result = R::fail(rawedit::ErrorCode::BadHeader,
+                       "DNG sequence index unreadable (recovery: re-import the folder)");
+    jobject req = env->CallObjectMethod(ref.opener, ref.method, static_cast<jint>(fd));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        req = nullptr;
+    }
+    if (req != nullptr) {
+        jobject provider = env->GetObjectField(req, ref.provider);
+        auto numbers = static_cast<jlongArray>(env->GetObjectField(req, ref.frameNumbers));
+        auto slots = static_cast<jintArray>(env->GetObjectField(req, ref.slotToFile));
+        result = openDngFromProvider(env, provider, numbers, env->GetDoubleField(req, ref.fps),
+                                     env->GetIntField(req, ref.gapPolicy), slots,
+                                     env->GetLongField(req, ref.prefetchBudget));
+        if (provider) env->DeleteLocalRef(provider);
+        if (numbers) env->DeleteLocalRef(numbers);
+        if (slots) env->DeleteLocalRef(slots);
+        env->DeleteLocalRef(req);
+    }
+    if (attached) ref.vm->DetachCurrentThread();
+    return result;
+}
+
+// Every fd-based clip open in this bridge: a DNG sequence index fd opens the
+// sequence, anything else is Source::open (MCRAW) unchanged.
+rawedit::Result<std::unique_ptr<rawedit::Source>> openClipFd(int fd) {
+    DngOpenerRef ref;
+    {
+        std::lock_guard<std::mutex> lock(gDngOpenerMutex);
+        ref = gDngOpener;
+    }
+    if (ref.opener != nullptr && isDngIndexFd(fd)) return openDngIndexFd(fd, ref);
+    return rawedit::Source::open(fd);
+}
+
+} // namespace
+
+extern "C" {
+
+// rawedit::Source* lifecycle -------------------------------------------------
+
+JNIEXPORT jlong JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenSource(JNIEnv*, jclass, jint fd) {
+    auto result = openClipFd(static_cast<int>(fd));
+    if (!result.isOk()) {
+        setError(std::string("openSource: ") + rawedit::errorName(result.code) +
+                 " — " + result.detail);
+        return 0;
+    }
+    return insertSource(std::move(*result.value));
+}
+
+// WP 7.3: opens a DNG / CinemaDNG sequence as a Source. `provider` is the
+// Kotlin DngSequenceFdProvider (int openFrame(int)); frameNumbers[i] is file
+// i's slot number; slotToFile maps timeline slots onto files (-1 = missing,
+// empty = 1:1); gapPolicy 0 = Hold, 1 = Black; prefetchBudget = the WP 7.4
+// read-ahead ring budget in bytes (0 = off). Returns the clip handle, 0 on
+// failure (detail in nativeLastError).
+JNIEXPORT jlong JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
+        JNIEnv* env, jclass, jobject provider, jlongArray frameNumbers, jdouble fps,
+        jint gapPolicy, jintArray slotToFile, jlong prefetchBudget) {
+    auto result = openDngFromProvider(env, provider, frameNumbers, fps, gapPolicy, slotToFile,
+                                      prefetchBudget);
     if (!result.isOk()) {
         setError(std::string("openDngSequence: ") + rawedit::errorName(result.code) +
                  " — " + result.detail);
         return 0;
     }
     return insertSource(std::move(*result.value));
+}
+
+// WP 7.6: installs the Kotlin DngClipOpener (requestForIndexFd(int) ->
+// DngOpenRequest). From then on every fd-based clip open in this bridge
+// (openClipFd) recognises a DNG sequence index fd and opens the sequence.
+JNIEXPORT void JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeInstallDngOpener(
+        JNIEnv* env, jclass, jobject opener, jclass req) {
+    if (opener == nullptr || req == nullptr) return;
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) return;
+    jclass cls = env->GetObjectClass(opener);
+    jmethodID m = env->GetMethodID(cls, "requestForIndexFd",
+                                   "(I)Lcom/ritim/ritimcraw/engine/DngOpenRequest;");
+    env->DeleteLocalRef(cls);
+    if (m == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    DngOpenerRef ref;
+    ref.vm = vm;
+    ref.method = m;
+    ref.provider = env->GetFieldID(req, "provider", "Lcom/ritim/ritimcraw/engine/DngSequenceFdProvider;");
+    ref.frameNumbers = env->GetFieldID(req, "frameNumbers", "[J");
+    ref.fps = env->GetFieldID(req, "fps", "D");
+    ref.gapPolicy = env->GetFieldID(req, "gapPolicy", "I");
+    ref.slotToFile = env->GetFieldID(req, "slotToFile", "[I");
+    ref.prefetchBudget = env->GetFieldID(req, "prefetchBudget", "J");
+    if (!ref.provider || !ref.frameNumbers || !ref.fps || !ref.gapPolicy || !ref.slotToFile ||
+        !ref.prefetchBudget) {
+        env->ExceptionClear();
+        return;
+    }
+    ref.opener = env->NewGlobalRef(opener);
+    std::lock_guard<std::mutex> lock(gDngOpenerMutex);
+    if (gDngOpener.opener != nullptr) env->DeleteGlobalRef(gDngOpener.opener);
+    gDngOpener = ref;
 }
 
 // WP 7.3: probes one DNG frame (the indexer's first / middle / last check).
@@ -2416,6 +2526,16 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeProbeDng(JNIEnv* env, jclass,
     if (arr == nullptr) return nullptr;
     env->SetIntArrayRegion(arr, 0, 24, out);
     return arr;
+}
+
+// WP 7.5: the ReelName (51081) of one DNG frame; null when absent or the
+// probe fails. Does not close `fd`.
+JNIEXPORT jstring JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProbeDngReelName(JNIEnv* env, jclass, jint fd) {
+    rawedit::DngTimeTags time;
+    auto r = rawedit::probeDng(static_cast<int>(fd), nullptr, &time);
+    if (!r.isOk() || time.reelName.empty()) return nullptr;
+    return env->NewStringUTF(time.reelName.c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -2703,7 +2823,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewOpen(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
-    auto result = rawedit::Source::open(static_cast<int>(fd));
+    auto result = openClipFd(static_cast<int>(fd));
     if (!result.isOk()) {
         setError(static_cast<int>(result.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(result.code) +
@@ -3425,7 +3545,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGcsvGravityDelta(
     env->ReleaseStringUTFChars(gcsvText, chars);
     if (text.empty()) return -1;
 
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) return -1;
     std::unique_ptr<rawedit::Source> src = std::move(*opened.value);
     const int own = src->frameInfo(0).orientationDeg;
@@ -3476,7 +3596,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGyroSyncProbe(
     }
 
     // 1. Throwaway Source from the dup'd fd: frame 0's anchors + focal.
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("gyro: ") + rawedit::errorName(opened.code) +
@@ -3546,7 +3666,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeContainerIdentity(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("identity: ") + rawedit::errorName(opened.code) +
@@ -3723,7 +3843,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesParity(
     const std::string source(chars);
     env->ReleaseStringUTFChars(computeSource, chars);
 
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("gles parity: ") + rawedit::errorName(opened.code) +
@@ -3868,7 +3988,7 @@ static std::optional<gles::ParityReport> fragmentParityBody(
     const std::string store(storeChars);
     env->ReleaseStringUTFChars(storeFragmentSource, storeChars);
 
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("gles fragment parity: ") + rawedit::errorName(opened.code) +
@@ -7254,7 +7374,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabAnalyze(
     if (chars == nullptr) return 2;
     const std::string file(chars);
     env->ReleaseStringUTFChars(finalFile, chars);
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(std::string("imageStabAnalyze: open: ") + rawedit::errorName(opened.code) +
                  " — " + opened.detail);
@@ -8169,7 +8289,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
 
     // 1. Open the clip from the SAF fd (the bridge dups it; the caller's fd
     //    is untouched).
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -8270,7 +8390,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeLinearDngExport(
 
     // 1. Open the clip from the SAF fd (the bridge dups it; the caller's fd
     //    is untouched).
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -8381,7 +8501,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCinemaDngExportFrame(
     gLastErrorStage = kStageOpen;
 
     // 1. Open the clip from the SAF fd (the bridge dups it).
-    auto opened = rawedit::Source::open(static_cast<int>(sourceFd));
+    auto opened = openClipFd(static_cast<int>(sourceFd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -8453,7 +8573,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeAudioInfoForFd(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -8476,7 +8596,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeReadAudioForFd(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +

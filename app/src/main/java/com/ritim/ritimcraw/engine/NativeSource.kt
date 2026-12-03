@@ -323,6 +323,12 @@ class NativeSource private constructor(
             prefetchBudget: Long,
         ): Long
         @JvmStatic private external fun nativeIoStats(handle: Long): LongArray?
+        @JvmStatic private external fun nativeInstallDngOpener(opener: Any, requestClass: Class<*>)
+
+        /** WP 7.6: hands the bridge the DNG sequence index-fd opener (see [DngClipOpener]). */
+        internal fun installDngOpener(opener: DngClipOpener) {
+            if (nativeAvailable) runCatching { nativeInstallDngOpener(opener, DngOpenRequest::class.java) }
+        }
 
         /** WP 7.4: [ioStats] by clip handle (a preview session's source); null when absent. */
         fun ioStatsOf(handle: Long): DngIoStats? {
@@ -331,6 +337,11 @@ class NativeSource private constructor(
             return DngIoStats.fromWire(a)
         }
         @JvmStatic private external fun nativeProbeDng(fd: Int): IntArray?
+        @JvmStatic private external fun nativeProbeDngReelName(fd: Int): String?
+
+        /** WP 7.5: one DNG frame's ReelName (51081); null when absent. [fd] is not closed. */
+        fun probeDngReelName(fd: Int): String? =
+            if (!nativeAvailable) null else runCatching { nativeProbeDngReelName(fd) }.getOrNull()
 
         /**
          * Toggles the debug stabilization measurement line (audit fix

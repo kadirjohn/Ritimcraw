@@ -2477,6 +2477,15 @@ fun AppNav(
     // stale dialog (the newest request wins; one pending question at a
     // time is the honest state), so the single import runs visibly
     // instead of behind a stale dialog.
+    // WP 7.6: "DNG sequence (folder)" — the Library toolbar and the media
+    // panel's Folder tab share ONE flow; a landed sequence refreshes the
+    // list and runs the usual thumbnail + metadata passes.
+    val launchDngSequenceImport = com.ritim.ritimcraw.ui.library.rememberDngSequenceImport(stores.sources) { src ->
+        sources = stores.sources.all()
+        scope.launch { generateThumbnail(src) }
+        scope.launch { probeMetadata(src) }
+    }
+
     LaunchedEffect(pendingShareKick) {
         val request = pendingShare ?: return@LaunchedEffect
         if (ShareIntents.multiShareConfirmation(request.uris) != null) {
@@ -3501,6 +3510,7 @@ fun AppNav(
                             baselineOf = lease::baselineOf,
                             onApplied = { out -> lease.acceptRelinked(out.linked) },
                         ),
+                        importDngSequence = launchDngSequenceImport,
                     ),
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
@@ -4029,7 +4039,9 @@ fun AppNav(
                         // carries none — the container's tags then stand,
                         // the honest fallback).
                         proxyMcrawTransfer =
-                            if (sourceKind == com.ritim.ritimcraw.data.SourceKind.MCRAW) {
+                            if (sourceKind == com.ritim.ritimcraw.data.SourceKind.MCRAW ||
+                                sourceKind == com.ritim.ritimcraw.data.SourceKind.DNG_SEQUENCE
+                            ) {
                                 com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy
                             } else {
                                 com.ritim.ritimcraw.proxy.sourceTransferOf(
@@ -4096,6 +4108,10 @@ fun AppNav(
                         // the id as fallback — displayOrId never blank.
                         sourceName = sourceName,
                         sourceOriginalName = sourceOriginalName,
+                        onDngSequenceStats = { frames, durationUs ->
+                            stores.sources.setFrameStats(r.sourceId, frames, durationUs)
+                            sources = stores.sources.all()
+                        },
                         onRenameClip = { name ->
                             val accepted = renameClipWithFile(r.sourceId, name)
                             if (accepted) {
@@ -4548,6 +4564,7 @@ fun AppNav(
                     when (d) {
                             Destination.LIBRARY -> LibraryScreen(
                                 isActivePage = isActivePage,
+                                onImportDngSequence = launchDngSequenceImport,
                                 sources = sources,
                                 // The toolbar's persisted sort + view state
                                 // (library toolbar redesign, 2026-11-16):
@@ -4905,6 +4922,7 @@ fun AppNav(
                                         importMany = { docs -> runBulkFolderImport(docs, null) },
                                         folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
                                         generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
+                                        importDngSequence = launchDngSequenceImport,
                                     ),
                                     encoders = com.ritim.ritimcraw.data.project2.AndroidEncoderCaps,
                                 ),

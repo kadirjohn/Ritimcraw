@@ -409,6 +409,62 @@ class SourceRepository(
         return source
     }
 
+    /**
+     * WP 7.6: records a DNG / CinemaDNG folder sequence. [fingerprint] is
+     * the sequence identity ([DngSequenceIndex.identityFingerprint]: tree +
+     * frame documents, sizes, mtimes) and [uri] its index file
+     * (`file://.../sources/<id>/dngseq.idx`, id = [idFrom] of the
+     * fingerprint). A re-import of the same frames keeps the id (and its
+     * grade) and refreshes the uri, status and stats.
+     */
+    fun importDngSequence(
+        fingerprint: String,
+        uri: String,
+        displayName: String,
+        width: Int,
+        height: Int,
+        frameCount: Int,
+        durationUs: Long,
+        cfa: String,
+    ): MediaSource = synchronized(factsLock) {
+        val sources = load().toMutableList()
+        val existing = sources.find { it.fingerprint == fingerprint }
+        val record = (existing ?: MediaSource(
+            id = idFrom(fingerprint),
+            uri = uri,
+            fingerprint = fingerprint,
+            kind = SourceKind.DNG_SEQUENCE,
+            access = Access.OK,
+            displayName = displayName,
+            originalName = displayName,
+        )).copy(
+            uri = uri,
+            kind = SourceKind.DNG_SEQUENCE,
+            access = Access.OK,
+            width = width,
+            height = height,
+            frameCount = frameCount,
+            durationUs = durationUs,
+            cfa = cfa,
+        )
+        if (existing != null) sources[sources.indexOf(existing)] = record else sources.add(record)
+        write(sources)
+        record
+    }
+
+    /** WP 7.6: overwrites the frame count and duration (a DNG sequence's missing-frame policy changed). */
+    fun setFrameStats(id: String, frameCount: Int, durationUs: Long): MediaSource? = synchronized(factsLock) {
+        val sources = load().toMutableList()
+        val index = sources.indexOfFirst { it.id == id }
+        if (index < 0) return@synchronized null
+        val updated = sources[index].copy(frameCount = frameCount, durationUs = durationUs)
+        if (updated != sources[index]) {
+            sources[index] = updated
+            write(sources)
+        }
+        updated
+    }
+
     fun all(): List<MediaSource> = load()
 
     fun get(id: String): MediaSource? = load().find { it.id == id }
@@ -500,6 +556,7 @@ class SourceRepository(
             // WP 2.2: the name rule is a VIDEO rule — an AUDIO / IMAGE /
             // UNKNOWN record is never re-classified by its name.
             !SourceKindRules.isVideo(record.kind) -> record.kind
+            record.kind == SourceKind.DNG_SEQUENCE -> record.kind // WP 7.6: a folder, not a file name
             nameKind == null -> record.kind // no evidence, never touch
             nameKind == record.kind -> record.kind // equal, byte-identical
             else -> nameKind

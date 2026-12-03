@@ -78,13 +78,14 @@ object SourceKindRules {
 
     /**
      * A video source the engine (MCRAW session / MediaCodec) can open.
-     * [SourceKind.DNG_SEQUENCE] answers false until WP 7.6 routes the
-     * editor / export / proxy opens through NativeSource.openDngSequence
-     * (its uri is a folder tree, not a file the single-fd paths can open).
+     * WP 7.6: [SourceKind.DNG_SEQUENCE] is video — its uri is the sequence's
+     * index file, and the native fd open routes an index fd through
+     * NativeSource.openDngSequence (DngClipOpener), so the editor, exports,
+     * proxy, thumbnails and the metadata probe take the RAW (MCRAW) path.
      */
     fun isVideo(kind: SourceKind): Boolean = when (kind) {
-        SourceKind.MCRAW, SourceKind.ENCODED -> true
-        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> false
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.DNG_SEQUENCE -> true
+        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.UNKNOWN -> false
     }
 
     /** Tapping the Library row opens the color editor (video only); the rest get the info sheet. */
@@ -106,9 +107,9 @@ object SourceKindRules {
      * images behind [IMAGE_CLIPS_ENABLED]; an unknown kind never.
      */
     fun canAddToTimeline(kind: SourceKind): Boolean = when (kind) {
-        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.AUDIO -> true
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.AUDIO, SourceKind.DNG_SEQUENCE -> true
         SourceKind.IMAGE -> IMAGE_CLIPS_ENABLED
-        SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> false
+        SourceKind.UNKNOWN -> false
     }
 
     /** May get a proxy build (the proxy engines decode video only). */
@@ -122,8 +123,8 @@ object SourceKindRules {
      * glyph (a real waveform is WP 4.5's), UNKNOWN is never opened.
      */
     fun hasBitmapThumbnail(kind: SourceKind): Boolean = when (kind) {
-        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.IMAGE -> true
-        SourceKind.AUDIO, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN -> false
+        SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.IMAGE, SourceKind.DNG_SEQUENCE -> true
+        SourceKind.AUDIO, SourceKind.UNKNOWN -> false
     }
 
     /** The video metadata probe (MetadataExtractor) applies. */
@@ -151,6 +152,8 @@ object SourceKindRules {
         requested: SourceKind,
     ): SourceKind {
         if (existing == SourceKind.UNKNOWN) return SourceKind.UNKNOWN
+        // WP 7.6: a folder sequence is never re-classified by a file name.
+        if (existing == SourceKind.DNG_SEQUENCE) return SourceKind.DNG_SEQUENCE
         if (byteKind == SourceKind.AUDIO || byteKind == SourceKind.IMAGE) return byteKind
         if (existing != null && !isVideo(existing)) return existing
         return nameKind ?: existing ?: requested

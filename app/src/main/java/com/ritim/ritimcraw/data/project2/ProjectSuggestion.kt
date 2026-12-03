@@ -452,7 +452,7 @@ object ProjectSuggestion {
     }
 
     private fun deliveryOf(facts: SourceFacts, notes: MutableList<SuggestionNote>): DeliveryProfile {
-        if (facts.kind == SourceKind.MCRAW) {
+        if (facts.kind == SourceKind.MCRAW || facts.kind == SourceKind.DNG_SEQUENCE) {
             notes += SuggestionNote.RawHdrOptional
             return DeliveryProfile.SDR_709
         }

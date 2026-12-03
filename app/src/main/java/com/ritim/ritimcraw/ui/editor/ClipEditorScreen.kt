@@ -1042,6 +1042,9 @@ fun ClipEditorScreen(
     sourceOriginalName: String = "",
     // Renames this clip's display name; true when accepted.
     onRenameClip: (String) -> Boolean = { false },
+    // WP 7.6: a DNG sequence's missing-frame policy changed its timeline
+    // length (frames, µs); the caller updates the source record.
+    onDngSequenceStats: (frames: Int, durationUs: Long) -> Unit = { _, _ -> },
     // ---- LUT wiring (COL-07) ----
     // The imported cube library (LutStore.all(): id + display name). The
     // screen owns no store; AppNav passes the list and refreshes it after
@@ -4585,6 +4588,11 @@ fun ClipEditorScreen(
         // (picked / shown / late / dropped, published-frame gap p50/p95).
         // The holder is shared with the publish site below (a plain array,
         // not state: it must never recompose anything).
+        // WP 7.4 / 7.6: a DNG sequence's playback tier after the IO advisor
+        // (null = the preview-quality tier) and the one-shot proxy hint.
+        var dngPlaybackMaxDim by remember(sourceId) { mutableStateOf<Int?>(null) }
+        var dngProxyHintShown by remember(sourceId) { mutableStateOf(false) }
+        val dngHintContext = androidx.compose.ui.platform.LocalContext.current
         LaunchedEffect(isPlaying, ptsUs) {
             val pts = ptsUs ?: return@LaunchedEffect
             if (!isPlaying || pts.isEmpty()) return@LaunchedEffect
@@ -4594,6 +4602,10 @@ fun ClipEditorScreen(
             val periodUs = if (pts.size > 1) ((pts.last() - pts.first()) / (pts.size - 1)).coerceAtLeast(1L) else 33_333L
             val trace = PlaybackTrace(periodUs)
             if (BuildConfig.DEBUG) playbackTraceHolder[0] = trace
+            // WP 7.6: the DNG IO counters at the run's start (null for MCRAW / encoded).
+            val dngHandle = if (sourceKind == SourceKind.DNG_SEQUENCE) session?.nativeClipHandle ?: 0L else 0L
+            val dngIoStart = if (dngHandle != 0L) NativeSource.ioStatsOf(dngHandle) else null
+            val playbackTier = dngPlaybackMaxDim ?: previewQualityEffective.playbackMaxDim
             try {
             while (isPlaying) {
                 val elapsed = PtsTimeline.elapsedAt(pts, startFrame, System.nanoTime() / 1000 - startUs)
@@ -4611,7 +4623,7 @@ fun ClipEditorScreen(
                     // every playback frame (~3.65 renders/sec measured);
                     // playback NEVER runs the merge now, the settle render
                     // on pause still does.
-                    requestRender(idx, grade, previewQualityEffective.playbackMaxDim, renderClass = RenderClass.PLAYBACK)
+                    requestRender(idx, grade, playbackTier, renderClass = RenderClass.PLAYBACK)
                     lastRendered = idx
                 }
                 if (idx >= pts.size - 1) {
@@ -4637,8 +4649,25 @@ fun ClipEditorScreen(
                 if (nextDelay > 0) delay(nextDelay / 1000) else delay(1)
             }
             } finally {
+                // WP 7.4 / 7.6: the run's DNG IO decides the next run's tier
+                // and, when the folder cannot keep up, the proxy suggestion.
+                val dngIoEnd = if (dngIoStart != null) NativeSource.ioStatsOf(dngHandle) else null
+                if (dngIoStart != null && dngIoEnd != null) {
+                    val run = dngIoEnd - dngIoStart
+                    trace.onDngIo(run)
+                    val advice = com.ritim.ritimcraw.engine.DngPlaybackAdvisor.advise(
+                        run, 1_000_000.0 / periodUs, playbackTier,
+                    )
+                    if (advice.playbackMaxDim != playbackTier) dngPlaybackMaxDim = advice.playbackMaxDim
+                    if (advice.suggestProxy && !dngProxyHintShown) {
+                        dngProxyHintShown = true
+                        android.widget.Toast.makeText(
+                            dngHintContext, R.string.dng_playback_proxy_suggestion, android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
                 if (BuildConfig.DEBUG) {
-                    android.util.Log.i("ritim-trace", trace.summary(sourceId.toString(), previewQualityEffective.playbackMaxDim))
+                    android.util.Log.i("ritim-trace", trace.summary(sourceId.toString(), playbackTier))
                     playbackTraceHolder[0] = null
                 }
             }
@@ -6240,6 +6269,11 @@ fun ClipEditorScreen(
                     proxyMenuVisible = proxyMenuVisible,
                     onCreateProxy = onCreateProxy,
                     onDeleteProxy = onDeleteProxy,
+                    sourceSettings = if (sourceKind == SourceKind.DNG_SEQUENCE) {
+                        { com.ritim.ritimcraw.ui.library.DngSequenceSettingsSection(sourceId, onDngSequenceStats) }
+                    } else {
+                        null
+                    },
                     // (Night E-F) the CinemaDNG sequence's queue action rides
                     // the same top-bar sheet; the screen is a pass-through.
                     onExportCinemaDng = onExportCinemaDng,
