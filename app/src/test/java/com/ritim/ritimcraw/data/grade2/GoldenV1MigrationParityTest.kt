@@ -89,7 +89,7 @@ class GoldenV1MigrationParityTest {
             val out = locateResourcesDir().resolve("golden_v2_project.json")
             // Own fresh dir: the gate's backups/ lands beside the project
             // file, never in the shared system temp dir.
-            val gateDir = createTempDir("f13-gate")
+            val gateDir = kotlin.io.path.createTempDirectory("f13-gate").toFile()
             try {
                 val tmpProject = File(gateDir, "project.json")
                 tmpProject.writeText(v1)
@@ -100,7 +100,7 @@ class GoldenV1MigrationParityTest {
             }
             return // first run: the twin was just (re)committed
         }
-        val gateDir = createTempDir("f13-gate")
+        val gateDir = kotlin.io.path.createTempDirectory("f13-gate").toFile()
         try {
             val tmpProject = File(gateDir, "project.json")
             tmpProject.writeText(v1)

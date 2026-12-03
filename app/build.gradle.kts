@@ -88,9 +88,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
-    }
     buildFeatures {
         compose = true
         // PreviewMetrics (the debug-only latency/fps harness) reads
@@ -121,9 +118,16 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     // GPU proxy path (G3, docs/PROXY_PLAN.md): Transformer (transcode) +
     // effect (Presentation downscale) + common. Versions live in
-    // gradle/libs.versions.toml (media3 = 1.5.1; 1.11.1 does not compile
-    // with Kotlin 2.0.21).
+    // gradle/libs.versions.toml (media3 = 1.5.1, kept pinned).
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
     implementation(libs.media3.common)
+    // HEIF/AVIF still writer (AvifWriter, 10-bit AVIF photo export).
+    implementation(libs.androidx.heifwriter)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    }
 }
