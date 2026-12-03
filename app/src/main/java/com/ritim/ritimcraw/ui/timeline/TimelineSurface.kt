@@ -305,6 +305,13 @@ internal class SurfaceActions(
      * action did something.
      */
     val onClipAction: (clipId: String, action: ClipA11yAction) -> Boolean = { _, _ -> false },
+    /** WP 2.3: a drag from the selected transition chip's edge handle starts / moves (finger x). */
+    val onTransitionResizeStart: (transitionId: String, atStart: Boolean) -> Unit = { _, _ -> },
+    val onTransitionResize: (transitionId: String, atStart: Boolean, fingerX: Float) -> Unit = { _, _, _ -> },
+    /** WP 2.3: a long press released on a clip's open edge (a selected clip's trim zone): the fade menu. */
+    val onEdgeLongPress: (slot: TransitionSlot) -> Unit = {},
+    /** WP 2.3: a transition chip's TalkBack action. True when it did something. */
+    val onTransitionA11y: (transitionId: String, action: TransitionA11yAction) -> Boolean = { _, _ -> false },
 )
 
 /** WP 7.2: the clip block's TalkBack actions (docs/TRACKS.md §Erişilebilirlik). */
@@ -312,6 +319,8 @@ internal enum class ClipA11yAction {
     SELECT, SPLIT, DELETE,
     TRIM_START_BACK, TRIM_START_FORWARD, TRIM_END_BACK, TRIM_END_FORWARD,
     MOVE_BACK, MOVE_FORWARD,
+    // WP 2.3: transitions from the clip's node (gesture-free).
+    TRANSITION_AFTER, FADE_IN, FADE_OUT,
 }
 
 /**
@@ -346,6 +355,8 @@ internal fun TimelineSurface(
     audioScroll: ScrollState = rememberScrollState(),
     // WP 1.6: per-source offline look (docs/OFFLINE_MEDIA.md); the clip's length/place never change.
     offline: Map<String, ClipOffline> = emptyMap(),
+    // WP 2.3: the selected transition chip (its edge handles show).
+    selectedTransitionId: String? = null,
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
@@ -412,6 +423,18 @@ internal fun TimelineSurface(
                         audioProject = audioProject,
                         dimmed = dimmed,
                         offline = offline,
+                        transitions = if (track != null && row.kind == TrackKind.VIDEO) {
+                            remember(project, track.id) {
+                                LaneTransitions(
+                                    project,
+                                    TransitionUi.chips(project, track.id),
+                                    TransitionUi.bareCuts(project, track.id),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        selectedTransitionId = selectedTransitionId,
                     )
                 }
             }
@@ -618,9 +641,13 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
         var lastX = down.position.x
         var action: TimelineGestures.Action? = null
         var token: String? = null
+        // WP 2.3: the long-press timer fired on a selected clip's open edge (trim zone):
+        // a release without moving opens the fade menu; a drag still trims.
+        var edgeHeld = false
         while (true) {
-            // Only a clip BODY waits for the long-press timer.
-            val waiting = action == null && target.hit == TimelineGestures.Hit.BODY
+            // Only a clip BODY waits for the long-press timer — and (WP 2.3) an open clip edge.
+            val waiting = action == null && !edgeHeld &&
+                (target.hit == TimelineGestures.Hit.BODY || target.edgeSlot != null)
             val event: PointerEvent? = if (waiting) {
                 withTimeoutOrNull((deadline - lastT).coerceAtLeast(1L)) { awaitPointerEvent() }
             } else {
@@ -628,6 +655,10 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
             }
             if (event == null) {
                 // The timer fired with the finger still down and within slop.
+                if (target.hit != TimelineGestures.Hit.BODY) {
+                    edgeHeld = true
+                    continue
+                }
                 val clipId = target.clipId ?: return@awaitEachGesture
                 action = TimelineGestures.classify(target.hit, selected, true, 1, false)
                 token = "m:$clipId"
@@ -651,10 +682,13 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                 val a = actions.value
                 when (action) {
                     TimelineGestures.Action.Scrub -> a.onScrubEnd(tracker.calculateVelocity().x)
-                    TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
-                        a.onGestureEnd(token ?: "")
-                    // A touch that merely caught a flying timeline is not a tap.
-                    null -> if (!caughtMotion) a.onTap(
+                    TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim,
+                    is TimelineGestures.Action.TransitionResize,
+                    -> a.onGestureEnd(token ?: "")
+                    // WP 2.3: a held open edge released in place: the fade menu.
+                    null -> if (edgeHeld && target.edgeSlot != null) {
+                        a.onEdgeLongPress(target.edgeSlot)
+                    } else if (!caughtMotion) a.onTap(
                         TimelineGestures.classify(target.hit, selected, false, 1, false),
                         target,
                         down.position.x,
@@ -681,6 +715,12 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                                 a.onTrimStart(id, decided.edge)
                                 a.onTrimDrag(id, decided.edge, total.x)
                             }
+                            is TimelineGestures.Action.TransitionResize -> {
+                                val id = target.transitionId ?: ""
+                                token = "x:$id"
+                                a.onTransitionResizeStart(id, decided.atStart)
+                                a.onTransitionResize(id, decided.atStart, change.position.x)
+                            }
                             else -> Unit
                         }
                         change.consume()
@@ -698,6 +738,10 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                     actions.value.onTrimDrag(target.clipId ?: "", act.edge, change.positionChange().x)
                     change.consume()
                 }
+                is TimelineGestures.Action.TransitionResize -> {
+                    actions.value.onTransitionResize(target.transitionId ?: "", act.atStart, change.position.x)
+                    change.consume()
+                }
                 else -> Unit
             }
         }
@@ -708,8 +752,9 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
 private fun cancelActive(a: SurfaceActions, action: TimelineGestures.Action?, token: String?) {
     when (action) {
         TimelineGestures.Action.Scrub -> a.onScrubEnd(0f)
-        TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
-            token?.let { a.onGestureCancel(it) }
+        TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim,
+        is TimelineGestures.Action.TransitionResize,
+        -> token?.let { a.onGestureCancel(it) }
         else -> Unit
     }
 }
@@ -921,6 +966,8 @@ private fun TimelineTrackLane(
     audioProject: AudioProject,
     dimmed: Boolean = false,
     offline: Map<String, ClipOffline> = emptyMap(),
+    transitions: LaneTransitions? = null,
+    selectedTransitionId: String? = null,
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
@@ -984,8 +1031,29 @@ private fun TimelineTrackLane(
                 )
             }
         }
+        // WP 2.3: the lane's transition chips + bare-cut markers, over the blocks.
+        if (transitions != null && (transitions.chips.isNotEmpty() || transitions.bareCuts.isNotEmpty())) {
+            TransitionChipsLayer(
+                project = transitions.project,
+                chips = transitions.chips,
+                bareCuts = transitions.bareCuts,
+                selectedTransitionId = selectedTransitionId,
+                pxPerFrame = pxPerFrame,
+                viewportPx = viewportPx,
+                clipHeight = TimelineGeometry.clipHeightDp(laneHeight.value).dp,
+                playhead = playhead,
+                actions = actions,
+            )
+        }
     }
 }
+
+/** WP 2.3: one video lane's transitions, derived once per rendered project. */
+internal class LaneTransitions(
+    val project: TimelineProject,
+    val chips: List<TransitionUi.Chip>,
+    val bareCuts: List<TransitionUi.BareCut>,
+)
 
 /**
  * One clip block, laid out as the viewport-CLIPPED SLICE of its rectangle
@@ -1033,7 +1101,9 @@ private fun ClipBlock(
     // WP 7.2: the block's TalkBack node — kind, name, start, length, state — and
     // gesture-free edit actions (the toolbar's edits, one frame at a time).
     val a11y = clipBlockA11y(clip, label, trackKind, fps.nominal, offline)
-    val a11yActions = clipBlockActions { action -> actions.value.onClipAction(clip.id, action) }
+    val a11yActions = clipBlockActions(video = trackKind == TrackKind.VIDEO) { action ->
+        actions.value.onClipAction(clip.id, action)
+    }
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val rectNow: () -> TimelineViewport.ClipScreenRect? = remember(clip, pxPerFrame, vp, playhead) {
         { TimelineViewport.clipRectOnScreen(clip, playhead(), vp / 2f, pxPerFrame, vp) }
@@ -1324,9 +1394,20 @@ private fun clipBlockA11y(
 /** WP 7.2: the custom actions (split, delete, ±1 frame trim/move); every one acts on THIS clip. */
 @Composable
 private fun clipBlockActions(
+    video: Boolean,
     run: (ClipA11yAction) -> Boolean,
 ): List<CustomAccessibilityAction> {
-    val labels = listOf(
+    // WP 2.3: a video clip also offers its transitions (the cut after it, the fades).
+    val transitionLabels = if (video) {
+        listOf(
+            ClipA11yAction.TRANSITION_AFTER to stringResource(R.string.timeline_a11y_transition_after),
+            ClipA11yAction.FADE_IN to stringResource(R.string.transition_fade_in),
+            ClipA11yAction.FADE_OUT to stringResource(R.string.transition_fade_out),
+        )
+    } else {
+        emptyList()
+    }
+    val labels = transitionLabels + listOf(
         ClipA11yAction.SPLIT to stringResource(R.string.timeline_a11y_split),
         ClipA11yAction.DELETE to stringResource(R.string.timeline_a11y_delete),
         ClipA11yAction.TRIM_START_FORWARD to stringResource(R.string.timeline_a11y_trim_start_forward),

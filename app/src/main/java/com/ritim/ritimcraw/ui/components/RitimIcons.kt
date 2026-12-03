@@ -346,6 +346,12 @@ val Add: ImageVector = strokeIcon(
     paths = listOf("M12 5v14M5 12h14"),
 )
 
+/** remove / minus (WP 2.3: the transition sheet's one-frame-shorter step). */
+val Remove: ImageVector = strokeIcon(
+    name = "Remove",
+    paths = listOf("M5 12h14"),
+)
+
 /** expand_more (filter chip's trailing arrow). */
 val ExpandMore: ImageVector = strokeIcon(
     name = "ExpandMore",
