@@ -52,6 +52,22 @@ sealed interface TimelineEdit {
             val partner = TimelineOps.linkedPartner(project, clipId) ?: return RemoveClip(clipId)
             return Batch(listOf(RemoveClip(clipId), RemoveClip(partner.id)))
         }
+
+        /**
+         * WP 2.1: [edit] applied, then [TransitionIntegrity.reconcile] — the one
+         * place the integrity rules run after an edit (the history's apply / redo
+         * use it, so deletions and clamps join the edit's undo step). A no-op
+         * edit stays a no-op (same instance).
+         */
+        fun applyWithIntegrity(
+            edit: TimelineEdit,
+            project: TimelineProject,
+            facts: TimelineSourceFacts?,
+        ): Pair<TimelineProject, List<TransitionNotice>> {
+            val raw = edit.apply(project)
+            if (raw === project) return project to emptyList()
+            return TransitionIntegrity.reconcile(raw, facts)
+        }
     }
 
     /** Applies the transaction; returns the SAME project on a no-op. */
@@ -720,6 +736,67 @@ sealed interface TimelineEdit {
             SetProjectGradeBypass(ProjectGrades.gradeOf(project).bypass)
     }
 
+    // -------------------------------------------------------------
+    // WP 2.1: transitions (D7). Every apply is followed by the
+    // TransitionIntegrity pass on the history path; the inverses
+    // restore the pre-edit project exactly (one undo step).
+    // -------------------------------------------------------------
+
+    /**
+     * Adds [transition] (or replaces the one with its id / at its cut). Refused
+     * (no-op) when its track is not a video track, its clips are missing or off
+     * the track, a cut's clips do not meet, or the duration is < 1.
+     */
+    data class AddTransition(val transition: TimelineTransition) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            TransitionEdits.put(project, transition) ?: project
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /** Replaces the transition with [transition]'s id (missing id or an invalid value = no-op). */
+    data class UpdateTransition(val transition: TimelineTransition) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            if (project.transition(transition.id) == null) return project
+            val next = TransitionEdits.put(project, transition) ?: return project
+            return if (next.transitions == project.transitions) project else next
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /** Removes a transition by id; a missing id is a no-op. */
+    data class RemoveTransition(val transitionId: String) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject =
+            if (project.transition(transitionId) == null) project
+            else project.copy(transitions = project.transitions.filterNot { it.id == transitionId })
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
+    /**
+     * Puts a copy of [template] on every cut of [trackId] (each pair of meeting
+     * clips), replacing the transition already there; edge transitions stay.
+     * The copies' ids are `"<template.id>-<left clip id>"` (deterministic, so
+     * redo reproduces them). Durations are then clamped per cut by integrity.
+     */
+    data class ApplyTransitionToAllCuts(val trackId: String, val template: TimelineTransition) : TimelineEdit {
+        override fun apply(project: TimelineProject): TimelineProject {
+            var p = project
+            val clips = project.clips.filter { it.trackId == trackId }.sortedBy { it.timelineRange.start }
+            for (i in 0 until clips.size - 1) {
+                val l = clips[i]
+                val r = clips[i + 1]
+                if (!TransitionGeometry.adjacent(l, r)) continue
+                val t = template.copy(id = "${template.id}-${l.id}", trackId = trackId, leftClipId = l.id, rightClipId = r.id)
+                p = TransitionEdits.put(p, t) ?: p
+            }
+            return if (p.transitions == project.transitions) project else p
+        }
+
+        override fun inverse(project: TimelineProject): TimelineEdit = RestoreProject(project)
+    }
+
     /** The null transaction: an inverse with nothing to undo. */
     data object NoOp : TimelineEdit {
         override fun apply(project: TimelineProject) = project
@@ -745,7 +822,15 @@ sealed interface TimelineEdit {
  * is out of scope for v1 (the store's forward-tolerance reserves
  * room for a future history section if ever wanted).
  */
-class TimelineHistory(initial: TimelineProject) {
+class TimelineHistory(
+    initial: TimelineProject,
+    /**
+     * WP 2.1: the source facts the transition integrity pass clamps handles
+     * with (null = unknown: adjacency and clip limits only, never a clamp
+     * for missing media).
+     */
+    private val facts: () -> TimelineSourceFacts? = { null },
+) {
 
     companion object {
         /**
@@ -788,10 +873,10 @@ class TimelineHistory(initial: TimelineProject) {
      */
     fun apply(edit: TimelineEdit): TimelineProject {
         val before = current
-        val applied = edit.apply(before)
+        val applied = integrity(edit, before)
         if (applied === before) return current
         redoStack.clear()
-        steps.addLast(Step(edit, edit.inverse(before)))
+        steps.addLast(Step(edit, inverseOf(edit, before, applied)))
         while (steps.size > MAX_STEPS) steps.removeFirst()
         recordedSteps++
         current = applied
@@ -808,16 +893,16 @@ class TimelineHistory(initial: TimelineProject) {
         val last = steps.lastOrNull()
         if (mergeKey == null || last == null || last.mergeKey != mergeKey || redoStack.isNotEmpty()) {
             val before = current
-            val applied = edit.apply(before)
+            val applied = integrity(edit, before)
             if (applied === before) return current
             redoStack.clear()
-            steps.addLast(Step(edit, edit.inverse(before), mergeKey))
+            steps.addLast(Step(edit, inverseOf(edit, before, applied), mergeKey))
             while (steps.size > MAX_STEPS) steps.removeFirst()
             recordedSteps++
             current = applied
             return current
         }
-        val applied = edit.apply(current)
+        val applied = integrity(edit, current)
         if (applied === current) return current
         steps[steps.size - 1] = last.copy(edit = edit)
         current = applied
@@ -835,9 +920,27 @@ class TimelineHistory(initial: TimelineProject) {
      * with every recorded edit (the project grade's bypass switches). Undo/redo never touch it.
      */
     fun applyUnrecorded(edit: TimelineEdit): TimelineProject {
-        current = edit.apply(current)
+        current = integrity(edit, current)
         return current
     }
+
+    /** WP 2.1: what the integrity pass changed on the latest apply / redo (empty = nothing). */
+    var lastTransitionNotices: List<TransitionNotice> = emptyList()
+        private set
+
+    private fun integrity(edit: TimelineEdit, project: TimelineProject): TimelineProject {
+        val (p, notices) = TimelineEdit.applyWithIntegrity(edit, project, facts())
+        lastTransitionNotices = notices
+        return p
+    }
+
+    /**
+     * The step's inverse. When the transitions changed (an edit on them, or the
+     * integrity pass removing / clamping some), the edit's own inverse cannot
+     * bring them back, so the step restores the exact pre-edit project.
+     */
+    private fun inverseOf(edit: TimelineEdit, before: TimelineProject, after: TimelineProject): TimelineEdit =
+        if (after.transitions != before.transitions) TimelineEdit.RestoreProject(before) else edit.inverse(before)
 
     /**
      * Undoes the newest recorded transaction: applies its stored
@@ -859,8 +962,10 @@ class TimelineHistory(initial: TimelineProject) {
      */
     fun redo(): TimelineProject {
         val step = redoStack.removeLastOrNull() ?: return current
-        current = step.edit.apply(current)
-        steps.addLast(step.copy(mergeKey = null))
+        val before = current
+        current = integrity(step.edit, before)
+        val inverse = if (current.transitions != before.transitions) TimelineEdit.RestoreProject(before) else step.inverse
+        steps.addLast(step.copy(inverse = inverse, mergeKey = null))
         while (steps.size > MAX_STEPS) steps.removeFirst()
         return current
     }

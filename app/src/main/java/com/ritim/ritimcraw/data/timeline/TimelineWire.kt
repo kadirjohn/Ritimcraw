@@ -27,6 +27,9 @@ enum class TimelineIssueCode {
     UNKNOWN_TRACK_KIND,
     QUARANTINED_CUE,
 
+    /** WP 2.1: a transition row kept verbatim because this build cannot interpret it. */
+    QUARANTINED_TRANSITION,
+
     /** A field of the wrong type was ignored; its raw value stays in the row's extras. */
     FIELD_IGNORED,
     DANGLING_LINKED_AUDIO,
@@ -213,6 +216,29 @@ internal object TimelineWire {
         val projectEnd = row.number("projectEnd")
         val background = row.number("backgroundDuration")
         val projectGrade = row.any("projectGrade")
+
+        // ---- WP 2.1 transitions (an unreadable member stays in extras; an unreadable row is quarantined)
+        val transitions = ArrayList<TimelineTransition>()
+        when (val tr = sec["transitions"]) {
+            null, JsonValue.Null -> claimed += "transitions"
+            is Arr -> {
+                claimed += "transitions"
+                for (r in tr.items) {
+                    val t = TransitionWire.decode(r)
+                    if (t != null && transitions.none { it.id == t.id }) {
+                        transitions += t
+                    } else {
+                        val rid = rawId(r)
+                        quarantined += Quarantined(
+                            QuarantineSlot.TRANSITION, QuarantineCode.UNREADABLE_TRANSITION,
+                            "transition '${rid ?: "?"}' cannot be interpreted by this build; kept untouched", r,
+                        )
+                        issues += TimelineIssue(TimelineIssueCode.QUARANTINED_TRANSITION, rid, "transition row kept as-is")
+                    }
+                }
+            }
+            else -> issues += TimelineIssue(TimelineIssueCode.FIELD_IGNORED, null, "section field 'transitions' has the wrong type; kept as-is")
+        }
         for (k in row.wrongKeys) {
             issues += TimelineIssue(TimelineIssueCode.FIELD_IGNORED, null, "section field '$k' has the wrong type; kept as-is")
         }
@@ -226,6 +252,7 @@ internal object TimelineWire {
             projectEnd = projectEnd,
             backgroundDuration = background,
             projectGrade = projectGrade,
+            transitions = transitions,
             unknownTracks = unknownTracks,
             quarantined = quarantined,
             extras = extras,
@@ -581,6 +608,10 @@ internal object TimelineWire {
         p.projectEnd?.let { f["projectEnd"] = num(it) }
         p.backgroundDuration?.let { f["backgroundDuration"] = num(it) }
         p.projectGrade?.let { f["projectGrade"] = it }
+        val transitionRows = ArrayList<JsonValue>()
+        p.transitions.forEach { transitionRows += TransitionWire.encode(it) }
+        p.quarantined.filter { it.slot == QuarantineSlot.TRANSITION }.forEach { transitionRows += it.rawJson }
+        if (transitionRows.isNotEmpty()) f["transitions"] = Arr(transitionRows)
         putExtras(f, p.extras)
         return Obj(f)
     }

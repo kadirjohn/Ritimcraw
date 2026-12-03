@@ -436,7 +436,10 @@ object TimelineOps {
                 }
             }
         }
-        val result = project.copy(clips = clips)
+        // WP 2.1 (d): the transition at the old clip's out point now belongs to the right piece.
+        val transitions = if (project.transitions.none { it.leftClipId == clipId }) project.transitions
+        else project.transitions.map { if (it.leftClipId == clipId) it.copy(leftClipId = splitPair.right.id) else it }
+        val result = project.copy(clips = clips, transitions = transitions)
         return if (clip.timeMap != null) RetimeOps.transitionHook(result, listOf(clipId, splitPair.right.id)) else result
     }
 

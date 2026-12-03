@@ -6,6 +6,7 @@ import com.ritim.ritimcraw.data.timeline.ClipTransform
 import com.ritim.ritimcraw.data.timeline.CompositeMode
 import com.ritim.ritimcraw.data.timeline.CompositorPlacement
 import com.ritim.ritimcraw.data.timeline.Easing
+import com.ritim.ritimcraw.data.timeline.EasingMath
 import com.ritim.ritimcraw.data.timeline.FrameSamples
 import com.ritim.ritimcraw.data.timeline.LayerCompositorRef
 import com.ritim.ritimcraw.data.timeline.LayerTrack
@@ -392,19 +393,8 @@ class LayeredFrameExecutor(
             BlendMode.NORMAL -> CompositeMode.NORMAL
         }
 
-        /**
-         * Transition progress easing. EXTENSION POINT (WP 2.1): replace with EasingMath, the
-         * model's single definition (preview and export share it).
-         */
-        fun ease(e: Easing, p: Double): Double {
-            val x = p.coerceIn(0.0, 1.0)
-            return when (e) {
-                Easing.LINEAR -> x
-                Easing.EASE_IN -> x * x
-                Easing.EASE_OUT -> 1.0 - (1.0 - x) * (1.0 - x)
-                Easing.EASE_IN_OUT, Easing.SMOOTH -> x * x * (3.0 - 2.0 * x)
-            }
-        }
+        /** Transition progress easing: the model's one definition ([EasingMath], WP 2.1). */
+        fun ease(e: Easing, p: Double): Double = EasingMath.apply(e, p)
 
         /** The canvas background (0xRRGGBB, display Rec.709 codes) as DWG linear, via the working codes. */
         fun backgroundLinear(rgb: Int, stage: ProjectStageSession): FloatArray {
