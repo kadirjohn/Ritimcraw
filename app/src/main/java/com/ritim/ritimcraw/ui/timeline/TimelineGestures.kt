@@ -29,8 +29,12 @@ import kotlin.math.min
  */
 object TimelineGestures {
 
-    /** What the finger landed on. */
-    enum class Hit { BODY, EMPTY, TRIM_START, TRIM_END, RULER }
+    /**
+     * What the finger landed on. WP 2.3: [CUT] = a bare cut between two
+     * meeting video clips, [TRANSITION] = a transition chip's body,
+     * [TRANSITION_START] / [TRANSITION_END] = the SELECTED chip's edge handles.
+     */
+    enum class Hit { BODY, EMPTY, TRIM_START, TRIM_END, RULER, CUT, TRANSITION, TRANSITION_START, TRANSITION_END }
 
     /** What the gesture means. */
     sealed interface Action {
@@ -54,10 +58,31 @@ object TimelineGestures {
 
         /** Nothing to do (a tap on empty lane / on a trim zone). */
         data object None : Action
+
+        /** WP 2.3: tap on a bare cut: open the transition sheet for it. */
+        data object CutTap : Action
+
+        /** WP 2.3: tap on a transition chip: select it / open its sheet. */
+        data object TransitionTap : Action
+
+        /** WP 2.3: drag from the selected chip's edge handle: change its duration. */
+        data class TransitionResize(val atStart: Boolean) : Action
     }
 
-    /** A hit-tested target: what was hit and which clip (if any). */
-    data class Target(val hit: Hit, val clipId: String? = null)
+    /**
+     * A hit-tested target: what was hit and which clip (if any). WP 2.3:
+     * [cut] = the cut under the finger (also set on a selected clip's trim
+     * zone that covers a cut — a TAP there opens the cut's sheet, a drag
+     * still trims); [transitionId] = the chip hit; [edgeSlot] = the clip's
+     * open edge under the finger (a long press there offers the fades).
+     */
+    data class Target(
+        val hit: Hit,
+        val clipId: String? = null,
+        val cut: CutTarget? = null,
+        val transitionId: String? = null,
+        val edgeSlot: TransitionSlot? = null,
+    )
 
     /**
      * The table. [moved] = the finger has travelled past the touch slop;
@@ -82,6 +107,10 @@ object TimelineGestures {
                 if (selected) trimAction(TrimEdge.START, moved) else bodyAction(longPressed, moved)
             Hit.TRIM_END ->
                 if (selected) trimAction(TrimEdge.END, moved) else bodyAction(longPressed, moved)
+            Hit.CUT -> if (moved) Action.Scrub else Action.CutTap
+            Hit.TRANSITION -> if (moved) Action.Scrub else Action.TransitionTap
+            Hit.TRANSITION_START -> if (moved) Action.TransitionResize(atStart = true) else Action.TransitionTap
+            Hit.TRANSITION_END -> if (moved) Action.TransitionResize(atStart = false) else Action.TransitionTap
         }
     }
 

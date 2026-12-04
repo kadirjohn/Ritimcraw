@@ -123,6 +123,48 @@ object GlesShaderValidator {
 
         /** RECOVERY_COMPOSITE - GLSL ES 3.00 fragment, ratio selection + estimate + camera matrix. */
         RECOVERY_COMPOSITE("#version 300 es"),
+
+        /** CANVAS_TRANSFORM - GLSL ES 3.00 fragment, the WP 3.3 project-canvas placement (CanvasCompositor's twin). */
+        CANVAS_TRANSFORM("#version 300 es"),
+
+        /** FILM_STAGE - GLSL ES 3.00 fragment, the WP 6.3 film per-pixel stage (rawedit::filmPixelDwg's twin). */
+        FILM_STAGE("#version 300 es"),
+
+        /** FILM_GRAIN - GLSL ES 3.00 fragment, the WP 6.4 deterministic grain (rawedit::filmGrainPixel's twin). */
+        FILM_GRAIN("#version 300 es"),
+
+        /** FILM_BLUR - GLSL ES 3.00 fragment, the WP 6.4 separable Gaussian of halation/diffusion. */
+        FILM_BLUR("#version 300 es"),
+
+        /** COMPOSITOR_LAYER - GLSL ES 3.00 fragment, the layered composite's placement sample (cpp/gles/CompositorShaders.h). */
+        COMPOSITOR_LAYER("#version 300 es"),
+
+        /** COMPOSITOR_TRANSITION - GLSL ES 3.00 fragment, the premultiplied linear pair mix (the F3 frame-blend pair). */
+        COMPOSITOR_TRANSITION("#version 300 es"),
+
+        /** WP 2.2 transition catalog (cpp/gles/TransitionShaders.h): MIX family + BLUR_DISSOLVE's final mix. */
+        TRANSITION_MIX("#version 300 es"),
+
+        /** WP 2.2: WIPE_*, IRIS_*, LUMA_WIPE. */
+        TRANSITION_MASK("#version 300 es"),
+
+        /** WP 2.2: PUSH_* selection over the shifted sides. */
+        TRANSITION_PUSH("#version 300 es"),
+
+        /** WP 2.2: WHIP_PAN_* (24 fixed taps). */
+        TRANSITION_WHIP("#version 300 es"),
+
+        /** WP 2.2: BLUR_DISSOLVE's 13-tap pyramid downsample. */
+        TRANSITION_BLUR_DOWN("#version 300 es"),
+
+        /** WP 2.2: BLUR_DISSOLVE's two-level resolve. */
+        TRANSITION_BLUR_RESOLVE("#version 300 es"),
+
+        /** COMPOSITOR_BLEND - GLSL ES 3.00 fragment, layer over the ping-pong accumulation (8 modes). */
+        COMPOSITOR_BLEND("#version 300 es"),
+
+        /** COMPOSITOR_STORE - GLSL ES 3.10 fragment (SSBO write), the Working16 re-encode readback. */
+        COMPOSITOR_STORE("#version 310 es"),
     }
 
     /**
@@ -192,6 +234,22 @@ object GlesShaderValidator {
             Kind.RECOVERY_BLOCK0 -> recoveryBlock0Problems(stripped, out)
             Kind.RECOVERY_BLOCK_UP -> recoveryBlockUpProblems(stripped, out)
             Kind.RECOVERY_COMPOSITE -> recoveryCompositeProblems(stripped, out)
+            Kind.CANVAS_TRANSFORM -> canvasTransformProblems(stripped, out)
+            Kind.FILM_STAGE -> filmStageProblems(stripped, out)
+            Kind.FILM_GRAIN -> requireAll(stripped, out, FILM_GRAIN_CONTRACT)
+            Kind.FILM_BLUR -> requireAll(stripped, out, FILM_BLUR_CONTRACT)
+            Kind.COMPOSITOR_LAYER -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_LAYER_CONTRACT)
+            Kind.COMPOSITOR_TRANSITION -> requireAll(stripped, out, COMPOSITOR_TRANSITION_CONTRACT)
+            Kind.COMPOSITOR_BLEND -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_BLEND_CONTRACT)
+            Kind.COMPOSITOR_STORE -> requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + COMPOSITOR_STORE_CONTRACT)
+            Kind.TRANSITION_MIX ->
+                requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + TRANSITION_COMMON_CONTRACT + TRANSITION_SPACE_CONTRACT + TRANSITION_MIX_CONTRACT)
+            Kind.TRANSITION_MASK ->
+                requireAll(stripped, out, COMPOSITOR_DI_CONTRACT + TRANSITION_COMMON_CONTRACT + TRANSITION_SPACE_CONTRACT + TRANSITION_MASK_CONTRACT)
+            Kind.TRANSITION_PUSH -> requireAll(stripped, out, TRANSITION_COMMON_CONTRACT + TRANSITION_PUSH_CONTRACT)
+            Kind.TRANSITION_WHIP -> requireAll(stripped, out, TRANSITION_COMMON_CONTRACT + TRANSITION_BILINEAR_CONTRACT + TRANSITION_WHIP_CONTRACT)
+            Kind.TRANSITION_BLUR_DOWN -> requireAll(stripped, out, TRANSITION_BILINEAR_CONTRACT + TRANSITION_BLUR_DOWN_CONTRACT)
+            Kind.TRANSITION_BLUR_RESOLVE -> requireAll(stripped, out, TRANSITION_BILINEAR_CONTRACT + TRANSITION_BLUR_RESOLVE_CONTRACT)
         }
         return out
     }
@@ -248,6 +306,8 @@ object GlesShaderValidator {
 
     private fun developFragmentProblems(s: String, out: MutableList<String>) {
         checkNoGlitter(s, "fused", out)
+        // The frozen parity harness keeps its device-proven text: no DCP block (WP 6.4).
+        if (s.contains("uDcpOn")) out += "the DCP block leaked into the fused parity pass"
         // The uniforms the pipeline looks up and sets. Names double as the
         // C++ lookup contract. Honest split: the gles/GlesPipeline.cpp parity
         // harness binds the stage 1-6 + uExposure/uTonemap/uOetf entries
@@ -357,6 +417,7 @@ object GlesShaderValidator {
     }
 
     private fun recoveryCompositeProblems(s: String, out: MutableList<String>) {
+        dcpProblems(s, out)
         recoveryRequire(s, out, "uniform highp sampler2D uSrc;", "the recovery PRE output on unit 1")
         for ((i, u) in listOf("uL0", "uL1", "uL2", "uL3").withIndex())
             recoveryRequire(s, out, "uniform highp sampler2DArray $u;", "block level $i on unit ${12 + i}")
@@ -382,6 +443,49 @@ object GlesShaderValidator {
         // A dynamic index into a sampler array is invalid on Adreno ES 3.00: every level is one
         // constant uniform, never indexed.
         if (Regex("""uL\d?\s*\[""").containsMatchIn(s)) out += "dynamic sampler array indexing is banned (Adreno ES 3.00)"
+    }
+
+    /**
+     * WP 6.4 DCP_BLOCK contract (GlesShaderSources kDcpBlock/kDcpHelpers): the uniform names are
+     * GpuDevelopPipeline.cpp's glGetUniformLocation lookups, the constants are rawedit's GPU layout
+     * (core/include/rawedit/Dcp.h kDcpGpu*), the math lines are rawedit::applyDcpCameraToWorking's order.
+     */
+    private val DCP_CONTRACT = listOf(
+        "uniform int uDcpOn;" to "the profile gate (0 = today's path)",
+        "uniform mat3 uDcpCamToProPhoto;" to "camera -> ProPhoto, transpose=GL_TRUE",
+        "uniform mat3 uDcpProPhotoToWorking;" to "ProPhoto -> working, transpose=GL_TRUE",
+        "uniform float uDcpEvGain;" to "2^BaselineExposureOffset",
+        "uniform int uDcpFlags;" to "table/look/tone bits",
+        "uniform ivec3 uDcpHsDims;" to "HueSatMap dims",
+        "uniform int uDcpHsEncoding;" to "HueSatMap value encoding",
+        "uniform ivec3 uDcpLookDims;" to "LookTable dims",
+        "uniform int uDcpLookEncoding;" to "LookTable value encoding",
+        "uniform int uDcpToneSize;" to "tone LUT entries",
+        "uniform highp sampler3D uHueSat;" to "HueSatMap texture, unit 2",
+        "uniform highp sampler3D uLook;" to "LookTable texture, unit 4",
+        "uniform highp sampler3D uToneLut;" to "tone LUT texture, unit 6",
+        "const int kDcpHuePad = ${GlesShaderSources.DCP_HUE_PAD};" to "rawedit::kDcpGpuHuePad",
+        "const float kDcpTexelCenter = ${GlesShaderSources.DCP_TEXEL_CENTER};" to "rawedit::kDcpGpuTexelCenter",
+        "const int kDcpToneRow = ${GlesShaderSources.DCP_TONE_ROW_WIDTH};" to "rawedit::kDcpGpuToneRowWidth",
+        "return vec3((hS + kDcpTexelCenter) / float(dims.x + kDcpHuePad)," to "u: hue-padded texel centres",
+        "(sS + kDcpTexelCenter) / float(dims.y)," to "v: saturation texel centres",
+        "(vS + kDcpTexelCenter) / float(dims.z));" to "w: value texel centres",
+        "s = min(s * e.y, max(s, 1.0));" to "SDK saturation scale",
+        "ivec3(i % kDcpToneRow, i / kDcpToneRow, 0)" to "tone entry i at (i % W, i / W)",
+        "vec3 p = uDcpCamToProPhoto * cam;" to "camera -> ProPhoto first",
+        "if ((uDcpFlags & 1) != 0) p = dcpHsvMap(p, 0);\n    p *= uDcpEvGain;\n" +
+            "    if ((uDcpFlags & 2) != 0) p = dcpHsvMap(p, 1);\n    if ((uDcpFlags & 4) != 0) p = dcpTone(p);\n" +
+            "    return uDcpProPhotoToWorking * p;" to
+            "the CPU order: HueSatMap -> gain -> look -> tone -> working",
+        "if (uDcpOn == 1) {" to "the application gate",
+    )
+
+    private fun dcpProblems(s: String, out: MutableList<String>) {
+        requireAll(s, out, DCP_CONTRACT)
+        // The profile replaces stage 6: its application follows the camera-matrix block.
+        val cam = s.indexOf("uCam2rgb * ")
+        val dcp = s.indexOf("if (uDcpOn == 1) {")
+        if (cam >= 0 && dcp >= 0 && dcp < cam) out += "the DCP application must follow the camera-matrix block"
     }
 
     /** Stages 1-6's uniform declarations (the PRE pass set; the fused pass's own text). */
@@ -1289,6 +1393,7 @@ object GlesShaderValidator {
      */
     private fun developFragmentPreProblems(s: String, out: MutableList<String>) {
         checkNoGlitter(s, "PRE", out)
+        dcpProblems(s, out)
         for (u in kDevelopPreUniformDecls) {
             if (!s.contains(u)) {
                 out += "missing `$u` (the C++ session sets it)"
@@ -2496,6 +2601,263 @@ object GlesShaderValidator {
      * entirely for an inactive/identity/degenerate plan — the pass's
      * absence is the identity).
      */
+    /**
+     * CANVAS_TRANSFORM's contract (WP 3.3) — CanvasCompositor.composeRgb888
+     * as a GLSL pass: the row-major canvasToSource map tapped at the pixel
+     * center, the half-open clip test with the black outside, the span
+     * clamp, and RgbScale's bilinear tap order. A silent edit of either
+     * twin surfaces here (the CPU side is pinned by CanvasCompositorTest).
+     */
+    private fun canvasTransformProblems(s: String, out: MutableList<String>) {
+        val required = listOf(
+            "uniform highp sampler2D uSrc;" to "the clip's developed frame on unit 1",
+            "uniform ivec2 uCanvasSize;" to "the render target's size (the discard guard)",
+            "uniform mat3 uM;" to "canvasToSource, uploaded row-major with transpose=GL_TRUE",
+            "uniform vec4 uClip;" to "the placement's sourceClip (buffer px)",
+            "uniform ivec4 uSpan;" to "the clip's inclusive pixel span (the bilinear clamp)",
+            "out vec4 oCol;" to "the single color output",
+            "vec3 p = uM * vec3(gl_FragCoord.xy, 1.0);" to
+                "the pixel-center tap (gl_FragCoord.xy = x + 0.5, y + 0.5)",
+            "p.x < uClip.x || p.x >= uClip.z || p.y < uClip.y || p.y >= uClip.w" to
+                "the half-open clip test (CanvasCompositor's sx < left || sx >= right)",
+            "oCol = vec4(0.0, 0.0, 0.0, 1.0);" to "opaque black outside the clip",
+            "float fx = clamp(p.x - 0.5, float(uSpan.x), float(uSpan.z));" to
+                "the x span clamp over pixel centers",
+            "float fy = clamp(p.y - 0.5, float(uSpan.y), float(uSpan.w));" to
+                "the y span clamp over pixel centers",
+            "int x1 = x0 + 1 <= uSpan.z ? x0 + 1 : x0;" to "the x edge clamp",
+            "int y1 = y0 + 1 <= uSpan.w ? y0 + 1 : y0;" to "the y edge clamp",
+            "vec3 top = p00 + (p01 - p00) * ax;" to "the top-row lerp",
+            "vec3 bot = p10 + (p11 - p10) * ax;" to "the bottom-row lerp",
+            "oCol = vec4(top + (bot - top) * ay, 1.0);" to "the vertical lerp, alpha 1",
+        )
+        for ((text, why) in required) {
+            if (!s.contains(text)) out += "missing `$text` ($why)"
+        }
+    }
+
+    /**
+     * FILM_STAGE's contract (WP 6.3) — rawedit::filmPixelDwg / FilmLut3D.sample as a GLSL pass: the pack's
+     * DI shaper constants, the axis clamp, texelFetch-only tetrahedral taps, exp2 AFTER the interpolation,
+     * the pre-shaper exposure gain, the DI strength mix. The numeric agreement is FilmStageShaderTest's
+     * transcription against FilmLut3D.sample.
+     */
+    private fun filmStageProblems(s: String, out: MutableList<String>) {
+        val required = listOf(
+            "uniform highp sampler3D uFilmLut;" to "the film table, a 3D texture",
+            "uniform int uFilmSize;" to "the table size N",
+            "uniform float uFilmGain;" to "exp2(exposure), host-computed",
+            "uniform float uFilmStrength;" to "the DI mix",
+            "uniform mat3 uToDwg;" to "709 -> DWG (row-major)",
+            "uniform mat3 uFromDwg;" to "DWG -> 709 (row-major)",
+            "out vec4 oCol;" to "the single color output",
+            "x <= 0.00262409 ? x * 10.44426855 : (log2(x + 0.0075) + 7.0) * 0.07329248" to "the DI shaper (FilmShaper)",
+            "c <= 0.02740668 ? c / 10.44426855 : exp2(c / 0.07329248 - 7.0) - 0.0075" to "the DI shaper's inverse",
+            "return min(int(c * float(uFilmSize - 1)), uFilmSize - 2);" to "the axis index clamp",
+            "return texelFetch(uFilmLut, p, 0).rgb;" to "texelFetch taps (no hardware filtering)",
+            "w.x * filmNode(i) + w.y * filmNode(i + a) + w.z * filmNode(i + m) + w.w * filmNode(i + ivec3(1))" to
+                "the four tetrahedral taps",
+            "return uFilmLog2 ? exp2(v) : v;" to "the value decode AFTER the interpolation",
+            "vec3 print = filmLookup(dwg * uFilmGain);" to "the exposure before the shaper",
+            "vec3 mixed = a + (b - a) * uFilmStrength;" to "the strength mix in DI",
+        )
+        for ((text, why) in required) {
+            if (!s.contains(text)) out += "missing `$text` ($why)"
+        }
+        if (s.contains("texture(uFilmLut")) out += "the film table must be tapped with texelFetch (tetrahedral), never texture()"
+    }
+
+    private fun requireAll(s: String, out: MutableList<String>, required: List<Pair<String, String>>) {
+        for ((text, why) in required) {
+            if (!s.contains(text)) out += "missing `$text` ($why)"
+        }
+    }
+
+    /**
+     * WP 1.2 layered compositor contracts (app/src/main/cpp/gles/CompositorShaders.h). The uniform names
+     * are TimelineCompositor.cpp's glGetUniformLocation lookups; the math lines are the ones the CPU twin
+     * LayerCompositorRef mirrors. The DI constants are Color.cpp's pinned set (CompositorShadersTest also
+     * asserts them against the C++ sources).
+     */
+    private val COMPOSITOR_DI_CONTRACT = listOf(
+        "const float kDiA = 0.0075;" to "Color.cpp kDiA",
+        "const float kDiB = 7.0;" to "Color.cpp kDiB",
+        "const float kDiC = 0.07329248;" to "Color.cpp kDiC",
+        "const float kDiM = 10.44426855;" to "Color.cpp kDiM",
+        "const float kDiLinCut = 0.00262409;" to "Color.cpp kDiLinCut",
+        "const float kDiLogCut = 0.02740668;" to "Color.cpp kDiLogCut",
+        "const float kWorkingDiMin = -0.25;" to "ProjectStage.h kWorkingDiMin",
+        "const float kWorkingDiMax = 1.75;" to "ProjectStage.h kWorkingDiMax",
+        "return x <= kDiLinCut ? x * kDiM : kDiC * (log2(x + kDiA) + kDiB);" to "the DI encode",
+        "return c <= kDiLogCut ? c / kDiM : exp2(c / kDiC - kDiB) - kDiA;" to "the DI decode",
+    )
+
+    private val COMPOSITOR_LAYER_CONTRACT = listOf(
+        "uniform highp usampler2D uSrc;" to "the RGB16UI Working16 slot on unit 0",
+        "uniform mat3 uM;" to "canvasToSource, row-major (transpose = GL_TRUE)",
+        "uniform vec4 uClip;" to "the placement's sourceClip",
+        "uniform ivec4 uSpan;" to "the clip's inclusive pixel span",
+        "uniform int uBlack;" to "the black (null) side of an edge transition",
+        "vec3 p = uM * vec3(gl_FragCoord.xy, 1.0);" to "the pixel-center tap",
+        "p.x < uClip.x || p.x >= uClip.z || p.y < uClip.y || p.y >= uClip.w" to "the half-open clip test",
+        "oCol = vec4(0.0, 0.0, 0.0, 0.0);" to "transparent outside the clip",
+        "float fx = clamp(p.x - 0.5, float(uSpan.x), float(uSpan.z));" to "the x span clamp",
+        "float fy = clamp(p.y - 0.5, float(uSpan.y), float(uSpan.w));" to "the y span clamp",
+        "int x1 = x0 + 1 <= uSpan.z ? x0 + 1 : x0;" to "the x edge clamp",
+        "int y1 = y0 + 1 <= uSpan.w ? y0 + 1 : y0;" to "the y edge clamp",
+        "vec3 p00 = vec3(texelFetch(uSrc, ivec2(x0, y0), 0).rgb);" to "manual bilinear by texelFetch",
+        "vec3 code = top + (bot - top) * ay;" to "bilinear on the codes",
+        "vec3 di = kWorkingDiMin + code * ((kWorkingDiMax - kWorkingDiMin) / 65535.0);" to "decodeWorkingDi16",
+        "oCol = vec4(diDecode3(di), 1.0);" to "DI -> DWG linear, alpha 1",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val COMPOSITOR_TRANSITION_CONTRACT = listOf(
+        "uniform highp sampler2D uA;" to "side A on unit 0",
+        "uniform highp sampler2D uB;" to "side B on unit 1",
+        "uniform int uType;" to "the transition type",
+        "uniform float uP;" to "the eased progress",
+        "oCol = a + (b - a) * uP;" to "CROSSFADE: premultiplied linear mix",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    /**
+     * WP 2.2 transition catalog contracts (cpp/gles/TransitionShaders.h). Uniform names are
+     * TimelineCompositor::catalog's lookups; the math lines are the ones TransitionRef mirrors.
+     */
+    private val TRANSITION_COMMON_CONTRACT = listOf(
+        "uniform highp sampler2D uA;" to "side A on unit 0",
+        "uniform highp sampler2D uB;" to "side B on unit 1",
+        "uniform int uType;" to "rc::TransitionKind",
+        "uniform float uP;" to "the eased progress",
+        "uniform ivec2 uSize;" to "the canvas size",
+        "vec2 uvOf(ivec2 g) { return (vec2(g) + 0.5) / vec2(uSize); }" to "uv at pixel centers, y down",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val TRANSITION_SPACE_CONTRACT = listOf(
+        "uniform int uLogSpace;" to "MixSpace.LOG",
+        "return vec4(diEncode3(c.rgb / c.a) * c.a, c.a);" to "premultiplied DI-log codes",
+        "return vec4(diDecode3(c.rgb / c.a) * c.a, c.a);" to "back to premultiplied linear",
+    )
+
+    private val TRANSITION_BILINEAR_CONTRACT = listOf(
+        "vec4 bilin(highp sampler2D t, ivec2 size, vec2 pos) {" to "manual bilinear",
+        "vec2 f = clamp(pos - 0.5, vec2(0.0), vec2(size - 1));" to "pixel centers, edge clamp",
+    )
+
+    private val TRANSITION_MIX_CONTRACT = listOf(
+        "uniform float uIntensity;" to "DIP_WHITE / FLASH white",
+        "float wa = clamp(1.0 - 2.0 * uP, 0.0, 1.0);" to "DIP: A weight",
+        "float wb = clamp(2.0 * uP - 1.0, 0.0, 1.0);" to "DIP: B weight",
+        "o = wa * a + wb * b + (1.0 - wa - wb) * toSpace(vec4(w, w, w, 1.0));" to "DIP: the opaque black / white frame",
+        "o = min(1.0, 2.0 * (1.0 - uP)) * a + min(1.0, 2.0 * uP) * b;" to "ADDITIVE_DISSOLVE",
+        "float f = uIntensity * exp(-z * z);" to "FLASH pulse",
+        "o = a + (b - a) * uP;" to "CROSSFADE",
+        "oCol = fromSpace(o);" to "back from the mix space",
+    )
+
+    private val TRANSITION_MASK_CONTRACT = listOf(
+        "uniform float uSoft;" to "edge softness",
+        "uniform vec2 uDir;" to "the wipe direction",
+        "uniform float uAspect;" to "canvas aspect (iris)",
+        "uniform int uLumaFromB;" to "LUMA_WIPE source side",
+        "uniform int uInvert;" to "LUMA_WIPE invert",
+        "const vec3 kLumaY = vec3(0.27411851, 0.87363190, -0.14775041);" to "the DWG Y row",
+        "float s = max(uSoft, 0.0001);" to "TransitionRef.MIN_SOFTNESS",
+        "float e = uP * (1.0 + 2.0 * s) - s;" to "the edge position (p = 0 -> A, p = 1 -> B)",
+        "float r = length((uv - 0.5) * k) / length(k * 0.5);" to "iris radius (1 at the corner)",
+        "float l = clamp(diEncode(dot(kLumaY, col)), 0.0, 1.0);" to "DI-log luma",
+        "float c = dot(uv - 0.5, uDir) + 0.5;" to "wipe coordinate",
+        "oCol = fromSpace(ta + (tb - ta) * mB);" to "the masked mix",
+    )
+
+    private val TRANSITION_PUSH_CONTRACT = listOf(
+        "uniform vec2 uDir;" to "the motion direction",
+        "vec2 qa = uv - uDir * uP;" to "A's position after the push",
+        "oCol = inA ? texelFetch(uA, g, 0) : texelFetch(uB, g, 0);" to "selection over the shifted sides",
+    )
+
+    private val TRANSITION_WHIP_CONTRACT = listOf(
+        "uniform float uQ;" to "EASE_IN_OUT(p)",
+        "uniform float uLen;" to "the blur length",
+        "for (int j = 0; j < 24; ++j) {" to "24 fixed taps",
+        "float t = (float(j) + 0.5) / 24.0 - 0.5;" to "tap positions",
+        "oCol = acc / 24.0;" to "equal weights",
+    )
+
+    private val TRANSITION_BLUR_DOWN_CONTRACT = listOf(
+        "uniform highp sampler2D uSrc;" to "the finer level",
+        "uniform vec2 uRatio;" to "source / level size",
+        "oCol = e * 0.125 + (a + cc + gg + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;" to
+            "the 13-tap weights (TransitionRef.BLUR_DOWN_TAPS)",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val TRANSITION_BLUR_RESOLVE_CONTRACT = listOf(
+        "uniform highp sampler2D uL0;" to "level floor(L)",
+        "uniform highp sampler2D uL1;" to "the next level",
+        "uniform float uW;" to "frac(L)",
+        "oCol = x0 + (x1 - x0) * uW;" to "linear blend between levels",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val COMPOSITOR_BLEND_CONTRACT = listOf(
+        "uniform highp sampler2D uLayer;" to "the layer on unit 0",
+        "uniform highp sampler2D uBackdrop;" to "the accumulation on unit 1",
+        "uniform float uOpacity;" to "the layer opacity",
+        "uniform int uMode;" to "rc::BlendMode",
+        "const vec3 kDwgY = vec3(0.27411851, 0.87363190, -0.14775041);" to "Luminosity (DWG): Color.cpp kMDwgToXyz Y row",
+        "oCol = vec4(cs + (1.0 - as) * b.rgb, as + (1.0 - as) * b.a);" to "Normal: premultiplied source-over",
+        "mixed = bc + sc;" to "Add in scene linear",
+        "vec3 lb = clamp(diEncode3(bc), 0.0, 1.0);" to "backdrop to DI-log 0..1",
+        "vec3 ls = clamp(diEncode3(sc), 0.0, 1.0);" to "source to DI-log 0..1",
+        "mixed = diDecode3(blendLog(uMode, lb, ls));" to "di-log-v1 artistic blend",
+        "vec3 co = (1.0 - as) * b.rgb + as * (1.0 - b.a) * sc + as * b.a * mixed;" to "the W3C general compositing",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    private val COMPOSITOR_STORE_CONTRACT = listOf(
+        "uniform highp sampler2D uAccum;" to "the accumulation on unit 0",
+        "uniform ivec2 uSize;" to "the canvas size",
+        "layout(std430, binding = 0) writeonly buffer OutBuf { uint px[]; };" to "the SSBO the C++ maps (binding 0)",
+        "float c = (di - kWorkingDiMin) / (kWorkingDiMax - kWorkingDiMin) * 65535.0 + 0.5;" to "encodeWorkingDi16",
+        "px[base + 0] = workingCode(di.r) | (workingCode(di.g) << 16);" to "r | g << 16",
+        "px[base + 1] = workingCode(di.b);" to "b",
+        "out vec4 oCol;" to "the throwaway color output",
+    )
+
+    /**
+     * FILM_GRAIN's contract (WP 6.4) — rawedit::filmGrainPixel bit-exact in its uint hash: lowbias32, the
+     * lattice mix, the 24-bit value, smoothstep value noise, frame-normalized coordinates (resolution free),
+     * the cell attenuation, the log2-domain multiply. Numbers: FilmSpatialShaderTest (shared C++ vector).
+     */
+    private val FILM_GRAIN_CONTRACT = listOf(
+        "uniform highp sampler2D uSrc;" to "the print, linear Rec.709",
+        "uniform uint uSeed;" to "filmSeed",
+        "uniform uint uFrame;" to "the project output frame",
+        "uniform float uCells;" to "grain cells across the frame width",
+        "x *= 0x7feb352du;" to "lowbias32 multiplier 1",
+        "x *= 0x846ca68bu;" to "lowbias32 multiplier 2",
+        "uint(ix) * 0x8da6b343u + uint(iy) * 0xd8163841u" to "the lattice mix",
+        "float(h >> 8u) * (2.0 / 16777216.0) - 1.0" to "the 24-bit lattice value",
+        "grainHash(uSeed ^ grainHash(uFrame * 4u + channel))" to "seed + frame + channel",
+        "vec2 g = (vec2(px) + 0.5) / w * uCells;" to "frame-normalized coordinates",
+        "float atten = min(1.0, w / uCells);" to "sub-pixel grain attenuation",
+        "rgb * exp2(n * amp)" to "the log2 (density) domain",
+        "out vec4 oCol;" to "the single color output",
+    )
+
+    /** FILM_BLUR's contract (WP 6.4) — FilmStage gaussian(): one axis, normalized taps, clamp to edge. */
+    private val FILM_BLUR_CONTRACT = listOf(
+        "uniform highp sampler2D uSrc;" to "the pyramid level",
+        "uniform ivec2 uAxis;" to "(1,0) then (0,1)",
+        "uniform float uSigma;" to "sigma in level pixels",
+        "float k = exp(-0.5 * float(i * i) / (uSigma * uSigma));" to "the Gaussian tap",
+        "ivec2 q = clamp(p + uAxis * i, ivec2(0), uSize - 1);" to "clamp to edge",
+        "oCol = acc / sum;" to "normalized taps",
+    )
+
     private fun warpProblems(s: String, out: MutableList<String>) {
         if (!s.contains("uniform highp sampler2D uSrc;")) {
             out += "missing `uniform highp sampler2D uSrc;` (the session " +

@@ -113,6 +113,7 @@ import com.ritim.ritimcraw.data.LibrarySortKey
 import com.ritim.ritimcraw.data.LibraryViewMode
 import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.SourceKind
+import com.ritim.ritimcraw.data.SourceKindRules
 import com.ritim.ritimcraw.data.VideoTree
 import com.ritim.ritimcraw.data.ThumbnailRules
 import com.ritim.ritimcraw.ui.components.Add
@@ -135,11 +136,29 @@ import kotlinx.coroutines.withContext
 /** Library filter chips (DESIGN.md Library). */
 enum class LibraryFilter(val labelRes: Int) {
     ALL(R.string.library_filter_all),
+    // WP 2.2: the kind filter the owner named (All / Video / Audio / Image),
+    // with the two video sub-kinds kept after Video. The always-empty
+    // DNG / Mi-Log / Photos placeholders of QA-26 are gone: Image is the
+    // real photo filter now, DNG and Mi-Log import as video kinds.
+    VIDEO(R.string.library_filter_video),
     MCRAW(R.string.library_filter_mcraw),
-    DNG(R.string.library_filter_dng),
-    MILOG(R.string.library_filter_milog),
     ENCODED(R.string.library_filter_encoded),
-    PHOTOS(R.string.library_filter_photos),
+    AUDIO(R.string.library_filter_audio),
+    IMAGE(R.string.library_filter_image),
+    ;
+
+    /**
+     * Pure: does [s] show under this filter? Exhaustive over the kinds; an
+     * UNKNOWN (newer build's) source shows only under ALL.
+     */
+    fun matches(s: MediaSource): Boolean = when (this) {
+        ALL -> true
+        VIDEO -> SourceKindRules.isVideo(s.kind)
+        MCRAW -> s.kind == SourceKind.MCRAW
+        ENCODED -> s.kind == SourceKind.ENCODED
+        AUDIO -> s.kind == SourceKind.AUDIO
+        IMAGE -> s.kind == SourceKind.IMAGE
+    }
 }
 
 /*
@@ -265,6 +284,8 @@ fun LibraryScreen(
     // browser's ONE end-of-batch message.
     onImportFromFolder: (uri: String, kind: SourceKind, editedName: String?) -> Result<MediaSource> = { _, _, _ -> Result.failure(UnsupportedOperationException()) },
     onImportManyFromFolder: (docs: List<VideoTree.VideoDocument>) -> BulkImportOutcome = { BulkImportOutcome(0, it.size, null) },
+    // WP 7.6: the toolbar's "DNG sequence (folder)" entry (null = hidden).
+    onImportDngSequence: (() -> Unit)? = null,
     // Pre-import first-frame previews (owner request 2026-11-15): the
     // browser's cells read the document-keyed folder namespace through
     // [folderPreviewAt] and generate a missing one through
@@ -357,6 +378,7 @@ fun LibraryScreen(
             onRenameClip = onRenameClip,
             onImportFromFolder = onImportFromFolder,
             onImportManyFromFolder = onImportManyFromFolder,
+            onImportDngSequence = onImportDngSequence,
             folderPreviewAt = folderPreviewAt,
             onGenerateFolderPreview = onGenerateFolderPreview,
             onDeleteFromDisk = onDeleteFromDisk,
@@ -399,6 +421,7 @@ private fun LibraryScreenContent(
     onRenameClip: (id: String, name: String) -> Boolean,
     onImportFromFolder: (uri: String, kind: SourceKind, editedName: String?) -> Result<MediaSource>,
     onImportManyFromFolder: (docs: List<VideoTree.VideoDocument>) -> BulkImportOutcome,
+    onImportDngSequence: (() -> Unit)?,
     folderPreviewAt: (uri: String) -> String?,
     onGenerateFolderPreview: suspend (uri: String, displayName: String) -> Unit,
     onDeleteFromDisk: (targets: List<FolderDeleteTarget>) -> FolderDeleteOutcome,
@@ -483,6 +506,22 @@ private fun LibraryScreenContent(
     // refreshed mid-flight (refresh pass landed) is never stale.
     var relinkTargetId by rememberSaveable { mutableStateOf<String?>(null) }
 
+    // WP 2.2: the source whose info sheet is open (an AUDIO / IMAGE /
+    // UNKNOWN row's tap — the color editor is for video only). The id,
+    // resolved against the CURRENT list, so a removed row closes it.
+    var infoSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val openSource: (String) -> Unit = { id ->
+        val source = sources.firstOrNull { it.id == id }
+        if (source != null && !SourceKindRules.opensEditor(source.kind)) {
+            infoSourceId = id
+        } else {
+            onOpenClip(id)
+        }
+    }
+    sources.firstOrNull { it.id == infoSourceId }?.let { info ->
+        SourceInfoSheet(source = info, onDismiss = { infoSourceId = null })
+    }
+
     // E6 (owner finding 2026-11-11): the system back gesture/button while
     // rows are selected must CLOSE SELECTION, not the app. Enabled
     // exactly while selection mode is active (the pure
@@ -492,22 +531,9 @@ private fun LibraryScreenContent(
         selectedIds = LibrarySelection.onBack(selectedIds)
     }
 
-    // SAF picker: ACTION_OPEN_DOCUMENT with a persistable read grant.
-    val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult // user backed out
-        try {
-            // Persistable permission: the clip stays readable across reboots.
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        } catch (e: SecurityException) {
-            // Non-fatal: the collection refresh will surface a lost row if this
-            // grant really is required; the import attempt still runs.
-        }
-        val result = runCatching { onImport(uri.toString()) }
+    // The picked-file import proper (the pre-WP 2.2 picker body, unchanged).
+    fun runPickedImport(uriString: String) {
+        val result = runCatching { onImport(uriString) }
             .getOrElse { e -> Result.failure(e) }
         // Success is NOT announced here: the caller (AppNav) fires the
         // system toast AFTER the gyro auto-match resolves, so the ONE
@@ -527,6 +553,36 @@ private fun LibraryScreenContent(
         }
     }
 
+    // SAF picker: ACTION_OPEN_DOCUMENT with a persistable read grant.
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult // user backed out
+        try {
+            // Persistable permission: the clip stays readable across reboots.
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (e: SecurityException) {
+            // Non-fatal: the collection refresh will surface a lost row if this
+            // grant really is required; the import attempt still runs.
+        }
+        // WP 2.2: the byte gate runs first, off the main thread — bytes that
+        // prove audio run the WP 4.7 probe and its advice accepts or refuses
+        // (the refusal's own message, en + tr); a name that claims audio /
+        // an image over bytes that are neither is refused as damaged. Every
+        // other file continues into the unchanged import below.
+        scope.launch {
+            val verdict = SourceImportRunner.gate(context, uri.toString())
+            val rejection = AudioImportText.rejectionRes(verdict)
+            if (rejection != null) {
+                snackbarHostState.showSnackbar(context.getString(rejection))
+                return@launch
+            }
+            runPickedImport(uri.toString())
+        }
+    }
     // Re-link picker (spec IN-16): same ACTION_OPEN_DOCUMENT contract as
     // the import picker (persistable read grant on the pick), but the
     // result goes through the caller's fingerprint-checked relink instead
@@ -729,7 +785,10 @@ private fun LibraryScreenContent(
                     onClose = { selectedIds = emptySet() },
                     onRename = { renameOpen = true },
                     onCreateProxy = {
-                        onCreateProxy(selection.toList())
+                        // WP 2.2: only video sources can have a proxy.
+                        onCreateProxy(
+                            sources.filter { it.id in selection && SourceKindRules.canProxy(it.kind) }.map { it.id },
+                        )
                         selectedIds = emptySet()
                     },
                     onDeleteProxy = {
@@ -757,6 +816,7 @@ private fun LibraryScreenContent(
                         FolderFlow.browserTree(rememberedFolder)?.let { folderUri = it }
                             ?: folderPicker.launch(null)
                     },
+                    onImportDngSequence = onImportDngSequence,
                 )
             }
         }
@@ -876,7 +936,7 @@ private fun LibraryScreenContent(
                                         onToggleSelected = { id ->
                                             selectedIds = LibrarySelection.toggle(selectedIds, id)
                                         },
-                                        onOpen = onOpenClip,
+                                        onOpen = openSource,
                                         onRelink = { id ->
                                             relinkTargetId = id
                                             relinkPicker.launch(arrayOf("*/*"))
@@ -928,7 +988,7 @@ private fun LibraryScreenContent(
                                     onToggleSelected = {
                                         selectedIds = LibrarySelection.toggle(selectedIds, source.id)
                                     },
-                                    onOpen = { onOpenClip(source.id) },
+                                    onOpen = { openSource(source.id) },
                                     onRelink = {
                                         relinkTargetId = source.id
                                         relinkPicker.launch(arrayOf("*/*"))
@@ -1181,6 +1241,7 @@ private fun LibraryToolbar(
     onViewModeToggle: (LibraryViewMode) -> Unit,
     onImport: () -> Unit,
     onOpenFolder: () -> Unit,
+    onImportDngSequence: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -1265,6 +1326,16 @@ private fun LibraryToolbar(
                 contentDescription = stringResource(R.string.library_import_folder),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        // WP 7.6: DNG / CinemaDNG sequence from a folder.
+        if (onImportDngSequence != null) {
+            IconButton(onClick = onImportDngSequence) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_raw_clip),
+                    contentDescription = stringResource(R.string.library_import_dng_sequence),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -1537,14 +1608,7 @@ private fun sortKeyOptions(): List<Pair<LibrarySortKey, Int>> = listOf(
     LibrarySortKey.RESOLUTION to R.string.sort_resolution,
 )
 
-private fun matches(filter: LibraryFilter, s: MediaSource): Boolean = when (filter) {
-    LibraryFilter.ALL -> true
-    LibraryFilter.MCRAW -> s.kind == SourceKind.MCRAW
-    LibraryFilter.ENCODED -> s.kind == SourceKind.ENCODED
-    // DNG / Mi-Log / Photos kinds land with their importers (sprint 2+);
-    // the chips exist now so the filter set is final (QA-26).
-    LibraryFilter.DNG, LibraryFilter.MILOG, LibraryFilter.PHOTOS -> false
-}
+private fun matches(filter: LibraryFilter, s: MediaSource): Boolean = filter.matches(s)
 
 @Composable
 private fun LibraryRow(
@@ -1639,15 +1703,17 @@ private fun LibraryRow(
         supportingFallback = {
             // The kind line degrades gracefully until the generation pass
             // probes the clip (never a faked metadata line).
+            // WP 2.2: one line per kind (audio / image / unsupported too).
             Text(
-                stringResource(
-                    if (source.kind == SourceKind.MCRAW) R.string.library_row_kind_mcraw
-                    else R.string.library_row_kind_encoded
-                ),
+                sourceKindText(source.kind),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
+        // WP 2.2: the kind's own placeholder plate (audio glyph — a real
+        // waveform is WP 4.5's —, image glyph until the icon lands,
+        // warning for an unsupported kind).
+        placeholder = { SourceKindGlyph(source.kind) },
         // Healthy rows keep the trailing slot EMPTY (the proxy status and
         // the degraded action both ride the text block's last line, their
         // own corner — see accessActionText above).
@@ -1855,8 +1921,9 @@ private fun LibraryGridCell(
                     )
                 } else {
                     // TL-I1: the quiet video-glyph plate until the first
-                    // frame lands (a fresh import), not a bare gap.
-                    ClipPlaceholderGlyph()
+                    // frame lands (a fresh import), not a bare gap; WP 2.2:
+                    // the kind's own plate for audio / image / unsupported.
+                    SourceKindGlyph(source.kind)
                 }
             // Duration badge (the spec's own): the recorded span when the
             // record carries one (the pure durationText rule — null

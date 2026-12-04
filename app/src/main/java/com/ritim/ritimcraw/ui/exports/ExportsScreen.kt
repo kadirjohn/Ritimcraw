@@ -870,7 +870,12 @@ private fun ExportJobCard(
                             R.string.exports_format_cinema_dng
                         } else when (job.target) {
                             Target.DNG -> R.string.exports_format_dng
-                            Target.PHOTO -> R.string.exports_format_photo
+                            Target.PHOTO -> when (job.still?.format) {
+                                com.ritim.ritimcraw.export.StillFormat.JPEG -> R.string.exports_format_jpeg
+                                com.ritim.ritimcraw.export.StillFormat.ULTRA_HDR -> R.string.exports_format_ultra_hdr
+                                com.ritim.ritimcraw.export.StillFormat.AVIF -> R.string.exports_format_avif
+                                null -> R.string.exports_format_photo
+                            }
                             Target.MP4 -> R.string.exports_format_mp4
                             Target.LINEAR -> R.string.exports_format_dng_linear
                         }
@@ -980,7 +985,12 @@ private fun DoneJobCard(
                                     R.string.exports_format_cinema_dng
                                 } else when (job.target) {
                                     Target.DNG -> R.string.exports_format_dng
-                                    Target.PHOTO -> R.string.exports_format_photo
+                                    Target.PHOTO -> when (job.still?.format) {
+                                        com.ritim.ritimcraw.export.StillFormat.JPEG -> R.string.exports_format_jpeg
+                                        com.ritim.ritimcraw.export.StillFormat.ULTRA_HDR -> R.string.exports_format_ultra_hdr
+                                        com.ritim.ritimcraw.export.StillFormat.AVIF -> R.string.exports_format_avif
+                                        null -> R.string.exports_format_photo
+                                    }
                                     Target.MP4 -> R.string.exports_format_mp4
                                     Target.LINEAR -> R.string.exports_format_dng_linear
                                 }
@@ -1156,6 +1166,22 @@ private fun ExportReportBlock(r: ExportReport) {
                 )
             }
         }
+        // WP 11.3: the ML quality mode's backend + delegated ops, or why it left frames as they were.
+        if (r.mlBackend != null || r.mlNote != null) {
+            val ops = if (r.mlDelegatedOps != null && r.mlTotalOps != null) "${r.mlDelegatedOps}/${r.mlTotalOps}" else "?"
+            Text(
+                buildString {
+                    if (r.mlBackend != null) append(stringResource(R.string.exports_report_ml, r.mlBackend.uppercase(), ops))
+                    if (r.mlNote != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(stringResource(R.string.exports_report_ml_note, r.mlNote))
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        r.stageTimings?.takeIf { it.frames > 0 }?.let { ExportStageLines(it, r.fps) } // (WP 13.2)
     }
 }
 
@@ -1365,4 +1391,36 @@ private fun SelectionCheckbox(checked: Boolean, onToggleSelected: () -> Unit) {
         onCheckedChange = { onToggleSelected() },
         modifier = Modifier.padding(end = 8.dp),
     )
+}
+
+/**
+ * (WP 13.2) The frame loop's stage times: the mean frame, ms per stage, the upload + readback share
+ * (the WP 13.3 zero-copy decision) and the frames written black.
+ */
+@Composable
+private fun ExportStageLines(t: com.ritim.ritimcraw.export.ExportStageTimings, fps: Double) {
+    val f = com.ritim.ritimcraw.export.ExportStageTimings
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall.merge(Tnum)
+    Column {
+        Text(
+            stringResource(R.string.exports_report_frame_time, f.ms1(t.frameMs), t.stageList()),
+            style = small, color = muted,
+        )
+        val ur = t.uploadReadbackMs
+        val share = t.uploadReadbackShare
+        val budget = t.budgetShare(fps)
+        if (ur != null && share != null && budget != null) {
+            Text(
+                stringResource(
+                    R.string.exports_report_upload_share,
+                    f.ms1(ur), f.pct(share), f.pct(budget), f.ms1(1000.0 / fps),
+                ),
+                style = small, color = muted,
+            )
+        }
+        if (t.dropped > 0) {
+            Text(stringResource(R.string.exports_report_dropped, t.dropped), style = small, color = muted)
+        }
+    }
 }

@@ -191,6 +191,14 @@ class MetadataExtractor {
     ): MetadataRecord = when (kind) {
         SourceKind.MCRAW -> mcraw(sourceId, fdProvider)
         SourceKind.ENCODED -> encoded(sourceId, fdProvider)
+        // WP 7.6: the sequence's index fd opens natively — the RAW probe,
+        // the record keeping its own kind.
+        SourceKind.DNG_SEQUENCE -> mcraw(sourceId, fdProvider).copy(kind = SourceKind.DNG_SEQUENCE)
+        // WP 2.2: the video probes never open an audio / image / unknown
+        // source; their facts live on the source record itself
+        // (docs/SOURCE_KINDS.md). The honest all-UNKNOWN record keeps the kind.
+        SourceKind.AUDIO, SourceKind.IMAGE, SourceKind.UNKNOWN ->
+            MetadataBuilder.notVideo(sourceId, kind)
     }
 
     // ---- helpers ----

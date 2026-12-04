@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.engine.mask
 
 import com.ritim.ritimcraw.data.GradeK
+import com.ritim.ritimcraw.data.JsonWire
 import com.ritim.ritimcraw.data.RotationState
 import kotlin.math.cos
 import kotlin.math.sin
@@ -838,19 +839,7 @@ private fun keyFloat(v: Float): String = if (v == 0f) "0" else v.toString()
 /** Kotlin Float.toString always carries a '.' or 'E'; keep as-is. */
 private fun numJson(v: Float): String = v.toString()
 
-private fun quoteJson(s: String): String {
-    val sb = StringBuilder(s.length + 2)
-    sb.append('"')
-    for (c in s) {
-        when (c) {
-            '"' -> sb.append("\\\"")
-            '\\' -> sb.append("\\\\")
-            else -> sb.append(c)
-        }
-    }
-    sb.append('"')
-    return sb.toString()
-}
+private fun quoteJson(s: String): String = JsonWire.quote(s)
 
 /**
  * Minimal JSON parser (the GradeStore JsonParser style, kept private

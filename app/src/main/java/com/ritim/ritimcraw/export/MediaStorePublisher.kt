@@ -38,7 +38,7 @@ internal class MediaStorePublisher(
         // <sourceId>-<target> name otherwise. A collision in MediaStore is
         // auto-uniquified by the platform; the open path goes through the
         // row's own URI, so a suffix never misroutes it.
-        val placement = MediaPublish.placement(job.sourceId, job.target, job.outputName)
+        val placement = MediaPublish.placement(job.sourceId, job.target, job.fileName)
         val collection = when (placement.collection) {
             MediaPublish.Collection.VIDEO ->
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI

@@ -92,6 +92,7 @@ internal class EncodedMp4Session(
     private var nextHandle = 1L
     private val sessions = HashMap<Long, Open>()
     private var lastMessage: String? = null
+    private var lastOpenErrorCode = 0
     private var pathLogged = false
 
     /** A7: one honest line the first time a frame takes the striped CPU oracle. */
@@ -101,8 +102,11 @@ internal class EncodedMp4Session(
     var lastColor: EncodedColorSpec? = null
         private set
 
+    override fun openErrorCode(): Int = lastOpenErrorCode
+
     override fun open(fd: Int): Mp4SessionInfo? {
         lastMessage = null
+        lastOpenErrorCode = 0
         val source = newSource()
         return try {
             val info = source.open(dupFd(fd))
@@ -114,6 +118,7 @@ internal class EncodedMp4Session(
             Mp4SessionInfo(handle, info.frameCount, info.width, info.height, 0, info.orientationDeg)
         } catch (e: Throwable) {
             lastMessage = e.message ?: e.javaClass.simpleName
+            lastOpenErrorCode = (e as? com.ritim.ritimcraw.engine.EncodedDecoderOpenException)?.errorCode ?: 0
             null
         }
     }

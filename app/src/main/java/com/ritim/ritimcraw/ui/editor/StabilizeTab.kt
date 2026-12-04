@@ -336,9 +336,11 @@ fun StabilizeImageEngineBody(
     onDragActiveChange: (Boolean) -> Unit = {},
     onToggleChange: (GradeK) -> Unit = {},
     onReset: (GradeK) -> Unit = {},
+    // WP 5.4: the Frame panel forwards its modifier to the body it shows.
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),

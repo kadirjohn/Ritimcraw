@@ -22,6 +22,7 @@
 #include <mutex>
 #include <new>
 #include <map>
+#include <unordered_map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -38,6 +39,8 @@
 #include <rawedit/ImageStab.h>
 #include <rawedit/Lut.h>
 #include <rawedit/OpenDrt.h>
+#include <rawedit/FilmStage.h>
+#include <rawedit/ProjectStage.h>
 #include <rawedit/Orientation.h>
 #include <rawedit/OrientationEstimate.h>
 #include <rawedit/OpticalSync.h>
@@ -45,7 +48,10 @@
 #include <rawedit/RawStats.h>
 #include <rawedit/ScreenOrientation.h>
 #include <rawedit/Source.h>
+#include <rawedit/DngReader.h>
+#include <rawedit/DngPrefetcher.h>
 #include <rawedit/Stabilization.h>
+#include <rawedit/Stack.h>
 #include <rawedit/CubeExport.h>
 #include <thread>
 #include <unistd.h>
@@ -56,6 +62,7 @@
 #include <rawedit/Warp.h>
 #include <rawedit/Yuv.h>
 
+#include "gles/DcpRegistry.h"
 #include "gles/GlesDevelopSession.h"
 #include "gles/GradeParcel.h"
 #include "gles/GlesPipeline.h"
@@ -2255,6 +2262,171 @@ std::unique_ptr<gles::DevelopSession> gDevelopSessions[kMaxDevelopSessions];
 constexpr int kMaxPreviewSessions = 4;
 std::unique_ptr<gles::PreviewSession> gPreviewSessions[kMaxPreviewSessions];
 
+// DNG sequence frame provider (feature-expansion WP 7.3) ---------------------
+//
+// rawedit::FrameFileProvider over the Kotlin DngSequenceFdProvider: openFrame(i)
+// calls back into Kotlin (ContentResolver.openFileDescriptor(uri, "r").detachFd()),
+// which hands over ownership of a fresh fd (the Source closes it), or -1 when
+// the document is gone. Frame numbers are copied at open. The callback may run
+// on any thread (the engine thread today, the WP 7.4 prefetch IO threads
+// later): it attaches when needed. The provider object is held by a global ref
+// released in the destructor (thread-attached, the DrtListenerRef rule).
+class JniFrameFileProvider final : public rawedit::FrameFileProvider {
+public:
+    JniFrameFileProvider(JavaVM* vm, jobject provider, jmethodID openFrame,
+                         std::vector<int64_t> frameNumbers)
+        : vm_(vm), provider_(provider), openFrame_(openFrame),
+          frameNumbers_(std::move(frameNumbers)) {}
+
+    ~JniFrameFileProvider() override {
+        withEnv([this](JNIEnv* env) { env->DeleteGlobalRef(provider_); });
+    }
+
+    size_t count() const override { return frameNumbers_.size(); }
+
+    int openFrame(size_t i) override {
+        if (i >= frameNumbers_.size()) return -1;
+        int fd = -1;
+        withEnv([&](JNIEnv* env) {
+            fd = env->CallIntMethod(provider_, openFrame_, static_cast<jint>(i));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                fd = -1;
+            }
+        });
+        return fd < 0 ? -1 : fd;
+    }
+
+    int64_t frameNumber(size_t i) const override {
+        return i < frameNumbers_.size() ? frameNumbers_[i] : -1;
+    }
+
+private:
+    template <typename F>
+    void withEnv(F&& f) const {
+        JNIEnv* env = nullptr;
+        bool attached = false;
+        if (vm_->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            if (vm_->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+            attached = true;
+        }
+        f(env);
+        if (attached) vm_->DetachCurrentThread();
+    }
+
+    JavaVM* vm_;
+    jobject provider_;
+    jmethodID openFrame_;
+    std::vector<int64_t> frameNumbers_;
+};
+
+// WP 7.3 / 7.6: a DNG sequence Source over a Kotlin DngSequenceFdProvider.
+// Shared by nativeOpenDngSequence and the index-fd route (openClipFd).
+rawedit::Result<std::unique_ptr<rawedit::Source>> openDngFromProvider(
+        JNIEnv* env, jobject provider, jlongArray frameNumbers, jdouble fps,
+        jint gapPolicy, jintArray slotToFile, jlong prefetchBudget) {
+    using R = rawedit::Result<std::unique_ptr<rawedit::Source>>;
+    if (provider == nullptr || frameNumbers == nullptr) {
+        return R::fail(rawedit::ErrorCode::BadHeader, "no frames (recovery: re-index the folder)");
+    }
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) return R::fail(rawedit::ErrorCode::IoError, "no JavaVM");
+    jclass cls = env->GetObjectClass(provider);
+    jmethodID openFrame = env->GetMethodID(cls, "openFrame", "(I)I");
+    env->DeleteLocalRef(cls);
+    if (openFrame == nullptr) {
+        env->ExceptionClear();
+        return R::fail(rawedit::ErrorCode::Unsupported, "provider has no openFrame(int)");
+    }
+    const jsize n = env->GetArrayLength(frameNumbers);
+    std::vector<int64_t> numbers(static_cast<size_t>(n));
+    if (n > 0) {
+        env->GetLongArrayRegion(frameNumbers, 0, n, reinterpret_cast<jlong*>(numbers.data()));
+    }
+    rawedit::DngSequenceSpec spec;
+    spec.fps = fps;
+    spec.gaps = gapPolicy == 1 ? rawedit::GapPolicy::Black : rawedit::GapPolicy::Hold;
+    spec.prefetchBudgetBytes = prefetchBudget > 0 ? static_cast<size_t>(prefetchBudget) : 0;
+    if (slotToFile != nullptr) {
+        const jsize m = env->GetArrayLength(slotToFile);
+        spec.slotToFile.resize(static_cast<size_t>(m));
+        if (m > 0) {
+            env->GetIntArrayRegion(slotToFile, 0, m, reinterpret_cast<jint*>(spec.slotToFile.data()));
+        }
+    }
+    jobject global = env->NewGlobalRef(provider);
+    auto jniProvider = std::make_unique<JniFrameFileProvider>(vm, global, openFrame, std::move(numbers));
+    return rawedit::Source::openDngSequence(std::move(jniProvider), spec);
+}
+
+// WP 7.6: the DNG sequence clip fd. A DNG_SEQUENCE source's uri is its
+// index file (file://.../sources/<id>/dngseq.idx), so every existing
+// fd-based open (preview, sessions, export, CinemaDNG, proxy, metadata)
+// hands this bridge the INDEX fd. openClipFd recognises the index magic
+// with one pread (the fd offset is untouched; an MCRAW fd fails the magic
+// and takes Source::open exactly as before) and asks the installed Kotlin
+// DngClipOpener for the frame provider + spec.
+struct DngOpenerRef {
+    JavaVM* vm = nullptr;
+    jobject opener = nullptr;
+    jmethodID method = nullptr;
+    jfieldID provider = nullptr, frameNumbers = nullptr, fps = nullptr, gapPolicy = nullptr,
+             slotToFile = nullptr, prefetchBudget = nullptr;
+};
+DngOpenerRef gDngOpener;
+std::mutex gDngOpenerMutex;
+
+bool isDngIndexFd(int fd) {
+    char magic[4] = {};
+    const ssize_t n = ::pread(fd, magic, sizeof magic, 0);
+    return n == 4 && std::memcmp(magic, "RCDQ", 4) == 0;
+}
+
+rawedit::Result<std::unique_ptr<rawedit::Source>> openDngIndexFd(int fd, const DngOpenerRef& ref) {
+    using R = rawedit::Result<std::unique_ptr<rawedit::Source>>;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (ref.vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (ref.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            return R::fail(rawedit::ErrorCode::IoError, "DNG sequence: no JNI thread");
+        }
+        attached = true;
+    }
+    R result = R::fail(rawedit::ErrorCode::BadHeader,
+                       "DNG sequence index unreadable (recovery: re-import the folder)");
+    jobject req = env->CallObjectMethod(ref.opener, ref.method, static_cast<jint>(fd));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        req = nullptr;
+    }
+    if (req != nullptr) {
+        jobject provider = env->GetObjectField(req, ref.provider);
+        auto numbers = static_cast<jlongArray>(env->GetObjectField(req, ref.frameNumbers));
+        auto slots = static_cast<jintArray>(env->GetObjectField(req, ref.slotToFile));
+        result = openDngFromProvider(env, provider, numbers, env->GetDoubleField(req, ref.fps),
+                                     env->GetIntField(req, ref.gapPolicy), slots,
+                                     env->GetLongField(req, ref.prefetchBudget));
+        if (provider) env->DeleteLocalRef(provider);
+        if (numbers) env->DeleteLocalRef(numbers);
+        if (slots) env->DeleteLocalRef(slots);
+        env->DeleteLocalRef(req);
+    }
+    if (attached) ref.vm->DetachCurrentThread();
+    return result;
+}
+
+// Every fd-based clip open in this bridge: a DNG sequence index fd opens the
+// sequence, anything else is Source::open (MCRAW) unchanged.
+rawedit::Result<std::unique_ptr<rawedit::Source>> openClipFd(int fd) {
+    DngOpenerRef ref;
+    {
+        std::lock_guard<std::mutex> lock(gDngOpenerMutex);
+        ref = gDngOpener;
+    }
+    if (ref.opener != nullptr && isDngIndexFd(fd)) return openDngIndexFd(fd, ref);
+    return rawedit::Source::open(fd);
+}
+
 } // namespace
 
 extern "C" {
@@ -2263,13 +2435,108 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenSource(JNIEnv*, jclass, jint fd) {
-    auto result = rawedit::Source::open(static_cast<int>(fd));
+    auto result = openClipFd(static_cast<int>(fd));
     if (!result.isOk()) {
         setError(std::string("openSource: ") + rawedit::errorName(result.code) +
                  " — " + result.detail);
         return 0;
     }
     return insertSource(std::move(*result.value));
+}
+
+// WP 7.3: opens a DNG / CinemaDNG sequence as a Source. `provider` is the
+// Kotlin DngSequenceFdProvider (int openFrame(int)); frameNumbers[i] is file
+// i's slot number; slotToFile maps timeline slots onto files (-1 = missing,
+// empty = 1:1); gapPolicy 0 = Hold, 1 = Black; prefetchBudget = the WP 7.4
+// read-ahead ring budget in bytes (0 = off). Returns the clip handle, 0 on
+// failure (detail in nativeLastError).
+JNIEXPORT jlong JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeOpenDngSequence(
+        JNIEnv* env, jclass, jobject provider, jlongArray frameNumbers, jdouble fps,
+        jint gapPolicy, jintArray slotToFile, jlong prefetchBudget) {
+    auto result = openDngFromProvider(env, provider, frameNumbers, fps, gapPolicy, slotToFile,
+                                      prefetchBudget);
+    if (!result.isOk()) {
+        setError(std::string("openDngSequence: ") + rawedit::errorName(result.code) +
+                 " — " + result.detail);
+        return 0;
+    }
+    return insertSource(std::move(*result.value));
+}
+
+// WP 7.6: installs the Kotlin DngClipOpener (requestForIndexFd(int) ->
+// DngOpenRequest). From then on every fd-based clip open in this bridge
+// (openClipFd) recognises a DNG sequence index fd and opens the sequence.
+JNIEXPORT void JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeInstallDngOpener(
+        JNIEnv* env, jclass, jobject opener, jclass req) {
+    if (opener == nullptr || req == nullptr) return;
+    JavaVM* vm = nullptr;
+    if (env->GetJavaVM(&vm) != JNI_OK) return;
+    jclass cls = env->GetObjectClass(opener);
+    jmethodID m = env->GetMethodID(cls, "requestForIndexFd",
+                                   "(I)Lcom/ritim/ritimcraw/engine/DngOpenRequest;");
+    env->DeleteLocalRef(cls);
+    if (m == nullptr) {
+        env->ExceptionClear();
+        return;
+    }
+    DngOpenerRef ref;
+    ref.vm = vm;
+    ref.method = m;
+    ref.provider = env->GetFieldID(req, "provider", "Lcom/ritim/ritimcraw/engine/DngSequenceFdProvider;");
+    ref.frameNumbers = env->GetFieldID(req, "frameNumbers", "[J");
+    ref.fps = env->GetFieldID(req, "fps", "D");
+    ref.gapPolicy = env->GetFieldID(req, "gapPolicy", "I");
+    ref.slotToFile = env->GetFieldID(req, "slotToFile", "[I");
+    ref.prefetchBudget = env->GetFieldID(req, "prefetchBudget", "J");
+    if (!ref.provider || !ref.frameNumbers || !ref.fps || !ref.gapPolicy || !ref.slotToFile ||
+        !ref.prefetchBudget) {
+        env->ExceptionClear();
+        return;
+    }
+    ref.opener = env->NewGlobalRef(opener);
+    std::lock_guard<std::mutex> lock(gDngOpenerMutex);
+    if (gDngOpener.opener != nullptr) env->DeleteGlobalRef(gDngOpener.opener);
+    gDngOpener = ref;
+}
+
+// WP 7.3: probes one DNG frame (the indexer's first / middle / last check).
+// Does not close `fd`. Returns null on failure (detail in nativeLastError),
+// else int[24]: width, height, bitsPerSample, compression, cfa, tiled,
+// orientationDeg, warnings, activeArea x, y, w, h, hasFrameRate, frameRateNum,
+// frameRateDen, hasTimeCodes, timeCodes[0..7] (one byte per slot).
+JNIEXPORT jintArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProbeDng(JNIEnv* env, jclass, jint fd) {
+    rawedit::DngTimeTags time;
+    auto r = rawedit::probeDng(static_cast<int>(fd), nullptr, &time);
+    if (!r.isOk()) {
+        setError(std::string("probeDng: ") + rawedit::errorName(r.code) + " — " + r.detail);
+        return nullptr;
+    }
+    const rawedit::DngFrameLayout& l = *r.value;
+    jint out[24] = {
+        l.width, l.height, l.bitsPerSample, l.compression, static_cast<jint>(l.cfa),
+        l.tiled ? 1 : 0, l.orientationDeg, static_cast<jint>(l.warnings),
+        l.activeArea.x, l.activeArea.y, l.activeArea.w, l.activeArea.h,
+        time.hasFrameRate ? 1 : 0, time.frameRateNum, time.frameRateDen,
+        time.hasTimeCodes ? 1 : 0,
+    };
+    for (int k = 0; k < 8; ++k) out[16 + k] = time.timeCodes[k];
+    jintArray arr = env->NewIntArray(24);
+    if (arr == nullptr) return nullptr;
+    env->SetIntArrayRegion(arr, 0, 24, out);
+    return arr;
+}
+
+// WP 7.5: the ReelName (51081) of one DNG frame; null when absent or the
+// probe fails. Does not close `fd`.
+JNIEXPORT jstring JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProbeDngReelName(JNIEnv* env, jclass, jint fd) {
+    rawedit::DngTimeTags time;
+    auto r = rawedit::probeDng(static_cast<int>(fd), nullptr, &time);
+    if (!r.isOk() || time.reelName.empty()) return nullptr;
+    return env->NewStringUTF(time.reelName.c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -2283,6 +2550,27 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCloseSource(JNIEnv*, jclass, 
         // starts fresh) and return their memory.
         clearEntryCaches(e);
     }
+}
+
+// WP 7.4: the DNG sequence prefetch counters, long[9] = opens, openUs,
+// bytesRead, readUs, decodes, decodeUs, hits, misses, wasted; null for a
+// source without the ring (MCRAW, prefetch off) or a closed handle. Thread
+// safe (atomics + the ring's own lock): callable off the engine thread.
+JNIEXPORT jlongArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeIoStats(JNIEnv* env, jclass, jlong handle) {
+    rawedit::Source* s = sourceFor(handle);
+    if (!s) return nullptr;
+    rawedit::DngIoStats st;
+    if (!s->ioStats(st)) return nullptr;
+    const jlong v[9] = {
+        static_cast<jlong>(st.opens), static_cast<jlong>(st.openUs),
+        static_cast<jlong>(st.bytesRead), static_cast<jlong>(st.readUs),
+        static_cast<jlong>(st.decodes), static_cast<jlong>(st.decodeUs),
+        static_cast<jlong>(st.hits), static_cast<jlong>(st.misses),
+        static_cast<jlong>(st.wasted)};
+    jlongArray out = env->NewLongArray(9);
+    if (out) env->SetLongArrayRegion(out, 0, 9, v);
+    return out;
 }
 
 JNIEXPORT jint JNICALL
@@ -2536,7 +2824,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewOpen(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
-    auto result = rawedit::Source::open(static_cast<int>(fd));
+    auto result = openClipFd(static_cast<int>(fd));
     if (!result.isOk()) {
         setError(static_cast<int>(result.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(result.code) +
@@ -2607,7 +2895,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewRender(
         jfloat rawLevelsWhite, jfloat rawLevelsBlackR, jfloat rawLevelsBlackGr,
         jfloat rawLevelsBlackGb, jfloat rawLevelsBlackB,
         jfloat rawLevelsClipR, jfloat rawLevelsClipG, jfloat rawLevelsClipB,
-        jfloat highlightKneeRef) {
+        jfloat highlightKneeRef,
+        jint dcpHandle, jint dcpFlags) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -2658,22 +2947,25 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewRender(
         //      tail; the warp is a no-op without a resolved log).
         std::unique_ptr<gles::NodeChainDecoded> chain;
         if (!v2ChainFor(env, chainWire, &chain)) return nullptr;
-        return developToArgb(env, *cfa, info, meta,
-                             gradeFromKotlin(exposureEv, highlights, tempK, tint,
-                                             saturation, blackPoint, whitePoint,
-                                             shadows, midtones, contrast,
-                                             asShot, highlightReconstruction,
-                                             keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
-                                             sharpness, detail,
-                                             tonemap, lutStrength,
-                                             noiseReduction, chromaDenoise,
-                                             temporalNr == JNI_TRUE,
-                                             temporalStrength,
-                                             wheelShadowX, wheelShadowY,
-                                             wheelMidX, wheelMidY,
-                                             wheelHighX, wheelHighY,
-                                             splitShadowHue, splitHighlightHue,
-                                             splitBalance, highlightKneeRef),
+        auto dcpParams = gles::DcpRegistry::resolve(
+            dcpHandle, dcpFlags, meta, asShot == JNI_TRUE, tempK, tint);
+        rawedit::Grade cg = gradeFromKotlin(exposureEv, highlights, tempK, tint,
+                                            saturation, blackPoint, whitePoint,
+                                            shadows, midtones, contrast,
+                                            asShot, highlightReconstruction,
+                                            keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
+                                            sharpness, detail,
+                                            tonemap, lutStrength,
+                                            noiseReduction, chromaDenoise,
+                                            temporalNr == JNI_TRUE,
+                                            temporalStrength,
+                                            wheelShadowX, wheelShadowY,
+                                            wheelMidX, wheelMidY,
+                                            wheelHighX, wheelHighY,
+                                            splitShadowHue, splitHighlightHue,
+                                            splitBalance, highlightKneeRef);
+        cg.dcp = dcpParams.get();
+        return developToArgb(env, *cfa, info, meta, cg,
                              chain.get(), lut, binding, stab.input, maxDim,
                              rawLevelsFromArgs(rawLevelsWhite, rawLevelsBlackR,
                                                rawLevelsBlackGr, rawLevelsBlackGb,
@@ -2726,7 +3018,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderCached(
         jfloat rawLevelsWhite, jfloat rawLevelsBlackR, jfloat rawLevelsBlackGr,
         jfloat rawLevelsBlackGb, jfloat rawLevelsBlackB,
         jfloat rawLevelsClipR, jfloat rawLevelsClipG, jfloat rawLevelsClipB,
-        jfloat highlightKneeRef) {
+        jfloat highlightKneeRef,
+        jint dcpHandle, jint dcpFlags) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -2788,22 +3081,25 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderCached(
         //      preview tail; the warp is a no-op without a resolved log).
         std::unique_ptr<gles::NodeChainDecoded> chain;
         if (!v2ChainFor(env, chainWire, &chain)) return nullptr;
-        return developToArgb(env, *cfa, e.cachedInfo, meta,
-                             gradeFromKotlin(exposureEv, highlights, tempK, tint,
-                                             saturation, blackPoint, whitePoint,
-                                             shadows, midtones, contrast,
-                                             asShot, highlightReconstruction,
-                                             keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
-                                             sharpness, detail,
-                                             tonemap, lutStrength,
-                                             noiseReduction, chromaDenoise,
-                                             temporalNr == JNI_TRUE,
-                                             temporalStrength,
-                                             wheelShadowX, wheelShadowY,
-                                             wheelMidX, wheelMidY,
-                                             wheelHighX, wheelHighY,
-                                             splitShadowHue, splitHighlightHue,
-                                             splitBalance, highlightKneeRef),
+        auto dcpParams = gles::DcpRegistry::resolve(
+            dcpHandle, dcpFlags, meta, asShot == JNI_TRUE, tempK, tint);
+        rawedit::Grade cg = gradeFromKotlin(exposureEv, highlights, tempK, tint,
+                                            saturation, blackPoint, whitePoint,
+                                            shadows, midtones, contrast,
+                                            asShot, highlightReconstruction,
+                                            keepVignetting, highlightRecovery == JNI_TRUE, glitterSuppress == JNI_TRUE,
+                                            sharpness, detail,
+                                            tonemap, lutStrength,
+                                            noiseReduction, chromaDenoise,
+                                            temporalNr == JNI_TRUE,
+                                            temporalStrength,
+                                            wheelShadowX, wheelShadowY,
+                                            wheelMidX, wheelMidY,
+                                            wheelHighX, wheelHighY,
+                                            splitShadowHue, splitHighlightHue,
+                                            splitBalance, highlightKneeRef);
+        cg.dcp = dcpParams.get();
+        return developToArgb(env, *cfa, e.cachedInfo, meta, cg,
                              chain.get(), lut, binding, stab.input, maxDim,
                              rawLevelsFromArgs(rawLevelsWhite, rawLevelsBlackR,
                                                rawLevelsBlackGr, rawLevelsBlackGb,
@@ -3250,7 +3546,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGcsvGravityDelta(
     env->ReleaseStringUTFChars(gcsvText, chars);
     if (text.empty()) return -1;
 
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) return -1;
     std::unique_ptr<rawedit::Source> src = std::move(*opened.value);
     const int own = src->frameInfo(0).orientationDeg;
@@ -3301,7 +3597,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGyroSyncProbe(
     }
 
     // 1. Throwaway Source from the dup'd fd: frame 0's anchors + focal.
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("gyro: ") + rawedit::errorName(opened.code) +
@@ -3371,7 +3667,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeContainerIdentity(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("identity: ") + rawedit::errorName(opened.code) +
@@ -3457,6 +3753,64 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesProbe(
     return result;
 }
 
+// nativeGlesInfo (WP 0.3, DeviceCapabilityProfile): the SAME throwaway
+// probe as nativeGlesProbe (one context, read, release), returned as a
+// String[14] so the vendor/renderer/version/extension strings travel too.
+// nativeGlesProbe itself is untouched (its 6-double contract stays):
+//
+//   [0] contextOk "1"/"0"   [1] glesMajor   [2] glesMinor
+//   [3] computeOk "1"/"0"   [4] floatFboOk "1"/"0"   [5] maxTextureSize
+//   [6] GL_VENDOR   [7] GL_RENDERER   [8] GL_VERSION
+//   [9] GL_EXTENSIONS   [10] EGL_EXTENSIONS
+//   [11] GL_EXT_color_buffer_half_float "1"/"0"
+//   [12] EGL_ANDROID_get_native_client_buffer "1"/"0"
+//   [13] EGL_ANDROID_recordable "1"/"0"
+//
+// contextOk=0 is an honest report (failing EGL step in nativeLastError);
+// nullptr only on a JNI-level failure. Stateless, safe from any thread.
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesInfo(
+        JNIEnv* env, jclass) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageOpen;
+    std::string detail;
+    const gles::Capabilities caps = gles::probeCapabilities(&detail);
+    if (!caps.contextOk) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
+                 "gles info: no context at " + detail +
+                     " (recovery: the CPU render path stays the default)");
+    }
+    const auto flag = [](bool b) { return std::string(b ? "1" : "0"); };
+    const std::string values[14] = {
+        flag(caps.contextOk),
+        std::to_string(caps.glesMajor),
+        std::to_string(caps.glesMinor),
+        flag(caps.computeOk),
+        flag(caps.floatFboOk),
+        std::to_string(caps.maxTextureSize),
+        caps.vendor,
+        caps.renderer,
+        caps.version,
+        caps.extensions,
+        caps.eglExtensions,
+        flag(caps.halfFloatFboOk),
+        flag(caps.nativeClientBufferOk),
+        flag(caps.recordableOk),
+    };
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (stringClass == nullptr) return nullptr;
+    jobjectArray result = env->NewObjectArray(14, stringClass, nullptr);
+    if (result == nullptr) return nullptr;
+    for (int i = 0; i < 14; ++i) {
+        jstring js = env->NewStringUTF(values[i].c_str());
+        if (js == nullptr) return nullptr;
+        env->SetObjectArrayElement(result, i, js);
+        env->DeleteLocalRef(js);
+    }
+    return result;
+}
+
 // nativeGlesParity: opens the clip behind [fd], decodes frame 0, and runs
 // the CALLER-PROVIDED GLSL ES 3.10 compute source [computeSource] — the
 // Kotlin single source of truth (GlesShaderSources.DEMOSAIC_COMPUTE; the
@@ -3490,7 +3844,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesParity(
     const std::string source(chars);
     env->ReleaseStringUTFChars(computeSource, chars);
 
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("gles parity: ") + rawedit::errorName(opened.code) +
@@ -3635,7 +3989,7 @@ static std::optional<gles::ParityReport> fragmentParityBody(
     const std::string store(storeChars);
     env->ReleaseStringUTFChars(storeFragmentSource, storeChars);
 
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("gles fragment parity: ") + rawedit::errorName(opened.code) +
@@ -3747,7 +4101,14 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeGlesFragmentParityDiag(
 // LEGACY fast path, bit-identical; a NODES/DRT grade's chain runs
 // applyV2ChainCpu after the warp. Returns nullptr (error state set) on
 // any failure.
-jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
+// [working] (WP 5.2, docs/PROJECT_GRADE.md): false = the RGB888 door
+// above, byte-identical; true = the WORKING-FRAME door — the same develop,
+// warp and clip chain, but the output transform is SKIPPED (the chain must
+// not carry the OpenDRT output) and the frame returns as the 16-bit
+// DWG/DI working codes (rawedit/ProjectStage.h) in a jshortArray, for the
+// timeline's project stage to apply the single output transform after the
+// composite.
+jarray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                            const rawedit::Grade& grade,
                            const gles::NodeChainDecoded* chain,
                            jstring lutPath,
@@ -3755,7 +4116,9 @@ jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                            jfloat stabZoomLimit, jfloat stabFocalMm, jfloat stabTrimMs,
                            jint lutRole, jint lutInGamut, jint lutInTransfer,
                            jint lutOutGamut, jint lutOutTransfer,
-                           const rawedit::RawLevelsOverride& rawLevels) {
+                           const rawedit::RawLevelsOverride& rawLevels,
+                           bool working = false,
+                           int dcpHandle = 0, int dcpFlags = 0) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
     // 0. Resolve the stage-24 LUT first (COL-07): a parse failure fails the
@@ -3829,7 +4192,11 @@ jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
         //    parameter — an empty override keeps the stage-1 resolution
         //    bit-identical to the pre-D1 export.
         gLastErrorStage = kStageDevelop;
-        rawedit::ImageF img = rawedit::developCpu(cfa->data(), info, meta, grade,
+        auto dcpParams = gles::DcpRegistry::resolve(
+            dcpHandle, dcpFlags, meta, grade.asShot, grade.tempK, grade.tint);
+        rawedit::Grade effectiveGrade = grade;
+        effectiveGrade.dcp = dcpParams.get();
+        rawedit::ImageF img = rawedit::developCpu(cfa->data(), info, meta, effectiveGrade,
                                                   lut, binding, rawLevels);
         if (img.w == 0 || img.h == 0 || img.rgb.empty()) {
             setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
@@ -3867,6 +4234,24 @@ jbyteArray exportFrameBody(JNIEnv* env, jlong handle, jint frameIndex,
                      "develop: the v2 node chain exceeds the N1 limits "
                      "(recovery: cap the chain at 8 nodes)");
             return nullptr;
+        }
+
+        if (working) {
+            // WP 5.2: the working frame — no output transform here (the
+            // project stage applies the ONE output after the composite).
+            if (drtOutput) {
+                setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                         "develop: a working-space frame cannot carry the OpenDRT output "
+                         "(recovery: encode the clip chain with the legacy output mode)");
+                return nullptr;
+            }
+            const jsize wn = static_cast<jsize>(img.w) * static_cast<jsize>(img.h) * 3;
+            std::vector<uint16_t> codes(static_cast<size_t>(wn));
+            rawedit::packWorkingDi16(img, codes.data());
+            jshortArray warr = env->NewShortArray(wn);
+            if (warr == nullptr) return nullptr;
+            env->SetShortArrayRegion(warr, 0, wn, reinterpret_cast<const jshort*>(codes.data()));
+            return warr;
         }
 
         // 3. linearToRec709 -> clamp -> 8-bit RGB888, row-major, 3 bytes
@@ -4070,12 +4455,297 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameParcel(
     rawedit::Grade grade;
     gles::applyGradeToRawedit(decoded, &grade);
     grade.lutStrength = lutStrength;
-    return exportFrameBody(env, handle, frameIndex, grade, chain.get(),
+    return static_cast<jbyteArray>(exportFrameBody(env, handle, frameIndex, grade, chain.get(),
                            lutPath, gyroPath, stabMode, stabStrength,
                            stabZoomLimit, stabFocalMm, stabTrimMs,
                            lutRole, lutInGamut, lutInTransfer,
                            lutOutGamut, lutOutTransfer,
-                           rawLevelsFromParcel(decoded));
+                           rawLevelsFromParcel(decoded), /*working=*/false,
+                           decoded.dcpHandle, decoded.dcpFlags));
+}
+
+// WP 5.2 (docs/PROJECT_GRADE.md): the WORKING-FRAME twin of
+// nativeExportFrameParcel — same parameters, same develop / warp / clip
+// chain, NO output transform; returns the 16-bit DWG/DI working codes
+// (w * h * 3 shorts, row-major, NOT rotated). The chain wire must carry the
+// legacy output mode (the Kotlin side strips the clip's OpenDRT: the
+// project stage owns the single output). Null on failure (error state set).
+JNIEXPORT jshortArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeExportFrameWorkingParcel(
+        JNIEnv* env, jclass, jlong handle, jint frameIndex,
+        jfloatArray gradeParcel,
+        jstring lutPath, jfloat lutStrength,
+        jstring gyroPath, jint stabMode, jfloat stabStrength,
+        jfloat stabZoomLimit, jfloat stabFocalMm, jfloat stabTrimMs,
+        jint lutRole, jint lutInGamut, jint lutInTransfer,
+        jint lutOutGamut, jint lutOutTransfer,
+        jfloatArray chainWire) {
+    gles::DevelopGrade decoded;
+    std::string parcelError;
+    if (!readGradeParcel(env, gradeParcel, &decoded, &parcelError)) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageFrameRead,
+                 parcelError);
+        return nullptr;
+    }
+    std::unique_ptr<gles::NodeChainDecoded> chain;
+    if (!v2ChainFor(env, chainWire, &chain)) return nullptr;
+    rawedit::Grade grade;
+    gles::applyGradeToRawedit(decoded, &grade);
+    grade.lutStrength = lutStrength;
+    return static_cast<jshortArray>(exportFrameBody(env, handle, frameIndex, grade, chain.get(),
+                           lutPath, gyroPath, stabMode, stabStrength,
+                           stabZoomLimit, stabFocalMm, stabTrimMs,
+                           lutRole, lutInGamut, lutInTransfer,
+                           lutOutGamut, lutOutTransfer,
+                           rawLevelsFromParcel(decoded), /*working=*/true,
+                           decoded.dcpHandle, decoded.dcpFlags));
+}
+
+// WP 6.3 (docs/FILM_STAGE.md): film tables loaded from a user-imported pack
+// (FilmPackStore -> FilmLut3D.halfBuffer, D13: never bundled). A handle is
+// an opaque id; the export frees it when the run ends. 0 = no table.
+namespace {
+std::mutex gFilmLutMutex;
+std::unordered_map<jlong, std::unique_ptr<rawedit::FilmLut>> gFilmLuts;
+jlong gNextFilmLut = 1;
+
+const rawedit::FilmLut* filmLutFor(jlong handle) {
+    if (handle == 0) return nullptr;
+    std::lock_guard<std::mutex> lock(gFilmLutMutex);
+    auto it = gFilmLuts.find(handle);
+    return it == gFilmLuts.end() ? nullptr : it->second.get();
+}
+
+// WP 6.4: the spatial knobs wire (FilmSpatialArgs.wire, 8 floats: grain
+// amount/sizeUm/chroma, halation amount/radiusMm/threshold, diffusion
+// amount/radiusMm) + filmSeed + the project output frame. null = all off.
+rawedit::FilmSpatial filmSpatialFrom(JNIEnv* env, jfloatArray wire, jint seed, jint frameIndex) {
+    rawedit::FilmSpatial s;
+    s.seed = static_cast<uint32_t>(seed);
+    s.frameIndex = static_cast<uint32_t>(frameIndex);
+    if (wire == nullptr || env->GetArrayLength(wire) < 8) return s;
+    float v[8];
+    env->GetFloatArrayRegion(wire, 0, 8, v);
+    s.grain.amount = v[0];
+    s.grain.sizeUm = v[1];
+    s.grain.chroma = v[2];
+    s.halation.amount = v[3];
+    s.halation.radiusMm = v[4];
+    s.halation.threshold = v[5];
+    s.diffusion.amount = v[6];
+    s.diffusion.radiusMm = v[7];
+    return s;
+}
+} // namespace
+
+// [halfBuffer]: a DIRECT buffer of size^3*3 float16 values (native order,
+// table order, RGB interleaved). Returns the handle, 0 on a bad table.
+JNIEXPORT jlong JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmLutLoad(
+        JNIEnv* env, jclass, jobject halfBuffer, jint size, jboolean log2Values) {
+    if (halfBuffer == nullptr) return 0;
+    const auto* data = static_cast<const uint16_t*>(env->GetDirectBufferAddress(halfBuffer));
+    const jlong bytes = env->GetDirectBufferCapacity(halfBuffer);
+    if (data == nullptr || bytes <= 0) return 0;
+    try {
+        auto lut = std::make_unique<rawedit::FilmLut>();
+        if (!rawedit::filmLutFromHalf(data, static_cast<size_t>(bytes / 2), size,
+                                      log2Values == JNI_TRUE, lut.get())) {
+            return 0;
+        }
+        std::lock_guard<std::mutex> lock(gFilmLutMutex);
+        const jlong h = gNextFilmLut++;
+        gFilmLuts[h] = std::move(lut);
+        return h;
+    } catch (const std::bad_alloc&) {
+        return 0;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmLutFree(JNIEnv*, jclass, jlong handle) {
+    std::lock_guard<std::mutex> lock(gFilmLutMutex);
+    gFilmLuts.erase(handle);
+}
+
+// The CLIP film on one clip working frame (w * h * 3 working codes), IN
+// PLACE: after the clip's nodes (the working door), before the composite
+// (plan D4). False when the frame/handle is bad (the frame stays as is).
+JNIEXPORT jboolean JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeFilmStageWorking(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jlong filmLut, jfloat exposureEv, jfloat strength,
+        jfloatArray spatial, jint seed, jint frameIndex) {
+    const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
+    if (w <= 0 || h <= 0 || n != static_cast<jsize>(w) * static_cast<jsize>(h) * 3) return JNI_FALSE;
+    const rawedit::FilmParams film{filmLutFor(filmLut), exposureEv, strength,
+                                   filmSpatialFrom(env, spatial, seed, frameIndex)};
+    if (film.lut == nullptr) return JNI_FALSE;
+    if (!film.active()) return JNI_TRUE;
+    try {
+        std::vector<uint16_t> codes(static_cast<size_t>(n));
+        env->GetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<jshort*>(codes.data()));
+        rawedit::ImageF img = rawedit::unpackWorkingDi16(codes.data(), static_cast<uint32_t>(w),
+                                                         static_cast<uint32_t>(h));
+        rawedit::applyFilmStage(img, film);
+        rawedit::packWorkingDi16(img, codes.data());
+        env->SetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<const jshort*>(codes.data()));
+        return JNI_TRUE;
+    } catch (const std::bad_alloc&) {
+        return JNI_FALSE;
+    }
+}
+
+namespace {
+// WP 5.2 / 5.9: the shared body of the project-stage doors: unpacks the
+// working frame, runs the project chain + film + the ONE output (SDR, or
+// the [hdr] delivery's signal), leaving [img] as display / signal values.
+// False = the error state is set (the caller returns null).
+bool runProjectStage(JNIEnv* env, jshortArray workingFrame, jint w, jint h,
+                     jfloatArray projectChainWire,
+                     jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+                     jfloatArray filmSpatial, jint filmSeed, jint frameIndex,
+                     rawedit::ProjectOutput::Hdr hdr, rawedit::ImageF* img, jsize* nOut) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageDevelop;
+    const jsize n = workingFrame == nullptr ? 0 : env->GetArrayLength(workingFrame);
+    if (w <= 0 || h <= 0 || n != static_cast<jsize>(w) * static_cast<jsize>(h) * 3) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                 "project stage: the working frame does not match its size "
+                 "(recovery: re-render the frame)");
+        return false;
+    }
+    *nOut = n;
+    std::unique_ptr<gles::NodeChainDecoded> chain;
+    if (!v2ChainFor(env, projectChainWire, &chain)) return false;
+    try {
+        std::vector<uint16_t> codes(static_cast<size_t>(n));
+        env->GetShortArrayRegion(workingFrame, 0, n, reinterpret_cast<jshort*>(codes.data()));
+        *img = rawedit::unpackWorkingDi16(codes.data(),
+                                          static_cast<uint32_t>(w),
+                                          static_cast<uint32_t>(h));
+        rawedit::ProjectOutput out;
+        out.hdr = hdr;
+        if (chain && chain->outputMode == 1) {
+            out.mode = rawedit::ProjectOutput::Mode::OpenDrt;
+            out.drt.look = chain->drtLook;
+            out.drt.tonescale = chain->drtTonescale;
+            out.drt.cwp = chain->drtCwp;
+            out.drt.cwpLimit = chain->drtCwpLimit;
+            out.drt.grey = chain->drtGrey;
+            out.drt.display = chain->drtDisplay == 2 ? rawedit::OpenDrtDisplay::Hlg1000
+                : chain->drtDisplay == 3 ? rawedit::OpenDrtDisplay::Pq1000
+                : chain->drtDisplay == 1 ? rawedit::OpenDrtDisplay::SdrRec1886
+                : rawedit::OpenDrtDisplay::SdrSrgb22;
+        }
+        // WP 6.3 (docs/FILM_STAGE.md): the project film (0 = none) after the
+        // project nodes; [displayEncode] = a film already ran on this frame
+        // (a clip film, D5) — the output is the display encode either way.
+        if (displayEncode) out.mode = rawedit::ProjectOutput::Mode::DisplayEncode;
+        rawedit::FilmParams film{filmLutFor(filmLut), filmExposureEv, filmStrength,
+                                 filmSpatialFrom(env, filmSpatial, filmSeed, frameIndex)};
+        const size_t nodeCount = chain ? static_cast<size_t>(chain->nodeCount) : 0;
+        if (!rawedit::applyProjectStage(*img, nodeCount == 0 ? nullptr : chain->nodes.data(),
+                                        nodeCount, out, film.lut != nullptr ? &film : nullptr)) {
+            setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                     "project stage: the project node chain exceeds the N1 limits "
+                     "(recovery: cap the chain at 8 nodes)");
+            return false;
+        }
+        return true;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "project stage: out of memory (recovery: free memory and retry)");
+        return false;
+    }
+}
+} // namespace
+
+// WP 5.2: the PROJECT STAGE on one composed working frame (w * h * 3
+// shorts): the project node chain (null wire = no nodes, the Rec.709 OETF
+// output; a wire's outputMode 1 = the OpenDRT output) and then the ONE
+// output transform, quantized to RGB888 exactly like the export tail
+// (rawedit::applyProjectStage + quantizeDisplayRgb888). Null on failure.
+JNIEXPORT jbyteArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStage(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jfloatArray projectChainWire,
+        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+        jfloatArray filmSpatial, jint filmSeed, jint frameIndex) {
+    rawedit::ImageF img;
+    jsize n = 0;
+    if (!runProjectStage(env, workingFrame, w, h, projectChainWire, filmLut, filmExposureEv, filmStrength,
+                         displayEncode, filmSpatial, filmSeed, frameIndex,
+                         rawedit::ProjectOutput::Hdr::None, &img, &n)) {
+        return nullptr;
+    }
+    try {
+        std::vector<jbyte> bytes(static_cast<size_t>(n));
+        rawedit::quantizeDisplayRgb888(img, reinterpret_cast<uint8_t*>(bytes.data()));
+        jbyteArray arr = env->NewByteArray(n);
+        if (arr == nullptr) return nullptr;
+        env->SetByteArrayRegion(arr, 0, n, bytes.data());
+        return arr;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "project stage: out of memory (recovery: free memory and retry)");
+        return nullptr;
+    }
+}
+
+// WP 5.9 (docs/HDR_DELIVERY.md): the project stage with the HDR delivery's
+// output ([hdrMode] 1 = HLG, 2 = PQ): BT.2100 signal values (BT.2020
+// primaries) as 16-bit full-scale RGB codes (w * h * 3 shorts). Null on
+// failure.
+JNIEXPORT jshortArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeProjectStageHdr(
+        JNIEnv* env, jclass, jshortArray workingFrame, jint w, jint h,
+        jfloatArray projectChainWire,
+        jlong filmLut, jfloat filmExposureEv, jfloat filmStrength, jboolean displayEncode,
+        jfloatArray filmSpatial, jint filmSeed, jint frameIndex, jint hdrMode) {
+    if (hdrMode != 1 && hdrMode != 2) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageDevelop,
+                 "project stage: unknown HDR delivery (recovery: re-select the delivery)");
+        return nullptr;
+    }
+    rawedit::ImageF img;
+    jsize n = 0;
+    if (!runProjectStage(env, workingFrame, w, h, projectChainWire, filmLut, filmExposureEv, filmStrength,
+                         displayEncode, filmSpatial, filmSeed, frameIndex,
+                         hdrMode == 1 ? rawedit::ProjectOutput::Hdr::Hlg : rawedit::ProjectOutput::Hdr::Pq,
+                         &img, &n)) {
+        return nullptr;
+    }
+    try {
+        std::vector<uint16_t> codes(static_cast<size_t>(n));
+        rawedit::quantizeSignal16(img, codes.data());
+        jshortArray arr = env->NewShortArray(n);
+        if (arr == nullptr) return nullptr;
+        env->SetShortArrayRegion(arr, 0, n, reinterpret_cast<const jshort*>(codes.data()));
+        return arr;
+    } catch (const std::bad_alloc&) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDevelop,
+                 "project stage: out of memory (recovery: free memory and retry)");
+        return nullptr;
+    }
+}
+
+// WP 5.2: a display-referred RGB888 frame (a decoded still, a fallback
+// render; Rec.709 OETF code values) -> the 16-bit working codes.
+JNIEXPORT jshortArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeDisplayToWorking(
+        JNIEnv* env, jclass, jbyteArray rgb) {
+    const jsize n = rgb == nullptr ? 0 : env->GetArrayLength(rgb);
+    if (n <= 0 || n % 3 != 0) return nullptr;
+    std::vector<jbyte> in(static_cast<size_t>(n));
+    env->GetByteArrayRegion(rgb, 0, n, in.data());
+    std::vector<uint16_t> codes(static_cast<size_t>(n));
+    rawedit::displayRgb888ToWorkingDi16(reinterpret_cast<const uint8_t*>(in.data()),
+                                        static_cast<size_t>(n / 3), codes.data());
+    jshortArray arr = env->NewShortArray(n);
+    if (arr == nullptr) return nullptr;
+    env->SetShortArrayRegion(arr, 0, n, reinterpret_cast<const jshort*>(codes.data()));
+    return arr;
 }
 
 JNIEXPORT jlong JNICALL
@@ -4542,6 +5212,10 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameParc
         req.cfa = cfa.get();
         req.info = info;
         req.meta = &meta;
+        if (grade.dcpHandle > 0) {
+            req.dcp = gles::DcpRegistry::resolve(
+                grade.dcpHandle, grade.dcpFlags, meta, grade.asShot, grade.tempK, grade.tint);
+        }
         // Stage 24 LUT: the resolved .cube path + the [0,1] strength + the
         // five interpretation ordinals (-1 = the legacy shape). A null
         // jstring = no LUT.
@@ -4992,6 +5666,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionRenderFrameToEn
         req.cfa = srcCfa;
         req.info = effectiveInfo;
         req.meta = &meta;
+        if (effectiveGrade.dcpHandle > 0) {
+            req.dcp = gles::DcpRegistry::resolve(
+                effectiveGrade.dcpHandle, effectiveGrade.dcpFlags, meta,
+                effectiveGrade.asShot, effectiveGrade.tempK, effectiveGrade.tint);
+        }
         // Stage 24 LUT + gyro warp (the caller-resolved pair; warpM may be
         // null when inactive).
         req.lutStrength = lutStrength;
@@ -5490,6 +6169,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderFrameParc
         req.cfa = reducedCfa;
         req.info = reducedInfo;
         req.meta = &meta;
+        if (effectiveGrade.dcpHandle > 0) {
+            req.dcp = gles::DcpRegistry::resolve(
+                effectiveGrade.dcpHandle, effectiveGrade.dcpFlags, meta,
+                effectiveGrade.asShot, effectiveGrade.tempK, effectiveGrade.tint);
+        }
         // Stage 24 LUT + gyro warp: the resolved .cube path (per request,
         // the lutPathFor resolution), the [0,1] strength and the five
         // interpretation ordinals (-1 = the legacy shape); warpActive
@@ -5978,6 +6662,13 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionSetColorModelCh
                  "preview session color chain: " + wireError);
         return JNI_FALSE;
     }
+    // WP 5.8: HSL curves have no GPU leg yet; refuse so the caller's CPU arm renders the chain.
+    if (gles::nodeChainNeedsCpu(decoded)) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
+                 "preview session color chain: HSL curves render on the CPU path "
+                 "(recovery: the CPU arm serves this frame)");
+        return JNI_FALSE;
+    }
     // The DRT uniform block: required for outputMode 1 (the pipeline's
     // own contract; the session re-checks), ignored for legacy.
     std::vector<float> drt;
@@ -6121,6 +6812,13 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDevelopSessionSetColorModelCh
     if (!readNodeChainWire(env, chainWire, &decoded, &wireError)) {
         setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
                  "develop session color chain: " + wireError);
+        return JNI_FALSE;
+    }
+    // WP 5.8: HSL curves have no GPU leg yet; refuse so the caller's CPU arm renders the chain.
+    if (gles::nodeChainNeedsCpu(decoded)) {
+        setError(static_cast<int>(rawedit::ErrorCode::Unsupported), kStageOpen,
+                 "develop session color chain: HSL curves render on the CPU path "
+                 "(recovery: the CPU arm serves this frame)");
         return JNI_FALSE;
     }
     // The DRT uniform block: required for outputMode 1 (the pipeline's
@@ -6677,7 +7375,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabAnalyze(
     if (chars == nullptr) return 2;
     const std::string file(chars);
     env->ReleaseStringUTFChars(finalFile, chars);
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(std::string("imageStabAnalyze: open: ") + rawedit::errorName(opened.code) +
                  " — " + opened.detail);
@@ -7577,7 +8275,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
         JNIEnv* env, jclass, jint fd, jint frameIndex,
         jint manualRotationDeg,
         jfloat cropX, jfloat cropY, jfloat cropW, jfloat cropH,
-        jstring outPath) {
+        jstring outPath, jint dcpHandle) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
     const char* pathChars = env->GetStringUTFChars(outPath, nullptr);
@@ -7592,7 +8290,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
 
     // 1. Open the clip from the SAF fd (the bridge dups it; the caller's fd
     //    is untouched).
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -7638,8 +8336,10 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
     //    partial file on failure, so the staging file exists only on
     //    success — the Kotlin layer renames it into place).
     gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
     rawedit::Result<void> written = rawedit::writeCfaDng(
-        path, frame.value->data(), info, meta);
+        path, frame.value->data(), info, meta, extra);
     if (!written.isOk()) {
         setError(static_cast<int>(written.code), kStageDngWrite,
                  std::string("dng write: ") + rawedit::errorName(written.code) +
@@ -7647,6 +8347,127 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeDngExport(
         return JNI_FALSE;
     }
     return JNI_TRUE;
+}
+
+// Stacked "Clean frame" DNG export (feature-expansion WP 10.3) ----------------
+//
+// Same one-shot shape as nativeDngExport (open from fd, no handle
+// registry, runs on the export engine thread): rawedit::stackCfa merges
+// frameCount frames around frameIndex (robustness = the sheet's ghost
+// protection), the result is cut by the job's crop (RAW-09, the same
+// dngCropCut) and written by rawedit::writeStackDng — 16-bit CFA, black 0 /
+// white 65535, NoiseProfile / N_eff, ImageDescription "Ritimcraw stack: N
+// frames (M used)", the container's camera identity, and the DCP when F5
+// is active and its policy allows embedding.
+//
+// progress (may be null) is a java.util.function.DoublePredicate: test(f)
+// hears [0, 1] on THIS thread (stackCfa reports on the caller's thread);
+// false — or a thrown exception — sets the CancelToken, and the stack stops
+// at its next poll with ErrorCode::Cancelled (code 5, stage frame read).
+// Returns float[] {used, rejected, meanEffectiveFrames, rejected frame
+// indices...} on success, null on failure (code/stage/detail as usual).
+JNIEXPORT jfloatArray JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeStackDngExport(
+        JNIEnv* env, jclass, jint fd, jint frameIndex, jint frameCount,
+        jfloat robustness, jint manualRotationDeg,
+        jfloat cropX, jfloat cropY, jfloat cropW, jfloat cropH,
+        jstring outPath, jint dcpHandle, jobject progress) {
+    gLastErrorCode = 0;
+    gLastErrorStage = kStageOpen;
+    const char* pathChars = env->GetStringUTFChars(outPath, nullptr);
+    if (pathChars == nullptr) {
+        setError(static_cast<int>(rawedit::ErrorCode::IoError), kStageDngWrite,
+                 "stack dng export: out of memory reading the output path "
+                 "(recovery: free memory and retry)");
+        return nullptr;
+    }
+    const std::string path(pathChars);
+    env->ReleaseStringUTFChars(outPath, pathChars);
+
+    auto opened = openClipFd(static_cast<int>(fd));
+    if (!opened.isOk()) {
+        setError(static_cast<int>(opened.code), kStageOpen,
+                 std::string("open: ") + rawedit::errorName(opened.code) +
+                     " — " + opened.detail);
+        return nullptr;
+    }
+    std::unique_ptr<rawedit::Source> src = std::move(*opened.value);
+
+    jmethodID test = nullptr;
+    if (progress != nullptr) {
+        jclass cls = env->GetObjectClass(progress);
+        test = env->GetMethodID(cls, "test", "(D)Z");
+        env->DeleteLocalRef(cls);
+        if (test == nullptr) env->ExceptionClear();
+    }
+    rawedit::CancelToken token;
+    auto onProgress = [&](float f) {
+        if (test == nullptr || token.cancelled()) return;
+        const jboolean keepGoing =
+            env->CallBooleanMethod(progress, test, static_cast<jdouble>(f));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            token.cancel();
+        } else if (!keepGoing) {
+            token.cancel();
+        }
+    };
+
+    gLastErrorStage = kStageFrameRead;
+    rawedit::StackParams params;
+    params.frameCount = std::max(2, static_cast<int>(frameCount));
+    params.refIndex = static_cast<size_t>(std::max(0, static_cast<int>(frameIndex)));
+    params.robustness = std::max(0.05f, static_cast<float>(robustness));
+    auto stacked = rawedit::stackCfa(*src, params, onProgress, token);
+    if (!stacked.isOk()) {
+        setError(static_cast<int>(stacked.code), kStageFrameRead,
+                 std::string("stack: ") + rawedit::errorName(stacked.code) +
+                     " — " + stacked.detail);
+        return nullptr;
+    }
+    rawedit::StackResult& r = *stacked.value;
+
+    // Orientation and crop: the single-frame export's rules (section 5 +
+    // RAW-09) applied to the merged mosaic.
+    const int effectiveDeg =
+        (((r.info.orientationDeg + manualRotationDeg) % 360) + 360) % 360;
+    r.info.orientationDeg = effectiveDeg;
+    r.info.width = static_cast<uint32_t>(r.w);
+    r.info.height = static_cast<uint32_t>(r.h);
+    if (dngCropCut(r.cfa, r.info, effectiveDeg, cropX, cropY, cropW, cropH)) {
+        r.w = static_cast<int>(r.info.width);
+        r.h = static_cast<int>(r.info.height);
+    }
+
+    // Camera identity: only what the container really carries (the
+    // DngExtraMeta honesty rule — absent stays absent).
+    gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    const rawedit::ContainerIdentity& id = src->containerIdentity();
+    extra.make = id.manufacturer;
+    extra.model = !id.buildModel.empty() ? id.buildModel : id.deviceModel;
+    extra.uniqueCameraModel = id.uniqueCameraModel;
+    extra.fNumber = id.aperture;
+    extra.focalLength35mm = src->rawMeta().focalLengthMm;
+    extra.captureTimeUtc = rawedit::dngDateTimeUtc(r.info.recvdMs);
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
+    rawedit::Result<void> written = rawedit::writeStackDng(path, r, extra);
+    if (!written.isOk()) {
+        setError(static_cast<int>(written.code), kStageDngWrite,
+                 std::string("dng write: ") + rawedit::errorName(written.code) +
+                     " — " + written.detail);
+        return nullptr;
+    }
+
+    std::vector<jfloat> report;
+    report.push_back(static_cast<jfloat>(r.stats.used));
+    report.push_back(static_cast<jfloat>(r.stats.rejected));
+    report.push_back(static_cast<jfloat>(r.stats.meanEffectiveFrames));
+    for (size_t i : r.stats.rejectedFrames) report.push_back(static_cast<jfloat>(i));
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(report.size()));
+    if (out == nullptr) return nullptr;
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(report.size()), report.data());
+    return out;
 }
 
 // Linear DNG export ---------------------------------------------------------------
@@ -7676,7 +8497,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeLinearDngExport(
         JNIEnv* env, jclass, jint fd, jint frameIndex,
         jint manualRotationDeg,
         jfloat cropX, jfloat cropY, jfloat cropW, jfloat cropH,
-        jstring outPath) {
+        jstring outPath, jint dcpHandle) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
     const char* pathChars = env->GetStringUTFChars(outPath, nullptr);
@@ -7691,7 +8512,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeLinearDngExport(
 
     // 1. Open the clip from the SAF fd (the bridge dups it; the caller's fd
     //    is untouched).
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -7742,8 +8563,10 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeLinearDngExport(
     //    partial file on failure, so the staging file exists only on
     //    success — the Kotlin layer renames it into place).
     gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
     rawedit::Result<void> written = rawedit::writeLinearDng(
-        path, rgb.data(), info, meta);
+        path, rgb.data(), info, meta, extra);
     if (!written.isOk()) {
         setError(static_cast<int>(written.code), kStageDngWrite,
                  std::string("linear dng write: ") +
@@ -7795,12 +8618,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCinemaDngExportFrame(
         JNIEnv* env, jclass, jint sourceFd, jint frameIndex,
         jint fpsNum, jint fpsDen,
         jint tcHour, jint tcMinute, jint tcSecond, jint tcFrame,
-        jint frameOffset, jint outFd) {
+        jint frameOffset, jint outFd, jint dcpHandle) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
 
     // 1. Open the clip from the SAF fd (the bridge dups it).
-    auto opened = rawedit::Source::open(static_cast<int>(sourceFd));
+    auto opened = openClipFd(static_cast<int>(sourceFd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -7845,9 +8668,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeCinemaDngExportFrame(
     //    byte[] copy — writeCfaDngToFd). Whatever was written stays on a
     //    failure; the caller deletes the document.
     gLastErrorStage = kStageDngWrite;
+    rawedit::DngExtraMeta extra;
+    extra.dcpProfile = gles::DcpRegistry::get(dcpHandle);
     const rawedit::Result<void> written = rawedit::writeCfaDngToFd(
         static_cast<int>(outFd), frame.value->data(), info, meta,
-        rawedit::DngExtraMeta{}, seq);
+        extra, seq);
     if (!written.isOk()) {
         setError(static_cast<int>(written.code), kStageDngWrite,
                  std::string("dng write: ") + rawedit::errorName(written.code) +
@@ -7870,7 +8695,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeAudioInfoForFd(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageOpen;
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +
@@ -7893,7 +8718,7 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeReadAudioForFd(
         JNIEnv* env, jclass, jint fd) {
     gLastErrorCode = 0;
     gLastErrorStage = kStageFrameRead;
-    auto opened = rawedit::Source::open(static_cast<int>(fd));
+    auto opened = openClipFd(static_cast<int>(fd));
     if (!opened.isOk()) {
         setError(static_cast<int>(opened.code), kStageOpen,
                  std::string("open: ") + rawedit::errorName(opened.code) +

@@ -179,6 +179,35 @@ object GpuParityRules {
         "fragment parity: ran=${bit(p.ran)} maxDiffLsb=${p.maxDiffLsb}" +
             " mismatch=${p.mismatchCount} samples=${p.samples}"
 
+    /**
+     * WP 1.2: the layered compositor's parity line (CompositorParity: native
+     * TimelineCompositor vs the LayerCompositorRef twin, Working16 codes). Same
+     * numbers as the other legs; its verdict is [runtimeVerdict].
+     */
+    fun compositorParityLine(p: GlesParityResult): String =
+        "compositor parity: ran=${bit(p.ran)} maxDiffLsb=${p.maxDiffLsb}" +
+            " mismatch=${p.mismatchCount} samples=${p.samples}"
+
+    fun skippedCompositorLine(reason: String): String = "compositor parity: skipped ($reason)"
+
+    /**
+     * WP 6.4: the DCP develop parity line (DcpParity: the GPU develop chain with a DCP profile vs
+     * developCpu with Grade::dcp, 8-bit codes). Same numbers as the other legs; its verdict is
+     * [runtimeVerdict].
+     */
+    fun dcpParityLine(p: GlesParityResult): String =
+        "dcp parity: ran=${bit(p.ran)} maxDiffLsb=${p.maxDiffLsb}" +
+            " mismatch=${p.mismatchCount} samples=${p.samples}"
+
+    fun skippedDcpLine(reason: String): String = "dcp parity: skipped ($reason)"
+
+    /** WP 2.2: the transition catalog's parity line (CompositorParity.runTransitions vs TransitionRef). */
+    fun transitionParityLine(p: GlesParityResult): String =
+        "transition parity: ran=${bit(p.ran)} maxDiffLsb=${p.maxDiffLsb}" +
+            " mismatch=${p.mismatchCount} samples=${p.samples}"
+
+    fun skippedTransitionLine(reason: String): String = "transition parity: skipped ($reason)"
+
     fun verdictLine(v: ParityVerdict): String =
         "verdict: ${v.status.name} (${v.reason})"
 

@@ -216,7 +216,8 @@ class TimelineEditTest {
         // the same ids, the same link.
         assertEquals(afterAdd, h.project)
         assertEquals("a1", h.project.clip("v1")!!.linkedAudioId)
-        assertEquals(audio, h.project.clip("a1"))
+        // WP 4.3: both halves carry the pair's shared linkId.
+        assertEquals(audio.copy(linkId = "l-v1"), h.project.clip("a1"))
     }
 
     @Test

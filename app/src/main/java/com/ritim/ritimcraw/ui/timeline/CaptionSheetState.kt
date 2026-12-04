@@ -22,6 +22,16 @@ import kotlin.math.roundToInt
  */
 object CaptionSheetState {
 
+    /**
+     * True when the working list differs from what the sheet opened with
+     * (the shell's discard guard, WP 2.1). A clip with NO cues (null) and
+     * an untouched empty working list are the same state, so opening and
+     * closing an empty sheet never prompts; any added, removed, reordered
+     * or edited cue (the value equality of [StyledCue]) does.
+     */
+    fun isDirty(initial: List<StyledCue>?, working: List<StyledCue>): Boolean =
+        (initial ?: emptyList()) != working
+
     /** One cue's µs window as seconds, for the sheet's fields (display only — storage stays µs). */
     data class Timing(val startSec: Double, val endSec: Double)
 
@@ -135,4 +145,8 @@ object CaptionSheetState {
     /** The playhead's second, for the sheet's add position (frame -> us -> s, one conversion). */
     fun playheadSec(playheadFrame: Double, fps: Int): Double =
         (playheadFrame * 1_000_000.0 / fps) / 1_000_000.0
+
+    /** WP 3.0: [playheadSec] on the exact project rate (29.97: frame * 1001 / 30000 s). */
+    fun playheadSec(playheadFrame: Double, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Double =
+        rate.frameToUs(playheadFrame) / 1_000_000.0
 }

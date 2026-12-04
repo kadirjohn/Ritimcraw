@@ -197,6 +197,9 @@ fun EditorTopBar(
     proxyMenuVisible: Boolean = false,
     onCreateProxy: () -> Unit = {},
     onDeleteProxy: () -> Unit = {},
+    // WP 7.6: source-kind settings shown in the clip info sheet (a DNG
+    // sequence's missing-frame policy, timecode, paired WAV); null = none.
+    sourceSettings: (@Composable () -> Unit)? = null,
 ) {
     var exportSheetOpen by remember { mutableStateOf(false) }
     var infoSheetOpen by remember { mutableStateOf(false) }
@@ -310,6 +313,7 @@ fun EditorTopBar(
                 infoSheetOpen = false
                 onDeleteProxy()
             },
+            sourceSettings = sourceSettings,
             onDismiss = { infoSheetOpen = false },
         )
     }
@@ -499,7 +503,32 @@ private fun ExportSheet(
         // the HLG row share one probe pass (no extra device query).
         ctx.copy(hlgGate = gate, hdr10Gate = gate)
     }
-    val plan = subject?.let { ExportSheetModel.plan(settings, it, facts, exportContext) }
+    // (WP 8.4) ProRes is listed only when this build carries the FFmpeg encoder; APV (API 36+) carries
+    // the encoder trial's badge. The trial runs once per process, off the main thread
+    // (ApvTrialRunner: cached verdicts first); until it answers the badge says "checking".
+    val proResBuilt by produceState(false) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { com.ritim.ritimcraw.engine.NativeSource.jniProResAvailable() }.getOrDefault(false)
+        }
+    }
+    val apvChoice by produceState(com.ritim.ritimcraw.export.ApvEncoderRegistry.choice) {
+        if (android.os.Build.VERSION.SDK_INT >= com.ritim.ritimcraw.export.Apv.MIN_SDK) {
+            value = com.ritim.ritimcraw.export.ApvTrialRunner.ensure(context)
+        }
+    }
+    val codecChoices = ExportSheetModel.codecChoices(android.os.Build.VERSION.SDK_INT, proResBuilt)
+    // (WP 8.4) Free space on the output volume, for the ProRes / APV warning (estimate x 1.1).
+    val outputFreeBytes by produceState(-1L) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                android.os.StatFs((context.getExternalFilesDir(null) ?: context.filesDir).path).availableBytes
+            }.getOrDefault(-1L)
+        }
+    }
+    // (WP 8.4) The plan context for the chosen codec: ProRes / APV plan without the GPU 10-bit door
+    // (the clip exporter's own rule) and with the APV trial's verdict.
+    val planContext = ExportSheetModel.sheetContext(settings.codec, exportContext).copy(apv = apvChoice)
+    val plan = subject?.let { ExportSheetModel.plan(settings, it, facts, planContext) }
 
     var tab by remember { mutableStateOf(ExportSheetState.Tab.MP4) }
     // (E0) an encoded (Mi-Log / MP4) clip offers MP4 only: DNG and Linear
@@ -629,8 +658,8 @@ private fun ExportSheet(
                     facts = facts,
                     rate = exportRate,
                     tenBitAvailable = exportContext.tenBitPathAvailable,
-                    hlgGateOpen = ExportSheetState.hlgGateOpen(settings, summarySubject, facts, exportContext),
-                    hdr10GateOpen = ExportSheetState.hdr10GateOpen(settings, summarySubject, facts, exportContext),
+                    hlgGateOpen = ExportSheetState.hlgGateOpen(settings, summarySubject, facts, planContext),
+                    hdr10GateOpen = ExportSheetState.hdr10GateOpen(settings, summarySubject, facts, planContext),
                     resolution = resolutionUi,
                     onPickResolution = { kind ->
                         selectedKind = kind
@@ -651,6 +680,9 @@ private fun ExportSheet(
                     clipAudioRate = clipInfo.audioSampleRateHz,
                     clipAudioChannels = clipInfo.audioChannels,
                     sourceFps = if (clipInfo.fps > 0f) clipInfo.fps.toDouble() else null,
+                    codecs = codecChoices,
+                    apvBadge = ExportSheetModel.apvBadge(apvChoice),
+                    freeBytes = outputFreeBytes,
                     targetDetail = {
                         // The non-MP4 targets' descriptions (also the Format sub-page's hints).
                         when (tab) {
@@ -1099,6 +1131,7 @@ private fun ClipInfoSheet(
     proxyStatus: com.ritim.ritimcraw.proxy.ProxyStatus,
     onCreateProxy: () -> Unit,
     onDeleteProxy: () -> Unit,
+    sourceSettings: (@Composable () -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     var saveDialogOpen by remember { mutableStateOf(false) }
@@ -1120,6 +1153,7 @@ private fun ClipInfoSheet(
                 value = info.originalName,
             )
         }
+        sourceSettings?.invoke()
         ListItem(
             headlineContent = { Text(stringResource(R.string.editor_rename_clip)) },
             supportingContent = { Text(stringResource(R.string.editor_rename_clip_detail)) },
@@ -1358,7 +1392,7 @@ private fun ClipInfoSheet(
         ListItem(
             headlineContent = { Text(stringResource(R.string.editor_frame_picker_title)) },
             supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_photo_clip))
+                Text(stringResource(R.string.photo_export_entry_detail))
             },
             modifier = Modifier.clickable { onDevelopFrame() },
         )

@@ -1,0 +1,19 @@
+FFmpeg minimal build for Ritimcraw (tools/build-ffmpeg-android.sh)
+
+version:   8.0.4
+tag:       n8.0.4
+commit:    254f19d922331abe208bd4f0b7df0fb0d493fd4a
+source:    https://github.com/FFmpeg/FFmpeg.git
+license:   LGPL version 2.1 or later (CONFIG_GPL 0, CONFIG_VERSION3 0, CONFIG_NONFREE 0)
+abi:       arm64-v8a
+api level: 34
+ndk:       30.0.16248370
+compiler:  Android (16134705, +pgo, -bolt, +lto, -mlgo, based on r574158c) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 9f872551d3c681d06fd303b36f16ed5c274735eb)
+
+configure: --prefix=/ffmpeg-min --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile --cc=aarch64-linux-android34-clang --cxx=aarch64-linux-android34-clang++ --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip --disable-everything --disable-programs --disable-doc --disable-network --disable-autodetect --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample --disable-debug --enable-avcodec --enable-avformat --enable-avutil --enable-encoder=prores_ks,pcm_s16le,pcm_s24le --enable-muxer=mov --enable-neon --enable-pic --enable-static --disable-shared
+
+sha256:
+  6311732eb3a1e7ba1afd13d1eff3fc2c951d9df2a19f7df15d7b32aa874c551d  lib/arm64-v8a/libavformat.a
+  45c9489c5425cac413127c99d6c01ba8d9ea742f475cdad5ff2fdadc90277350  lib/arm64-v8a/libavcodec.a
+  98c2f3a5504997645616db7ce85772ff89f7100eec3e16f497b01f2b90d550b5  lib/arm64-v8a/libavutil.a
+  246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30  LICENSE.LGPL

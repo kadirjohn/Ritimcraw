@@ -61,40 +61,59 @@ import java.nio.charset.StandardCharsets
  * takes the project down (the per-row tolerance the timeline store
  * uses on mismatched-duration clips).
  */
-class AudioStore(private val file: File) {
+class AudioStore internal constructor(private val backend: Backend) {
 
-    private val lock = Any()
+    /** The file-backed store: the global `files/project.json` (the legacy path and the WP 1.3 fallback). */
+    constructor(file: File) : this(FileBackend(file))
 
-    /** Loads the audio section; default empty project when absent. */
-    fun load(): AudioProject = synchronized(lock) { loadOrNull() ?: AudioProject() }
-
-    /** Persists immediately (every save persists — the GradeStore rule). */
-    fun save(project: AudioProject) = synchronized(lock) { write(project) }
-
-    private fun loadOrNull(): AudioProject? {
-        if (!file.exists()) return null
-        return try {
-            parseAudio(file.readText(StandardCharsets.UTF_8))
-        } catch (e: IllegalArgumentException) {
-            // Corrupt store: keep the app usable; the audio state loads
-            // as empty (the raw text survives on disk untouched).
-            null
-        }
+    /**
+     * Where the section lives: the global file (original behavior) or, since
+     * WP 1.3 (owner decision R1.7: the `audio` section is PER PROJECT), the
+     * open project's `project.json` (`TimelineProjectBinding`).
+     */
+    internal interface Backend {
+        fun load(): AudioProject
+        fun save(project: AudioProject)
     }
 
-    private fun write(project: AudioProject) {
-        file.parentFile?.mkdirs()
-        val text = file.takeIf { it.exists() }?.readText(StandardCharsets.UTF_8)
-        val merged = ProjectJson.withSection(
-            existingText = text,
-            section = "audio",
-            renderedSection = renderAudio(project),
-            version = SCHEMA_VERSION,
-        )
-        // AtomicFiles via the single write gate (plan §6.5/F1-2): tmp +
-        // fsync + atomic rename, and an observable no-op when the process
-        // is read-only (a newer build's project file).
-        ProjectFile.writeTextIfWritable(file, merged)
+    /** Loads the audio section; default empty project when absent. */
+    fun load(): AudioProject = backend.load()
+
+    /** Persists immediately (every save persists — the GradeStore rule). */
+    fun save(project: AudioProject) = backend.save(project)
+
+    private class FileBackend(private val file: File) : Backend {
+        private val lock = Any()
+
+        override fun load(): AudioProject = synchronized(lock) { loadOrNull() ?: AudioProject() }
+
+        override fun save(project: AudioProject) = synchronized(lock) { write(project) }
+
+        private fun loadOrNull(): AudioProject? {
+            if (!file.exists()) return null
+            return try {
+                parseAudio(file.readText(StandardCharsets.UTF_8))
+            } catch (e: IllegalArgumentException) {
+                // Corrupt store: keep the app usable; the audio state loads
+                // as empty (the raw text survives on disk untouched).
+                null
+            }
+        }
+
+        private fun write(project: AudioProject) {
+            file.parentFile?.mkdirs()
+            val text = file.takeIf { it.exists() }?.readText(StandardCharsets.UTF_8)
+            val merged = ProjectJson.withSection(
+                existingText = text,
+                section = "audio",
+                renderedSection = renderAudio(project),
+                version = SCHEMA_VERSION,
+            )
+            // AtomicFiles via the single write gate (plan §6.5/F1-2): tmp +
+            // fsync + atomic rename, and an observable no-op when the process
+            // is read-only (a newer build's project file).
+            ProjectFile.writeTextIfWritable(file, merged)
+        }
     }
 
     companion object {

@@ -646,6 +646,9 @@ class ExportApp : Application() {
         super.onCreate()
         ExportForegroundHost.install(this)
         com.ritim.ritimcraw.proxy.ProxyForegroundHost.install(this)
+        // WP 7.6: a DNG sequence clip's fd is its index file; the native
+        // open routes it through this opener (before any clip opens).
+        com.ritim.ritimcraw.engine.DngClipOpener.install(this)
         // (perf-encoder-prewarm) The app-open encoder warm: ONE HEVC
         // Main10 codec configured in the background while the user is
         // still landing on the library, so the first proxy build / export

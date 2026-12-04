@@ -5,32 +5,29 @@ import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.gestures.AnchoredDraggableState
 import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,13 +42,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.rememberTooltipState
-import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -61,16 +51,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,11 +68,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -95,22 +83,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.layout
-import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Color
+import com.ritim.ritimcraw.BuildConfig
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.CropState
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.GradePreset
 import com.ritim.ritimcraw.data.LutGamut
-import com.ritim.ritimcraw.data.grade2.ClipGradeV2
 import com.ritim.ritimcraw.data.LutInfo
 import com.ritim.ritimcraw.data.LutInterpK
 import com.ritim.ritimcraw.data.LutRole
@@ -118,68 +99,76 @@ import com.ritim.ritimcraw.data.LutTransfer
 import com.ritim.ritimcraw.data.RotationState
 import com.ritim.ritimcraw.data.SourceKind
 import com.ritim.ritimcraw.data.audio.AudioLinkState
-import com.ritim.ritimcraw.BuildConfig
+import com.ritim.ritimcraw.data.grade2.ClipGradeV2
+import com.ritim.ritimcraw.engine.BackendGates
+import com.ritim.ritimcraw.engine.BackendRules
 import com.ritim.ritimcraw.engine.DisplayRateApply
-import com.ritim.ritimcraw.engine.PlaybackTrace
-import com.ritim.ritimcraw.engine.PreviewErrors
-import com.ritim.ritimcraw.engine.ImageStabActivity
-import com.ritim.ritimcraw.engine.ImageStabLoads
-import com.ritim.ritimcraw.engine.StabilizationGate
-import com.ritim.ritimcraw.engine.WarpResolver
 import com.ritim.ritimcraw.engine.EditorAudioPlayback
 import com.ritim.ritimcraw.engine.EditorPreviewSession
 import com.ritim.ritimcraw.engine.EncodedPreviewSession
-import com.ritim.ritimcraw.engine.BackendGates
-import com.ritim.ritimcraw.engine.BackendRules
 import com.ritim.ritimcraw.engine.GlesParityResult
 import com.ritim.ritimcraw.engine.GlesProbeResult
 import com.ritim.ritimcraw.engine.GlesShaderSources
-import com.ritim.ritimcraw.engine.GradeMapping
-import com.ritim.ritimcraw.engine.GradeParcel
-import com.ritim.ritimcraw.engine.GradeV2Usage
 import com.ritim.ritimcraw.engine.GpuCropMap
 import com.ritim.ritimcraw.engine.GpuParityRules
 import com.ritim.ritimcraw.engine.GpuPreviewSession
+import com.ritim.ritimcraw.engine.GradeMapping
+import com.ritim.ritimcraw.engine.GradeParcel
+import com.ritim.ritimcraw.engine.GradeV2Usage
+import com.ritim.ritimcraw.engine.ImageStabActivity
+import com.ritim.ritimcraw.engine.ImageStabLoads
 import com.ritim.ritimcraw.engine.NativeGpuPreviewDevelop
 import com.ritim.ritimcraw.engine.NativeSource
 import com.ritim.ritimcraw.engine.NodeChainWire
-import com.ritim.ritimcraw.export.Target
-import com.ritim.ritimcraw.export.CubeExportPlan
+import com.ritim.ritimcraw.engine.PlaybackTrace
+import com.ritim.ritimcraw.engine.PreviewErrors
 import com.ritim.ritimcraw.engine.PreviewFrame
+import com.ritim.ritimcraw.engine.PreviewQuality
 import com.ritim.ritimcraw.engine.PreviewRenderer
 import com.ritim.ritimcraw.engine.PreviewSessions
-import com.ritim.ritimcraw.engine.PreviewQuality
-import com.ritim.ritimcraw.engine.PreviewStatsMode
 import com.ritim.ritimcraw.engine.PreviewTiers
-import com.ritim.ritimcraw.engine.RawHistogram
-import com.ritim.ritimcraw.engine.RawClipMap
-import com.ritim.ritimcraw.engine.SourcePath
-import com.ritim.ritimcraw.engine.SourcePathDecision
+import com.ritim.ritimcraw.engine.PreviewTiers.RenderClass
 import com.ritim.ritimcraw.engine.PtsTimeline
+import com.ritim.ritimcraw.engine.RawClipMap
+import com.ritim.ritimcraw.engine.RawHistogram
 import com.ritim.ritimcraw.engine.RenderBackend
+import com.ritim.ritimcraw.engine.RenderDebounce
 import com.ritim.ritimcraw.engine.RenderGate
 import com.ritim.ritimcraw.engine.RenderRequest
-import com.ritim.ritimcraw.engine.PreviewTiers.RenderClass
-import com.ritim.ritimcraw.proxy.ProxyPlaybackPolicy
-import com.ritim.ritimcraw.engine.SliderTiers
-import com.ritim.ritimcraw.engine.RenderDebounce
+import com.ritim.ritimcraw.engine.RenderTrace
 import com.ritim.ritimcraw.engine.ScrubFramesAndroid
 import com.ritim.ritimcraw.engine.ScrubFramesPolicy
 import com.ritim.ritimcraw.engine.ScrubResult
 import com.ritim.ritimcraw.engine.SessionScrubSource
-import com.ritim.ritimcraw.engine.RenderTrace
+import com.ritim.ritimcraw.engine.SliderTiers
+import com.ritim.ritimcraw.engine.SourcePath
+import com.ritim.ritimcraw.engine.SourcePathDecision
+import com.ritim.ritimcraw.engine.StabilizationGate
+import com.ritim.ritimcraw.engine.WarpResolver
 import com.ritim.ritimcraw.engine.keepsLastPublishedFrame
 import com.ritim.ritimcraw.engine.statsModeFor
-import com.ritim.ritimcraw.ui.editor.PublishCrop
+import com.ritim.ritimcraw.export.CubeExportPlan
+import com.ritim.ritimcraw.export.Target
+import com.ritim.ritimcraw.proxy.ProxyPlaybackPolicy
 import com.ritim.ritimcraw.ui.components.CompactSegmentedRow
+import com.ritim.ritimcraw.ui.editor.PublishCrop
+import com.ritim.ritimcraw.ui.editor.grade.ColorPanel
+import com.ritim.ritimcraw.ui.editor.grade.ColorSubTabRow
+import com.ritim.ritimcraw.ui.editor.grade.DetailPanel
+import com.ritim.ritimcraw.ui.editor.grade.FramePanel
+import com.ritim.ritimcraw.ui.editor.grade.FrameSubTabRow
+import com.ritim.ritimcraw.ui.editor.grade.GradeEditorCapabilities
+import com.ritim.ritimcraw.ui.editor.grade.LibraryClipGradeEditorState
+import com.ritim.ritimcraw.ui.editor.grade.LightPanel
 import com.ritim.ritimcraw.ui.theme.RitimTheme
 import com.ritim.ritimcraw.ui.theme.Tnum
 import com.ritim.ritimcraw.util.Format
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -280,7 +269,10 @@ object EditorCategories {
     /** Nodes (F1-8a): the v2 node chain editor; both clip kinds (the node chain runs on the CPU oracle and the GPU door). */
     const val COLOR_NODES = 3
 
-    val COLOR_SUBTABS = listOf(COLOR_BALANCE, COLOR_WHEELS, COLOR_LOOK, COLOR_NODES)
+    /** Film (WP 6.6, docs/FILM_PICKER.md): the film card picker + strength / exposure / advanced. */
+    const val COLOR_FILM = 4
+
+    val COLOR_SUBTABS = listOf(COLOR_BALANCE, COLOR_WHEELS, COLOR_LOOK, COLOR_NODES, COLOR_FILM)
 
     /**
      * The Color sub-tabs that exist for THIS clip: Wheels is MCRAW-only
@@ -292,7 +284,7 @@ object EditorCategories {
      * inside it.
      */
     fun visibleColorSubTabs(showColorTools: Boolean): List<Int> =
-        if (showColorTools) COLOR_SUBTABS else listOf(COLOR_BALANCE, COLOR_LOOK, COLOR_NODES)
+        if (showColorTools) COLOR_SUBTABS else listOf(COLOR_BALANCE, COLOR_LOOK, COLOR_NODES, COLOR_FILM)
 
     /**
      * The sub-tab a restored/persisted Color selection resolves to:
@@ -1050,6 +1042,9 @@ fun ClipEditorScreen(
     sourceOriginalName: String = "",
     // Renames this clip's display name; true when accepted.
     onRenameClip: (String) -> Boolean = { false },
+    // WP 7.6: a DNG sequence's missing-frame policy changed its timeline
+    // length (frames, µs); the caller updates the source record.
+    onDngSequenceStats: (frames: Int, durationUs: Long) -> Unit = { _, _ -> },
     // ---- LUT wiring (COL-07) ----
     // The imported cube library (LutStore.all(): id + display name). The
     // screen owns no store; AppNav passes the list and refreshes it after
@@ -1074,6 +1069,12 @@ fun ClipEditorScreen(
     // The grade's lutId -> the copied cube's path (AppNav: LutStore.pathFor).
     // Null = no LUT: stage 24 is bypassed and the old look is preserved.
     lutPathFor: (String?) -> String? = { null },
+    // ---- WP 6.5: DCP camera profiles ----
+    cameraProfileEntries: List<com.ritim.ritimcraw.data.CameraProfileInfo> = emptyList(),
+    clipCameraModel: String? = null,
+    onImportCameraProfile: (uri: String, fallbackName: String) -> Result<com.ritim.ritimcraw.data.CameraProfileInfo> =
+        { _, _ -> Result.failure(IllegalStateException()) },
+    onDeleteCameraProfile: (com.ritim.ritimcraw.data.CameraProfileInfo) -> Unit = {},
     // ---- Exposure keyframes (F-16, AE-01) ----
     // The clip's stored manual exposure lane (GradeStore.getV2's develop
     // group; the EMPTY lane is the default). The screen owns no store:
@@ -1094,7 +1095,18 @@ fun ClipEditorScreen(
     // CURRENT grade snapshot, separate = true starts a FRESH neutral
     // develop (the clip's own grade is untouched). Default no-op keeps
     // every existing caller working.
-    onDevelopPhoto: (frameIndex: Int, separate: Boolean) -> Unit = { _, _ -> },
+    // WP 9.4: the sheet is now the photo export sheet — the request carries
+    // the format (JPEG / Ultra HDR / PNG / DNG) and its options.
+    onExportPhoto: (frameIndex: Int, request: com.ritim.ritimcraw.export.PhotoExportRequest) -> Unit = { _, _ -> },
+    // ---- Clean frame (stack, WP 10.3) ----
+    // Queues the stacked-DNG job for the 0-based reference frame and
+    // returns its export-job id (null = not queued). [stackJobFor] reads
+    // the live export row by id (the queue's revision flow keeps it
+    // fresh) and [onCancelExport] cancels it. Defaults keep every existing
+    // caller working.
+    onStackFrame: (frameIndex: Int, frameCount: Int, robustness: Float) -> String? = { _, _, _ -> null },
+    stackJobFor: (String) -> com.ritim.ritimcraw.export.ExportJob? = { null },
+    onCancelExport: (String) -> Unit = {},
     /**
      * (E5-B, night G1) The clip's own audio description from the import
      * metadata ([sampleRate, channels], 0/0 when unknown), read through a
@@ -1313,11 +1325,15 @@ fun ClipEditorScreen(
         val wheelsScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
         val lookScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
         val nodesScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+        val filmScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+        // Every entry of EditorCategories.COLOR_SUBTABS needs a key here:
+        // getValue below throws for a missing sub-tab (the Film tab crash).
         val colorSubTabScrollStates = mapOf(
             EditorCategories.COLOR_BALANCE to balanceScroll,
             EditorCategories.COLOR_WHEELS to wheelsScroll,
             EditorCategories.COLOR_LOOK to lookScroll,
             EditorCategories.COLOR_NODES to nodesScroll,
+            EditorCategories.COLOR_FILM to filmScroll,
         )
         // The Frame tab's own sub-tab state, same shape as Color's: the
         // tab remembers its last segment (Crop | Stabilize) and each body
@@ -1386,6 +1402,9 @@ fun ClipEditorScreen(
         // render pump (spec §7).
         var scopePresentation by rememberSaveable { mutableStateOf(ScopePresentation.OFF) }
         var scopeContent by rememberSaveable { mutableStateOf(ScopeContent.WAVEFORM) }
+        // WP 5.8: the vectorscope content's frame + its reused compute buffers.
+        var vectorscopeRendered by remember { mutableStateOf<Vectorscope.Rendered?>(null) }
+        val vectorscopeBuffers = remember { Vectorscope.Buffers() }
         var waveformModeOrdinal by rememberSaveable { mutableStateOf(WaveformMode.LUMA.ordinal) }
         // The histogram content's own mode (feature N6): RGB / Luma /
         // Parade / RAW. Saveable like the waveform mode — and lifted
@@ -1601,6 +1620,20 @@ fun ClipEditorScreen(
 
         // ---- Preview + transport bookkeeping (all keyed to the clip) ----
         var frame by remember(sourceId) { mutableStateOf<PreviewFrame?>(null) }
+        // WP 6.6 (docs/FILM_PICKER.md): the source's LIBRARY film (LibraryFilmStore, beside the grade
+        // record) and the Film tab's packs. New timeline clips copy it; this editor's preview and the
+        // library export render without it (the tab says so).
+        val filmAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+        val libraryFilms = remember { com.ritim.ritimcraw.data.LibraryFilmStore.inFilesDir(filmAppContext.filesDir) }
+        var libraryFilm by remember(sourceId) { mutableStateOf(libraryFilms.get(sourceId)) }
+        LaunchedEffect(sourceId, libraryFilm) {
+            kotlinx.coroutines.delay(300)
+            val f = libraryFilm
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (libraryFilms.get(sourceId) != f) runCatching { libraryFilms.put(sourceId, f) }
+            }
+        }
+        val filmShelf = com.ritim.ritimcraw.ui.editor.grade.rememberFilmPackShelf()
         // RAW-09: the UNCROPPED effective-upright dims (container dims
         // turned by the manual rotation). The publish fold sets `frame`
         // to the CROPPED buffer, so its dims shrink once a crop is
@@ -1851,6 +1884,10 @@ fun ClipEditorScreen(
         // "Develop frame" row. Saveable like the tab/fullscreen flags so a
         // configuration change (rotation) does not drop a half-made choice.
         var framePickerOpen by rememberSaveable { mutableStateOf(false) }
+        // Clean frame (stack) sheet: the reference frame (-1 = closed) and
+        // the queued job's id (null = setup phase).
+        var stackSheetFrame by rememberSaveable { mutableStateOf(-1) }
+        var stackJobId by rememberSaveable { mutableStateOf<String?>(null) }
 
         // Before/after press-hold (owner feature list W5): while held, the
         // preview renders the CURRENT frame with the neutral/original grade;
@@ -1914,6 +1951,23 @@ fun ClipEditorScreen(
                 ?: uri.lastPathSegment
                 ?: ""
             pendingLutUri = uri.toString()
+        }
+
+        // ---- WP 6.5: DCP camera profile sheet + SAF picker ----
+        var cameraProfileSheetOpen by remember(sourceId) { mutableStateOf(false) }
+        var cameraProfileImportError by remember(sourceId) { mutableStateOf<String?>(null) }
+        val cameraProfileTrigger = com.ritim.ritimcraw.ui.components.rememberRitimSheetTrigger()
+        var pendingDcpImport by remember(sourceId) { mutableStateOf<Pair<String, String>?>(null) }
+        val dcpPicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val fallbackName = uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringBeforeLast('.')
+                ?: uri.lastPathSegment
+                ?: ""
+            pendingDcpImport = uri.toString() to fallbackName
         }
 
         // ---- Gyro attach (gyro Phase 5) ----
@@ -4329,6 +4383,17 @@ fun ClipEditorScreen(
                     histogram = withContext(Dispatchers.Default) {
                         FrameHistogram.of(f.argb)
                     }
+                    if (content == ScopeContent.VECTORSCOPE) {
+                        // WP 5.8: the vectorscope — reused buffers, no per-frame allocation in the compute.
+                        val buffers = vectorscopeBuffers
+                        vectorscopeRendered = withContext(Dispatchers.Default) {
+                            Vectorscope.accumulate(f.argb, f.width, f.height, buffers.bins)
+                            Vectorscope.Rendered(
+                                Vectorscope.render(buffers.bins, buffers.nextPixels()),
+                                SystemClock.elapsedRealtimeNanos(),
+                            )
+                        }
+                    }
                     if (content == ScopeContent.WAVEFORM) {
                         waveformRendered = withContext(Dispatchers.Default) {
                             WaveformDisplay.render(
@@ -4542,6 +4607,11 @@ fun ClipEditorScreen(
         // (picked / shown / late / dropped, published-frame gap p50/p95).
         // The holder is shared with the publish site below (a plain array,
         // not state: it must never recompose anything).
+        // WP 7.4 / 7.6: a DNG sequence's playback tier after the IO advisor
+        // (null = the preview-quality tier) and the one-shot proxy hint.
+        var dngPlaybackMaxDim by remember(sourceId) { mutableStateOf<Int?>(null) }
+        var dngProxyHintShown by remember(sourceId) { mutableStateOf(false) }
+        val dngHintContext = androidx.compose.ui.platform.LocalContext.current
         LaunchedEffect(isPlaying, ptsUs) {
             val pts = ptsUs ?: return@LaunchedEffect
             if (!isPlaying || pts.isEmpty()) return@LaunchedEffect
@@ -4551,6 +4621,10 @@ fun ClipEditorScreen(
             val periodUs = if (pts.size > 1) ((pts.last() - pts.first()) / (pts.size - 1)).coerceAtLeast(1L) else 33_333L
             val trace = PlaybackTrace(periodUs)
             if (BuildConfig.DEBUG) playbackTraceHolder[0] = trace
+            // WP 7.6: the DNG IO counters at the run's start (null for MCRAW / encoded).
+            val dngHandle = if (sourceKind == SourceKind.DNG_SEQUENCE) session?.nativeClipHandle ?: 0L else 0L
+            val dngIoStart = if (dngHandle != 0L) NativeSource.ioStatsOf(dngHandle) else null
+            val playbackTier = dngPlaybackMaxDim ?: previewQualityEffective.playbackMaxDim
             try {
             while (isPlaying) {
                 val elapsed = PtsTimeline.elapsedAt(pts, startFrame, System.nanoTime() / 1000 - startUs)
@@ -4568,7 +4642,7 @@ fun ClipEditorScreen(
                     // every playback frame (~3.65 renders/sec measured);
                     // playback NEVER runs the merge now, the settle render
                     // on pause still does.
-                    requestRender(idx, grade, previewQualityEffective.playbackMaxDim, renderClass = RenderClass.PLAYBACK)
+                    requestRender(idx, grade, playbackTier, renderClass = RenderClass.PLAYBACK)
                     lastRendered = idx
                 }
                 if (idx >= pts.size - 1) {
@@ -4594,8 +4668,25 @@ fun ClipEditorScreen(
                 if (nextDelay > 0) delay(nextDelay / 1000) else delay(1)
             }
             } finally {
+                // WP 7.4 / 7.6: the run's DNG IO decides the next run's tier
+                // and, when the folder cannot keep up, the proxy suggestion.
+                val dngIoEnd = if (dngIoStart != null) NativeSource.ioStatsOf(dngHandle) else null
+                if (dngIoStart != null && dngIoEnd != null) {
+                    val run = dngIoEnd - dngIoStart
+                    trace.onDngIo(run)
+                    val advice = com.ritim.ritimcraw.engine.DngPlaybackAdvisor.advise(
+                        run, 1_000_000.0 / periodUs, playbackTier,
+                    )
+                    if (advice.playbackMaxDim != playbackTier) dngPlaybackMaxDim = advice.playbackMaxDim
+                    if (advice.suggestProxy && !dngProxyHintShown) {
+                        dngProxyHintShown = true
+                        android.widget.Toast.makeText(
+                            dngHintContext, R.string.dng_playback_proxy_suggestion, android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
                 if (BuildConfig.DEBUG) {
-                    android.util.Log.i("ritim-trace", trace.summary(sourceId.toString(), previewQualityEffective.playbackMaxDim))
+                    android.util.Log.i("ritim-trace", trace.summary(sourceId.toString(), playbackTier))
                     playbackTraceHolder[0] = null
                 }
             }
@@ -5388,6 +5479,7 @@ fun ClipEditorScreen(
                                 histogramModeOrdinal = histogramModeOrdinal,
                                 rawPresentationOrdinal = rawHistogramPresentationOrdinal,
                                 waveform = waveformRendered,
+                                vectorscope = vectorscopeRendered,
                                 waveformModeOrdinal = waveformModeOrdinal,
                                 midGrayAvailable = grade.tonemap == 0 && grade.lutId == null,
                                 midGrayShown = scopeMidGrayShown,
@@ -5886,6 +5978,7 @@ fun ClipEditorScreen(
                         scopePresentation =
                             ScopePresentationRules.onGraphTap(scopePresentation)
                     },
+                    vectorscope = vectorscopeRendered,
                     modifier = Modifier.onSizeChanged { scopeStripHeight = it.height },
                     // Landscape two-column: one control row + a shorter
                     // graph, so the strip never pushes the preview away.
@@ -5981,38 +6074,64 @@ fun ClipEditorScreen(
           androidx.compose.runtime.CompositionLocalProvider(
             LocalSliderResetActions provides sliderResetActions,
           ) {
+            // WP 5.4: the grade panels are stateless components (ui/editor/grade)
+            // reading and writing through ONE GradeEditorState. The library
+            // adapter forwards every route to the SAME pipeline the old inline
+            // call-site lambdas used (LibraryClipGradeEditorState KDoc):
+            //  - slider frames -> applyGradeEdit(g, SLIDER_GESTURE): one finger
+            //    drag is ONE undo step (feature N7); mid-drag frames render
+            //    immediately at the low tier through the cached path (the
+            //    debounce effect's trailing edge only covers a finger PAUSE);
+            //  - the drag edge -> the SliderTiers drag event, and on drag end
+            //    gradeHistory.settle() so the NEXT gesture pushes a fresh step
+            //    (a tap is a zero-length drag: its start+stop pair closes the
+            //    entry it opened);
+            //  - discrete edits (toggles, the tonemap / LUT choices, crop
+            //    aspect + group reset) and double-tap resets -> applyGradeEdit(g)
+            //    with a null cause: their own undo step, settled IMMEDIATELY at
+            //    the full tier (GradeEdited with no drag active);
+            //  - the node chain / output card -> applyNodesEdit / applyOutputEdit.
+            // The tools shown per clip kind are the pure EditorPreviewLogic
+            // decisions (GradeEditorCapabilities.forClip reproduces them).
+            // Built HERE, inside the panel region, so its state reads sit in
+            // the same recomposition scope the old call-site reads did.
+            val gradeEditorState = LibraryClipGradeEditorState(
+                sourceId = sourceId,
+                capabilities = GradeEditorCapabilities.forClip(sourcePath),
+                grade = grade,
+                nodes = nodes,
+                output = output,
+                selectedNode = selectedNode,
+                applyGradeEdit = { g, cause -> applyGradeEdit(g, cause) },
+                applyDragTier = { active ->
+                    applyTierEvent(
+                        if (active) SliderTiers.Event.DragStarted else SliderTiers.Event.DragEnded
+                    )
+                },
+                settleHistory = { gradeHistory.settle() },
+                onSelectNode = { selectedNode = it },
+                applyNodesEdit = { applyNodesEdit(it) },
+                applyOutputEdit = { applyOutputEdit(it) },
+                film = libraryFilm,
+                applyFilmEdit = { libraryFilm = it },
+            )
             when (tab) {
-                EditorCategories.LIGHT -> LightPanel(
-                    grade = grade,
-                    onChange = { g ->
-                        // Slider-path edit: records with the drag cause so
-                        // one finger drag is ONE undo step (feature N7);
-                        // the tier wiring inside applyGradeEdit matches the
-                        // old inline code exactly (mid-drag frames render
-                        // immediately at the low tier through the cached
-                        // path; the debounce effect's trailing edge only
-                        // covers a finger PAUSE mid-drag).
-                        applyGradeEdit(g, GradeHistory.SLIDER_GESTURE)
-                    },
-                    onDragActiveChange = { active ->
-                        applyTierEvent(
-                            if (active) SliderTiers.Event.DragStarted else SliderTiers.Event.DragEnded
+                EditorCategories.LIGHT -> Column(Modifier.fillMaxWidth()) {
+                    if (gradeEditorState.capabilities.rawStageToggles) {
+                        CameraProfileRow(
+                            selected = grade.inputProfile,
+                            profiles = cameraProfileEntries,
+                            onClick = {
+                                cameraProfileImportError = null
+                                cameraProfileSheetOpen = true
+                            },
+                            trigger = cameraProfileTrigger,
                         )
-                        // Drag end closes the history's open entry, so
-                        // the NEXT gesture pushes a fresh undo step
-                        // (feature N7; a tap is a zero-length drag, its
-                        // Start+Stop pair closes the entry it opened).
-                        if (!active) gradeHistory.settle()
-                    },
-                    // Double-tap resets are discrete steps (feature N7):
-                    // their own undo entry, never coalesced into a drag.
-                    onReset = { g ->
-                        applyGradeEdit(g)
-                    },
-                    showRecovery = EditorPreviewLogic.showRawStageToggles(sourcePath),
-                )
+                    }
+                    LightPanel(state = gradeEditorState)
+                }
                 EditorCategories.COLOR -> ColorPanel(
-                    grade = grade,
+                    state = gradeEditorState,
                     // The sanitized saved sub-tab (plan: each main tab
                     // remembers its last sub-tab): the pinned row and this
                     // body read the same value, so they can never disagree
@@ -6024,49 +6143,6 @@ fun ClipEditorScreen(
                         colorSubTab,
                         EditorPreviewLogic.showColorTools(sourcePath),
                     ),
-                    // The CFA-stage toggles (Highlight Reconstruction, Keep
-                    // Vignetting) exist only on the MCRAW path; encoded
-                    // clips keep As Shot + every slider (pure decision in
-                    // EditorPreviewLogic.showRawStageToggles).
-                    showRawStageToggles = EditorPreviewLogic.showRawStageToggles(sourcePath),
-                    // The color wheel + split tone section (COL-13) is
-                    // MCRAW-only too, for the same honesty reason: the
-                    // encoded path takes the same Grade but the bridge
-                    // ignores the color-package fields there, so the
-                    // section would be dead controls (pure decision in
-                    // EditorPreviewLogic.showColorTools).
-                    showColorTools = EditorPreviewLogic.showColorTools(sourcePath),
-                    nodes = nodes,
-                    selectedNode = selectedNode,
-                    onSelectNode = { selectedNode = it },
-                    onNodesChange = { applyNodesEdit(it) },
-                    output = output,
-                    onOutputChange = { applyOutputEdit(it) },
-                    onChange = { g ->
-                        // Same slider-path recording as LightPanel: the
-                        // machine is shared, so which tab the drag
-                        // started on does not matter.
-                        applyGradeEdit(g, GradeHistory.SLIDER_GESTURE)
-                    },
-                    onDragActiveChange = { active ->
-                        applyTierEvent(
-                            if (active) SliderTiers.Event.DragStarted else SliderTiers.Event.DragEnded
-                        )
-                        if (!active) gradeHistory.settle()
-                    },
-                    // RAW toggles (As Shot, the reconstruction/vignetting
-                    // switches) are not drags: they settle IMMEDIATELY at
-                    // the full tier (SliderTiers.GradeEdited with no drag
-                    // active), not through the debounce — and they record
-                    // as DISCRETE history steps (null cause, feature N7).
-                    onToggleChange = { g ->
-                        applyGradeEdit(g)
-                    },
-                    // Double-tap resets are discrete steps (feature N7):
-                    // their own undo entry, never coalesced into a drag.
-                    onReset = { g ->
-                        applyGradeEdit(g)
-                    },
                     // ---- Look body wiring (COL-16/COL-07, moved from
                     // DetailPanel with the routes untouched) ----
                     lutEntries = lutEntries,
@@ -6076,18 +6152,6 @@ fun ClipEditorScreen(
                     // "Edit interpretation" arms the sheet with the record;
                     // Confirm runs AppNav's bindInterp (a NEW revision).
                     onEditLut = { editingLut = it },
-                    onLutSelect = { g ->
-                        // A LUT selection is a discrete history step (null
-                        // cause, feature N7).
-                        applyGradeEdit(g)
-                    },
-                    onTonemapChange = { g ->
-                        // The tonemapping choice is not a drag: it settles
-                        // IMMEDIATELY at the full tier (GradeEdited with no
-                        // drag active), like the RAW toggles — a discrete
-                        // history step (null cause, feature N7).
-                        applyGradeEdit(g)
-                    },
                     // ---- G5: the .cube export section's state + actions
                     // (ADDITIVE wiring; the section lives at the Look
                     // body's bottom, nothing above it moved) ----
@@ -6108,41 +6172,23 @@ fun ClipEditorScreen(
                     // render effect below fills the cache while the Node
                     // LUT tab is the reader) ----
                     lutThumbState = lutThumbs,
+                    // WP 6.6: the Film body (cards from the shown preview frame).
+                    filmShelf = filmShelf,
+                    filmCards = frame?.let { f ->
+                        remember(f) {
+                            com.ritim.ritimcraw.ui.editor.grade.FilmCardSource(
+                                baseKey = "lib:$sourceId:${System.identityHashCode(f)}",
+                                base = f,
+                                stageWire = null,
+                                projectScope = false,
+                            )
+                        }
+                    },
+                    filmHint = stringResource(R.string.film_hint_library),
                 )
-                EditorCategories.DETAIL -> DetailPanel(
-                    grade = grade,
-                    // Temporal NR merges neighboring CFA frames, so the
-                    // group shows only on MCRAW clips (pure decision in
-                    // EditorPreviewLogic.showTemporalNr; the encoded path
-                    // takes-and-ignores the temporal fields).
-                    showTemporalNr = EditorPreviewLogic.showTemporalNr(sourcePath),
-                    onChange = { g ->
-                        // Same slider-path recording as the other tabs:
-                        // mid-drag grade steps render immediately at the
-                        // low tier through the cached path.
-                        applyGradeEdit(g, GradeHistory.SLIDER_GESTURE)
-                    },
-                    onDragActiveChange = { active ->
-                        applyTierEvent(
-                            if (active) SliderTiers.Event.DragStarted else SliderTiers.Event.DragEnded
-                        )
-                        if (!active) gradeHistory.settle()
-                    },
-                    // The Temporal NR switch is not a drag either: it
-                    // settles IMMEDIATELY at the full tier, like the
-                    // RAW toggles — a discrete
-                    // history step (null cause, feature N7).
-                    onToggleChange = { g ->
-                        applyGradeEdit(g)
-                    },
-                    // Double-tap resets are discrete steps (feature N7):
-                    // their own undo entry, never coalesced into a drag.
-                    onReset = { g ->
-                        applyGradeEdit(g)
-                    },
-                )
+                EditorCategories.DETAIL -> DetailPanel(state = gradeEditorState)
                 EditorCategories.FRAME -> FramePanel(
-                    grade = grade,
+                    state = gradeEditorState,
                     // The sanitized saved sub-tab (plan: each main tab
                     // remembers its last sub-tab): the pinned row and
                     // this body read the same value, so they can never
@@ -6157,14 +6203,6 @@ fun ClipEditorScreen(
                     ),
                     // ---- Stabilization wiring (gyro Phase 5, moved from
                     // DetailPanel with the routes untouched) ----
-                    // The group shows on MCRAW only (pure decision in
-                    // EditorPreviewLogic.showStabilization). The switch
-                    // and the mode choice settle IMMEDIATELY at the full
-                    // tier (not drags), like every other toggle; the
-                    // strength/zoom/trim/focal sliders are drags through
-                    // onChange/onDragActiveChange like every other
-                    // slider.
-                    showStabilization = EditorPreviewLogic.showStabilization(sourcePath),
                     gyroAttached = gyroId.isNotBlank(),
                     gyroSync = gyroSync,
                     stabZoom = stabZoom,
@@ -6186,33 +6224,6 @@ fun ClipEditorScreen(
                     // pair, never the cropped `frame` dims.
                     cropFrameW = effectiveDims.width,
                     cropFrameH = effectiveDims.height,
-                    onChange = { g ->
-                        // Same slider-path recording as the other tabs:
-                        // mid-drag grade steps render immediately at the
-                        // low tier through the cached path.
-                        applyGradeEdit(g, GradeHistory.SLIDER_GESTURE)
-                    },
-                    onDragActiveChange = { active ->
-                        applyTierEvent(
-                            if (active) SliderTiers.Event.DragStarted else SliderTiers.Event.DragEnded
-                        )
-                        if (!active) gradeHistory.settle()
-                    },
-                    // The strength/zoom/trim/focal sliders drag through
-                    // onChange/onDragActiveChange above; the switch, the
-                    // mode and the gyro attach/remove choices are not
-                    // drags: they settle IMMEDIATELY at the full tier,
-                    // like the RAW toggles — discrete history steps
-                    // (null cause, feature N7).
-                    onToggleChange = { g ->
-                        applyGradeEdit(g)
-                    },
-                    // The aspect choice and the group reset are not
-                    // drags either: same immediate full-tier settle,
-                    // discrete history steps (null cause, feature N7).
-                    onCropEdit = { g ->
-                        applyGradeEdit(g)
-                    },
                     // Quarter-turn rotate (owner request 2026-11-13 §1):
                     // the screen's existing route — AppNav's
                     // RotationState.applyManual + setManualRotation
@@ -6277,6 +6288,11 @@ fun ClipEditorScreen(
                     proxyMenuVisible = proxyMenuVisible,
                     onCreateProxy = onCreateProxy,
                     onDeleteProxy = onDeleteProxy,
+                    sourceSettings = if (sourceKind == SourceKind.DNG_SEQUENCE) {
+                        { com.ritim.ritimcraw.ui.library.DngSequenceSettingsSection(sourceId, onDngSequenceStats) }
+                    } else {
+                        null
+                    },
                     // (Night E-F) the CinemaDNG sequence's queue action rides
                     // the same top-bar sheet; the screen is a pass-through.
                     onExportCinemaDng = onExportCinemaDng,
@@ -6302,7 +6318,17 @@ fun ClipEditorScreen(
                     // (app-wide, in-memory); canPaste gates the row.
                     grade = grade,
                     canPaste = GradeClipboard.hasContent(),
-                    onCopySettings = { GradeClipboard.copy(grade) },
+                    // WP 5.6: the copy carries the full v2 grade (node chain + output) so a
+                    // timeline paste gets the whole look (docs/COLOR_COPY_PASTE.md).
+                    onCopySettings = {
+                        val base = (currentGradeV2() ?: com.ritim.ritimcraw.data.grade2.ClipGradeV2())
+                            .copy(nodes = nodes, output = output)
+                        GradeClipboard.copy(
+                            com.ritim.ritimcraw.data.timeline.GradeCopy(
+                                com.ritim.ritimcraw.data.timeline.ClipGradePaste.mergeFlat(base, grade),
+                            ),
+                        )
+                    },
                     onApplyGrade = { g ->
                         // Paste/preset applies are DISCRETE history steps
                         // (null cause, feature N7): one apply, one undo.
@@ -6633,27 +6659,45 @@ fun ClipEditorScreen(
         }
     }
 
-    // ---- Frame Picker sheet (RAW-11) ----
+    // ---- Photo export sheet (RAW-11 Frame Picker -> WP 9.4) ----
     // Opened from the clip-info sheet's "Develop frame" row, composed at
-    // the screen root so it overlays the whole editor (the same placement
-    // as the top bar's own export/info sheets). The sheet shows the
-    // transport's CURRENT frame — a 1-BASED display number (frame 1 is the
-    // first frame; the job itself carries the 0-based index, which is what
-    // the native renderFrame takes) — plus its timecode, and offers the
-    // two develop modes: the clip's current grade, or a fresh neutral
-    // develop that leaves the clip's grade untouched. Each tap dismisses
-    // the sheet first, then hands the choice to the caller's enqueue.
+    // the screen root so it overlays the whole editor. The sheet picks the
+    // format and its options for the transport's CURRENT frame; Export
+    // dismisses it first, then hands the request to the caller's enqueue.
     if (framePickerOpen) {
-        FramePickerSheet(
+        PhotoExportSheet(
             frameIndex = positionFrame,
             elapsedUs = elapsedUs,
             fps = clipInfo.fps,
             totalUs = totalUs,
-            onDevelopPhoto = { frameIndex, separate ->
+            apiLevel = android.os.Build.VERSION.SDK_INT,
+            onExport = { frameIndex, request ->
                 framePickerOpen = false
-                onDevelopPhoto(frameIndex, separate)
+                onExportPhoto(frameIndex, request)
+            },
+            onCleanFrame = { frameIndex ->
+                framePickerOpen = false
+                stackJobId = null
+                stackSheetFrame = frameIndex
             },
             onDismiss = { framePickerOpen = false },
+        )
+    }
+    if (stackSheetFrame >= 0) {
+        val jobId = stackJobId
+        CleanFrameSheet(
+            frameIndex = stackSheetFrame,
+            job = jobId?.let(stackJobFor),
+            onStart = { frameCount, robustness ->
+                stackJobId = onStackFrame(stackSheetFrame, frameCount, robustness)
+            },
+            onCancel = { jobId?.let(onCancelExport) },
+            // Closing the sheet never cancels: the job keeps running in
+            // the export queue and lands in Exports.
+            onDismiss = {
+                stackSheetFrame = -1
+                stackJobId = null
+            },
         )
     }
 
@@ -6700,79 +6744,49 @@ fun ClipEditorScreen(
             onDismiss = { editingLut = null },
         )
     }
+    LaunchedEffect(pendingDcpImport) {
+        val pick = pendingDcpImport ?: return@LaunchedEffect
+        pendingDcpImport = null
+        val (uri, fallbackName) = pick
+        onImportCameraProfile(uri, fallbackName).fold(
+            onSuccess = { imported ->
+                cameraProfileImportError = null
+                applyGradeEdit(
+                    grade.copy(
+                        inputProfile = com.ritim.ritimcraw.data.grade2.InputProfileSpec(
+                            id = imported.id,
+                            look = false,
+                            tone = false,
+                            exposureOffset = true,
+                        ),
+                    ),
+                )
+            },
+            onFailure = { e ->
+                cameraProfileImportError = e.message ?: "DCP"
+            },
+        )
+    }
+    if (cameraProfileSheetOpen) {
+        CameraProfileSheet(
+            profiles = cameraProfileEntries,
+            selected = grade.inputProfile,
+            clipCameraModel = clipCameraModel,
+            importError = cameraProfileImportError,
+            onSelect = { spec -> applyGradeEdit(grade.copy(inputProfile = spec)) },
+            onImport = { dcpPicker.launch(arrayOf("*/*")) },
+            onDelete = { profile ->
+                if (grade.inputProfile?.id == profile.id) {
+                    applyGradeEdit(grade.copy(inputProfile = null))
+                }
+                onDeleteCameraProfile(profile)
+            },
+            onDismiss = { cameraProfileSheetOpen = false },
+            trigger = cameraProfileTrigger,
+        )
+    }
     }
 }
-
-/**
- * The Frame Picker sheet (RAW-11): "Develop frame" over the transport's
- * current position. ExportSheet style — a ModalBottomSheet with a
- * titleSmall title, the frame + timecode readout (tnum so the digits stay
- * tabular, same as the transport strip), and one clickable ListItem per
- * develop mode. The two modes:
- *
- *  - "Photo: use clip grade" — develops this frame with the clip's CURRENT
- *    grade snapshot (exactly what the preview shows).
- *  - "Photo: separate develop" — starts a FRESH neutral grade for this
- *    frame; the clip's own grade is untouched (the job carries its own
- *    snapshot, so later clip edits never change the photo's develop).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FramePickerSheet(
-    frameIndex: Int,
-    elapsedUs: Long,
-    fps: Float,
-    totalUs: Long,
-    onDevelopPhoto: (frameIndex: Int, separate: Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Text(
-            stringResource(R.string.editor_frame_picker_title),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        // Frame number + timecode: the display number is 1-BASED (frame 1
-        // is the first frame — the count a photographer reads off a
-        // clip), while the callback hands the 0-BASED index the render
-        // pipeline takes. The timecode matches the transport strip's
-        // ADAPTIVE format (owner request 2026-11-11b section 7: both
-        // readouts agree on every shared field) — same elapsed
-        // microseconds, same nominal fps (falls back to 24 for an
-        // underivable rate), same 2/3/4 field count from the clip's
-        // total. [totalUs] is passed in (the sheet's caller owns it).
-        Text(
-            text = stringResource(
-                R.string.editor_frame_picker_frame,
-                frameIndex + 1,
-                Format.adaptiveTimecode(
-                    elapsedUs,
-                    Format.nominalFps(fps),
-                    Format.fieldsFor(totalUs),
-                ),
-            ),
-            style = MaterialTheme.typography.labelMedium.merge(Tnum),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.editor_frame_picker_photo_clip)) },
-            supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_photo_clip_detail))
-            },
-            modifier = Modifier.clickable { onDevelopPhoto(frameIndex, false) },
-        )
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.editor_frame_picker_photo_separate)) },
-            supportingContent = {
-                Text(stringResource(R.string.editor_frame_picker_photo_separate_detail))
-            },
-            modifier = Modifier.clickable { onDevelopPhoto(frameIndex, true) },
-        )
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
 
 /**
  * The LUT interpretation sheet (owner request 2026-11-13): the dialog
@@ -7084,2051 +7098,6 @@ private fun lutRoleLabel(r: LutRole): Int = when (r) {
     LutRole.DisplayLook -> R.string.editor_lut_role_display
     LutRole.SceneLook -> R.string.editor_lut_role_scene
     LutRole.SceneToDisplay -> R.string.editor_lut_role_scene_to_display
-}
-
-/**
- * Light tab: Exposure / Highlights / tone controls (DESIGN.md Editor).
- *
- * [onReset] carries the double-tap resets SEPARATELY from [onChange]
- * (feature N7): a reset is a discrete grade edit — its own undo step,
- * never coalesced into the surrounding slider gestures — while onChange
- * stays the slider path (drag frames and tap-to-position jumps, one
- * gesture = one undo step).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun LightPanel(
-    grade: GradeK,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onReset: (GradeK) -> Unit = {},
-    // The Recovery button (MCRAW sources only: EditorPreviewLogic.showRawStageToggles).
-    showRecovery: Boolean = false,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_exposure),
-            value = grade.exposureEv,
-            valueRange = -5f..5f,
-            step = SliderSteps.EXPOSURE_STEP,
-            valueLabel = Format.formatEv(grade.exposureEv),
-            onChange = { v -> onChange(grade.copy(exposureEv = SliderSteps.snapExposure(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.EXPOSURE, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        // The Highlights control. On MCRAW sources the Recovery toggle sits at the end of THIS row (a
-        // 48dp icon toggle beside the slider's value readout), so it belongs to the Highlights control
-        // and adds no height between sliders. Elsewhere the slider is exactly what it was.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                GradeSlider(
-                    label = stringResource(R.string.editor_slider_highlights),
-                    value = grade.highlights,
-                    valueRange = -100f..100f,
-                    step = SliderSteps.UNIT_STEP,
-                    valueLabel = Format.formatSigned(grade.highlights.toInt()),
-                    onChange = { v -> onChange(grade.copy(highlights = SliderSteps.snapHighlights(v))) },
-                    onDoubleTapReset = {
-                        onReset(SliderSteps.resetToDefault(SliderSteps.Axis.HIGHLIGHTS, grade))
-                    },
-                    onDragActiveChange = onDragActiveChange,
-                )
-            }
-            if (showRecovery) {
-                // Highlight Recovery: toggles ONLY GradeK.highlightRecovery, as one discrete undo step (the
-                // onReset route); it never touches the Highlights slider, and the second press only switches
-                // it off.
-                val on = grade.highlightRecovery
-                val label = stringResource(R.string.editor_highlight_recovery)
-                val desc = stringResource(R.string.editor_highlight_recovery_desc)
-                TooltipBox(
-                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                    tooltip = { PlainTooltip { Text(label) } },
-                    state = rememberTooltipState(),
-                ) {
-                    IconToggleButton(
-                        checked = on,
-                        onCheckedChange = { onReset(grade.copy(highlightRecovery = it)) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .semantics { contentDescription = desc },
-                        colors = IconButtonDefaults.iconToggleButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_highlight_recovery),
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-            }
-        }
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_black_point),
-            value = grade.blackPoint,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.blackPoint.toInt()),
-            onChange = { v -> onChange(grade.copy(blackPoint = SliderSteps.snapBlackPoint(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.BLACK_POINT, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_white_point),
-            value = grade.whitePoint,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.whitePoint.toInt()),
-            onChange = { v -> onChange(grade.copy(whitePoint = SliderSteps.snapWhitePoint(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.WHITE_POINT, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_shadows),
-            value = grade.shadows,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.shadows.toInt()),
-            onChange = { v -> onChange(grade.copy(shadows = SliderSteps.snapShadows(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.SHADOWS, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_midtones),
-            value = grade.midtones,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.midtones.toInt()),
-            onChange = { v -> onChange(grade.copy(midtones = SliderSteps.snapMidtones(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.MIDTONES, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_contrast),
-            value = grade.contrast,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.contrast.toInt()),
-            onChange = { v -> onChange(grade.copy(contrast = SliderSteps.snapContrast(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.CONTRAST, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-    }
-}
-
-/**
- * Color tab (2026-11-13 editor panel segmentation plan): three sub-tab
- * bodies — Balance (white balance: As Shot reset + Temperature / Tint +
- * Saturation, with the CFA-stage toggles in an advanced RAW / Source
- * section at the BOTTOM), Wheels (the color wheel + split tone section,
- * COL-13), Look (Tone Mapping + LUT, moved from the Detail tab). The
- * sub-tab ROW itself is NOT composed here: the screen supplies it through
- * EditorPanelSheet's pinnedContent slot (plan: "sub-tab row fixed at
- * panel top; only the selected body scrolls"), so this panel only renders
- * the SELECTED body. [subTab] is the screen's saved selection, already
- * sanitized through [EditorCategories.sanitizeColorSubTab] — the row and
- * the body can never disagree about which segment is open.
- *
- * Temperature and Tint landed here from the Light tab when Saturation
- * arrived (spec COL-12: white balance and saturation are the color
- * controls; the Light tab is tone).
- *
- * RAW-07/COL-09/RAW-04/RAW-06 semantics (unchanged by the regrouping):
- * - As Shot (reset action): tempK -> 5600, tint -> 0, asShot -> true. The
- *   manual values stay stored in tempK/tint whenever asShot is toggled off
- *   again, so nothing is ever lost.
- * - Temperature/Tint slider edits set asShot = false: touching a manual WB
- *   control means manual WB is what the user wants to see.
- * - Highlight Reconstruction and Keep Vignetting are M3 Switch rows (48dp
- *   touch targets, DESIGN.md Inputs): they toggle native develop stages, not
- *   tone — the Highlights TONE slider stays independent (stage 13 vs stage 3).
- *   The plan moves them OUT of the main flow into the RAW / Source section
- *   at the bottom of Balance: CFA is source-decode config, not a WB-family
- *   control. CFA-stage rows still show only when [showRawStageToggles] is
- *   true (MCRAW); encoded (Mi-Log MP4) clips decode YUV with no CFA stage,
- *   so they get the same Balance body without the section.
- * - The Wheels body shows only when [showColorTools] is true (MCRAW): the
- *   encoded path takes the same Grade but the bridge ignores the
- *   color-package fields there, so the wheel would be dead controls —
- *   the screen's visibleColorSubTabs keeps the Wheels tab itself out of
- *   the row on that path. The section's own contract (band tabs, disc
- *   colors = the stage-18 gain math, split hue on/off derived from
- *   hue -1) is documented on [ColorWheelSection].
- * - The Look body (Tone Mapping + LUT) is plain regrouping: the tonemap
- *   choice, AgX look, LUT selection and LUT Strength keep the exact
- *   semantics and settle paths they had in [DetailPanel] (COL-16/COL-07).
- */
-@Composable
-private fun ColorPanel(
-    grade: GradeK,
-    subTab: Int,
-    showRawStageToggles: Boolean,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onToggleChange: (GradeK) -> Unit = {},
-    // Double-tap resets ride their own route (feature N7): discrete undo
-    // steps, never coalesced into the slider gestures (see LightPanel).
-    onReset: (GradeK) -> Unit = {},
-    // ---- Color wheel + split tone section (COL-13) ----
-    // MCRAW only (the pure decision showColorTools): the encoded path
-    // takes the same Grade but ignores the color-package fields, so the
-    // section would be dead controls there.
-    showColorTools: Boolean = false,
-    // ---- Nodes body (F1-8a) ----
-    nodes: List<com.ritim.ritimcraw.data.grade2.GradeNodeV2> = emptyList(),
-    selectedNode: Int = 0,
-    onSelectNode: (Int) -> Unit = {},
-    onNodesChange: (List<com.ritim.ritimcraw.data.grade2.GradeNodeV2>) -> Unit = {},
-    // ---- Output card (F1-8d) ----
-    output: com.ritim.ritimcraw.data.grade2.OutputTransformV2 = com.ritim.ritimcraw.data.grade2.OutputTransformV2(),
-    onOutputChange: (com.ritim.ritimcraw.data.grade2.OutputTransformV2) -> Unit = {},
-    // ---- Look body: LUT section (COL-07), moved from DetailPanel ----
-    lutEntries: List<LutInfo> = emptyList(),
-    lutImportError: String? = null,
-    onImportLut: () -> Unit = {},
-    onRemoveLut: (LutInfo) -> Unit = {},
-    // "Edit interpretation" on a record row: arms the interpretation sheet
-    // with that record (the screen owns the sheet; AppNav's bindInterp
-    // runs on Confirm).
-    onEditLut: (LutInfo) -> Unit = {},
-    // LUT selection and the tonemap/AgX choices are grade edits on the
-    // DISCRETE settle path (immediate full tier, their own undo step) —
-    // the exact routes they had in DetailPanel.
-    onLutSelect: (GradeK) -> Unit = {},
-    onTonemapChange: (GradeK) -> Unit = {},
-    // ---- G5: the .cube export section's state + actions (ADDITIVE
-    // parameters; the defaults keep the preview harness and any other
-    // caller working) ----
-    cubeExportGrid: com.ritim.ritimcraw.export.CubeExportPlan.Grid =
-        com.ritim.ritimcraw.export.CubeExportPlan.Grid.entries[
-            com.ritim.ritimcraw.export.CubeExportPlan.Grid.DEFAULT_ORDINAL
-        ],
-    cubeExportState: com.ritim.ritimcraw.export.CubeExportPlan.State =
-        com.ritim.ritimcraw.export.CubeExportPlan.State.Idle,
-    cubeClipName: String = "",
-    onCubeGridSelect: (com.ritim.ritimcraw.export.CubeExportPlan.Grid) -> Unit = {},
-    onCubeExport: () -> Unit = {},
-    // ---- F-05: the live LUT thumbnail grid's pixels (the screen's render
-    // cache keyed by cube id; null keeps the Node LUT page's radio rows) ----
-    lutThumbState: Map<String?, LutThumbPixels>? = null,
-) {
-    when (subTab) {
-        // Balance: the WB family (plan: "Balance: WB, temp, tint,
-        // saturation") plus the advanced RAW / Source section at the
-        // bottom (plan: CFA is source-decode config, not a WB-family
-        // control — moved out of the main flow).
-        EditorCategories.COLOR_BALANCE -> ColorBalanceBody(
-            grade = grade,
-            showRawStageToggles = showRawStageToggles,
-            onChange = onChange,
-            onDragActiveChange = onDragActiveChange,
-            onToggleChange = onToggleChange,
-            onReset = onReset,
-        )
-        // Wheels: the wheel + split tone section as its own body. The
-        // gate is double-armed (the row hides the tab on the encoded
-        // path AND the body guards) — the guard keeps the panel honest
-        // even if a stale saved sub-tab ever reached it unsanitized.
-        EditorCategories.COLOR_WHEELS -> if (showColorTools) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ColorWheelSection(
-                    grade = grade,
-                    onChange = onChange,
-                    onDragActiveChange = onDragActiveChange,
-                    onToggleChange = onToggleChange,
-                    onReset = onReset,
-                )
-            }
-        }
-        // Look: Tone Mapping (+ AgX Look) and the LUT section as two
-        // SEPARATE sections (plan) — both moved from DetailPanel with
-        // semantics untouched.
-        EditorCategories.COLOR_NODES -> NodesBody(
-            nodes = nodes,
-            output = output,
-            selected = selectedNode,
-            onSelect = onSelectNode,
-            onNodesChange = onNodesChange,
-            onOutputChange = onOutputChange,
-            onDragActiveChange = onDragActiveChange,
-            lutEntries = lutEntries,
-            lutImportError = lutImportError,
-            onImportLut = onImportLut,
-            lutThumbs = lutThumbState,
-        )
-        EditorCategories.COLOR_LOOK -> ColorLookBody(
-            grade = grade,
-            onChange = onChange,
-            onDragActiveChange = onDragActiveChange,
-            onTonemapChange = onTonemapChange,
-            onReset = onReset,
-            lutEntries = lutEntries,
-            lutImportError = lutImportError,
-            onImportLut = onImportLut,
-            onRemoveLut = onRemoveLut,
-            onEditLut = onEditLut,
-            onLutSelect = onLutSelect,
-            // G5: the .cube export section's state + actions (ADDITIVE —
-            // the section renders after the LUT section, the tab's own
-            // bottom-append rhythm; no existing row moved).
-            cubeExportGrid = cubeExportGrid,
-            cubeExportState = cubeExportState,
-            clipName = cubeClipName,
-            onCubeGridSelect = onCubeGridSelect,
-            onCubeExport = onCubeExport,
-        )
-    }
-}
-
-/**
- * The Balance sub-tab body (2026-11-13 segmentation plan): the WB family —
- * As Shot reset + Temperature / Tint + Saturation — with the CFA-stage
- * toggles demoted to an advanced RAW / Source section at the BOTTOM (plan:
- * CFA is source-decode config, not a WB-family control). The section header
- * separates them from the WB controls so the main flow reads as one family.
- */
-@Composable
-private fun ColorBalanceBody(
-    grade: GradeK,
-    showRawStageToggles: Boolean,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onToggleChange: (GradeK) -> Unit = {},
-    onReset: (GradeK) -> Unit = {},
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // No header text: the Temperature GradeSlider directly below
-            // already carries the "Temperature" label.
-            FilledTonalButton(
-                onClick = {
-                    // As Shot: back to the camera's recorded WB. The manual
-                    // sliders go neutral and the WB source flips to as-shot;
-                    // the recorded WB travels in the metadata (the native
-                    // pipeline divides by asShotNeutral), so neutral manual
-                    // values + asShot = true IS the camera's white balance.
-                    onToggleChange(
-                        grade.copy(tempK = GradeK().tempK, tint = GradeK().tint, asShot = true)
-                    )
-                },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 36.dp),
-            ) {
-                Text(stringResource(R.string.editor_as_shot))
-            }
-        }
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_temperature),
-            value = grade.tempK,
-            valueRange = 2000f..50000f,
-            step = SliderSteps.TEMP_STEP_K,
-            valueLabel = Format.formatKelvin(grade.tempK.toInt()),
-            onChange = { v ->
-                // Manual temperature edit: manual WB wins (RAW-07).
-                onChange(
-                    grade.copy(
-                        tempK = SliderSteps.snapTemperature(v),
-                        asShot = false,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.TEMPERATURE, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-            trackGradient = CompactSliderDefaults.TEMPERATURE_GRADIENT,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_tint),
-            value = grade.tint,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.tint.toInt()),
-            onChange = { v ->
-                // Manual tint edit: manual WB wins (RAW-07).
-                onChange(
-                    grade.copy(
-                        tint = SliderSteps.snapTint(v),
-                        asShot = false,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.TINT, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-            trackGradient = CompactSliderDefaults.TINT_GRADIENT,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_saturation),
-            value = grade.saturation,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.saturation.toInt()),
-            onChange = { v -> onChange(grade.copy(saturation = SliderSteps.snapSaturation(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.SATURATION, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-            trackGradient = CompactSliderDefaults.SATURATION_GRADIENT,
-        )
-        // ---- Advanced RAW / Source section (segmentation plan) ----
-        // The CFA-stage toggles demoted out of the main flow (plan: CFA
-        // is source-decode config, not a WB-family control), kept at the
-        // BOTTOM of Balance under their own header so they stay findable
-        // without leading the color work. MCRAW only (encoded clips
-        // decode YUV — there is no CFA stage to reconstruct or vignette;
-        // the decision is pure and JVM-tested).
-        if (showRawStageToggles) {
-            Text(
-                stringResource(R.string.editor_color_raw_source),
-                style = MaterialTheme.typography.labelLarge,
-            )
-            RawToggleRow(
-                label = stringResource(R.string.editor_highlight_reconstruction),
-                checked = grade.highlightReconstruction,
-                onCheckedChange = { checked ->
-                    onToggleChange(grade.copy(highlightReconstruction = checked))
-                },
-            )
-            RawToggleRow(
-                label = stringResource(R.string.editor_keep_vignetting),
-                checked = grade.keepVignetting,
-                onCheckedChange = { checked ->
-                    onToggleChange(grade.copy(keepVignetting = checked))
-                },
-            )
-        }
-    }
-}
-
-/**
- * The Look sub-tab body (2026-11-13 segmentation plan): Tone Mapping and
- * the LUT as two SEPARATE sections, moved from [DetailPanel] with their
- * semantics and settle paths untouched (COL-16/COL-07). The tonemap
- * choice and the LUT selection are DISCRETE edits (immediate full-tier
- * settle, their own undo steps); LUT Strength is a drag like every other
- * slider.
- */
-@Composable
-private fun ColorLookBody(
-    grade: GradeK,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onTonemapChange: (GradeK) -> Unit = {},
-    onReset: (GradeK) -> Unit = {},
-    lutEntries: List<LutInfo> = emptyList(),
-    lutImportError: String? = null,
-    onImportLut: () -> Unit = {},
-    onRemoveLut: (LutInfo) -> Unit = {},
-    onEditLut: (LutInfo) -> Unit = {},
-    onLutSelect: (GradeK) -> Unit = {},
-    // ---- G5: the .cube export section (ADDITIVE parameters; the defaults
-    // keep any other caller — the preview test harness — working) ----
-    cubeExportGrid: com.ritim.ritimcraw.export.CubeExportPlan.Grid =
-        com.ritim.ritimcraw.export.CubeExportPlan.Grid.entries[
-            com.ritim.ritimcraw.export.CubeExportPlan.Grid.DEFAULT_ORDINAL,
-        ],
-    cubeExportState: com.ritim.ritimcraw.export.CubeExportPlan.State =
-        com.ritim.ritimcraw.export.CubeExportPlan.State.Idle,
-    clipName: String = "",
-    onCubeGridSelect: (com.ritim.ritimcraw.export.CubeExportPlan.Grid) -> Unit = {},
-    onCubeExport: () -> Unit = {},
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        // ---- Tone Mapping section (moved from DetailPanel) ----
-        // Tonemapping: one row, one choice (Off / ACES / AgX). The label
-        // row mirrors the slider rows so the sections read as one panel.
-        Text(
-            stringResource(R.string.editor_tonemapping),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        CompactSegmentedRow(Modifier.fillMaxWidth()) {
-            val options = listOf(
-                TonemapOption(R.string.editor_tonemap_off, 0),
-                TonemapOption(R.string.editor_tonemap_aces, 1),
-                TonemapOption(R.string.editor_tonemap_agx, 2),
-            )
-            options.forEachIndexed { index, option ->
-                Segment(
-                    // The AgX tab (2) is selected for ANY AgX look (2-5);
-                    // re-tapping it keeps the chosen variant instead of
-                    // snapping back to Punchy.
-                    selected = if (option.value >= 2) grade.tonemap >= 2
-                               else grade.tonemap == option.value,
-                    onClick = {
-                        val value = if (option.value >= 2 && grade.tonemap >= 2) grade.tonemap
-                                    else option.value
-                        if (value != grade.tonemap)
-                            onTonemapChange(grade.copy(tonemap = value))
-                    },
-                    label = stringResource(option.labelRes),
-                )
-            }
-        }
-        // AgX look (COL-16 follow-up): a second row ONLY while AgX is
-        // active — Punchy (2) / Golden (3) / Greyscale (4) / Base (5), the
-        // rawedit::Grade Ints from the core look table. Same discrete
-        // settle path as the row above (not a drag). Look names stay
-        // untranslated everywhere: they are the upstream AgX look names,
-        // like ACES/AgX themselves.
-        if (grade.tonemap >= 2) {
-            Text(
-                stringResource(R.string.editor_tonemap_agx_look),
-                style = MaterialTheme.typography.labelLarge,
-            )
-            CompactSegmentedRow(Modifier.fillMaxWidth()) {
-                val looks = listOf(
-                    TonemapOption(R.string.editor_tonemap_agx_punchy, 2),
-                    TonemapOption(R.string.editor_tonemap_agx_golden, 3),
-                    TonemapOption(R.string.editor_tonemap_agx_greyscale, 4),
-                    TonemapOption(R.string.editor_tonemap_agx_base, 5),
-                )
-                looks.forEachIndexed { index, option ->
-                    Segment(
-                        selected = grade.tonemap == option.value,
-                        onClick = {
-                            onTonemapChange(grade.copy(tonemap = option.value))
-                        },
-                        label = stringResource(option.labelRes),
-                    )
-                }
-            }
-        }
-        // ---- LUT section (COL-07, moved from DetailPanel) ----
-        // One choice row per cube plus None: the grade stores the id, the
-        // store resolves the path at render time, so a removed cube degrades
-        // to no-LUT (pathFor returns null) instead of breaking the render.
-        Text(
-            stringResource(R.string.editor_lut),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        if (lutEntries.isEmpty()) {
-            // No cubes yet: one hint line instead of a bare None row.
-            Text(
-                stringResource(R.string.editor_lut_none),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            // None row first: deselecting is the removal of the selection
-            // (lutId AND lutInterp = null), not a grade reset — Strength
-            // keeps its value so re-selecting a cube restores the blend
-            // the user set. A null lutInterp is the legacy selection: the
-            // grade takes the byte-identical stage-24 path and persists
-            // WITHOUT the lutInterp key.
-            LutRow(
-                label = stringResource(R.string.editor_lut_none),
-                selected = grade.lutId == null,
-                onClick = {
-                    onLutSelect(grade.copy(lutId = null, lutInterp = null))
-                },
-            )
-            lutEntries.forEach { lut ->
-                LutRow(
-                    label = lut.name,
-                    // The record row's input -> output summary (owner
-                    // request 2026-11-13): technical color-science
-                    // names, never localized — the same convention as
-                    // the AgX look names.
-                    summary = LutInterpPresets.summaryOf(lut.interp),
-                    selected = grade.lutId == lut.id,
-                    onClick = {
-                        // The grade carries the interpretation BY VALUE
-                        // (null for a legacy record = the stage-24 path).
-                        onLutSelect(
-                            grade.copy(
-                                lutId = lut.id,
-                                lutInterp = LutInterpPresets.gradeInterpOf(lut),
-                            )
-                        )
-                    },
-                    onRemove = { onRemoveLut(lut) },
-                    onEdit = { onEditLut(lut) },
-                )
-            }
-        }
-        // Import: tonal button (secondary action, DESIGN.md), full-width so
-        // the row reads as part of the section, not a floating chip.
-        FilledTonalButton(
-            onClick = onImportLut,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.editor_lut_import))
-        }
-        // Import failure lands here — local to the section, never in the
-        // preview's error surface (lutImportError is its own state).
-        if (lutImportError != null) {
-            Text(
-                lutImportError ?: "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        // Strength only under a selected cube (COL-07: "Seçim ve Strength
-        // ayrı kaydedilsin" — the two controls, one visible at a time the
-        // selection makes it meaningful). Percent 0..100, whole steps, the
-        // GradeK default 100 = full LUT.
-        if (grade.lutId != null) {
-            GradeSlider(
-                label = stringResource(R.string.editor_lut_strength),
-                value = grade.lutStrength,
-                valueRange = 0f..100f,
-                step = SliderSteps.UNIT_STEP,
-                valueLabel = Format.formatPercent(grade.lutStrength.toInt()),
-                onChange = { v ->
-                    onChange(grade.copy(lutStrength = SliderSteps.snapLutStrength(v)))
-                },
-                onDoubleTapReset = {
-                    onReset(SliderSteps.resetToDefault(SliderSteps.Axis.LUT_STRENGTH, grade))
-                },
-                onDragActiveChange = onDragActiveChange,
-            )
-        }
-        // ---- G5: the .cube LUT export section (ADDITIVE; the tab's
-        // bottom-append rhythm — after the LUT section, nothing above it
-        // moved). The section carries the honest contract lines: the
-        // input space (linear Rec.709), the size estimate, and what the
-        // bake carries vs. what it cannot (denoise/sharpen/geometry).
-        CubeExportSection(
-            grid = cubeExportGrid,
-            state = cubeExportState,
-            clipName = clipName,
-            onSave = onCubeExport,
-            onGridSelect = onCubeGridSelect,
-        )
-    }
-}
-
-/**
- * The Color tab's pinned sub-tab row (2026-11-13 editor panel segmentation
- * plan): a text-first M3 [SecondaryTabRow] — Balance / Wheels / Look —
- * composed through EditorPanelSheet's pinnedContent slot, so it stays at
- * the panel top while the selected body scrolls under it (plan: "sub-tab
- * row fixed at panel top; only the selected body scrolls vertically").
- *
- * [subTab] is the screen's saved selection, SANITIZED against the gate
- * before the call: the row's selected index is a member of the composed
- * list by construction ([EditorCategories.visibleColorSubTabs] drops
- * Wheels on the encoded path), so the row, the body and the saved state
- * can never disagree. A tap writes the choice back through
- * [onSubTabChange] — UI-only state, never a grade edit.
- *
- * Text-only M3 [Tab]s (plan: "text-first labels") are 48dp tall — the
- * DESIGN.md touch-target floor holds without extra padding. The row keeps
- * SecondaryTabRow's stock colors: the secondary token container reads as
- * part of the sheet's surface, and the 3dp primary underline marks the
- * open segment.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ColorSubTabRow(
-    subTab: Int,
-    showColorTools: Boolean,
-    onSubTabChange: (Int) -> Unit,
-) {
-    val visible = EditorCategories.visibleColorSubTabs(showColorTools)
-    SecondaryTabRow(
-        selectedTabIndex = visible.indexOf(subTab),
-    ) {
-        visible.forEach { candidate ->
-            val labelRes = when (candidate) {
-                EditorCategories.COLOR_BALANCE -> R.string.editor_color_subtab_balance
-                EditorCategories.COLOR_WHEELS -> R.string.editor_color_subtab_wheels
-                EditorCategories.COLOR_NODES -> R.string.editor_color_subtab_nodes
-                else -> R.string.editor_color_subtab_look
-            }
-            Tab(
-                selected = candidate == subTab,
-                onClick = { onSubTabChange(candidate) },
-                text = { Text(stringResource(labelRes)) },
-            )
-        }
-    }
-}
-
-/**
- * The color wheel + split tone section (COL-13): the three-band wheel pad
- * (Shadows / Midtones / Highlights tabs — stage 18's tonal bands, the same
- * band anchors the Light tab's sliders use) with the offset readout, then
- * the split tone group (stage 19: the switch, shadow/highlight hue
- * sliders, the Balance slider).
- *
- * Band tabs: one segmented row above the pad; the pad edits the ACTIVE
- * band's (x, y) offset. The band choice is UI-only state (which wheel is
- * "open", like a tool selection) — it never touches the grade, so it is
- * rememberSaveable, not a GradeK field: reopening the editor restores the
- * last-open band but the grade is untouched.
- *
- * The wheel drag is a slider-path drag ([onChange] + [onDragActiveChange]
- * — low tier while the finger is down, settle on lift); the double-tap
- * center reset is a DISCRETE edit ([onReset], its own undo step, feature
- * N7). The split tone sliders are GradeSlider rows like every other
- * slider; their track gradient is the engine's own hue-window sweep
- * ([ColorWheelMath.hueTrackGradient] — the same raised-cosine windows the
- * stage applies, sampled across the 0..359 track), so the slider's color
- * story is the math's story, the TEMPERATURE_GRADIENT precedent.
- *
- * Split tone on/off is DERIVED from the hue values (hue -1 = off, the
- * GradeK neutral): one switch for the whole split group mirrors "either
- * hue >= 0" — the native splitActive is exactly that OR — and the first
- * enable seeds both hues to 0 (red, the temporal-NR seeding precedent: a
- * toggle that visibly changed nothing would read as broken). Turning the
- * switch off writes -1 to BOTH hues (the stored neutral), so the switch
- * can never disagree with the stored state; the switch settles at the
- * full tier immediately through [onToggleChange] like every other toggle.
- * The hue sliders show only while the group is active — the -1 neutral
- * never reaches a 0..359 track (the M3 Slider cannot render outside its
- * range, and a thumb parked at 0 would read as a red grade it does not
- * have). The Balance slider stays visible either way: balance has no off
- * state in the engine (it only shapes the crossover when a hue is
- * active), and hiding it would hide where its reset lives.
- */
-@Composable
-private fun ColorWheelSection(
-    grade: GradeK,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onToggleChange: (GradeK) -> Unit = {},
-    onReset: (GradeK) -> Unit = {},
-) {
-    // The active band: UI-only state (see KDoc), saved across
-    // configuration changes but never persisted into the grade.
-    var band by rememberSaveable { mutableStateOf(WheelBand.MIDTONES) }
-    val (bandX, bandY) = when (band) {
-        WheelBand.SHADOWS -> grade.wheelShadowX to grade.wheelShadowY
-        WheelBand.MIDTONES -> grade.wheelMidX to grade.wheelMidY
-        WheelBand.HIGHLIGHTS -> grade.wheelHighX to grade.wheelHighY
-    }
-    Text(
-        stringResource(R.string.editor_color_wheel),
-        style = MaterialTheme.typography.labelLarge,
-    )
-    CompactSegmentedRow(Modifier.fillMaxWidth()) {
-        val bands = listOf(
-            WheelBandOption(R.string.editor_wheel_band_shadows, WheelBand.SHADOWS),
-            WheelBandOption(R.string.editor_wheel_band_midtones, WheelBand.MIDTONES),
-            WheelBandOption(R.string.editor_wheel_band_highlights, WheelBand.HIGHLIGHTS),
-        )
-        bands.forEachIndexed { index, option ->
-            Segment(
-                selected = band == option.value,
-                onClick = { band = option.value },
-                label = stringResource(option.labelRes),
-            )
-        }
-    }
-    ColorWheelPad(
-        x = bandX,
-        y = bandY,
-        onDragChange = { nx, ny ->
-            onChange(
-                when (band) {
-                    WheelBand.SHADOWS -> grade.copy(wheelShadowX = nx, wheelShadowY = ny)
-                    WheelBand.MIDTONES -> grade.copy(wheelMidX = nx, wheelMidY = ny)
-                    WheelBand.HIGHLIGHTS -> grade.copy(wheelHighX = nx, wheelHighY = ny)
-                }
-            )
-        },
-        onDragActiveChange = onDragActiveChange,
-        onDoubleTapReset = {
-            // Center reset: the ACTIVE band's offset to (0, 0) — the
-            // spec's "merkez nötrdür" made actionable. One discrete edit,
-            // its own undo step.
-            onReset(
-                when (band) {
-                    WheelBand.SHADOWS ->
-                        grade.copy(wheelShadowX = 0f, wheelShadowY = 0f)
-                    WheelBand.MIDTONES ->
-                        grade.copy(wheelMidX = 0f, wheelMidY = 0f)
-                    WheelBand.HIGHLIGHTS ->
-                        grade.copy(wheelHighX = 0f, wheelHighY = 0f)
-                }
-            )
-        },
-        contentDescription = stringResource(R.string.editor_color_wheel),
-    )
-    // Offset readout: the active band's (x, y) with the neutral word when
-    // centered — "Nötr" reads the spec contract, "+0.35 / -0.10" reads the
-    // engine's actual exponents' inputs. tnum via Format (two decimals,
-    // explicit sign — the formatEv precedent).
-    Text(
-        if (bandX == 0f && bandY == 0f) {
-            stringResource(R.string.editor_wheel_neutral)
-        } else {
-            stringResource(
-                R.string.editor_wheel_offset_readout,
-                Format.formatWheelOffset(bandX),
-                Format.formatWheelOffset(bandY),
-            )
-        },
-        style = MaterialTheme.typography.labelLarge.merge(Tnum),
-        modifier = Modifier.fillMaxWidth(),
-        textAlign = TextAlign.Center,
-    )
-    // ---- Split tone (stage 19) ----
-    // The switch row carries the group label (the Temporal NR precedent:
-    // no separate header above a switch group).
-    val splitActive = grade.splitShadowHue >= 0f || grade.splitHighlightHue >= 0f
-    RawToggleRow(
-        label = stringResource(R.string.editor_split_tone),
-        checked = splitActive,
-        onCheckedChange = { checked ->
-            if (checked) {
-                // First enable seeds BOTH hues to 0 (red) — the temporal-NR
-                // seeding precedent: a toggle that visibly changed nothing
-                // would read as broken, and 0/0 is the minimal active pair.
-                onToggleChange(grade.copy(splitShadowHue = 0f, splitHighlightHue = 0f))
-            } else {
-                // Off writes the GradeK neutral to both hues — the switch
-                // can never disagree with the stored state.
-                onToggleChange(
-                    grade.copy(
-                        splitShadowHue = GradeK().splitShadowHue,
-                        splitHighlightHue = GradeK().splitHighlightHue,
-                    )
-                )
-            }
-        },
-    )
-    if (splitActive) {
-        // The hue track: the engine's own hue-window sweep, so each track
-        // position reads as the hue it selects (the TEMPERATURE_GRADIENT
-        // precedent; muted pastels by the unit-average windows themselves).
-        val hueTrack = remember { ColorWheelMath.hueTrackGradient() }
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_split_shadow_hue),
-            value = grade.splitShadowHue,
-            valueRange = 0f..359f,
-            step = SliderSteps.SPLIT_HUE_STEP_DEG,
-            valueLabel = Format.formatHueDeg(grade.splitShadowHue.toInt()),
-            onChange = { v ->
-                onChange(grade.copy(splitShadowHue = SliderSteps.snapSplitHue(v)))
-            },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.SPLIT_SHADOW_HUE, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-            trackGradient = hueTrack,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_split_highlight_hue),
-            value = grade.splitHighlightHue,
-            valueRange = 0f..359f,
-            step = SliderSteps.SPLIT_HUE_STEP_DEG,
-            valueLabel = Format.formatHueDeg(grade.splitHighlightHue.toInt()),
-            onChange = { v ->
-                onChange(grade.copy(splitHighlightHue = SliderSteps.snapSplitHue(v)))
-            },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.SPLIT_HIGHLIGHT_HUE, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-            trackGradient = hueTrack,
-        )
-    }
-    // Balance: -100..100, positive widens the SHADOW side (the native
-    // crossover m = 0.18 * 2^(balance/100) grows with balance — the
-    // Lightroom convention; the slider label direction matches). Visible
-    // even when the group is off: balance has no off state in the engine
-    // (it only shapes the crossover when a hue is active) and hiding it
-    // would hide where its reset lives.
-    GradeSlider(
-        label = stringResource(R.string.editor_slider_split_balance),
-        value = grade.splitBalance,
-        valueRange = -100f..100f,
-        step = SliderSteps.SPLIT_BALANCE_STEP,
-        valueLabel = Format.formatSigned(grade.splitBalance.toInt()),
-        onChange = { v ->
-            onChange(grade.copy(splitBalance = SliderSteps.snapSplitBalance(v)))
-        },
-        onDoubleTapReset = {
-            onReset(SliderSteps.resetToDefault(SliderSteps.Axis.SPLIT_BALANCE, grade))
-        },
-        onDragActiveChange = onDragActiveChange,
-    )
-}
-
-/** The wheel's three tonal bands (COL-13, stage 18): the pad's tabs. */
-private enum class WheelBand { SHADOWS, MIDTONES, HIGHLIGHTS }
-
-/**
- * One wheel band segmented-button entry (COL-13): label + the band the
- * pad edits when selected.
- */
-private data class WheelBandOption(
-    val labelRes: Int,
-    val value: WheelBand,
-)
-
-/**
- * Detail tab (COL-15/COL-16) under the plan's two section headers
- * (2026-11-13 editor panel segmentation plan: "NO sub-tabs yet — two
- * section headers"): Noise Reduction over the denoise family — Noise
- * Reduction and Chroma Denoise (DN-01..08 spatial denoise, percent
- * 0..100, 0 = the stage skipped — the old look) plus the Temporal NR
- * group (DN-05..DN-09, same header: temporal is the third denoise
- * control) — and Texture over Sharpness (edge sharpness, unsharp radius
- * 1.5) and Detail (fine-texture contrast, unsharp radius 0.75). The
- * denoise pair leads because native stages 7/8 run BEFORE
- * sharpness/detail (21/22): sliders read in pipeline order, and
- * denoising first is also what makes the sharpeners amplify signal,
- * not noise. All four spatial controls run on BOTH clip kinds: the
- * native develop pipeline and developEncoded share the same stages, so
- * encoded (Mi-Log MP4) clips get the same Detail tab with nothing
- * hidden.
- *
- * Temporal NR: an M3 Switch row plus a 0..100 Strength slider, shown
- * only when [showTemporalNr] is true (MCRAW). The temporal stage merges
- * the neighboring CFA frames into the center frame before develop,
- * motion-compensated and confidence-weighted; the toggle settles at
- * the full tier immediately (not a drag), the strength slider is a drag
- * like every other slider. Encoded (Mi-Log MP4) clips never see the
- * group — the bridge takes-and-ignores the temporal fields on that
- * path.
- *
- * The 2026-11-13 plan moved the Tonemapping choice, the AgX look row
- * and the LUT section to the Color tab's Look sub-tab
- * ([ColorLookBody]) and the stabilization + crop groups to the Frame
- * tab's sub-tabs ([FramePanel]) — semantics unchanged in both homes.
- * This tab grows sub-tabs only when temporal NR controls grow (plan).
- */
-@Composable
-private fun DetailPanel(
-    grade: GradeK,
-    showTemporalNr: Boolean,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onToggleChange: (GradeK) -> Unit = {},
-    // Double-tap resets ride their own route (feature N7): discrete undo
-    // steps, never coalesced into the slider gestures (see LightPanel).
-    onReset: (GradeK) -> Unit = {},
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        // The plan's first section header: the denoise family (spatial
-        // pair + temporal group) under one label, so the tab reads as two
-        // families instead of one flat slider list.
-        Text(
-            stringResource(R.string.editor_detail_section_noise_reduction),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        // DN-01..08: both denoise controls first, in native pipeline order
-        // (stage 7 chroma, stage 8 luma — before sharpness/detail 21/22).
-        // Percent 0..100 like LUT Strength, whole steps, default 0 = the
-        // stage skipped (bit-identical to the pre-DN look).
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_noise_reduction),
-            value = grade.noiseReduction,
-            valueRange = 0f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatPercent(grade.noiseReduction.toInt()),
-            onChange = { v ->
-                onChange(grade.copy(noiseReduction = SliderSteps.snapNoiseReduction(v)))
-            },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.NOISE_REDUCTION, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_chroma_denoise),
-            value = grade.chromaDenoise,
-            valueRange = 0f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatPercent(grade.chromaDenoise.toInt()),
-            onChange = { v ->
-                onChange(grade.copy(chromaDenoise = SliderSteps.snapChromaDenoise(v)))
-            },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.CHROMA_DENOISE, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        // Glitter suppression (opt-in, default off): ONE compact toggle next to chroma NR. Toggles ONLY
-        // GradeK.glitterSuppress as one discrete undo step (the onReset route, like Highlight Recovery).
-        run {
-            val on = grade.glitterSuppress
-            val desc = stringResource(R.string.editor_glitter_suppress_desc)
-            val content: @Composable RowScope.() -> Unit = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_glitter_suppress),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.editor_glitter_suppress))
-            }
-            val buttonModifier = Modifier
-                .heightIn(min = 48.dp)
-                .semantics {
-                    contentDescription = desc
-                    stateDescription = if (on) "on" else "off"
-                }
-            val toggle = { onReset(grade.copy(glitterSuppress = !grade.glitterSuppress)) }
-            if (on) {
-                FilledTonalButton(onClick = toggle, modifier = buttonModifier, content = content)
-            } else {
-                OutlinedButton(onClick = toggle, modifier = buttonModifier, content = content)
-            }
-        }
-        // Temporal NR: MCRAW only, and part of the Noise Reduction family
-        // (the plan's first header groups it with the spatial pair — it is
-        // the third denoise control). The switch settles immediately at the
-        // full tier ([onToggleChange]); the strength slider below it is a
-        // drag like every other slider ([onChange] + [onDragActiveChange]).
-        if (showTemporalNr) {
-            RawToggleRow(
-                label = stringResource(R.string.editor_temporal_nr),
-                checked = grade.temporalNr,
-                onCheckedChange = { checked ->
-                    // First enable seeds the midpoint strength: the stage is
-                    // a no-op at 0, so a toggle that visibly changes nothing
-                    // would read as broken. A remembered strength (the user
-                    // dialed one earlier, then switched off) survives the
-                    // off/on cycle untouched.
-                    onToggleChange(
-                        grade.copy(
-                            temporalNr = checked,
-                            temporalStrength = if (checked && grade.temporalStrength <= 0f) {
-                                SliderSteps.TEMPORAL_STRENGTH_DEFAULT
-                            } else {
-                                grade.temporalStrength
-                            },
-                        )
-                    )
-                },
-            )
-            // The strength slider only makes sense while the stage is on;
-            // hiding it keeps the off state visually final (and the grade
-            // keeps its strength value for when the user re-enables).
-            if (grade.temporalNr) {
-                GradeSlider(
-                    label = stringResource(R.string.editor_slider_temporal_strength),
-                    value = grade.temporalStrength,
-                    valueRange = 0f..100f,
-                    step = SliderSteps.UNIT_STEP,
-                    valueLabel = Format.formatUnsigned(grade.temporalStrength.toInt()),
-                    onChange = { v ->
-                        onChange(grade.copy(temporalStrength = SliderSteps.snapTemporalStrength(v)))
-                    },
-                    onDoubleTapReset = {
-                        onReset(SliderSteps.resetToDefault(SliderSteps.Axis.TEMPORAL_STRENGTH, grade))
-                    },
-                    onDragActiveChange = onDragActiveChange,
-                )
-            }
-        }
-        // The plan's second section header: the sharpeners. The temporal
-        // group above stays under Noise Reduction — it is the third
-        // denoise control, not a texture control.
-        Text(
-            stringResource(R.string.editor_detail_section_texture),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_sharpness),
-            value = grade.sharpness,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.sharpness.toInt()),
-            onChange = { v -> onChange(grade.copy(sharpness = SliderSteps.snapSharpness(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.SHARPNESS, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_detail),
-            value = grade.detail,
-            valueRange = -100f..100f,
-            step = SliderSteps.UNIT_STEP,
-            valueLabel = Format.formatSigned(grade.detail.toInt()),
-            onChange = { v -> onChange(grade.copy(detail = SliderSteps.snapDetail(v))) },
-            onDoubleTapReset = {
-                onReset(SliderSteps.resetToDefault(SliderSteps.Axis.DETAIL, grade))
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-    }
-}
-
-/**
- * The Frame tab's body (2026-11-13 editor panel segmentation plan): the
- * crop/straighten and stabilization groups moved here from
- * [DetailPanel] — frame controls, not detail controls — behind the
- * tab's Crop | Stabilize sub-tabs ([FrameSubTabRow], pinned by the
- * screen). Semantics are UNCHANGED from their DetailPanel home: the
- * same GradeK fields, the same pure SliderSteps/CropState math, the
- * same settle routes (sliders drag through [onChange] +
- * [onDragActiveChange]; the toggle, the mode choice, the aspect choice
- * and the group resets are discrete edits through [onToggleChange] /
- * [onCropEdit]; double-tap resets ride [onReset]).
- *
- * The Stabilize gate is double-armed exactly like the Color row's
- * Wheels: the row drops the tab on the encoded path
- * ([EditorCategories.visibleFrameSubTabs]) AND this dispatch guards
- * with [showStabilization], so a stale unsanitized sub-tab can never
- * compose a dead body. Crop runs on BOTH clip kinds — the rect is
- * grade state the export path applies to any clip.
- */
-@Composable
-private fun FramePanel(
-    grade: GradeK,
-    subTab: Int,
-    // ---- Stabilization body (gyro Phase 5, moved from DetailPanel) ----
-    showStabilization: Boolean,
-    gyroAttached: Boolean,
-    // The attach-time probe's [anchored, offsetMs, boundMs, focalMm,
-    // samples] — drives the sync status line (pure
-    // EditorPreviewLogic.syncStatus).
-    gyroSync: DoubleArray?,
-    // The zoom-limit honesty readout (audit fix 2026-11-12, Fix 5): the
-    // native probe's [requiredZoom, appliedZoom, statusInt] over the
-    // CURRENT grade + attached log, or null = no verdict (the body
-    // renders no readout rather than fabricating a zoom — the pure
-    // EditorPreviewLogic.stabZoomVerdict decides what shows). M5 commit b
-    // extends the array to [.., syncKind, syncOffsetMs, syncBoundMs] —
-    // size >= 3 readers keep working.
-    stabZoom: DoubleArray?,
-    // Optical sync refinement (M5 commit b): the RUNTIME user toggle's
-    // state + change handler, passed through to the stab body's switch
-    // (UI-level rememberSaveable in ClipEditorScreen — deliberately NOT a
-    // grade field; the bridge's default-off global keeps every path
-    // honest until the owner's on-device A/B).
-    syncRefine: Boolean,
-    onSyncRefineChange: (Boolean) -> Unit,
-    gyroName: String?,
-    containerFocalMm: Float,
-    gyroImportError: String?,
-    onAttachGyro: () -> Unit,
-    onRemoveGyro: () -> Unit,
-    // ---- Crop body (RAW-09, moved from DetailPanel) ----
-    // The UNCROPPED effective-upright dims (the publish fold's capture):
-    // aspect presets and the honest W/H slider ranges math against this
-    // pair. 0x0 before the first publish — CropState guards to the full
-    // rect, the documented degradation.
-    cropFrameW: Int,
-    cropFrameH: Int,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onToggleChange: (GradeK) -> Unit = {},
-    // Double-tap resets ride their own route (feature N7): discrete undo
-    // steps, never coalesced into the slider gestures (see LightPanel).
-    onReset: (GradeK) -> Unit = {},
-    // Aspect choice and the group reset are discrete edits (like the
-    // RAW toggles): they settle IMMEDIATELY at the full tier and record
-    // as their own undo step, never coalesced into a slider gesture.
-    onCropEdit: (GradeK) -> Unit = {},
-    // Quarter-turn rotate (owner request 2026-11-13 §1): the Crop body's
-    // button pair, driving the SAME AppNav route the clip-info sheet's
-    // rows drive.
-    onRotate: (byDeg: Int) -> Unit = {},
-    // ---- Image engine (S5, brif 2026-11-27): the frame's own clip facts ----
-    sourcePath: SourcePath = SourcePath.MCRAW,
-    stabEngineEnabled: Boolean = com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED,
-    stabStatus: com.ritim.ritimcraw.engine.ImageStabStatus = com.ritim.ritimcraw.engine.ImageStabStatus.Idle(),
-    stabReadout: StabilizeTabState.Readout? = null,
-    onStabAnalyze: () -> Unit = {},
-    onStabCancel: () -> Unit = {},
-    onStabReanalyze: () -> Unit = {},
-) {
-    when (subTab) {
-        EditorCategories.FRAME_CROP -> FrameCropBody(
-            grade = grade,
-            cropFrameW = cropFrameW,
-            cropFrameH = cropFrameH,
-            onChange = onChange,
-            onDragActiveChange = onDragActiveChange,
-            onReset = onReset,
-            onCropEdit = onCropEdit,
-            onRotate = onRotate,
-        )
-        // The gate is double-armed (row + this guard — see KDoc): the
-        // body keeps the panel honest even if a stale saved sub-tab
-        // ever reached it unsanitized.
-        EditorCategories.FRAME_STABILIZE -> if (showStabilization) {
-            FrameStabilizeBody(
-                grade = grade,
-                gyroAttached = gyroAttached,
-                gyroSync = gyroSync,
-                stabZoom = stabZoom,
-                syncRefine = syncRefine,
-                onSyncRefineChange = onSyncRefineChange,
-                gyroName = gyroName,
-                containerFocalMm = containerFocalMm,
-                gyroImportError = gyroImportError,
-                onAttachGyro = onAttachGyro,
-                onRemoveGyro = onRemoveGyro,
-                onChange = onChange,
-                onDragActiveChange = onDragActiveChange,
-                onToggleChange = onToggleChange,
-                onReset = onReset,
-                sourcePath = sourcePath,
-                stabEngineEnabled = stabEngineEnabled,
-                stabStatus = stabStatus,
-                stabReadout = stabReadout,
-                onStabAnalyze = onStabAnalyze,
-                onStabCancel = onStabCancel,
-                onStabReanalyze = onStabReanalyze,
-            )
-        }
-    }
-}
-
-/**
- * The Frame tab's pinned sub-tab row (2026-11-13 segmentation plan):
- * stock M3 [SecondaryTabRow] with text-only tabs (plan: "text-first
- * labels; icons optional support"), the same construction as
- * [ColorSubTabRow]. The row composes ONLY when the clip kind offers a
- * real choice: on the encoded path [showStabilization] is false, Crop
- * is the only segment, and a one-tab row is chrome with nothing to
- * choose — the row composes nothing and the Crop body stands alone
- * exactly like Detail's (the screen's pinned slot stays non-null; an
- * empty composable takes no height).
- */
-@Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun FrameSubTabRow(
-    subTab: Int,
-    showStabilization: Boolean,
-    onSubTabChange: (Int) -> Unit,
-) {
-    val visible = EditorCategories.visibleFrameSubTabs(showStabilization)
-    if (visible.size < 2) {
-        return
-    }
-    SecondaryTabRow(
-        selectedTabIndex = visible.indexOf(subTab),
-    ) {
-        visible.forEach { candidate ->
-            val labelRes = when (candidate) {
-                EditorCategories.FRAME_CROP -> R.string.editor_frame_subtab_crop
-                else -> R.string.editor_frame_subtab_stabilize
-            }
-            Tab(
-                selected = candidate == subTab,
-                onClick = { onSubTabChange(candidate) },
-                text = { Text(stringResource(labelRes)) },
-            )
-        }
-    }
-}
-
-/**
- * The Crop sub-tab body (RAW-09, moved from DetailPanel verbatim): the
- * quarter-turn rotate pair (owner request 2026-11-13 §1 — the SAME
- * AppNav route the clip-info sheet's rows drive; MediaSource state, so
- * each tap is one discrete persisted edit, outside gradeHistory), the
- * Aspect choice (Free / 16:9 / 9:16 / 4:3 / 1:1 — a preset replaces the
- * rect with the largest centered on-ratio rect, FREE keeps it), the
- * Straighten dial (±15°, half-degree ticks, edge-preserving auto zoom),
- * the four rect sliders (Left/Top translate, Width/Height resize —
- * under a preset the perpendicular axis follows through the lock chain,
- * position giving way before the ratio), and the group reset. The old
- * group's "Crop" header is GONE here: the sub-tab labels the body (the
- * Balance/Wheels/Look bodies do not repeat their names either); the
- * Aspect label stays — it names the choice row inside the body. All
- * rect math runs through the pure SliderSteps.applyCropAxis against the
- * UNCROPPED effective dims, so the panel and the render pump can never
- * disagree about which region is selected.
- */
-@Composable
-private fun FrameCropBody(
-    grade: GradeK,
-    cropFrameW: Int,
-    cropFrameH: Int,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onReset: (GradeK) -> Unit = {},
-    onCropEdit: (GradeK) -> Unit = {},
-    // Quarter-turn rotate (owner request 2026-11-13 §1): the SAME route
-    // the clip-info sheet's rows drive — RotationState.applyManual in
-    // AppNav. Manual rotation is MediaSource state, NOT grade state, so
-    // it lives outside gradeHistory undo: each tap is one discrete
-    // persisted edit (the quarter-turn accumulation itself is
-    // JVM-tested in RotationStateTest).
-    onRotate: (byDeg: Int) -> Unit = {},
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        // Quarter-turn pair: two 48dp IconButtons (stock M3 touch
-        // target), the vendored official Material Symbols Rounded
-        // glyphs (ic_undo precedent — material-icons-core 1.7.3 ships
-        // no rotate pair). A compact row above the aspect choice; the
-        // icons are self-describing, contentDescriptions reuse the
-        // info sheet's rotate strings.
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IconButton(onClick = { onRotate(-90) }) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_rotate_left),
-                    contentDescription = stringResource(R.string.editor_rotate_left),
-                )
-            }
-            IconButton(onClick = { onRotate(90) }) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_rotate_right),
-                    contentDescription = stringResource(R.string.editor_rotate_right),
-                )
-            }
-        }
-        // Aspect: one choice row (Free / 16:9 / 9:16 / 4:3 / 1:1). A preset
-        // REPLACES the rect with the largest centered on-ratio rect
-        // (CropState.aspectRect); FREE keeps the rect as it is.
-        Text(
-            stringResource(R.string.editor_crop_aspect),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        CompactSegmentedRow(Modifier.fillMaxWidth()) {
-            val aspects = listOf(
-                CropAspectOption(R.string.editor_crop_aspect_free, CropState.ASPECT_FREE),
-                CropAspectOption(R.string.editor_crop_aspect_16_9, CropState.ASPECT_16_9),
-                CropAspectOption(R.string.editor_crop_aspect_9_16, CropState.ASPECT_9_16),
-                CropAspectOption(R.string.editor_crop_aspect_4_3, CropState.ASPECT_4_3),
-                CropAspectOption(R.string.editor_crop_aspect_1_1, CropState.ASPECT_1_1),
-            )
-            aspects.forEachIndexed { index, option ->
-                Segment(
-                    selected = grade.cropAspect == option.value,
-                    onClick = {
-                        if (option.value == CropState.ASPECT_FREE) {
-                            onCropEdit(grade.copy(cropAspect = option.value))
-                        } else {
-                            val rect = CropState.aspectRect(
-                                CropState.aspectRatio(option.value)!!,
-                                cropFrameW,
-                                cropFrameH,
-                            )
-                            onCropEdit(
-                                grade.copy(
-                                    cropAspect = option.value,
-                                    cropX = rect.x,
-                                    cropY = rect.y,
-                                    cropW = rect.w,
-                                    cropH = rect.h,
-                                )
-                            )
-                        }
-                    },
-                    label = stringResource(option.labelRes),
-                )
-            }
-        }
-        // Straighten ±15° (half-degree ticks): the small-angle horizon
-        // correction with the edge-preserving auto zoom (CropState's
-        // sampler). A drag; the double-tap reset is a discrete step.
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_straighten),
-            value = grade.straightenDeg.coerceIn(
-                -CropState.STRAIGHTEN_MAX_DEG, CropState.STRAIGHTEN_MAX_DEG,
-            ),
-            valueRange = SliderSteps.cropAxisRange(
-                SliderSteps.Axis.STRAIGHTEN, grade, cropFrameW, cropFrameH,
-            ),
-            step = SliderSteps.STRAIGHTEN_STEP_DEG,
-            valueLabel = Format.formatDeg(grade.straightenDeg),
-            onChange = { v ->
-                onChange(
-                    SliderSteps.applyCropAxis(
-                        SliderSteps.Axis.STRAIGHTEN, v, grade, cropFrameW, cropFrameH,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(
-                    SliderSteps.resetToDefault(SliderSteps.Axis.STRAIGHTEN, grade)
-                )
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        // The four rect sliders, each with its honest range (the thumb
-        // never offers a position the applyCropAxis policy would clamp
-        // away — X/Y translate up to the opposite edge, W/H grow up to
-        // the preset's own extent). The displayed value is coerced into
-        // that range: a stale stored grade (hand-edited JSON) or the
-        // 0x0-dims degradation can hold an out-of-range value, and a
-        // M3 Slider with value outside valueRange would throw.
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_crop_left),
-            value = grade.cropX.coerceIn(
-                0f, (1f - grade.cropW).coerceAtLeast(0f),
-            ),
-            valueRange = SliderSteps.cropAxisRange(
-                SliderSteps.Axis.CROP_X, grade, cropFrameW, cropFrameH,
-            ),
-            step = SliderSteps.CROP_FRACTION_STEP,
-            valueLabel = Format.formatFractionPercent(grade.cropX),
-            onChange = { v ->
-                onChange(
-                    SliderSteps.applyCropAxis(
-                        SliderSteps.Axis.CROP_X, v, grade, cropFrameW, cropFrameH,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(
-                    SliderSteps.resetToDefault(SliderSteps.Axis.CROP_X, grade)
-                )
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_crop_top),
-            value = grade.cropY.coerceIn(
-                0f, (1f - grade.cropH).coerceAtLeast(0f),
-            ),
-            valueRange = SliderSteps.cropAxisRange(
-                SliderSteps.Axis.CROP_Y, grade, cropFrameW, cropFrameH,
-            ),
-            step = SliderSteps.CROP_FRACTION_STEP,
-            valueLabel = Format.formatFractionPercent(grade.cropY),
-            onChange = { v ->
-                onChange(
-                    SliderSteps.applyCropAxis(
-                        SliderSteps.Axis.CROP_Y, v, grade, cropFrameW, cropFrameH,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(
-                    SliderSteps.resetToDefault(SliderSteps.Axis.CROP_Y, grade)
-                )
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_crop_width),
-            value = grade.cropW.coerceIn(CropState.MIN_FRACTION, 1f),
-            valueRange = SliderSteps.cropAxisRange(
-                SliderSteps.Axis.CROP_W, grade, cropFrameW, cropFrameH,
-            ),
-            step = SliderSteps.CROP_FRACTION_STEP,
-            valueLabel = Format.formatFractionPercent(grade.cropW),
-            onChange = { v ->
-                onChange(
-                    SliderSteps.applyCropAxis(
-                        SliderSteps.Axis.CROP_W, v, grade, cropFrameW, cropFrameH,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(
-                    SliderSteps.resetToDefault(SliderSteps.Axis.CROP_W, grade)
-                )
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        GradeSlider(
-            label = stringResource(R.string.editor_slider_crop_height),
-            value = grade.cropH.coerceIn(CropState.MIN_FRACTION, 1f),
-            valueRange = SliderSteps.cropAxisRange(
-                SliderSteps.Axis.CROP_H, grade, cropFrameW, cropFrameH,
-            ),
-            step = SliderSteps.CROP_FRACTION_STEP,
-            valueLabel = Format.formatFractionPercent(grade.cropH),
-            onChange = { v ->
-                onChange(
-                    SliderSteps.applyCropAxis(
-                        SliderSteps.Axis.CROP_H, v, grade, cropFrameW, cropFrameH,
-                    )
-                )
-            },
-            onDoubleTapReset = {
-                onReset(
-                    SliderSteps.resetToDefault(SliderSteps.Axis.CROP_H, grade)
-                )
-            },
-            onDragActiveChange = onDragActiveChange,
-        )
-        // The group reset: the full rect, FREE aspect, zero straighten —
-        // one discrete edit, its own undo step (GradeK's neutral crop
-        // group; the DNG export dims return to the source orientation).
-        FilledTonalButton(
-            onClick = {
-                onCropEdit(
-                    grade.copy(
-                        cropAspect = GradeK().cropAspect,
-                        cropX = GradeK().cropX,
-                        cropY = GradeK().cropY,
-                        cropW = GradeK().cropW,
-                        cropH = GradeK().cropH,
-                        straightenDeg = GradeK().straightenDeg,
-                    )
-                )
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.editor_crop_reset))
-        }
-    }
-}
-
-/**
- * The Stabilize sub-tab body (gyro Phase 5, moved from DetailPanel):
- * the main flow carries the controls that shape the warp — the Off/On
- * switch (first enable seeds the default strength, the temporal-NR
- * precedent), the Mode choice (Smooth / Lock First Frame / Horizon
- * Lock), Strength and Zoom limit — plus the group's HONEST state per
- * its standing contract: the sync status line (the probe's verdict,
- * never fabricated — no log attached shows the no-data line and the
- * attach action) and the gyro attach/remove actions with the import
- * error line. The old group's standalone "Stabilization" header is GONE
- * here for the same reason as Crop's: the sub-tab labels the body, and
- * the toggle row already carries the name.
- *
- * The probe/gyro DETAILS collapse behind the plan's expandable advanced
- * section (plan: "gyro/sync/probe details as an expandable advanced
- * section"): the zoom-limit honesty readout (the probe's clip-wide
- * numbers — it moved out from under the slider it describes because the
- * plan classifies it a probe detail), the attached log's file name, the
- * ±500 ms sync trim (attached only) and the focal-length control with
- * the container reference line and the "intrinsics assumed" status. The
- * affordance is the scope/zebra "Show X / Hide X" text idiom; the open
- * state is UI-only rememberSaveable (which details are revealed, never
- * a grade value — the wheel band choice precedent) and starts collapsed
- * on every fresh visit of the body.
- */
-@Composable
-private fun FrameStabilizeBody(
-    grade: GradeK,
-    gyroAttached: Boolean,
-    gyroSync: DoubleArray?,
-    stabZoom: DoubleArray?,
-    syncRefine: Boolean,
-    onSyncRefineChange: (Boolean) -> Unit,
-    gyroName: String?,
-    containerFocalMm: Float,
-    gyroImportError: String?,
-    onAttachGyro: () -> Unit,
-    onRemoveGyro: () -> Unit,
-    onChange: (GradeK) -> Unit,
-    onDragActiveChange: (Boolean) -> Unit = {},
-    onToggleChange: (GradeK) -> Unit = {},
-    onReset: (GradeK) -> Unit = {},
-    // ---- Image engine (S5, brif 2026-11-27): the engine selection + the analysis card ----
-    sourcePath: com.ritim.ritimcraw.engine.SourcePath = com.ritim.ritimcraw.engine.SourcePath.MCRAW,
-    stabEngineEnabled: Boolean = com.ritim.ritimcraw.util.FeatureFlags.IMAGE_STABILIZATION_ENABLED,
-    stabStatus: com.ritim.ritimcraw.engine.ImageStabStatus = com.ritim.ritimcraw.engine.ImageStabStatus.Idle(),
-    stabReadout: com.ritim.ritimcraw.ui.editor.StabilizeTabState.Readout? = null,
-    onStabAnalyze: () -> Unit = {},
-    onStabCancel: () -> Unit = {},
-    onStabReanalyze: () -> Unit = {},
-) {
-    // Gyro is paused (owner decision 2026-11-23,
-    // FeatureFlags.GYRO_STABILIZATION_ENABLED) and the IMAGE engine is the
-    // Stabilize tab's content (owner decision 2026-11-28,
-    // fix-stab-visibility): the gyro-free body composes directly on BOTH
-    // clip kinds — the disabled toggle + "gyro paused" notice block is
-    // GONE from the UI (the owner asked for exactly that: no dead gyro
-    // control, the gyro-free stabilization visible by default). Stored
-    // grades are untouched: an old gyro-engine grade (stabilizationEngine
-    // 0/absent) keeps rendering unstabilized through
-    // StabilizationGate.engineFor until the user flips the master switch —
-    // whose copy selects the image engine — so nothing stabilizes
-    // silently. The full gyro body below stays composed-but-unreachable
-    // for the day the MotionCam gyro update lands.
-    if (!StabilizationGate.gyroWorkAllowed()) {
-        StabilizeImageEngineBody(
-            grade = grade,
-            status = stabStatus,
-            readout = stabReadout,
-            onAnalyze = onStabAnalyze,
-            onCancel = onStabCancel,
-            onReanalyze = onStabReanalyze,
-            onChange = onChange,
-            onDragActiveChange = onDragActiveChange,
-            onToggleChange = onToggleChange,
-            onReset = onReset,
-        )
-        return
-    }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        // The probe's numbers drive the status line (pure decision in
-        // EditorPreviewLogic.syncStatus): Refined (optical ±bound) /
-        // Approximate (anchored ±bound) / Manual offset / No gyro data.
-        // "Approximate" because the anchor offset is a coarse wall-clock
-        // estimate (Sync.h: the receive lag is unobservable); "Refined"
-        // when the M5 optical refinement ran and SUCCEEDED — the probe's
-        // extended [3] syncKind reads 2 (a rejected refine keeps 1 and the
-        // anchored verdict, honestly). gyroSync holds [anchored, offsetMs,
-        // boundMs, focalMm, samples] from the attach-time probe; stabZoom
-        // now carries [requiredZoom, appliedZoom, statusInt, syncKind,
-        // syncOffsetMs, syncBoundMs] from the settle-time plan probe.
-        val sync = EditorPreviewLogic.syncStatus(
-            gyroAttached = gyroAttached,
-            probeFailed = gyroSync == null,
-            anchored = gyroSync != null && gyroSync[0] > 0.0,
-            refined = stabZoom != null && stabZoom.size >= 6 &&
-                stabZoom[3].toInt() == EditorPreviewLogic.SYNC_KIND_REFINED,
-        )
-        // The verdict → resource pair lives in the pure syncStatusRes (the
-        // JVM locks it); the bound is the only verdict-dependent arg — the
-        // refined line reads the plan probe's extended [5] (the measured
-        // optical curve's bound; the attach-time probe's [2] is the
-        // fallback when the plan probe has not answered yet), the anchored
-        // line the attach-time [2].
-        val boundMs = when (sync) {
-            GyroSyncStatus.REFINED ->
-                stabZoom?.get(5)?.toInt() ?: gyroSync?.get(2)?.toInt() ?: 0
-            GyroSyncStatus.ANCHORED -> gyroSync?.get(2)?.toInt() ?: 0
-            else -> 0
-        }
-        val statusText =
-            if (sync == GyroSyncStatus.REFINED || sync == GyroSyncStatus.ANCHORED) {
-                stringResource(EditorPreviewLogic.syncStatusRes(sync), boundMs)
-            } else {
-                stringResource(EditorPreviewLogic.syncStatusRes(sync))
-            }
-        RawToggleRow(
-            label = stringResource(R.string.editor_stabilization),
-            checked = grade.stabilization,
-            onCheckedChange = { checked ->
-                // First enable seeds the default strength, same
-                // reasoning as temporal NR: the stage is a no-op at 0,
-                // so a toggle that visibly changes nothing would read
-                // as broken. A remembered strength survives the
-                // off/on cycle untouched.
-                onToggleChange(
-                    grade.copy(
-                        stabilization = checked,
-                        stabilizationStrength = if (checked && grade.stabilizationStrength <= 0f) {
-                            SliderSteps.STABILIZATION_STRENGTH_DEFAULT
-                        } else {
-                            grade.stabilizationStrength
-                        },
-                    )
-                )
-            },
-        )
-        if (grade.stabilization) {
-            // Mode: Smooth (0) / Lock First Frame (1) / Horizon Lock
-            // (2) — the GradeK ints, segmented like the aspect choice.
-            // Not a drag: settles immediately at the full tier.
-            Text(
-                stringResource(R.string.editor_stabilization_mode),
-                style = MaterialTheme.typography.labelLarge,
-            )
-            CompactSegmentedRow(Modifier.fillMaxWidth()) {
-                val modes = listOf(
-                    StabModeOption(R.string.editor_stabilization_mode_smooth, 0),
-                    StabModeOption(R.string.editor_stabilization_mode_lock_first_frame, 1),
-                    StabModeOption(R.string.editor_stabilization_mode_horizon_lock, 2),
-                )
-                modes.forEachIndexed { index, option ->
-                    Segment(
-                        selected = grade.stabilizationMode == option.value,
-                        onClick = {
-                            onToggleChange(grade.copy(stabilizationMode = option.value))
-                        },
-                        label = stringResource(option.labelRes),
-                    )
-                }
-            }
-            // Strength 0..100 (default 50, audit fix 2026-11-12): the smoothing amount.
-            GradeSlider(
-                label = stringResource(R.string.editor_slider_stabilization_strength),
-                value = grade.stabilizationStrength,
-                valueRange = 0f..100f,
-                step = SliderSteps.UNIT_STEP,
-                valueLabel = Format.formatPercent(grade.stabilizationStrength.toInt()),
-                onChange = { v ->
-                    onChange(
-                        grade.copy(
-                            stabilizationStrength = SliderSteps.snapStabilizationStrength(v),
-                        )
-                    )
-                },
-                onDoubleTapReset = {
-                    onReset(
-                        SliderSteps.resetToDefault(SliderSteps.Axis.STABILIZATION_STRENGTH, grade)
-                    )
-                },
-                onDragActiveChange = onDragActiveChange,
-            )
-            // Zoom limit 1.0..1.5 (default 1.1): the auto-crop ceiling
-            // that hides the warped-in border.
-            GradeSlider(
-                label = stringResource(R.string.editor_slider_stabilization_zoom_limit),
-                value = grade.stabilizationZoomLimit,
-                valueRange = 1.0f..1.5f,
-                step = SliderSteps.STABILIZATION_ZOOM_STEP,
-                valueLabel = Format.formatZoom(grade.stabilizationZoomLimit),
-                onChange = { v ->
-                    onChange(
-                        grade.copy(
-                            stabilizationZoomLimit = SliderSteps.snapStabilizationZoomLimit(v),
-                        )
-                    )
-                },
-                onDoubleTapReset = {
-                    onReset(
-                        SliderSteps.resetToDefault(SliderSteps.Axis.STABILIZATION_ZOOM_LIMIT, grade)
-                    )
-                },
-                onDragActiveChange = onDragActiveChange,
-            )
-            // Sync status line + the gyro log row: the honest verdict
-            // (never fabricated) with the attach/remove actions.
-            Text(
-                stringResource(R.string.editor_stabilization_sync_status, statusText),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // Optical sync refinement switch (M5 commit b): shown only
-            // with a gyro attached — the refine only ever runs on an
-            // anchored estimate, so without a log the switch would be a
-            // lie about what it controls. The status line above stays the
-            // verdict source: flipping this ON shows "Refined (optical
-            // ±X ms)" ONLY when the probe reports syncKind=2 (a rejected
-            // refine keeps the honest "Approximate" line). The toggle
-            // itself is the RawToggleRow idiom the stabilization master
-            // switch rides above.
-            if (gyroAttached) {
-                RawToggleRow(
-                    label = stringResource(R.string.editor_stabilization_sync_refine_toggle),
-                    checked = syncRefine,
-                    onCheckedChange = onSyncRefineChange,
-                )
-            }
-            if (gyroAttached) {
-                TextButton(onClick = onRemoveGyro) {
-                    Text(stringResource(R.string.editor_stabilization_remove_gyro))
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = onAttachGyro,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.editor_stabilization_attach_gyro))
-                }
-            }
-            if (gyroImportError != null) {
-                Text(
-                    gyroImportError ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            // ---- The expandable gyro/sync/probe section (plan) ----
-            // UI-only state (the wheel band choice precedent): which
-            // details are revealed, never a grade value. Collapsed by
-            // default on every fresh visit of the body.
-            var advancedOpen by rememberSaveable { mutableStateOf(false) }
-            TextButton(
-                onClick = { advancedOpen = !advancedOpen },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    stringResource(
-                        if (advancedOpen) {
-                            R.string.editor_stabilization_advanced_hide
-                        } else {
-                            R.string.editor_stabilization_advanced_show
-                        }
-                    )
-                )
-            }
-            if (advancedOpen) {
-                // The zoom-limit honesty readout (audit fix 2026-11-12,
-                // Fix 5): the probe's clip-wide numbers — APPLIED shows
-                // the effective crop the frames actually pay ("Crop
-                // 1.05x"), LIMITED shows the limit-clamped crop ("Limited
-                // to 1.10x") so the user SEES when the limit cuts the
-                // warp's reach. Both show the APPLIED zoom (probe[1]):
-                // that is the crop the frames pay. Null (refusal
-                // statuses / no verdict / short probe) renders nothing —
-                // never a fabricated zoom.
-                val zoomReadout: Pair<StabZoomVerdict, Float>? =
-                    stabZoom?.takeIf { it.size >= 3 }?.let { probe ->
-                        EditorPreviewLogic.stabZoomVerdict(
-                            statusInt = probe[2].toInt(),
-                            requiredZoom = probe[0],
-                            appliedZoom = probe[1],
-                        )?.let { verdict -> verdict to probe[1].toFloat() }
-                    }
-                when (val readout = zoomReadout) {
-                    null -> Unit
-                    else -> Text(
-                        stringResource(
-                            if (readout.first == StabZoomVerdict.APPLIED) {
-                                R.string.editor_stabilization_zoom_applied
-                            } else {
-                                R.string.editor_stabilization_zoom_limited
-                            },
-                            Format.formatZoom(readout.second),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (gyroAttached && gyroName != null) {
-                    Text(
-                        stringResource(R.string.editor_stabilization_gyro_name, gyroName),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                // Sync offset trim ±500 ms (10 ms steps): the manual sync
-                // control. The trim ADDS to the probe's offset (keeps the
-                // Anchored verdict, widens the bound by |trim| — the core's
-                // trimOffsetMs). Shown once a log is attached: without a
-                // log there is no offset to trim.
-                if (gyroAttached) {
-                    GradeSlider(
-                        label = stringResource(R.string.editor_slider_stabilization_trim),
-                        value = grade.stabilizationTrimMs,
-                        valueRange = -500f..500f,
-                        step = SliderSteps.STABILIZATION_TRIM_STEP_MS,
-                        valueLabel = Format.formatSignedMs(grade.stabilizationTrimMs.toInt()),
-                        onChange = { v ->
-                            onChange(
-                                grade.copy(stabilizationTrimMs = SliderSteps.snapStabilizationTrimMs(v))
-                            )
-                        },
-                        onDoubleTapReset = {
-                            onReset(
-                                SliderSteps.resetToDefault(SliderSteps.Axis.STABILIZATION_TRIM_MS, grade)
-                            )
-                        },
-                        onDragActiveChange = onDragActiveChange,
-                    )
-                }
-                // Focal length (35mm equiv): the container's readout as the
-                // reference line, the editable override below it. The pixel
-                // focal is NOT derivable from the container alone (no
-                // sensor pitch), so the honest "intrinsics assumed" status
-                // shows whenever the warp runs on this conversion.
-                if (containerFocalMm > 0f) {
-                    Text(
-                        stringResource(
-                            R.string.editor_stabilization_focal_from_container,
-                            Format.formatMm(containerFocalMm),
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                GradeSlider(
-                    label = stringResource(R.string.editor_slider_stabilization_focal),
-                    // 0 = use the container: the slider shows the effective
-                    // value (container when unset), so the row never reads
-                    // as a dead 0.
-                    value = EditorPreviewLogic.effectiveFocalMm(
-                        grade.stabilizationFocalMm, containerFocalMm,
-                    ).coerceIn(10f, 200f),
-                    valueRange = 10f..200f,
-                    step = SliderSteps.STABILIZATION_FOCAL_STEP_MM,
-                    valueLabel = Format.formatMm(
-                        EditorPreviewLogic.effectiveFocalMm(
-                            grade.stabilizationFocalMm, containerFocalMm,
-                        ).coerceIn(10f, 200f),
-                    ),
-                    onChange = { v ->
-                        onChange(
-                            grade.copy(
-                                stabilizationFocalMm = SliderSteps.snapStabilizationFocalMm(v),
-                            )
-                        )
-                    },
-                    onDoubleTapReset = {
-                        onReset(
-                            SliderSteps.resetToDefault(SliderSteps.Axis.STABILIZATION_FOCAL_MM, grade)
-                        )
-                    },
-                    onDragActiveChange = onDragActiveChange,
-                )
-                Text(
-                    stringResource(R.string.editor_stabilization_intrinsics_assumed),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-/** One tonemapping segmented-button entry: label + rawedit::Grade value. */
-private data class TonemapOption(
-    val labelRes: Int,
-    val value: Int,
-)
-
-/**
- * One stabilization mode segmented-button entry (gyro Phase 5): label +
- * the GradeK mode int (0 Smooth, 1 Lock First Frame, 2 Horizon Lock).
- */
-private data class StabModeOption(
-    val labelRes: Int,
-    val value: Int,
-)
-
-/**
- * One aspect preset segmented-button entry (RAW-09): label + the GradeK
- * aspect int (0 Free, 1 16:9, 2 9:16, 3 4:3, 4 1:1 — CropState.ASPECT_*).
- */
-private data class CropAspectOption(
-    val labelRes: Int,
-    val value: Int,
-)
-
-/**
- * One LUT choice row (COL-07): radio semantics — the whole row is one
- * selectable control at the 48dp minimum (DESIGN.md Inputs), the radio
- * glyph mirrors selection, and a cube row additionally carries a Remove
- * text action (library operation, distinct from deselecting).
- */
-@Composable
-private fun LutRow(
-    label: String,
-    summary: String? = null,
-    selected: Boolean,
-    onClick: () -> Unit,
-    onRemove: (() -> Unit)? = null,
-    onEdit: (() -> Unit)? = null,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .selectable(
-                selected = selected,
-                role = Role.RadioButton,
-                onClick = onClick,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Column(Modifier.weight(1f)) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-            )
-            if (summary != null) {
-                // The record's input -> output summary: bodySmall on the
-                // variant color so it reads as the row's caption, not a
-                // second choice.
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-        }
-        if (onEdit != null) {
-            TextButton(
-                onClick = onEdit,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 36.dp),
-            ) {
-                Text(stringResource(R.string.editor_lut_edit_interp))
-            }
-        }
-        if (onRemove != null) {
-            TextButton(
-                onClick = onRemove,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = 36.dp),
-            ) {
-                Text(stringResource(R.string.editor_lut_remove))
-            }
-        }
-        // Keep the row's text off the screen edge (the sheet's radio-row
-        // convention).
-        Spacer(Modifier.width(8.dp))
-    }
-}
-
-/**
- * One RAW stage toggle: label left, M3 Switch right, whole row tappable at
- * the 48dp minimum (DESIGN.md Inputs; `toggleable` merges the switch's
- * semantics onto the row so TalkBack reads it as one switch).
- */
-@Composable
-private fun RawToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange,
-            ),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(end = 16.dp),
-        )
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
 }
 
 /**

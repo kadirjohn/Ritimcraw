@@ -93,6 +93,21 @@ data class ExportReport(
     val audioTargetNotReached: String? = null,
     /** True when the final true peak is above the ceiling; omitted when false. */
     val audioCeilingExceeded: Boolean = false,
+    /**
+     * (WP 11.3) The ML noise reduction quality mode, when the job asked for it: the backend LiteRT
+     * compiled for ("gpu" / "cpu"; null = never opened), the ops it placed on that backend and the graph's
+     * op count (null = unknown), and why frames were left as they were (null = all denoised). Omitted
+     * from the wire when null.
+     */
+    val mlBackend: String? = null,
+    val mlDelegatedOps: Int? = null,
+    val mlTotalOps: Int? = null,
+    val mlNote: String? = null,
+    /**
+     * (WP 13.2) Per-stage render times, the frame count and the dropped (written black) frames of
+     * the frame loop; null on a run that did not measure and on every pre-13.2 row (omit-when-absent).
+     */
+    val stageTimings: ExportStageTimings? = null,
 ) {
     /** The whole file's real bit rate (video + audio + container), or null without size/duration. */
     val actualTotalBps: Long?
@@ -135,6 +150,7 @@ data class ExportReport(
             audioSkipped = run.audioSkippedReason,
             audioTargetNotReached = run.audioTargetNotReached,
             audioCeilingExceeded = run.audioCeilingExceeded,
+            stageTimings = run.stageTimings,
         )
 
         const val MAX_STEPS = 12
@@ -185,6 +201,13 @@ object ExportReportWire {
         // encoded, omit-when-absent (video-only exports and old rows).
         if (r.audioSampleRateHz != null) sb.append(",\"audioSampleRateHz\":").append(r.audioSampleRateHz)
         if (r.audioChannels != null) sb.append(",\"audioChannels\":").append(r.audioChannels)
+        // (WP 11.3) ML noise reduction, omit-when-absent.
+        if (r.mlBackend != null) sb.append(",\"mlBackend\":").append(ProjectJson.quote(r.mlBackend))
+        if (r.mlDelegatedOps != null) sb.append(",\"mlDelegatedOps\":").append(r.mlDelegatedOps)
+        if (r.mlTotalOps != null) sb.append(",\"mlTotalOps\":").append(r.mlTotalOps)
+        if (r.mlNote != null) sb.append(",\"mlNote\":").append(ProjectJson.quote(r.mlNote))
+        // (WP 13.2) The stage timings, omit-when-absent.
+        if (r.stageTimings != null) sb.append(",\"stages\":").append(ExportStageTimingsWire.render(r.stageTimings))
         sb.append(",\"steps\":").append(strings(r.steps)).append(",\"issues\":").append(strings(r.issues)).append('}')
         return sb.toString()
     }
@@ -231,6 +254,11 @@ object ExportReportWire {
             audioCeilingExceeded = m["audioCeilingExceeded"] as? Boolean ?: false,
             audioSampleRateHz = d("audioSampleRateHz")?.toInt(),
             audioChannels = d("audioChannels")?.toInt(),
+            mlBackend = m["mlBackend"] as? String,
+            mlDelegatedOps = d("mlDelegatedOps")?.toInt(),
+            mlTotalOps = d("mlTotalOps")?.toInt(),
+            mlNote = m["mlNote"] as? String,
+            stageTimings = ExportStageTimingsWire.parse(m["stages"]),
         )
     }
 }
@@ -242,6 +270,7 @@ object ExportText {
         "video/hevc" -> "HEVC"
         "video/av01" -> "AV1"
         "video/apv" -> "APV"
+        "video/x-prores-internal" -> "ProRes"
         else -> mime
     }
 

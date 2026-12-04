@@ -1,0 +1,26 @@
+{
+ "schema": "ritimcraw.filmref.contract/1",
+ "note": "Shared tolerance contract for comparing any Ritimcraw film implementation (6.2 tables, 6.3 GPU stage, future C++/Kotlin ports) against the local film reference goldens. Semantics: docs/FILM_REFERENCE.md section 'Karsilastirma sozlesmesi'. compare.py reads its defaults from here.",
+ "input_space": "DaVinci Wide Gamut, scene-linear, D65, mid grey 0.18 (tools/film-ref/patches.json)",
+ "output_space": "DaVinci Wide Gamut, linear (no transfer function), print/scan output of the reference, no further tone map",
+ "metrics": {
+  "de2000": "CIEDE2000 on CIE Lab from DWG linear -> XYZ (D65, Y_white = 1)",
+  "de_itp": "ITU-R BT.2124 dE_ITP, DWG linear -> BT.2020 -> ICtCp (PQ), linear 1.0 = 100 cd/m2",
+  "abs": "per-channel |got - want| <= atol + rtol * |want|"
+ },
+ "required_rule": "all patches with required=true must pass every limit; diagnostic patches (required=false) are reported and must only be finite on both sides",
+ "tiers": {
+  "exact": {
+   "purpose": "reference vs itself (regeneration determinism, desktop gate)",
+   "de2000_max": 0.0, "de2000_mean": 0.0, "de_itp_max": 0.0, "atol": 0.0, "rtol": 0.0
+  },
+  "table": {
+   "purpose": "6.2 baked per-pixel tables evaluated on CPU in float32",
+   "de2000_max": 1.0, "de2000_mean": 0.35, "de_itp_max": 2.5, "atol": 0.002, "rtol": 0.01
+  },
+  "gpu": {
+   "purpose": "6.3 GPU per-pixel stage (RGBA16F textures, highp arithmetic)",
+   "de2000_max": 2.0, "de2000_mean": 0.75, "de_itp_max": 5.0, "atol": 0.004, "rtol": 0.02
+  }
+ }
+}

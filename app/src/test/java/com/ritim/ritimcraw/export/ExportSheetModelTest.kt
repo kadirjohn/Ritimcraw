@@ -313,4 +313,39 @@ class ExportSheetModelTest {
         // source's wall span).
         assertTrue(kotlin.math.abs(out.durationSec - src.durationSec) > 0.0)
     }
+
+    @Test
+    fun prores_and_apv_hide_bitrate_offer_their_choices_and_plan_hdr_honestly() {
+        // ProRes selected: no bitrate / rate-mode / keyframe rows; its profile is a main row (LT..4444).
+        val pr = ExportSettings(codec = ExportCodec.PRORES)
+        val adv = com.ritim.ritimcraw.ui.editor.ExportSheetState.advancedRows(pr.codec).map { it.name }
+        assertFalse("BITRATE" in adv || "RATE_MODE" in adv || "KEYFRAME" in adv || "PROFILE" in adv)
+        assertTrue("PROFILE" in com.ritim.ritimcraw.ui.editor.ExportSheetState.mainRows(false, pr.codec).map { it.name })
+        assertTrue("BITRATE" in com.ritim.ritimcraw.ui.editor.ExportSheetState.advancedRows(ExportCodec.HEVC).map { it.name })
+        assertEquals(listOf(1, 2, 3, 4), ExportSheetModel.profileChoices(ExportCodec.PRORES))
+        assertTrue(ExportSheetModel.profileSelected(pr, ProResProfile.HQ.id))
+        // The list: ProRes only with the FFmpeg build, APV only on API 36+.
+        assertEquals(listOf(ExportCodec.AVC, ExportCodec.HEVC), ExportSheetModel.codecChoices(35, proResBuilt = false))
+        assertEquals(ExportCodec.entries.toList(), ExportSheetModel.codecChoices(36, proResBuilt = true))
+        // HDR: an HLG pick keeps ProRes (the HdrDelivery fold); the clip sheet plans it SDR with the
+        // issue (no 16-bit delivery frame), the timeline context (16-bit frames) delivers HLG.
+        val hlg = ExportSheetModel.withRange(pr, ExportDynamicRange.HLG)
+        assertEquals(ExportCodec.PRORES, hlg.codec)
+        val clip = ExportSheetModel.plan(hlg, subject, emptyList(), ExportSheetModel.sheetContext(hlg.codec, ExportContext(tenBitPathAvailable = true)))
+        assertEquals(ExportDynamicRange.SDR, clip.effective.dynamicRange)
+        assertTrue(clip.issues.any { it.kind == ExportIssue.Kind.DYNAMIC_RANGE_UNAVAILABLE })
+        val timeline = ExportSheetModel.plan(hlg, subject, emptyList(), ExportContext(tenBitPathAvailable = true))
+        assertEquals(ExportColorTags.Hlg, timeline.colorTags)
+        assertEquals(ExportCodec.HEVC, ExportSheetModel.withRange(ExportSettings(), ExportDynamicRange.HDR10).codec)
+        assertTrue(ExportSheetModel.gbPerMinute(clip) > 1.0) // 422 HQ 1080p30 ≈ 221 Mb/s ≈ 1.7 GB/min
+        // APV badge states.
+        assertEquals(ExportSheetModel.ApvBadge.CHECKING, ExportSheetModel.apvBadge(null))
+        assertEquals(ExportSheetModel.ApvBadge.HARDWARE, ExportSheetModel.apvBadge(ApvEncoderChoice.MediaCodec("c2.x.apv", true)))
+        assertEquals(ExportSheetModel.ApvBadge.SOFTWARE, ExportSheetModel.apvBadge(ApvEncoderChoice.MediaCodec("c2.android.apv", false)))
+        assertEquals(ExportSheetModel.ApvBadge.SOFTWARE, ExportSheetModel.apvBadge(ApvEncoderChoice.Software))
+        val none = ExportSheetModel.apvBadge(ApvEncoderChoice.Unavailable(ApvEncoderChoice.Reason.FAILED))
+        assertEquals(ExportSheetModel.ApvBadge.UNAVAILABLE, none)
+        assertFalse(ExportSheetModel.apvSelectable(none))
+        assertFalse(ExportSheetModel.apvSelectable(ExportSheetModel.ApvBadge.CHECKING))
+    }
 }

@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.ui.library
 
 import com.ritim.ritimcraw.data.Access
+import com.ritim.ritimcraw.data.ImageOrientation
 import com.ritim.ritimcraw.data.MediaSource
 import com.ritim.ritimcraw.data.SourceKind
 import com.ritim.ritimcraw.ui.components.ThumbnailRow
@@ -88,6 +89,9 @@ object LibraryRowModel {
      */
     fun listDisplayName(source: MediaSource): String {
         val name = source.displayOrId
+        // WP 7.6: a DNG sequence is named after its frames' prefix — a folder
+        // sequence has no extension to strip ("A001.C003" stays whole).
+        if (source.kind == SourceKind.DNG_SEQUENCE) return name
         val stripped = withoutExtension(name)
         return if (stripped.isBlank()) name else stripped
     }
@@ -109,6 +113,39 @@ object LibraryRowModel {
         // "MP4" precedents call every encoded container an MP4 badge —
         // mov/other containers share the same engine path, one token).
         SourceKind.ENCODED -> Badge(BadgeStyle.NEUTRAL, "MP4")
+        // WP 2.2: the format token the probe found (content-detected),
+        // the file's own extension while unprobed, the kind word last.
+        SourceKind.AUDIO -> Badge(
+            BadgeStyle.NEUTRAL,
+            formatToken(source.audio?.format, AUDIO_TOKENS) ?: extensionToken(source, AUDIO_EXTENSIONS) ?: "AUDIO",
+        )
+        SourceKind.IMAGE -> Badge(
+            BadgeStyle.NEUTRAL,
+            formatToken(source.image?.format, IMAGE_TOKENS) ?: extensionToken(source, IMAGE_EXTENSIONS) ?: "IMAGE",
+        )
+        // WP 7.3: a DNG / CinemaDNG folder sequence.
+        SourceKind.DNG_SEQUENCE -> Badge(BadgeStyle.NEUTRAL, "DNG")
+        // A newer build's kind: no badge (the row's line says "unsupported").
+        SourceKind.UNKNOWN -> null
+    }
+
+    private val AUDIO_TOKENS = mapOf(
+        "mp3" to "MP3", "aac" to "AAC", "m4a" to "M4A", "wav" to "WAV",
+        "flac" to "FLAC", "ogg" to "OGG", "opus" to "OPUS",
+    )
+    private val IMAGE_TOKENS = mapOf(
+        "jpeg" to "JPEG", "png" to "PNG", "webp" to "WEBP", "gif" to "GIF",
+        "heif" to "HEIF", "heic" to "HEIC", "avif" to "AVIF",
+    )
+    private val AUDIO_EXTENSIONS = setOf("mp3", "aac", "m4a", "m4b", "wav", "flac", "ogg", "oga", "opus", "amr", "aif", "aiff")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif")
+
+    private fun formatToken(format: String?, tokens: Map<String, String>): String? =
+        format?.lowercase()?.let { tokens[it] }
+
+    private fun extensionToken(source: MediaSource, known: Set<String>): String? {
+        val ext = extensionOf(source.originalName.ifBlank { source.displayName })
+        return if (ext in known) ext.uppercase() else null
     }
 
 
@@ -130,13 +167,45 @@ object LibraryRowModel {
      *  instead). */
     fun supportingLine(source: MediaSource, durationText: String?): String? {
         val segments = mutableListOf<String>()
-        if (source.width > 0 && source.height > 0) {
-            segments.add("${source.width}×${source.height}")
+        when (source.kind) {
+            // WP 2.2: an image shows its UPRIGHT (EXIF-applied) size.
+            SourceKind.IMAGE -> if (source.width > 0 && source.height > 0) {
+                val (w, h) = imageDisplaySize(source)
+                segments.add("$w×$h")
+            }
+            // WP 2.2: audio has no frame size; the sample rate rides after
+            // the duration ("3:41 · 48 kHz").
+            SourceKind.AUDIO -> Unit
+            SourceKind.MCRAW, SourceKind.ENCODED, SourceKind.DNG_SEQUENCE, SourceKind.UNKNOWN ->
+                if (source.width > 0 && source.height > 0) {
+                    segments.add("${source.width}×${source.height}")
+                }
         }
         if (!durationText.isNullOrBlank()) {
             segments.add(durationText)
         }
+        if (source.kind == SourceKind.AUDIO) {
+            sampleRateText(source.audio?.sampleRateHz ?: 0)?.let(segments::add)
+        }
         return if (segments.isEmpty()) null else segments.joinToString(" · ")
+    }
+
+    /**
+     * The upright size of an IMAGE record (WP 2.2): the probed EXIF
+     * orientation when known, else the persisted rotation (90/270 swap).
+     */
+    fun imageDisplaySize(source: MediaSource): Pair<Int, Int> {
+        val exif = source.image?.exifOrientation ?: 0
+        if (exif in 1..8) return ImageOrientation.displaySize(source.width, source.height, exif)
+        val quarter = source.containerOrientationDeg == 90 || source.containerOrientationDeg == 270
+        return if (quarter) source.height to source.width else source.width to source.height
+    }
+
+    /** "48 kHz", "44.1 kHz", "22.05 kHz"; null when unknown. */
+    fun sampleRateText(hz: Int): String? {
+        if (hz <= 0) return null
+        val khz = java.math.BigDecimal(hz).divide(java.math.BigDecimal(1000)).stripTrailingZeros().toPlainString()
+        return "$khz kHz"
     }
 
     /**
@@ -145,7 +214,10 @@ object LibraryRowModel {
      */
     fun durationText(source: MediaSource): String? =
         if (source.durationUs > 0L) {
-            com.ritim.ritimcraw.util.Format.formatDuration(source.durationUs)
+            // WP 2.2: an estimated audio duration (WP 4.7 DURATION_APPROX)
+            // is marked, never shown as exact.
+            val approx = source.kind == SourceKind.AUDIO && source.audio?.durationApprox == true
+            (if (approx) "≈" else "") + com.ritim.ritimcraw.util.Format.formatDuration(source.durationUs)
         } else {
             null
         }

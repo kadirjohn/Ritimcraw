@@ -1,6 +1,9 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.indication
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -20,11 +24,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +93,8 @@ internal class ChromeActions(
     val onRedo: () -> Unit,
     val onToggleTracks: () -> Unit,
     val onAdd: () -> Unit,
+    /** WP 2.3: a LONG press on "+" — straight to the last used media type's panel. */
+    val onAddQuick: () -> Unit,
     val onTool: (TimelineToolbarModel.Action) -> Unit,
 )
 
@@ -125,11 +129,14 @@ private val AddButtonGap = 12.dp
 internal fun TimelineTopBar(
     actions: State<ChromeActions>,
     modifier: Modifier = Modifier,
+    // WP 5.5: the `Edit | Light` selector, centred between back and Export.
+    center: @Composable () -> Unit = {},
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(TopBarHeight)
+            // WP 7.2: a floor, not a cap — a large font grows the bar, never clips it.
+            .heightIn(min = TopBarHeight)
             .padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -139,7 +146,7 @@ internal fun TimelineTopBar(
                 contentDescription = stringResource(R.string.timeline_back),
             )
         }
-        Box(modifier = Modifier.weight(1f))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { center() }
         val exportName = stringResource(R.string.timeline_export)
         // The pill: onSurface fill with the surface colour as its text — white
         // on black in the fixed dark editor scheme. The visible word is the
@@ -147,7 +154,7 @@ internal fun TimelineTopBar(
         Button(
             onClick = { actions.value.onExport() },
             modifier = Modifier
-                .height(ExportPillHeight)
+                .heightIn(min = ExportPillHeight)
                 .semantics { contentDescription = exportName },
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.onSurface,
@@ -375,8 +382,11 @@ private suspend fun PointerInputScope.detectFrameStepHold(
  * recomposes); when the clip end is not inside the viewport it lays out at
  * zero size — nothing drawn, nothing hit.
  *
- * Same action as the toolbar's Add: [ChromeActions.onAdd] (the add picker).
+ * Same action as the toolbar's Add: [ChromeActions.onAdd] (the media panel's
+ * type picker); a LONG press is [ChromeActions.onAddQuick] (WP 2.3: the last
+ * used type's panel directly), announced to TalkBack as the long-click action.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TimelineAddButton(
     endFrame: Double,
@@ -400,17 +410,27 @@ internal fun TimelineAddButton(
     Layout(
         modifier = modifier,
         content = {
-            FilledIconButton(
-                onClick = { actions.value.onAdd() },
-                modifier = Modifier.size(AddButtonSize),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
+            // A round primary button with a long-press (WP 2.3): the stock
+            // FilledIconButton has no long click, so the same shape/colors
+            // ride a combinedClickable box.
+            val quickLabel = stringResource(R.string.timeline_add_quick)
+            Box(
+                modifier = Modifier
+                    .size(AddButtonSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .combinedClickable(
+                        role = Role.Button,
+                        onLongClickLabel = quickLabel,
+                        onLongClick = { actions.value.onAddQuick() },
+                        onClick = { actions.value.onAdd() },
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Filled.Add,
                     contentDescription = stringResource(R.string.timeline_add),
+                    tint = MaterialTheme.colorScheme.onPrimary,
                 )
             }
         },

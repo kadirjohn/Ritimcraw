@@ -62,6 +62,10 @@ constexpr int kNodeChainHasLut = 32;
 constexpr int kNodeChainLutMix = 33;
 constexpr int kNodeChainLutHandle = 34;  // NodeLutRegistry handle (0 = none); meaningful when hasLut == 1
 // The output block's slots (add header + n*stride + curve block).
+// WP 5.8: the curve block's channel mask — Y=1 R=2 G=4 B=8, then the HSL
+// curves HueHue=16 HueSat=32 HueLum=64 LumSat=128 (NodeChainWire.kt mirrors).
+constexpr int kNodeChainCurveMaskMax = 255;
+
 constexpr int kNodeChainOutLook = 0;
 constexpr int kNodeChainOutTonescale = 1;
 constexpr int kNodeChainOutCwp = 2;
@@ -82,6 +86,14 @@ struct NodeChainDecoded {
     int drtDisplay = 0;  // OpenDrtDisplay ordinal (0 sRGB 2.2 / 1 Rec.1886 / 2 HLG / 3 PQ — feat-hdr10-export)
     std::string error;   // non-empty = refused (decodeNodeChainWire)
 };
+
+// WP 5.8: the GPU NODES shader has no HSL-curve leg; the GPU chain doors
+// refuse such a chain (the caller's honest CPU fallback serves it).
+inline bool nodeChainNeedsCpu(const NodeChainDecoded& d) {
+    for (const rawedit::GradeNode& n : d.nodes)
+        if (n.hasHsl()) return true;
+    return false;
+}
 
 inline bool decodeNodeChainWire(const float* w, int length, NodeChainDecoded* d) {
     d->error.clear();
@@ -187,16 +199,16 @@ inline bool decodeNodeChainWire(const float* w, int length, NodeChainDecoded* d)
     // NodeCurve::isIdentity default here.
     const float* cur = rec + n * kNodeChainWireStride;
     const float* end = w + length - kNodeChainWireOutput;
-    const auto readChannel = [&](rawedit::NodeCurve* c) {
+    const auto readChannel = [&](std::vector<std::pair<float, float>>* pts, int minCount) {
         if (cur >= end) {
             refuse("node chain wire: the curve block ended mid-channel");
             return false;
         }
         const int cnt = static_cast<int>(*cur++);
-        if (cnt < 2 || cnt > 64) {
+        if (cnt < minCount || cnt > 64) {
             char buf[96];
             std::snprintf(buf, sizeof(buf),
-                          "node chain wire: curve point count %d outside 2..64", cnt);
+                          "node chain wire: curve point count %d outside %d..64", cnt, minCount);
             refuse(buf);
             return false;
         }
@@ -204,9 +216,9 @@ inline bool decodeNodeChainWire(const float* w, int length, NodeChainDecoded* d)
             refuse("node chain wire: the curve block ended mid-points");
             return false;
         }
-        c->points.assign(static_cast<size_t>(cnt), {0.0f, 0.0f});
+        pts->assign(static_cast<size_t>(cnt), {0.0f, 0.0f});
         for (int k = 0; k < cnt; ++k) {
-            c->points[static_cast<size_t>(k)] = {cur[k * 2], cur[k * 2 + 1]};
+            (*pts)[static_cast<size_t>(k)] = {cur[k * 2], cur[k * 2 + 1]};
         }
         cur += cnt * 2;
         pairsSeen += cnt;
@@ -221,17 +233,22 @@ inline bool decodeNodeChainWire(const float* w, int length, NodeChainDecoded* d)
             return false;
         }
         const int mask = static_cast<int>(*cur++);
-        if (mask < 1 || mask > 15) {
+        if (mask < 1 || mask > kNodeChainCurveMaskMax) {
             char buf[96];
             std::snprintf(buf, sizeof(buf),
-                          "node chain wire: node %d curve mask %d outside 1..15", i,
-                          mask);
+                          "node chain wire: node %d curve mask %d outside 1..%d", i,
+                          mask, kNodeChainCurveMaskMax);
             return refuse(buf);
         }
-        rawedit::NodeCurve* chans[4] = {&g.curveY, &g.curveR, &g.curveG, &g.curveB};
-        for (int b = 0; b < 4; ++b) {
+        // Bits 0..3: Y, R, G, B (two or more points). WP 5.8 bits 4..7: the
+        // HSL curves in rawedit::HslCurveKind order (one or more points).
+        std::vector<std::pair<float, float>>* chans[8] = {
+            &g.curveY.points, &g.curveR.points, &g.curveG.points, &g.curveB.points,
+            &g.hsl[rawedit::kHslHueHue].points, &g.hsl[rawedit::kHslHueSat].points,
+            &g.hsl[rawedit::kHslHueLum].points, &g.hsl[rawedit::kHslLumSat].points};
+        for (int b = 0; b < 8; ++b) {
             if ((mask & (1 << b)) == 0) continue;
-            if (!readChannel(chans[b])) return false;
+            if (!readChannel(chans[b], b < 4 ? 2 : 1)) return false;
         }
     }
     if (cur != end) {

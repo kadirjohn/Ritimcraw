@@ -42,7 +42,7 @@ done
 
 echo "== building rawedit core =="
 CORE_OBJS=()
-for src in Source.cpp Develop.cpp Transfer.cpp DngWriter.cpp DngSequenceWriter.cpp WavWriter.cpp Gyro.cpp Orientation.cpp OrientationEstimate.cpp Thumbnail.cpp Lut.cpp Color.cpp ColorModel.cpp OpenDrt.cpp OpenDrtAsync.cpp Sync.cpp OpticalSync.cpp Temporal.cpp Stabilization.cpp Warp.cpp RawStats.cpp Parallel.cpp ImageStab.cpp ImageStabSource.cpp CubeExport.cpp; do
+for src in Source.cpp DngSequenceBackend.cpp DngPrefetcher.cpp DngReader.cpp Lj92.cpp Develop.cpp Transfer.cpp DngWriter.cpp DngSequenceWriter.cpp WavWriter.cpp Gyro.cpp Orientation.cpp OrientationEstimate.cpp Thumbnail.cpp Lut.cpp Color.cpp ColorModel.cpp OpenDrt.cpp OpenDrtAsync.cpp Sync.cpp OpticalSync.cpp BlockMatch.cpp Temporal.cpp Stack.cpp Stabilization.cpp Warp.cpp RawStats.cpp Parallel.cpp ImageStab.cpp ImageStabSource.cpp CubeExport.cpp ProjectStage.cpp FilmStage.cpp Dcp.cpp GraphicsOver.cpp MlTiling.cpp; do
   obj="$BUILD/core_${src%.cpp}.o"
   "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -c "$ROOT/core/src/$src" -o "$obj"
   CORE_OBJS+=("$obj")
@@ -103,6 +103,10 @@ CORE_OBJS+=("$BUILD/core_AudioReshape.o")
 # Everything else keeps the default (FMA where the target allows).
 "$CXX" "${FLAGS[@]}" -ffp-contract=off "${INCLUDES[@]}" -c "$ROOT/core/src/Yuv.cpp" -o "$BUILD/core_Yuv.o"
 CORE_OBJS+=("$BUILD/core_Yuv.o")
+# Yuv422.cpp (WP 8.2, ProRes): the NEON and scalar rows must produce the same
+# 10-bit samples, so the float multiply-adds stay unfused (Yuv.cpp precedent).
+"$CXX" "${FLAGS[@]}" -ffp-contract=off "${INCLUDES[@]}" -c "$ROOT/core/src/Yuv422.cpp" -o "$BUILD/core_Yuv422.o"
+CORE_OBJS+=("$BUILD/core_Yuv422.o")
 # OrientationEstimate.cpp (in the core list) links against vqf, so every
 # core consumer needs it — mirrors core/CMakeLists.txt's
 # target_link_libraries(rawedit PUBLIC ... vqf).
@@ -115,6 +119,13 @@ echo "== building rawcli =="
 echo "== building tests =="
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_source.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_source"
+# test_dng_sequence_source: SourceBackend split + DngSequenceBackend (WP 7.1)
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dng_sequence_source.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dng_sequence_source"
+# test_dng_reader: DngReader + Lj92 (WP 7.2) - uncompressed 12/14/16-bit and
+# LJ92 (predictors 1/6, 2/4 components, tiles/strips) read back bit-identical.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dng_reader.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dng_reader"
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_develop.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_develop"
 # test_noise: denoise stages (DN-01..08) on synthetic fixtures — no cwd needs.
@@ -133,6 +144,20 @@ echo "== building tests =="
 # Synthetic only, no cwd needs.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dng_sequence.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dng_sequence"
+# test_fixture_writers: smoke checks for the test-only fixture writers in
+# core/tests/fixtures (DCP, CFA DNG strip/tile, LJ92 test encoder;
+# feature-expansion WP 0.1). Links the core for the DngWriter route.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_fixture_writers.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_fixture_writers"
+# test_dcp: DCP camera profile core (feature-expansion WP 6.1) - parse
+# round-trip via the fixture writer, white/weight solve, HueSatMap hue wrap.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_dcp.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_dcp"
+# test_stack: RAW stacking core (feature-expansion WP 10.2) - identical
+# copies stack to the input, known integer shifts align and the noise
+# variance drops ~1/N. Synthetic in-memory source only.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_stack.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_stack"
 # test_lut runs from the repo root so it finds the vendor cube fixture.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_lut.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_lut"
@@ -316,6 +341,9 @@ echo "== building tests =="
 # the test must round exactly like the Kotlin float ops.
 "$CXX" "${FLAGS[@]}" -ffp-contract=off "${INCLUDES[@]}" "$ROOT/core/tests/test_yuv.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_yuv"
+# test_yuv422: WP 8.2 ProRes 10-bit 4:2:2 / 4:4:4 converter (grey ramp, BT.2020).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_yuv422.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_yuv422"
 # test_color: managed LUT color model (gamuts, transfers, CAT, compiled
 # bindings, evaluateManagedLut) on synthetic fixtures — no cwd needs.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_color.cpp" \
@@ -414,6 +442,31 @@ echo "== building tests =="
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_cube_export.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_cube_export"
 
+# test_golden_frames: WP 0.3 golden frame harness - a fixed synthetic frame
+# through the existing node / legacy-stage / LUT / OpenDRT paths, compared to
+# core/tests/golden/data/*.golden (docs/GOLDEN_FRAMES.md). Normal mode only
+# compares (a missing golden fails); RITIM_GOLDEN_UPDATE=1 regenerates.
+# Synthetic only; the data dir is resolved from the source path, no cwd needs.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/golden/test_golden_frames.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_golden_frames"
+
+# test_film_stage: WP 6.3 film per-pixel stage — the shared format vector's
+# samples (the FilmLut3D.sample CPU reference), the knobs, the project
+# stage's forced display encode. Synthetic only (D13); film_stage_eval is
+# the gate helper that holds the stage to the local goldens (gpu tier).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_film_stage.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_film_stage"
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/film_stage_eval.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/film_stage_eval"
+# test_graphics_over: WP 1.5 graphics over the delivery frame (plan D4) -
+# PQ graphics white and the alpha-0 bit-identity. Synthetic only.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_graphics_over.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_graphics_over"
+# test_ml_tiling: WP 11.1 ML denoise tiling - blend weights sum to 1 and the
+# identity model at strength 1 returns the input. Synthetic, no runtime.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_ml_tiling.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_ml_tiling"
+
 if [[ "${1:-}" == "--no-tests" ]]; then
   echo "== done (tests skipped): $BUILD/rawcli =="
   exit 0
@@ -421,6 +474,10 @@ fi
 
 echo "== running test_source =="
 "$BUILD/test_source"
+echo "== running test_dng_sequence_source =="
+"$BUILD/test_dng_sequence_source"
+echo "== running test_dng_reader =="
+"$BUILD/test_dng_reader"
 echo "== running test_develop =="
 "$BUILD/test_develop"
 echo "== running test_noise =="
@@ -431,6 +488,10 @@ echo "== running test_dng =="
 "$BUILD/test_dng"
 echo "== running test_dng_sequence =="
 "$BUILD/test_dng_sequence"
+echo "== running test_fixture_writers =="
+"$BUILD/test_fixture_writers"
+echo "== running test_dcp =="
+"$BUILD/test_dcp"
 echo "== running test_lut =="
 (cd "$ROOT" && "$BUILD/test_lut")
 echo "== running test_highlight_recovery =="
@@ -483,6 +544,8 @@ echo "== running test_raw_diagnostics =="
 "$BUILD/test_raw_diagnostics"
 echo "== running test_yuv =="
 "$BUILD/test_yuv"
+echo "== running test_yuv422 =="
+"$BUILD/test_yuv422"
 echo "== running test_color =="
 "$BUILD/test_color"
 echo "== running test_color_model =="
@@ -521,8 +584,20 @@ echo "== running test_audio_fx =="
 "$BUILD/test_audio_fx"
 echo "== running test_cube_export =="
 "$BUILD/test_cube_export"
+echo "== running test_golden_frames =="
+"$BUILD/test_golden_frames"
+echo "== running test_film_stage =="
+"$BUILD/test_film_stage"
+echo "== running test_stack =="
+"$BUILD/test_stack"
+echo "== running test_graphics_over =="
+"$BUILD/test_graphics_over"
+echo "== running test_ml_tiling =="
+"$BUILD/test_ml_tiling"
 echo "== running bench_develop (real-clip case needs RAWEDIT_REALCLIP=1) =="
 (cd "$ROOT" && "$BUILD/bench_develop")
+echo "== film reference (WP 6.1; skipped when no local reference) =="
+FILM_STAGE_EVAL="$BUILD/film_stage_eval" bash "$ROOT/tools/film-ref/gate.sh"
 
 echo
 echo "ALL TESTS DONE. Binaries in $BUILD:"

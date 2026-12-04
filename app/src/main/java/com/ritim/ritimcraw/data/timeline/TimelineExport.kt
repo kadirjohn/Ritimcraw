@@ -20,7 +20,10 @@ import kotlin.math.roundToInt
  *
  *   sourceFrame(j) = round((sourceRange.start + j) * sourceFps / projectFps)
  *
- * clamped to [0, realFrameCount - 1]. This is FRAME-NEAREST MAPPING, not
+ * clamped to [0, realFrameCount - 1] ([SourceGridMap.sourceFrameAt], WP 4.1 —
+ * the one conversion both plans share). A clip with a time map (WP 4.1)
+ * replaces `sourceRange.start + j` with its centre-sampled position
+ * ([ClipTimeSampler.nearest]); v = 1 gives the very same numbers. This is FRAME-NEAREST MAPPING, not
  * resampling (v1, documented): at equal rates it is the identity, at
  * 24 fps in a 30 fps project the nearest source frame repeats where the
  * output grid is denser (output frame 30 -> source frame 24 — one real
@@ -60,11 +63,12 @@ import kotlin.math.roundToInt
  *  - Output dimensions are EVEN-SNAPPED (encoders want even YUV sizes):
  *    width and height round down to their largest even value.
  *
- * AUDIO: v1 exports the VIDEO track only. [audioSkipped] is true when
- * the project holds any AUDIO-track clip — the plan-level marker that
- * tells the exporter (and the user, through its stage log) the audio
- * was consciously left out of this export, not lost. Mixing placed PCM
- * at per-clip rates/gains/fades is a later milestone (AUD-05/07).
+ * AUDIO: this plan is the VIDEO recipe only. [audioSkipped] is the plan-level
+ * MARKER that the project holds AUDIO-track clips the video walk does not
+ * carry — since WP 4.2 those are mixed by the exporter's separate audio leg
+ * (export/AudioExportPlanner, docs/AUDIO_EXPORT.md), which decides the REAL
+ * outcome (mixed / video-only fallback / honest skip with a reason). Without
+ * a wired audio leg the exporter still logs this marker as "skipped".
  */
 data class TimelineExportPlan(
     /** The output frame grid's fps (TimelineOutput.fps, the timebase). */
@@ -82,8 +86,15 @@ data class TimelineExportPlan(
     val entries: List<Entry>,
     /** Clips that render as black, with the honest reason each was skipped. */
     val skips: List<ClipSkip>,
-    /** True when the project holds AUDIO-track clips v1 does not mux. */
+    /** True when the project holds AUDIO-track clips (the audio leg, not this plan, handles them). */
     val audioSkipped: Boolean,
+    /**
+     * (WP 3.0) The EXACT grid rate (output.rate); [fps] is its nominal. Output
+     * frame i is at rate.frameToUs(i) — the movie's pts. Default [fps]/1.
+     */
+    val rate: FrameRate = FrameRate(maxOf(fps, 1)),
+    /** (WP 2.5) The canvas' empty-area colour, 0xRRGGBB (output.background); 0 = black. */
+    val backgroundRgb: Int = 0x000000,
 ) {
     /**
      * One run of output frames: a clip's decoded frames, or a black gap.
@@ -115,6 +126,20 @@ data class TimelineExportPlan(
             override val frameCount: Int get() = sourceFrames.size
         }
 
+        /**
+         * (WP 3.2) A STILL clip's span: every output frame shows the same
+         * decoded image ([sourceId] is an IMAGE source). The renderer decodes
+         * ONCE for the whole run (no per-frame decode, no video decoder).
+         */
+        data class Still(
+            /** The timeline clip's stable id (joins back to the project). */
+            val clipId: String,
+            /** The IMAGE MediaSource id. */
+            val sourceId: String,
+            override val outputStart: Int,
+            override val frameCount: Int,
+        ) : Entry
+
         /** A black gap: every frame in the run renders black. */
         data class Black(
             override val outputStart: Int,
@@ -139,6 +164,9 @@ data class TimelineExportPlan(
 
             /** The real frame count is unknown — clamping would guess. */
             FRAME_COUNT_UNKNOWN,
+
+            /** (WP 3.2) A still (IMAGE) clip whose source is not an IMAGE source. */
+            NOT_AN_IMAGE,
         }
     }
 
@@ -164,6 +192,9 @@ data class TimelineExportPlan(
         ): TimelineExportPlan {
             val projectFps = project.output.fps
             require(projectFps > 0) { "project fps $projectFps is not a usable timebase" }
+            // WP 3.0: the exact rate drives the source mapping (den == 1: the same Double as before).
+            val projectRate = project.output.rate
+            val projectRateValue = projectRate.value
             val width = (project.output.width / 2) * 2
             val height = (project.output.height / 2) * 2
             require(width >= 2 && height >= 2) {
@@ -171,8 +202,10 @@ data class TimelineExportPlan(
             }
 
             val totalFrames = ceil(TimelineOps.resolveLength(project)).toInt().coerceAtLeast(0)
+            // WP 3.1: a HIDDEN video track's clips are not walked — their span renders
+            // black (one-layer composite: nothing sits underneath), the length is unchanged.
             val videoTrackIds = project.tracks
-                .filter { it.kind == TrackKind.VIDEO }
+                .filter { it.kind == TrackKind.VIDEO && !it.hidden }
                 .map { it.id }
                 .toSet()
             val audioTrackIds = project.tracks
@@ -195,6 +228,30 @@ data class TimelineExportPlan(
                 val clipOutEnd = clip.timelineRange.end.roundToInt()
                 if (clipOutEnd <= clipOutStart) continue // zero-duration: nothing
 
+                // (WP 3.2) A still: no fps, no frame count — one image for
+                // the whole span. Its own gates: the source must be in the
+                // Library and be an IMAGE source.
+                if (StillClips.isStill(clip)) {
+                    val sid = clip.sourceId
+                    val src = sid?.let { sources[it] }
+                    val reason = when {
+                        src == null -> ClipSkip.Reason.SOURCE_MISSING
+                        !StillClips.canPlaceAsStill(src.kind) -> ClipSkip.Reason.NOT_AN_IMAGE
+                        else -> null
+                    }
+                    if (reason != null) {
+                        skips.add(ClipSkip(clip.id, sid, reason))
+                        continue
+                    }
+                    val sOut = maxOf(cursor, clipOutStart)
+                    val eOut = minOf(clipOutEnd, totalFrames)
+                    if (eOut <= sOut) continue
+                    if (sOut > cursor) entries.add(Entry.Black(cursor, sOut - cursor))
+                    entries.add(Entry.Still(clip.id, sid!!, sOut, eOut - sOut))
+                    cursor = eOut
+                    continue
+                }
+
                 val gate = gateFor(clip, sources, fpsMeasured, frameCount)
                 if (gate.reason != null) {
                     skips.add(ClipSkip(clip.id, clip.sourceId, gate.reason))
@@ -212,15 +269,18 @@ data class TimelineExportPlan(
                 // output frame j sits at sourceRange.start + j on the project
                 // grid; the source frame there is round(pos * fps ratio),
                 // clamped to the source's real bounds.
-                val sourceFps = gate.fps
-                val realFrames = gate.frames
                 // The gate validated sourceId non-null and in the Library.
+                // WP 4.1: the conversion is the shared SourceGridMap (the same
+                // expression as before); a time-mapped clip feeds its centre-
+                // sampled position through it (nearest — F3 on the legacy path).
+                val grid = SourceGridMap(gate.fps, projectRateValue, gate.frames)
+                val sampler = ClipTimeSampler.forClip(clip, grid)
                 val j0 = outStart - clipOutStart
                 val sourceFrames = ArrayList<Int>(outEnd - outStart)
                 for (i in 0 until (outEnd - outStart)) {
-                    val pos = clip.sourceRange.start + (j0 + i)
-                    val f = (pos * sourceFps / projectFps).roundToInt()
-                    sourceFrames.add(f.coerceIn(0, realFrames - 1))
+                    sourceFrames.add(
+                        sampler?.nearest(j0 + i) ?: grid.sourceFrameAt(clip.sourceRange.start + (j0 + i)),
+                    )
                 }
                 entries.add(Entry.Clip(clip.id, gate.sourceId, outStart, sourceFrames))
                 cursor = outEnd
@@ -239,6 +299,8 @@ data class TimelineExportPlan(
                 entries = entries,
                 skips = skips,
                 audioSkipped = audioSkipped,
+                rate = projectRate,
+                backgroundRgb = TimelineOutputFields.backgroundRgb(project.output),
             )
         }
 

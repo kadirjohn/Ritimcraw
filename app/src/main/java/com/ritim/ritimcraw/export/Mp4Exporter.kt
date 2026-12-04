@@ -128,6 +128,12 @@ interface Mp4Session {
     fun open(fd: Int): Mp4SessionInfo?
 
     /**
+     * WP 3.3: after a failed [open], the decoder's codec error code (1100 = insufficient resource,
+     * the layered export's software fallback trigger); 0 = none / not a codec refusal.
+     */
+    fun openErrorCode(): Int = 0
+
+    /**
      * Loads the image-stabilization analysis at [analysisPath] into the
      * open clip [handle] (S4). 0 = loaded; non-zero = not usable (see
      * NativeSource.jniImageStabLoad). The default keeps fakes honest: a
@@ -174,6 +180,22 @@ interface Mp4Session {
         /** F1-6: the snapshot's v2 chain wire (null = the legacy fast path, bit-identical). */
         chainWire: FloatArray? = null,
     ): ByteArray?
+
+    /**
+     * WP 5.2 (docs/PROJECT_GRADE.md): [renderFrame]'s WORKING-FRAME twin — the same develop, warp and clip
+     * chain ([chainWire] must carry the legacy output mode), but NO output transform: w*h*3 uint16 DWG/DI
+     * working codes (rawedit/ProjectStage.h), row-major, not rotated. The timeline's project stage applies the
+     * single output transform after the composite. Default null = this session has no working door (the
+     * exporter then falls back to the display render + [ProjectStageSession.displayToWorking], and says so).
+     */
+    fun renderFrameWorking(
+        handle: Long,
+        frameIndex: Int,
+        grade: GradeK,
+        lutPath: String? = null,
+        gyroPath: String? = null,
+        chainWire: FloatArray? = null,
+    ): ShortArray? = null
 
     /**
      * E0b-5 (encoded sources): can this session put the developed frame straight onto the encoder's input Surface
@@ -347,6 +369,37 @@ internal object NativeMp4Session : Mp4Session {
             grade.lutInterp?.output?.transfer?.value ?: -1,
             // F1-6: the snapshot's v2 chain wire (null = the legacy fast
             // path, bit-identical — K2).
+            chainWire,
+        )
+    }
+
+    override fun renderFrameWorking(
+        handle: Long,
+        frameIndex: Int,
+        grade: GradeK,
+        lutPath: String?,
+        gyroPath: String?,
+        chainWire: FloatArray?,
+    ): ShortArray? {
+        requireNative()
+        // The SAME argument fold as [renderFrame] (stabilization gate, LUT strength, binding ordinals).
+        val stabPath = StabilizationGate.renderPathIfActive(grade.stabilization, gyroPath)
+        val stab = if (stabPath != null) grade.stabilizationStrength / 100f else 0f
+        return NativeSource.jniExportFrameWorkingParcel(
+            handle, frameIndex,
+            GradeParcel.encode(grade),
+            lutPath, grade.lutStrength / 100f,
+            stabPath,
+            grade.stabilizationMode,
+            stab,
+            grade.stabilizationZoomLimit,
+            grade.stabilizationFocalMm,
+            grade.stabilizationTrimMs,
+            grade.lutInterp?.role?.value ?: -1,
+            grade.lutInterp?.input?.gamut?.value ?: -1,
+            grade.lutInterp?.input?.transfer?.value ?: -1,
+            grade.lutInterp?.output?.gamut?.value ?: -1,
+            grade.lutInterp?.output?.transfer?.value ?: -1,
             chainWire,
         )
     }
@@ -955,6 +1008,24 @@ interface Mp4MediaWriter {
     fun writeVideoFrame(ptsUs: Long, i420: ByteArray)
 
     /**
+     * WP 5.9 (docs/HDR_DELIVERY.md): asks for the 10-bit BUFFER input (COLOR_FormatYUVP010) for a 10-bit
+     * plan — the timeline's CPU HDR path, whose frames are real 10-bit samples ([Yuv10]). Call BEFORE
+     * [start]. The default no-op: a writer without it refuses [writeVideoFrame10].
+     */
+    fun requestTenBitBufferInput() {}
+
+    /** WP 5.9: feeds one planar 4:2:0 10-bit frame ([Yuv10] layout) at [ptsUs]. */
+    fun writeVideoFrame10(ptsUs: Long, yuv10: ShortArray) {
+        throw IllegalStateException(
+            Mp4ExportErrors.kotlinMessage(
+                Mp4ExportErrors.STAGE_ENCODE,
+                "this writer has no 10-bit buffer input",
+                "export the project as 709 SDR",
+            )
+        )
+    }
+
+    /**
      * The direct-to-plane offer (commit (c)): dequeues the encoder input
      * buffer and returns its plane geometry so the conversion can write
      * the encoder's memory directly. Null (the default) = this writer
@@ -1039,6 +1110,21 @@ interface Mp4MediaWriter {
      * honestly (no mid-file format change, no double-encoded frame).
      */
     fun writeVideoFrameRgb(ptsUs: Long, rgb: ByteArray, width: Int, height: Int): Boolean = false
+
+    /**
+     * WP 8.2: true = this writer converts the delivery frame itself (the ProRes writer: 10-bit 4:2:2
+     * from the RGB frame, never through the 4:2:0 I420 step). The exporters then OFFER every SDR frame
+     * through [writeVideoFrameRgb] and every HDR frame through [writeVideoFrameRgb16] before converting;
+     * pre-converted frames (gap/black) still arrive as I420 / 10-bit 4:2:0. The default false keeps
+     * every existing writer and JVM fake on exactly its old calls.
+     */
+    fun takesRgbFrames(): Boolean = false
+
+    /**
+     * WP 8.2: the HDR delivery frame (16-bit signal RGB, w*h*3, the Yuv10.fromRgb16 input) at [ptsUs].
+     * True = taken; false (the default) = convert to 10-bit 4:2:0 and call [writeVideoFrame10] as before.
+     */
+    fun writeVideoFrameRgb16(ptsUs: Long, rgb16: ShortArray, width: Int, height: Int): Boolean = false
 
     /**
      * True once start() brought the encoder-Surface input mode up (frames
@@ -1314,6 +1400,26 @@ class ExportStageTiming(private val log: ((String) -> Unit)?) {
                 effects(grade, gyroActive) + ", $frames frames, " +
                 ms(encodeNanos.toDouble()) + " ms"
         )
+    }
+
+    /**
+     * (WP 13.2) The export's totals as the report's stage view (after the last frame): native ->
+     * develop, rotate + crop -> geometry, yuv, the three writer internals -> encode. [loopNanos] is the
+     * encode loop's wall time. The clip path never writes a black frame (a failed render fails the
+     * export), so its dropped count is 0.
+     */
+    fun stageTimings(loopNanos: Long): ExportStageTimings {
+        val c = ExportStageClock()
+        fun put(stage: ExportStage, ns: Long) {
+            if (ns > 0L) c.add(stage, ns, frames)
+        }
+        put(ExportStage.DEVELOP, sums[STAGE_NATIVE])
+        put(ExportStage.GEOMETRY, sums[STAGE_ROTATE] + sums[STAGE_CROP])
+        put(ExportStage.YUV, sums[STAGE_YUV])
+        put(ExportStage.ENCODE, sums[STAGE_ENC_WAIT] + sums[STAGE_PLANE_COPY] + sums[STAGE_DRAIN_MUX])
+        c.frameDone(frames)
+        c.setLoopNanos(loopNanos)
+        return c.snapshot("clip")
     }
 
     // ---- internals ----
@@ -2219,7 +2325,12 @@ class ExportPipeline(
                 // every grade stage on the GPU) AND an RGBA1010102 EGL config
                 // the device actually offers (probed by query, never assumed).
                 // Anything else plans 8-bit with TEN_BIT_UNAVAILABLE on the report.
-                val wantsTen = run.current.bitDepth == 10
+                // (WP 8.2) ProRes is always a 10-bit file, but this per-clip path has no 16-bit delivery
+                // frame for it: the writer converts the 8-bit RGB frame, so the GPU 10-bit door stays shut
+                // (an HLG/HDR10 ProRes request plans SDR here, with the issue on the report).
+                // (WP 8.3) APV likewise: the writer converts every frame to P210 itself (no GPU 10-bit door).
+                val proRes = run.current.codec == ExportCodec.PRORES || run.current.codec == ExportCodec.APV
+                val wantsTen = run.current.bitDepth == 10 && !proRes
                 val tenBitPath = wantsTen && renderBackend == RenderBackend.GPU_EXPERIMENTAL &&
                     encoderDrawEligible && try {
                         gpuDevelop.tenBitProbe()
@@ -2268,7 +2379,8 @@ class ExportPipeline(
                 // plus one period of the OUTPUT fps (the §4.2 count rule:
                 // the last frame is displayed, never a short tail frame).
                 run.durationSec = (videoSamples.last().ptsUs / 1_000_000.0) + 1.0 / fps
-                tenBit = verified.bitDepth == 10
+                tenBit = verified.bitDepth == 10 && verified.effective.codec != ExportCodec.PRORES &&
+                    verified.effective.codec != ExportCodec.APV
                 outputOetf = when (verified.effective.dynamicRange) {
                     ExportDynamicRange.HDR10 -> 3
                     ExportDynamicRange.HLG -> 4
@@ -2514,7 +2626,9 @@ class ExportPipeline(
             // Stage timing (owner request 2026-11-13): one sink per export,
             // attached to the writer BEFORE the loop so its internals are
             // attributed to the right frame; null = timing off entirely.
-            val timing = if (stageLog != null) ExportStageTiming(stageLog) else null
+            // (WP 13.2) A settings job always measures: the totals land on its report (the log lines
+            // still need the sink — a null sink logs nothing).
+            val timing = if (stageLog != null || planRun != null) ExportStageTiming(stageLog) else null
             timing?.let { writer.attachTiming(it) }
             val tEncode0 = System.nanoTime()
             onProgress?.invoke(0, videoSamples.size)
@@ -2959,7 +3073,10 @@ class ExportPipeline(
                         // stays 0, honestly: no conversion ran). False (a
                         // writer without the mode) falls through to the
                         // byte-identical I420 path.
-                        if ((renderBackend == RenderBackend.GPU_EXPERIMENTAL || sessionDrawEligible) &&
+                        // (WP 8.2) A writer that converts the delivery frame itself (ProRes) takes
+                        // every frame here too; the MediaCodec writer answers false to takesRgbFrames.
+                        if ((renderBackend == RenderBackend.GPU_EXPERIMENTAL || sessionDrawEligible ||
+                                writer.takesRgbFrames()) &&
                             writer.writeVideoFrameRgb(s.ptsUs, scaled, frameW, frameH)
                         ) {
                             timing?.endFrame()
@@ -3111,6 +3228,11 @@ class ExportPipeline(
                         planRun?.note("clli: present=false (the muxer wrote no clli box)")
                     }
                 }
+            }
+            // (WP 13.2) The report's stage view; the log keeps its existing averages/summary lines.
+            timing?.let { t ->
+                val stages = t.stageTimings(System.nanoTime() - tEncode0)
+                planRun?.stageTimings = stages
             }
             timing?.close(
                 sourceW = info.width,
@@ -3455,6 +3577,10 @@ class Mp4Exporter(
      */
     private val exposureLaneFor: (String) -> com.ritim.ritimcraw.data.ExposureKeyframes =
         { com.ritim.ritimcraw.data.ExposureKeyframes() },
+    /** (WP 8.2) The writer of a job whose settings pick [ExportCodec.PRORES] (the .mov writer). */
+    private val proResWriterFactory: () -> Mp4MediaWriter = { ProResMediaWriter() },
+    /** (WP 8.3) The writer of an APV job whose device verdict is the OpenAPV encoder. */
+    private val apvSoftWriterFactory: () -> Mp4MediaWriter = { ApvSoftMediaWriter() },
 ) {
 
     /**
@@ -3713,7 +3839,13 @@ class Mp4Exporter(
     ) {
         ExportPipeline(
             session,
-            writerFactory(),
+            when {
+                planRun?.settings?.codec == ExportCodec.PRORES -> proResWriterFactory()
+                // (WP 8.3) APV: the OpenAPV writer when that is the verdict; a MediaCodec APV encoder runs in
+                // the MediaCodec writer (P210 mode, from the plan's MIME).
+                planRun?.settings?.codec == ExportCodec.APV && ApvEncoderRegistry.software() -> apvSoftWriterFactory()
+                else -> writerFactory()
+            },
             stageLog,
             renderBackend = renderBackend,
             gpuDevelop = gpuDevelop,

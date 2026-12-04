@@ -32,8 +32,8 @@ import kotlin.math.roundToInt
  * and a playhead on an empty timeline answers black, never an index
  * past the end.
  *
- * PLAYBACK GRID: the movie's timebase is the project fps — output
- * frame i lands at i * 1_000_000 us / fps (the exporter's own pts
+ * PLAYBACK GRID: the movie's timebase is the project rate — output
+ * frame i lands at rate.frameToUs(i) = i * den * 1e6 / num (the exporter's own pts
  * rule; the preview plays the same grid the muxer writes). [ptsUs]
  * hands that uniform grid to the playback loop as the LongArray the
  * editor's PtsTimeline pacing already consumes.
@@ -54,7 +54,33 @@ class TimelinePreviewPlan(
      * this plan's lookups rely on it and never re-walk).
      */
     val entries: List<TimelineExportPlan.Entry>,
+    /**
+     * (WP 3.3) The PROJECT CANVAS the preview draws — the export plan's own
+     * even-snapped output size, so the preview shows the frame the export
+     * encodes (letterbox, pillarbox, crop overflow and all). 0 = unknown
+     * (a hand-built plan); [build] always sets it.
+     */
+    val canvasWidth: Int = 0,
+    val canvasHeight: Int = 0,
+    /** (WP 3.3) Each clip's decoded transform by clip id (missing -> FILL, the legacy look). */
+    val transforms: Map<String, ClipTransform> = emptyMap(),
+    /** (WP 3.0) The exact grid rate; [fps] is its nominal. Default: [fps]/1 (a hand-built plan). */
+    val rate: FrameRate = FrameRate(maxOf(fps, 1)),
+    /** (WP 2.5) The canvas' empty-area colour (0xRRGGBB, output.background). */
+    val backgroundRgb: Int = 0x000000,
+    /**
+     * (WP 1.1, feature expansion) The layered recipe this plan was derived from
+     * ([fromRenderPlan]), or null for a [build] plan. Nothing reads it yet: the
+     * screen keeps walking [entries]; the layered preview (WP 1.4) uses [runAtPlayhead].
+     */
+    val renderPlan: TimelineRenderPlan? = null,
 ) {
+
+    /** (WP 1.1) The [renderPlan] run under [playheadFrame], or null without a render plan / for an empty one. */
+    fun runAtPlayhead(playheadFrame: Double): RenderRun? = renderPlan?.runAt(outputFrameOf(playheadFrame))
+
+    /** (WP 3.3) [clipId]'s transform: the decoded one, or the default (FILL). */
+    fun transformOf(clipId: String): ClipTransform = transforms[clipId] ?: ClipTransform.DEFAULT
 
     /**
      * What the preview shows at one output position: a clip's decoded
@@ -74,6 +100,17 @@ class TimelinePreviewPlan(
             val clipId: String,
             val sourceId: String,
             val sourceFrame: Int,
+        ) : Frame
+
+        /**
+         * (WP 3.2) A still clip: the decoded image of IMAGE source
+         * [sourceId] shows here — no video session, no source frame, no
+         * audio. The screen draws its cached bitmap; scrubbing across the
+         * span never re-decodes.
+         */
+        data class Still(
+            val clipId: String,
+            val sourceId: String,
         ) : Frame
 
         /**
@@ -138,6 +175,7 @@ class TimelinePreviewPlan(
                 sourceId = entry.sourceId,
                 sourceFrame = entry.sourceFrames[f - entry.outputStart],
             )
+            is TimelineExportPlan.Entry.Still -> Frame.Still(entry.clipId, entry.sourceId)
             is TimelineExportPlan.Entry.Black -> Frame.Black
         }
         return FrameAt(f, frame)
@@ -161,7 +199,7 @@ class TimelinePreviewPlan(
      * by construction; an empty plan answers an empty array.
      */
     fun ptsUs(): LongArray =
-        LongArray(totalFrames) { i -> i.toLong() * 1_000_000L / fps }
+        LongArray(totalFrames) { i -> rate.frameToUs(i.toLong()) }
 
     companion object {
 
@@ -193,7 +231,83 @@ class TimelinePreviewPlan(
                 fps = export.fps,
                 totalFrames = export.totalFrames,
                 entries = export.entries,
+                canvasWidth = export.width,
+                canvasHeight = export.height,
+                // The exporter decodes the same field the same way
+                // (ClipTransformWire.decode): one transform, two executors.
+                transforms = project.clips.associate { it.id to ClipTransformWire.decode(it.transform) },
+                rate = export.rate,
+                backgroundRgb = export.backgroundRgb,
             )
+        }
+
+        /**
+         * (WP 1.1) A preview plan over a [TimelineRenderPlan]. [entries] are the
+         * single-layer view of its runs — each run shows its TOP layer (a
+         * transition shows its incoming side, a blend its `a` frames), an empty
+         * run is black — so for a LEGACY project they answer frame for frame
+         * what [build] answers (locked by test). The runs themselves stay
+         * reachable through [renderPlan] / [runAtPlayhead].
+         */
+        fun fromRenderPlan(plan: TimelineRenderPlan): TimelinePreviewPlan {
+            val entries = ArrayList<TimelineExportPlan.Entry>(plan.runs.size)
+            val transforms = HashMap<String, ClipTransform>()
+            for (run in plan.runs) {
+                for (layer in run.layers) collectTransforms(layer, transforms)
+                val e = legacyEntry(run.layers.lastOrNull(), run.outputStart, run.frameCount)
+                appendMerged(entries, e)
+            }
+            return TimelinePreviewPlan(
+                fps = plan.fps,
+                totalFrames = plan.totalFrames,
+                entries = entries,
+                canvasWidth = plan.width,
+                canvasHeight = plan.height,
+                transforms = transforms,
+                rate = plan.rate,
+                backgroundRgb = plan.backgroundRgb,
+                renderPlan = plan,
+            )
+        }
+
+        private fun collectTransforms(layer: LayerTrack?, into: MutableMap<String, ClipTransform>) {
+            when (layer) {
+                is LayerTrack.Clip -> into[layer.clipId] = layer.transform
+                is LayerTrack.Still -> into[layer.clipId] = layer.transform
+                is LayerTrack.Transition -> {
+                    collectTransforms(layer.a, into)
+                    collectTransforms(layer.b, into)
+                }
+                null -> Unit
+            }
+        }
+
+        private fun legacyEntry(layer: LayerTrack?, start: Int, count: Int): TimelineExportPlan.Entry = when (layer) {
+            null -> TimelineExportPlan.Entry.Black(start, count)
+            is LayerTrack.Still -> TimelineExportPlan.Entry.Still(layer.clipId, layer.sourceId, start, count)
+            is LayerTrack.Clip -> {
+                val frames = when (val s = layer.samples) {
+                    is FrameSamples.Nearest -> s.frames
+                    is FrameSamples.Blend -> s.a
+                }
+                TimelineExportPlan.Entry.Clip(layer.clipId, layer.sourceId, start, frames.toList())
+            }
+            is LayerTrack.Transition -> legacyEntry(layer.b ?: layer.a, start, count)
+        }
+
+        /** Appends [e], joining it to the previous entry when both are the same clip / still / black. */
+        private fun appendMerged(entries: MutableList<TimelineExportPlan.Entry>, e: TimelineExportPlan.Entry) {
+            val prev = entries.lastOrNull()
+            val joined = when {
+                prev is TimelineExportPlan.Entry.Black && e is TimelineExportPlan.Entry.Black ->
+                    TimelineExportPlan.Entry.Black(prev.outputStart, prev.frameCount + e.frameCount)
+                prev is TimelineExportPlan.Entry.Still && e is TimelineExportPlan.Entry.Still && prev.clipId == e.clipId ->
+                    TimelineExportPlan.Entry.Still(prev.clipId, prev.sourceId, prev.outputStart, prev.frameCount + e.frameCount)
+                prev is TimelineExportPlan.Entry.Clip && e is TimelineExportPlan.Entry.Clip && prev.clipId == e.clipId ->
+                    TimelineExportPlan.Entry.Clip(prev.clipId, prev.sourceId, prev.outputStart, prev.sourceFrames + e.sourceFrames)
+                else -> null
+            }
+            if (joined != null) entries[entries.size - 1] = joined else entries.add(e)
         }
     }
 }

@@ -14,8 +14,8 @@ import org.junit.Test
  *
  *  - THE MIME SET: the claimed set matches the report's [R-T8] list
  *    exactly, wildcards match their family (video/mp4, video/quicktime,
- *    a DNG spelled image/tiff), and unclaimed types (text/plain,
- *    audio (wildcard), a null/blank) answer false — a text share never enters
+ *    a DNG spelled image/tiff, audio since WP 2.2), and unclaimed types
+ *    (text/plain, application/pdf, a null/blank) answer false — a text share never enters
  *    the import flow.
  *  - THE COLLECTION: each of the three carrying places (VIEW data,
  *    EXTRA_STREAM single + multiple, ClipData items) is collected,
@@ -25,9 +25,10 @@ import org.junit.Test
  *  - THE BYTE GATE (the [R-T8] core — the accept decision is the
  *    FILE's bytes): a real MCRAW head ("MOTION " + version 3), a DNG
  *    (byte-order + magic 42 + IFD0 with the DNGVersion tag) in BOTH
- *    byte orders, an ftyp container head, and the honest rejects — a
- *    plain TIFF (no DNGVersion), a JPEG (0xFFD8), a version-4 MCRAW
- *    (the decoder accepts version 3 only), a PNG, a text file through
+ *    byte orders, an ftyp container head, a JPEG / PNG as IMAGE (WP 2.2,
+ *    MediaSignaturesTest covers the full audio / image table), and the
+ *    honest rejects — a plain TIFF (no DNGVersion), a version-4 MCRAW
+ *    (the decoder accepts version 3 only), a text file through
  *    the octet-stream back door, an empty head, a truncated-but-real
  *    MCRAW prefix (honestly UNKNOWN — never a crash).
  *  - THE KIND ROUTING: MCRAW/DNG -> MCRAW (the DNG-through-MCRAW
@@ -45,7 +46,7 @@ class ShareIntentsTest {
     @Test
     fun claimed_mimes_match_the_r_t8_design_exactly() {
         assertEquals(
-            setOf("video/*", "image/*", "image/x-adobe-dng", "application/octet-stream"),
+            setOf("video/*", "audio/*", "image/*", "image/x-adobe-dng", "application/octet-stream"),
             ShareIntents.CLAIMED_MIMES,
         )
     }
@@ -56,6 +57,8 @@ class ShareIntentsTest {
             "video/mp4", "video/quicktime", "video/x-matroska", "VIDEO/MP4",
             "image/tiff", "image/x-adobe-dng", "image/png",
             "application/octet-stream",
+            // WP 2.2: audio sources.
+            "audio/mpeg", "audio/mp4", "AUDIO/FLAC",
         ).forEach { mime ->
             assertTrue("$mime should be claimed", ShareIntents.isClaimedMime(mime))
         }
@@ -64,7 +67,7 @@ class ShareIntentsTest {
     @Test
     fun unclaimed_and_missing_mimes_are_refused() {
         listOf(
-            "text/plain", "audio/mpeg", "application/pdf",
+            "text/plain", "application/pdf",
             "", "   ", null,
         ).forEach { mime ->
             assertFalse("${mime ?: "null"} must not be claimed", ShareIntents.isClaimedMime(mime))
@@ -429,18 +432,19 @@ class ShareIntentsTest {
     // ---- the honest rejects -------------------------------------------------
 
     @Test
-    fun a_jpeg_is_rejected() {
+    fun a_jpeg_is_an_image_since_wp_2_2() {
         val head = ByteArray(64)
         head[0] = 0xFF.toByte(); head[1] = 0xD8.toByte(); head[2] = 0xFF.toByte()
-        assertEquals(ShareIntents.Sniff.UNKNOWN, ShareIntents.sniff(head, 4_000_000L))
+        assertEquals(ShareIntents.Sniff.IMAGE, ShareIntents.sniff(head, 4_000_000L))
+        assertEquals(SourceKind.IMAGE, ShareIntents.kindFor(ShareIntents.Sniff.IMAGE))
     }
 
     @Test
-    fun a_png_is_rejected() {
+    fun a_png_is_an_image_since_wp_2_2() {
         val head = ByteArray(64)
         val sig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
         sig.copyInto(head, 0)
-        assertEquals(ShareIntents.Sniff.UNKNOWN, ShareIntents.sniff(head, 4_000_000L))
+        assertEquals(ShareIntents.Sniff.IMAGE, ShareIntents.sniff(head, 4_000_000L))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.ritim.ritimcraw.ui.editor
 
 import com.ritim.ritimcraw.data.GradeK
+import com.ritim.ritimcraw.data.timeline.GradeCopy
 
 /**
  * Copy/Paste settings (owner request 2026-11-11 section 4): the in-memory
@@ -31,22 +32,39 @@ import com.ritim.ritimcraw.data.GradeK
  * one clip, paste on another — crossing screens is the whole point), and
  * all state is a single nullable val behind copy/paste, which is atomic
  * enough for the UI thread that confines it.
+ *
+ * WP 5.6 (docs/COLOR_COPY_PASTE.md): the slot holds a full [GradeCopy] — the v2
+ * grade (node chain, output, LUTs, film members) plus the timeline-only facts
+ * (clip Frame, sound row). The library copies through [copy] with its v2 grade,
+ * the timeline through [copy] too; [paste] still answers the flat GradeK the
+ * library editor applies, [content] the full copy the timeline pastes. One slot,
+ * so a library copy pastes on the timeline and back.
  */
 object GradeClipboard {
 
-    @Volatile
-    private var held: GradeK? = null
+    private class Held(val grade: GradeK, val copy: GradeCopy)
 
-    /** Copies the grade; overwrites any previous copy (one slot). */
+    @Volatile
+    private var held: Held? = null
+
+    /** Copies the grade; overwrites any previous copy (one slot). Flat only: a paste keeps the target's node chain. */
     fun copy(grade: GradeK) {
-        held = grade
+        held = Held(grade, GradeCopy.flat(grade))
     }
+
+    /** WP 5.6: copies a full grade (v2 + timeline facts); overwrites any previous copy. */
+    fun copy(copy: GradeCopy) {
+        held = Held(copy.gradeK, copy)
+    }
+
+    /** WP 5.6: the full copy, or null when nothing is held. */
+    fun content(): GradeCopy? = held?.copy
 
     /**
      * The copied grade, or null when nothing is held. Does not clear the
      * clipboard — a copied grade can be pasted onto any number of clips.
      */
-    fun paste(): GradeK? = held
+    fun paste(): GradeK? = held?.grade
 
     /** Whether a paste would produce a grade (UI gating). */
     fun hasContent(): Boolean = held != null

@@ -264,6 +264,15 @@ object AudioTrackOps {
         return timelineStartFrames * 1000.0 / projectFps
     }
 
+    /**
+     * WP 3.0: [exportStartMs] on the EXACT project rate (frame g at
+     * g * den * 1000 / num ms). A whole rate runs the Int overload's very
+     * arithmetic, so integer projects stay sample-identical.
+     */
+    fun exportStartMs(timelineStartFrames: Double, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Double =
+        if (rate.den == 1) timelineStartFrames * 1000.0 / rate.num
+        else timelineStartFrames * 1000.0 * rate.den / rate.num
+
     // ---------------------------------------------------------------
     // AUD-06: the sample-accurate time contract
     // ---------------------------------------------------------------

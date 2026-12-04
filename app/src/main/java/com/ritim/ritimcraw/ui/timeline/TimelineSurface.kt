@@ -2,7 +2,11 @@ package com.ritim.ritimcraw.ui.timeline
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -20,9 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -31,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
@@ -40,6 +47,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -61,7 +69,10 @@ import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.scrollBy
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -74,10 +85,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
+import com.ritim.ritimcraw.data.audio.AudioProject
+import com.ritim.ritimcraw.data.audio.WaveformMapping
+import com.ritim.ritimcraw.data.timeline.ClipAudioState
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineOps
+import com.ritim.ritimcraw.data.timeline.TimelineTracks
 import com.ritim.ritimcraw.data.timeline.TimelineOps.TrimEdge
 import com.ritim.ritimcraw.data.timeline.TimelineProject
+import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.ui.theme.Tnum
 import kotlin.math.max
@@ -142,6 +158,9 @@ internal val LaneSpacing = 4.dp
  * for narrow clips — TimelineGestures.edgeHit).
  */
 internal val TrimHitZone = 48.dp
+
+/** One waveform column's width (WP 4.5): ~2 px on a phone, crisp and cheap. */
+private val WaveformColumn = 1.dp
 
 /** A clip block's corner radius. */
 private val BlockCorner = 8.dp
@@ -265,7 +284,7 @@ internal class SurfaceActions(
     val onScrubStart: () -> Unit,
     val onScrub: (dxPx: Float) -> Unit,
     val onScrubEnd: (velocityPxPerSec: Float) -> Unit,
-    val onMoveDrag: (clipId: String, fingerX: Float) -> Unit,
+    val onMoveDrag: (clipId: String, fingerX: Float, fingerY: Float) -> Unit,
     val onTrimStart: (clipId: String, edge: TrimEdge) -> Unit,
     val onTrimDrag: (clipId: String, edge: TrimEdge, dxPx: Float) -> Unit,
     val onGestureEnd: (token: String) -> Unit,
@@ -283,7 +302,29 @@ internal class SurfaceActions(
      * TalkBack user trims without dragging). True when an edit was applied.
      */
     val onTrimToPlayhead: (clipId: String, edge: TrimEdge) -> Boolean,
+    /**
+     * WP 7.2: a clip block's accessibility action (select, split, delete,
+     * one-frame trim/move) — gesture-free editing for TalkBack. True when the
+     * action did something.
+     */
+    val onClipAction: (clipId: String, action: ClipA11yAction) -> Boolean = { _, _ -> false },
+    /** WP 2.3: a drag from the selected transition chip's edge handle starts / moves (finger x). */
+    val onTransitionResizeStart: (transitionId: String, atStart: Boolean) -> Unit = { _, _ -> },
+    val onTransitionResize: (transitionId: String, atStart: Boolean, fingerX: Float) -> Unit = { _, _, _ -> },
+    /** WP 2.3: a long press released on a clip's open edge (a selected clip's trim zone): the fade menu. */
+    val onEdgeLongPress: (slot: TransitionSlot) -> Unit = {},
+    /** WP 2.3: a transition chip's TalkBack action. True when it did something. */
+    val onTransitionA11y: (transitionId: String, action: TransitionA11yAction) -> Boolean = { _, _ -> false },
 )
+
+/** WP 7.2: the clip block's TalkBack actions (docs/TRACKS.md §Erişilebilirlik). */
+internal enum class ClipA11yAction {
+    SELECT, SPLIT, DELETE,
+    TRIM_START_BACK, TRIM_START_FORWARD, TRIM_END_BACK, TRIM_END_FORWARD,
+    MOVE_BACK, MOVE_FORWARD,
+    // WP 2.3: transitions from the clip's node (gesture-free).
+    TRANSITION_AFTER, FADE_IN, FADE_OUT,
+}
 
 /**
  * The ruler + lanes + playhead line around the centre-fixed playhead.
@@ -308,10 +349,25 @@ internal fun TimelineSurface(
     actions: State<SurfaceActions>,
     onViewportChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    // WP 4.5: the audio blocks' waveforms (none by default) and the clip
+    // audio rows whose gain scales them / whose mute dims them.
+    waveforms: TimelineWaveforms = TimelineWaveforms.None,
+    audioProject: AudioProject = AudioProject(),
+    // WP 3.1: the audio section's vertical scroll, SHARED with the header column
+    // (the header column takes the swipe; the lanes only follow).
+    audioScroll: ScrollState = rememberScrollState(),
+    // WP 1.6: per-source offline look (docs/OFFLINE_MEDIA.md); the clip's length/place never change.
+    offline: Map<String, ClipOffline> = emptyMap(),
+    // WP 2.3: the selected transition chip (its edge handles show).
+    selectedTransitionId: String? = null,
+    // WP 3.2: the video track a running move drag drops onto (outlined), or null.
+    dropTrackId: String? = null,
 ) {
     val length = TimelineOps.resolveLength(project)
     val fps = project.output.fps
-    val tracks = remember(project) { timelineTracks(project) }
+    // WP 5.4: the title rows sit on top of the fixed video rows.
+    val videoRows = remember(project) { TimelineTracks.topRows(project) }
+    val audioRows = remember(project) { TimelineTracks.audioRows(project) }
     val scrollLabel = stringResource(R.string.timeline_scroll)
     // The total readout yields to the playhead timecode when a big font makes
     // the two collide (F8). Measured widths of the real strings; tnum digits
@@ -347,27 +403,60 @@ internal fun TimelineSurface(
                     .fillMaxWidth()
                     .height(rulerHeight),
             )
-            tracks.forEach { track ->
-                key(track.id) {
+            @Composable
+            fun lane(row: TimelineTracks.Row) {
+                val track = (row as? TimelineTracks.Row.Real)?.track
+                val dimmed = track != null &&
+                    ((row.kind != TrackKind.AUDIO && track.hidden) || (row.kind == TrackKind.AUDIO && track.muted))
+                key(track?.id ?: "virtual-${row.ordinal}") {
                     TimelineTrackLane(
-                        clips = remember(project, track.id) {
-                            TimelineGeometry.trackClips(project, track.id)
+                        clips = remember(project, track?.id) {
+                            track?.let { TimelineGeometry.trackClips(project, it.id) } ?: emptyList()
                         },
-                        trackKind = track.kind,
+                        trackKind = row.kind,
                         pxPerFrame = pxPerFrame,
                         viewportPx = viewportPx,
                         laneHeight = laneHeight,
                         playhead = playhead,
-                        fps = fps,
+                        fps = project.output.rate,
                         selectedClipId = selectedClipId,
                         sourceNames = sourceNames,
                         filmstripCache = filmstripCache,
                         filmstripInFlight = filmstripInFlight,
                         sourceThumbnailAt = sourceThumbnailAt,
                         actions = actions,
+                        waveforms = waveforms,
+                        audioProject = audioProject,
+                        dimmed = dimmed,
+                        offline = offline,
+                        transitions = if (track != null && row.kind == TrackKind.VIDEO) {
+                            remember(project, track.id) {
+                                LaneTransitions(
+                                    project,
+                                    TransitionUi.chips(project, track.id),
+                                    TransitionUi.bareCuts(project, track.id),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        selectedTransitionId = selectedTransitionId,
+                        dropTarget = track != null && track.id == dropTrackId,
                     )
                 }
             }
+            // WP 3.1: video rows fixed at the top; the audio rows scroll vertically with
+            // the header column (same ScrollState, input taken only by the header column).
+            videoRows.forEach { lane(it) }
+            Box(Modifier.weight(1f, fill = false).audioSection(laneHeight)) {
+                Column(
+                    Modifier.verticalScroll(audioScroll, enabled = false),
+                    verticalArrangement = Arrangement.spacedBy(LaneSpacing),
+                ) {
+                    audioRows.forEach { lane(it) }
+                }
+            }
+            Spacer(Modifier.height(AddTrackRowHeight))
         }
         // The playhead read-out + the pinned total duration, in the ruler
         // band: real Text (readable by screen readers), centred on / pinned
@@ -559,9 +648,13 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
         var lastX = down.position.x
         var action: TimelineGestures.Action? = null
         var token: String? = null
+        // WP 2.3: the long-press timer fired on a selected clip's open edge (trim zone):
+        // a release without moving opens the fade menu; a drag still trims.
+        var edgeHeld = false
         while (true) {
-            // Only a clip BODY waits for the long-press timer.
-            val waiting = action == null && target.hit == TimelineGestures.Hit.BODY
+            // Only a clip BODY waits for the long-press timer — and (WP 2.3) an open clip edge.
+            val waiting = action == null && !edgeHeld &&
+                (target.hit == TimelineGestures.Hit.BODY || target.edgeSlot != null)
             val event: PointerEvent? = if (waiting) {
                 withTimeoutOrNull((deadline - lastT).coerceAtLeast(1L)) { awaitPointerEvent() }
             } else {
@@ -569,6 +662,10 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
             }
             if (event == null) {
                 // The timer fired with the finger still down and within slop.
+                if (target.hit != TimelineGestures.Hit.BODY) {
+                    edgeHeld = true
+                    continue
+                }
                 val clipId = target.clipId ?: return@awaitEachGesture
                 action = TimelineGestures.classify(target.hit, selected, true, 1, false)
                 token = "m:$clipId"
@@ -592,10 +689,13 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                 val a = actions.value
                 when (action) {
                     TimelineGestures.Action.Scrub -> a.onScrubEnd(tracker.calculateVelocity().x)
-                    TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
-                        a.onGestureEnd(token ?: "")
-                    // A touch that merely caught a flying timeline is not a tap.
-                    null -> if (!caughtMotion) a.onTap(
+                    TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim,
+                    is TimelineGestures.Action.TransitionResize,
+                    -> a.onGestureEnd(token ?: "")
+                    // WP 2.3: a held open edge released in place: the fade menu.
+                    null -> if (edgeHeld && target.edgeSlot != null) {
+                        a.onEdgeLongPress(target.edgeSlot)
+                    } else if (!caughtMotion) a.onTap(
                         TimelineGestures.classify(target.hit, selected, false, 1, false),
                         target,
                         down.position.x,
@@ -622,6 +722,12 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                                 a.onTrimStart(id, decided.edge)
                                 a.onTrimDrag(id, decided.edge, total.x)
                             }
+                            is TimelineGestures.Action.TransitionResize -> {
+                                val id = target.transitionId ?: ""
+                                token = "x:$id"
+                                a.onTransitionResizeStart(id, decided.atStart)
+                                a.onTransitionResize(id, decided.atStart, change.position.x)
+                            }
                             else -> Unit
                         }
                         change.consume()
@@ -632,11 +738,15 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
                     change.consume()
                 }
                 TimelineGestures.Action.MoveClip -> {
-                    actions.value.onMoveDrag(target.clipId ?: "", change.position.x)
+                    actions.value.onMoveDrag(target.clipId ?: "", change.position.x, change.position.y)
                     change.consume()
                 }
                 is TimelineGestures.Action.Trim -> {
                     actions.value.onTrimDrag(target.clipId ?: "", act.edge, change.positionChange().x)
+                    change.consume()
+                }
+                is TimelineGestures.Action.TransitionResize -> {
+                    actions.value.onTransitionResize(target.transitionId ?: "", act.atStart, change.position.x)
                     change.consume()
                 }
                 else -> Unit
@@ -649,8 +759,9 @@ private suspend fun PointerInputScope.detectTimelineGestures(actions: State<Surf
 private fun cancelActive(a: SurfaceActions, action: TimelineGestures.Action?, token: String?) {
     when (action) {
         TimelineGestures.Action.Scrub -> a.onScrubEnd(0f)
-        TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim ->
-            token?.let { a.onGestureCancel(it) }
+        TimelineGestures.Action.MoveClip, is TimelineGestures.Action.Trim,
+        is TimelineGestures.Action.TransitionResize,
+        -> token?.let { a.onGestureCancel(it) }
         else -> Unit
     }
 }
@@ -851,15 +962,23 @@ private fun TimelineTrackLane(
     viewportPx: Int,
     laneHeight: Dp,
     playhead: () -> Double,
-    fps: Int,
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     selectedClipId: String?,
     sourceNames: Map<String, String>,
     filmstripCache: SnapshotStateMap<String, ImageBitmap>,
     filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
     actions: State<SurfaceActions>,
+    waveforms: TimelineWaveforms,
+    audioProject: AudioProject,
+    dimmed: Boolean = false,
+    offline: Map<String, ClipOffline> = emptyMap(),
+    transitions: LaneTransitions? = null,
+    selectedTransitionId: String? = null,
+    dropTarget: Boolean = false,
 ) {
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
+    val dropColor = MaterialTheme.colorScheme.primary
     val stepFrames = (vp / 2f / pxPerFrame).toDouble()
     val bucket by remember(stepFrames) {
         derivedStateOf { TimelineViewport.windowBucket(playhead(), stepFrames) }
@@ -875,7 +994,11 @@ private fun TimelineTrackLane(
         modifier = Modifier
             .fillMaxWidth()
             .height(laneHeight)
-            .clipToBounds(),
+            .clipToBounds()
+            // WP 3.1: a hidden video / muted audio track reads dimmed.
+            .graphicsLayer { alpha = if (dimmed) 0.4f else 1f }
+            // WP 3.2: the drop target row of a move drag is outlined.
+            .then(if (dropTarget) Modifier.border(2.dp, dropColor, RoundedCornerShape(4.dp)) else Modifier),
     ) {
         composed.forEach { clip ->
             key(clip.id) {
@@ -893,22 +1016,56 @@ private fun TimelineTrackLane(
                     // audio row would duplicate the video lane's look a lane
                     // below (visual noise, no information).
                     showFilmstrip = trackKind == TrackKind.VIDEO,
+                    // WP 4.5: an AUDIO block (an independent audio clip, or a
+                    // linked video's audio half — both live on the audio
+                    // track) draws its source's waveform.
+                    showWaveform = trackKind == TrackKind.AUDIO,
+                    trackKind = trackKind,
                     selected = clip.id == selectedClipId,
                     // Known source → its display name; a source since
                     // removed from the Library → its raw id (honest);
                     // no source (a text clip one day) → the clip's id.
                     label = clip.sourceId
                         ?.let { sourceNames[it] ?: it }
+                        ?: clip.text.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }
                         ?: clip.id,
                     filmstripCache = filmstripCache,
                     filmstripInFlight = filmstripInFlight,
                     sourceThumbnailAt = sourceThumbnailAt,
                     actions = actions,
+                    waveforms = waveforms,
+                    audioState = if (trackKind == TrackKind.AUDIO) {
+                        ClipAudioState.of(audioProject.clip(clip.id))
+                    } else {
+                        ClipAudioState.UNITY
+                    },
+                    offline = clip.sourceId?.let { offline[it] },
                 )
             }
         }
+        // WP 2.3: the lane's transition chips + bare-cut markers, over the blocks.
+        if (transitions != null && (transitions.chips.isNotEmpty() || transitions.bareCuts.isNotEmpty())) {
+            TransitionChipsLayer(
+                project = transitions.project,
+                chips = transitions.chips,
+                bareCuts = transitions.bareCuts,
+                selectedTransitionId = selectedTransitionId,
+                pxPerFrame = pxPerFrame,
+                viewportPx = viewportPx,
+                clipHeight = TimelineGeometry.clipHeightDp(laneHeight.value).dp,
+                playhead = playhead,
+                actions = actions,
+            )
+        }
     }
 }
+
+/** WP 2.3: one video lane's transitions, derived once per rendered project. */
+internal class LaneTransitions(
+    val project: TimelineProject,
+    val chips: List<TransitionUi.Chip>,
+    val bareCuts: List<TransitionUi.BareCut>,
+)
 
 /**
  * One clip block, laid out as the viewport-CLIPPED SLICE of its rectangle
@@ -938,7 +1095,7 @@ private fun ClipBlock(
     viewportPx: Int,
     clipHeight: Dp,
     playhead: () -> Double,
-    fps: Int,
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     showFilmstrip: Boolean,
     selected: Boolean,
     label: String,
@@ -946,8 +1103,20 @@ private fun ClipBlock(
     filmstripInFlight: SnapshotKeySet,
     sourceThumbnailAt: (String) -> String?,
     actions: State<SurfaceActions>,
+    showWaveform: Boolean = false,
+    waveforms: TimelineWaveforms = TimelineWaveforms.None,
+    audioState: ClipAudioState = ClipAudioState.UNITY,
+    offline: ClipOffline? = null,
+    trackKind: TrackKind = TrackKind.VIDEO,
 ) {
     val density = LocalDensity.current
+    // WP 7.2: the block's TalkBack node — kind, name, start, length, state — and
+    // gesture-free edit actions (the toolbar's edits, one frame at a time).
+    val a11y = clipBlockA11y(clip, label, trackKind, fps.nominal, offline)
+    val badges = remember(clip.timeMap) { SpeedBadges.of(com.ritim.ritimcraw.data.timeline.RetimeOps.mapOf(clip)) }
+    val a11yActions = clipBlockActions(video = trackKind == TrackKind.VIDEO) { action ->
+        actions.value.onClipAction(clip.id, action)
+    }
     val vp = if (viewportPx > 0) viewportPx.toFloat() else FALLBACK_VIEWPORT_PX
     val rectNow: () -> TimelineViewport.ClipScreenRect? = remember(clip, pxPerFrame, vp, playhead) {
         { TimelineViewport.clipRectOnScreen(clip, playhead(), vp / 2f, pxPerFrame, vp) }
@@ -974,6 +1143,9 @@ private fun ClipBlock(
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val borderColor = MaterialTheme.colorScheme.primary
+    val hatchColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+    val hatchStepPx = with(density) { 10.dp.toPx() }
+    val hatchStrokePx = with(density) { 2.dp.toPx() }
     val cornerPx = with(density) { BlockCorner.toPx() }
     val strokePx = with(density) { 2.dp.toPx() }
     val fullWidthPx = TimelineGeometry.frameToPx(clip.timelineRange.duration, pxPerFrame)
@@ -982,6 +1154,15 @@ private fun ClipBlock(
         content = {
             Box(
                 modifier = Modifier
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = a11y.description
+                        a11y.state?.let { stateDescription = it }
+                        this.selected = selected
+                        onClick(label = a11y.selectLabel) {
+                            actions.value.onClipAction(clip.id, ClipA11yAction.SELECT)
+                        }
+                        customActions = a11yActions
+                    }
                     .graphicsLayer {
                         val r = rectNow()
                         val index = if (r == null) 0 else {
@@ -1043,6 +1224,48 @@ private fun ClipBlock(
                             },
                     )
                 }
+                // (WP 4.5) The waveform: an audio block's source envelope,
+                // over the fill and under the cue strips / label. Only the
+                // VISIBLE slice is read (the slice offset maps through the
+                // clip's trim into source samples); the provider's revision
+                // is read in DRAW, so a waveform arriving or growing
+                // (partial generation) redraws this block only. No waveform
+                // (none yet / no audio track / failed) draws nothing: the
+                // plain block stays.
+                val waveSource = clip.sourceId
+                if (showWaveform && waveSource != null) {
+                    DisposableEffect(waveforms, waveSource) {
+                        waveforms.acquire(waveSource)
+                        onDispose { waveforms.release(waveSource) }
+                    }
+                    val scratch = remember { WaveformDrawScratch() }
+                    val waveColor = (
+                        if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        ).copy(alpha = if (audioState.muted) 0.2f else 0.45f)
+                    val gain = WaveformMapping.visualGain(audioState)
+                    val columnPx = with(density) { WaveformColumn.toPx() }.coerceAtLeast(1f)
+                    val sourceStart = clip.sourceRange.start
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        @Suppress("UNUSED_VARIABLE")
+                        val rev = waveforms.revision // redraw when a waveform changes
+                        val wf = waveforms.waveform(waveSource) ?: return@Canvas
+                        drawWaveformSlice(
+                            waveform = wf,
+                            scratch = scratch,
+                            sourceStartFrame = sourceStart,
+                            sliceOffsetPx = sliceOffset(),
+                            pxPerFrame = pxPerFrame,
+                            fps = fps,
+                            gain = gain,
+                            color = waveColor,
+                            columnPx = columnPx,
+                        )
+                    }
+                }
                 // (F4-1) The cue mini-strips: every cue the clip carries
                 // shows as a thin block at the top edge, positioned by the
                 // cue's OWN movie time (the µs -> frame -> px chain, the same
@@ -1057,9 +1280,9 @@ private fun ClipBlock(
                         val off = sliceOffset()
                         for (i in cues.indices) {
                             val cue = cues[i].cue
-                            val x0 = (cue.startUs * fps / 1_000_000.0 - clip.timelineRange.start) *
+                            val x0 = (fps.usToFrame(cue.startUs.toDouble()) - clip.timelineRange.start) *
                                 pxPerFrame - off
-                            val x1 = (cue.endUs * fps / 1_000_000.0 - clip.timelineRange.start) *
+                            val x1 = (fps.usToFrame(cue.endUs.toDouble()) - clip.timelineRange.start) *
                                 pxPerFrame - off
                             val left = max(x0, 0.0)
                             val right = min(x1, size.width.toDouble())
@@ -1076,20 +1299,43 @@ private fun ClipBlock(
                 // The label sits at the SLICE's start: on a clip wider than
                 // the screen that is the viewport's left edge, so the name
                 // stays readable (the old "sticky label" is inherent now).
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                // WP 1.6: an offline clip reads faded + hatched (over the filmstrip /
+                // waveform, under the label); it stays selectable and editable.
+                if (offline == ClipOffline.OFFLINE) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(fill.copy(alpha = 0.6f))
+                        drawOfflineHatch(hatchColor, hatchStepPx, hatchStrokePx, sliceOffset().toFloat())
+                    }
+                }
+                val labelColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(horizontal = 6.dp),
-                )
+                ) {
+                    // WP 1.6: the offline / unreachable marker before the name.
+                    if (offline != null) {
+                        ClipOfflineIcon(
+                            look = offline,
+                            tint = if (offline == ClipOffline.OFFLINE) MaterialTheme.colorScheme.error else labelColor,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    }
+                    // WP 4.6: the retime badges (speed, ramp, reverse, freeze) before the name.
+                    if (badges.any) SpeedBadgeRow(badges, labelColor)
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = labelColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (selected) {
                     TrimHandleZone(
                         description = stringResource(R.string.timeline_trim_start),
@@ -1128,6 +1374,101 @@ private fun ClipBlock(
     }
 }
 
+/** WP 4.6: a retimed clip's badges: "2×", then the ramp / reverse / freeze marks. */
+@Composable
+private fun SpeedBadgeRow(badges: SpeedBadges, tint: Color) {
+    badges.speed?.let {
+        Text(
+            text = stringResource(R.string.speed_value, SpeedSheetModel.formatSpeed(it)),
+            style = MaterialTheme.typography.labelSmall.merge(Tnum),
+            color = tint,
+            maxLines = 1,
+            modifier = Modifier.padding(end = 4.dp),
+        )
+    }
+    if (badges.ramp) SpeedBadgeIcon(RetimeGlyphs.ramp, stringResource(R.string.speed_badge_ramp), tint)
+    if (badges.reverse) SpeedBadgeIcon(RetimeGlyphs.reverse, stringResource(R.string.speed_badge_reverse), tint)
+    if (badges.freeze) SpeedBadgeIcon(RetimeGlyphs.freeze, stringResource(R.string.speed_badge_freeze), tint)
+}
+
+@Composable
+private fun SpeedBadgeIcon(glyph: androidx.compose.ui.graphics.vector.ImageVector, description: String, tint: Color) {
+    Icon(
+        imageVector = glyph,
+        contentDescription = description,
+        tint = tint,
+        modifier = Modifier
+            .padding(end = 4.dp)
+            .size(12.dp),
+    )
+}
+
+/** WP 7.2: the clip block's spoken name/state and its select label. */
+private class ClipBlockA11y(val description: String, val state: String?, val selectLabel: String)
+
+@Composable
+private fun clipBlockA11y(
+    clip: TimelineClip,
+    label: String,
+    trackKind: TrackKind,
+    fps: Int,
+    offline: ClipOffline?,
+): ClipBlockA11y {
+    val kind = stringResource(
+        when {
+            StillClips.isStill(clip) -> R.string.timeline_a11y_clip_image
+            trackKind == TrackKind.AUDIO -> R.string.timeline_a11y_clip_audio
+            // WP 13.5: a Titles-lane clip is a title, not a video clip.
+            trackKind == TrackKind.TEXT -> R.string.timeline_a11y_clip_title
+            else -> R.string.timeline_a11y_clip_video
+        },
+    )
+    val start = TimelineGeometry.timecodeParts(clip.timelineRange.start, fps)
+    val length = TimelineGeometry.timecodeParts(clip.timelineRange.duration, fps)
+    val description = stringResource(
+        R.string.timeline_a11y_clip,
+        kind, label, start.main, start.frames, length.main, length.frames,
+    )
+    val state = when (offline) {
+        ClipOffline.OFFLINE -> stringResource(R.string.timeline_clip_offline)
+        null -> null
+        else -> stringResource(R.string.timeline_clip_unreachable)
+    }
+    return ClipBlockA11y(description, state, stringResource(R.string.timeline_a11y_clip_select))
+}
+
+/** WP 7.2: the custom actions (split, delete, ±1 frame trim/move); every one acts on THIS clip. */
+@Composable
+private fun clipBlockActions(
+    video: Boolean,
+    run: (ClipA11yAction) -> Boolean,
+): List<CustomAccessibilityAction> {
+    // WP 2.3: a video clip also offers its transitions (the cut after it, the fades).
+    val transitionLabels = if (video) {
+        listOf(
+            ClipA11yAction.TRANSITION_AFTER to stringResource(R.string.timeline_a11y_transition_after),
+            ClipA11yAction.FADE_IN to stringResource(R.string.transition_fade_in),
+            ClipA11yAction.FADE_OUT to stringResource(R.string.transition_fade_out),
+        )
+    } else {
+        emptyList()
+    }
+    val labels = transitionLabels + listOf(
+        ClipA11yAction.SPLIT to stringResource(R.string.timeline_a11y_split),
+        ClipA11yAction.DELETE to stringResource(R.string.timeline_a11y_delete),
+        ClipA11yAction.TRIM_START_FORWARD to stringResource(R.string.timeline_a11y_trim_start_forward),
+        ClipA11yAction.TRIM_START_BACK to stringResource(R.string.timeline_a11y_trim_start_back),
+        ClipA11yAction.TRIM_END_BACK to stringResource(R.string.timeline_a11y_trim_end_back),
+        ClipA11yAction.TRIM_END_FORWARD to stringResource(R.string.timeline_a11y_trim_end_forward),
+        ClipA11yAction.MOVE_BACK to stringResource(R.string.timeline_a11y_move_back),
+        ClipA11yAction.MOVE_FORWARD to stringResource(R.string.timeline_a11y_move_forward),
+    )
+    val runNow by rememberUpdatedState(run)
+    return remember(labels) {
+        labels.map { (action, text) -> CustomAccessibilityAction(text) { runNow(action) } }
+    }
+}
+
 /**
  * A trim handle's named zone (the a11y name of the detector's edge hit
  * area): present only while that END of the clip is really on screen (a
@@ -1156,7 +1497,8 @@ private fun TrimHandleZone(
                 }
             }
             .size(width = TrimHitZone, height = clipHeight)
-            .semantics {
+            // WP 7.2: its own focus stop (not merged into the clip block's node).
+            .semantics(mergeDescendants = true) {
                 contentDescription = description
                 // F6: a screen-reader user trims without dragging — scroll the
                 // playhead to the cut point, then run this action.

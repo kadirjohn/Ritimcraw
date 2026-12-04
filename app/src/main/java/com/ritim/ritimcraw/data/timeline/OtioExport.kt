@@ -50,7 +50,8 @@ object OtioExport {
     ): String {
         val fps = project.output.fps
         require(fps > 0) { "project fps $fps is not a usable timebase" }
-        val rate = fps.toDouble()
+        // WP 3.0: the exact rate (29.97 -> 30000/1001); whole rates are the same Double as before.
+        val rate = project.output.rate.value
         val sb = StringBuilder()
         var skippedText = 0
         val trackJson = ArrayList<String>()

@@ -19,6 +19,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // In-app updater (WP 12.1, F11): the trusted GitHub owner/repo whose
+        // releases carry update.json + the APK. Off in the debug build below.
+        buildConfigField("String", "UPDATE_REPO", "\"kadirjohn/Ritimcraw\"")
+        buildConfigField("boolean", "UPDATER_ENABLED", "true")
+
         ndk {
             // One ABI only (sprint plan Global Constraints).
             abiFilters += "arm64-v8a"
@@ -37,9 +42,18 @@ android {
     }
     ndkVersion = "30.0.16248370"
 
+    // LiteRT 2.4.1 runtime + GPU accelerator (WP 11.1, prebuilt, see
+    // third_party/litert/BUILD_INFO.txt). Packaged as plain jniLibs: the
+    // native ML code dlopens libLiteRt.so, which loads the accelerator by
+    // name. An absent directory packages nothing (ML then reports Unsupported).
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("third_party/litert/jni"))
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // The .debug package is a separate app with its own signer; it
+            // never updates itself from release builds (WP 12.1).
+            buildConfigField("boolean", "UPDATER_ENABLED", "false")
         }
         release {
             // E5 release-readiness branch: R8 minification is ON for the
@@ -74,9 +88,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
-    }
     buildFeatures {
         compose = true
         // PreviewMetrics (the debug-only latency/fps harness) reads
@@ -107,9 +118,16 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     // GPU proxy path (G3, docs/PROXY_PLAN.md): Transformer (transcode) +
     // effect (Presentation downscale) + common. Versions live in
-    // gradle/libs.versions.toml (media3 = 1.5.1; 1.11.1 does not compile
-    // with Kotlin 2.0.21).
+    // gradle/libs.versions.toml (media3 = 1.5.1, kept pinned).
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)
     implementation(libs.media3.common)
+    // HEIF/AVIF still writer (AvifWriter, 10-bit AVIF photo export).
+    implementation(libs.androidx.heifwriter)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    }
 }

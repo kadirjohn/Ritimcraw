@@ -346,6 +346,12 @@ val Add: ImageVector = strokeIcon(
     paths = listOf("M12 5v14M5 12h14"),
 )
 
+/** remove / minus (WP 2.3: the transition sheet's one-frame-shorter step). */
+val Remove: ImageVector = strokeIcon(
+    name = "Remove",
+    paths = listOf("M5 12h14"),
+)
+
 /** expand_more (filter chip's trailing arrow). */
 val ExpandMore: ImageVector = strokeIcon(
     name = "ExpandMore",
@@ -368,4 +374,10 @@ val Trash: ImageVector = strokeIcon(
         "M10 11v6",
         "M14 11v6",
     ),
+)
+
+/** download (Settings → Updates, WP 12.2). */
+val Download: ImageVector = strokeIcon(
+    name = "Download",
+    paths = listOf("M12 4v11M7 10l5 5 5-5M5 20h14"),
 )

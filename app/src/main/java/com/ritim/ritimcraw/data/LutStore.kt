@@ -132,6 +132,34 @@ class LutStore(
 
     fun all(): List<LutInfo> = load()
 
+    /**
+     * WP 7.1 archive import: adopts a `.cube` that arrived inside a project
+     * archive under its content-derived [id] (the caller verified the bytes
+     * hash to [id]). An existing blob is never touched (hash match = no
+     * copy); otherwise the bytes are written and ONE legacy-interpretation
+     * record is added. Returns false when the record already existed.
+     */
+    fun adoptCopy(id: String, name: String, bytes: ByteArray): Boolean {
+        val luts = load()
+        if (luts.any { it.id == id }) return false
+        val target = File(lutsDir, "$id.cube")
+        if (!target.exists()) {
+            lutsDir.mkdirs()
+            val tmp = File(lutsDir, "$id.cube.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                throw java.io.IOException("cannot place $target")
+            }
+        }
+        write(luts + LutInfo(id = id, name = name.ifBlank { id }))
+        return true
+    }
+
+    /** WP 7.1: the copied cube file of blob [id], or null. */
+    fun fileFor(id: String): File? = File(lutsDir, "$id.cube").takeIf { it.isFile }
+
+
     fun get(id: String): LutInfo? = load().find { it.id == id }
 
     /**

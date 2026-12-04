@@ -111,7 +111,14 @@ object VideoTree {
      * or the provider is unreachable — callers catch and degrade, the
      * same contract as the gyro folder query.
      */
-    fun listVideos(context: Context, treeUri: String): List<VideoDocument> {
+    fun listVideos(
+        context: Context,
+        treeUri: String,
+        // WP 2.3: the media panel's Folder tab lists audio / image documents
+        // through this SAME query with its own name rule; the default keeps
+        // every existing caller on the video extensions.
+        accept: (String) -> Boolean = ::isSupportedVideoName,
+    ): List<VideoDocument> {
         val tree = Uri.parse(treeUri)
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
@@ -132,7 +139,7 @@ object VideoTree {
             while (cursor.moveToNext()) {
                 val documentId = cursor.getString(0) ?: continue
                 val name = cursor.getString(1) ?: continue
-                if (!isSupportedVideoName(name)) continue
+                if (!accept(name)) continue
                 val documentUri =
                     DocumentsContract.buildDocumentUriUsingTree(tree, documentId)
                 val size = cursor.getLong(2).takeIf { !cursor.isNull(2) }

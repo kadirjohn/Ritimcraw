@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.data.text
 
+import com.ritim.ritimcraw.data.JsonWire
 import kotlin.math.roundToInt
 
 /**
@@ -104,24 +105,8 @@ object SubtitleCueWire {
         }
     }
 
-    /** JSON string quoting (the house ProjectJson.quote rules: escapes, control chars, always double quotes). */
-    private fun quote(s: String): String {
-        val sb = StringBuilder("\"")
-        for (c in s) {
-            when (c) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                '\b' -> sb.append("\\b")
-                '' -> sb.append("\\f")
-                else -> if (c < ' ') sb.append("\\u%04x".format(c.code)) else sb.append(c)
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
+    /** JSON string quoting: the one shared writer, [JsonWire.quote]. */
+    private fun quote(s: String): String = JsonWire.quote(s)
 }
 
 /**
@@ -179,6 +164,18 @@ object SubtitleGrid {
         cues.filter { styled ->
             val start = frameOf(styled.cue.startUs, fps)
             val end = maxOf(frameOf(styled.cue.endUs, fps), start + 1)
+            frame >= start && frame < end
+        }
+
+    /** WP 3.0: [frameOf] on the exact project rate (round(us * num / (den * 1e6))); whole rates = the Int rule. */
+    fun frameOf(us: Long, rate: com.ritim.ritimcraw.data.timeline.FrameRate): Int =
+        if (rate.den == 1) frameOf(us, rate.num) else rate.usToFrame(us.toDouble()).roundToInt()
+
+    /** WP 3.0: [cuesAt] on the exact project rate. */
+    fun cuesAt(cues: List<StyledCue>, frame: Int, rate: com.ritim.ritimcraw.data.timeline.FrameRate): List<StyledCue> =
+        if (rate.den == 1) cuesAt(cues, frame, rate.num) else cues.filter { styled ->
+            val start = frameOf(styled.cue.startUs, rate)
+            val end = maxOf(frameOf(styled.cue.endUs, rate), start + 1)
             frame >= start && frame < end
         }
 }

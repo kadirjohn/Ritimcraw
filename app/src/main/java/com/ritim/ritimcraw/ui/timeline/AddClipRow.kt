@@ -5,41 +5,28 @@ import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.MediaSource
-import com.ritim.ritimcraw.ui.components.ClipPlaceholderGlyph
+import com.ritim.ritimcraw.data.SourceKindRules
+import com.ritim.ritimcraw.ui.library.SourceKindGlyph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * TL-S1 · one row of the timeline's "Add a clip" picker: the source's
+ * TL-S1 · the media panel row's pure line facts (WP 2.3; the old "Add a clip" picker): the source's
  * thumbnail (the ThumbnailStore PNG, decoded off the UI thread; the quiet
  * placeholder glyph while it is missing — the same tile the Library and the
  * share dialogs use), the name, and a second line with the facts the probe
@@ -168,25 +155,34 @@ private suspend fun decodeThumb(path: String?): Bitmap? {
 }
 
 /**
- * [thumbnailRevision] (TL-S2) re-reads the thumbnail path whenever the
- * shell finished a generation pass, so a PNG that lands while the picker
- * is open swaps in by itself; [cache] keeps decoded frames across the
- * LazyColumn's row recycling (null = no cache).
+ * The media panel's thumbnail tile (TL-S1, reused by WP 2.3): the source's
+ * ThumbnailStore PNG decoded off the UI thread, the kind's placeholder plate
+ * while it is missing ([SourceKindGlyph] — the video glyph for video, the
+ * audio / image glyphs for the WP 2.2 kinds). An AUDIO source has no bitmap
+ * icon at all ([SourceKindRules.hasBitmapThumbnail]) and shows its glyph.
+ * [thumbnailRevision] (TL-S2) re-reads the path whenever the shell finished
+ * a generation pass, so a PNG that lands while the panel is open swaps in by
+ * itself; [cache] keeps decoded frames across the lazy list's row recycling.
  */
 @Composable
-fun AddClipRowItem(
+internal fun AddClipThumb(
     source: MediaSource,
     thumbnailAt: (String) -> String?,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     thumbnailRevision: Int = 0,
     cache: AddClipThumbCache<Bitmap>? = null,
 ) {
+    val hasBitmap = SourceKindRules.hasBitmapThumbnail(source.kind)
     val bitmap by produceState<Bitmap?>(
-        initialValue = cache?.peek(source.id),
+        initialValue = if (hasBitmap) cache?.peek(source.id) else null,
         source.id,
         thumbnailRevision,
+        hasBitmap,
     ) {
+        if (!hasBitmap) {
+            value = null
+            return@produceState
+        }
         val path = withContext(Dispatchers.IO) { thumbnailAt(source.id) }
         if (path == null) {
             cache?.invalidate(source.id)
@@ -203,54 +199,19 @@ fun AddClipRowItem(
         if (decoded != null) cache?.put(source.id, stamp, decoded) else cache?.invalidate(source.id)
         value = decoded
     }
-    val name = source.displayOrId
-    val subtitle = AddClipRow.subtitle(source.width, source.height, source.durationUs)
-    val label = if (subtitle != null) {
-        stringResource(R.string.timeline_add_row_cd, name, subtitle)
-    } else {
-        name
-    }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clickable(onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = label }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(modifier = Modifier.size(ThumbSize).clip(MaterialTheme.shapes.small)) {
-            // Placeholder -> frame fades in (a late thumbnail never pops).
-            Crossfade(targetState = bitmap, animationSpec = tween(CROSSFADE_MS), label = "addClipThumb") { frame ->
-                if (frame != null) {
-                    val image = remember(frame) { frame.asImageBitmap() }
-                    Image(
-                        bitmap = image,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                } else {
-                    ClipPlaceholderGlyph()
-                }
-            }
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    Box(modifier = modifier.size(ThumbSize).clip(MaterialTheme.shapes.small)) {
+        // Placeholder -> frame fades in (a late thumbnail never pops).
+        Crossfade(targetState = bitmap, animationSpec = tween(CROSSFADE_MS), label = "addClipThumb") { frame ->
+            if (frame != null) {
+                val image = remember(frame) { frame.asImageBitmap() }
+                Image(
+                    bitmap = image,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
                 )
+            } else {
+                SourceKindGlyph(source.kind)
             }
         }
     }

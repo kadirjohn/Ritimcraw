@@ -1,0 +1,100 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "ritimcraw.filmref.manifest/1",
+ "title": "Ritimcraw local film reference manifest",
+ "description": "Describes the LOCAL film reference install (~/.ritimcraw-dev/film-ref/manifest.json): pinned source, environment, file hashes, licence names, input/output spaces and generated goldens. It records provenance only and never contains film data. The real manifest never enters the repository (plan D13).",
+ "type": "object",
+ "required": ["schema", "updated_at"],
+ "properties": {
+  "schema": {"const": "ritimcraw.filmref.manifest/1"},
+  "updated_at": {"type": "string", "minLength": 10},
+  "reference": {
+   "type": "object",
+   "required": ["source_url", "commit", "version", "python_package", "python_path", "profiles_dir", "license"],
+   "properties": {
+    "source_url": {"type": "string", "pattern": "^(https?|file)://"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "version": {"type": "string"},
+    "python_package": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+    "python_path": {"type": "string"},
+    "profiles_dir": {"type": "string"},
+    "upstream_tests": {"type": "string"},
+    "license": {
+     "type": "object",
+     "required": ["code", "data", "files"],
+     "properties": {
+      "code": {"type": "string"},
+      "data": {"type": "string"},
+      "files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+     }
+    }
+   }
+  },
+  "environment": {
+   "type": "object",
+   "required": ["python", "requirements_sha256", "packages"],
+   "properties": {
+    "python": {"type": "string"},
+    "requirements_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "packages": {"type": "object", "additionalProperties": {"type": "string"}}
+   }
+  },
+  "data_files": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "required": ["sha256", "bytes"],
+    "properties": {
+     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+     "bytes": {"type": "integer", "minimum": 0}
+    }
+   }
+  },
+  "patch_set": {
+   "type": "object",
+   "required": ["sha256", "count"],
+   "properties": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 1}
+   }
+  },
+  "pairs": {
+   "type": "object",
+   "propertyNames": {"pattern": "^FR-[A-Z]$"},
+   "additionalProperties": {
+    "type": "object",
+    "required": ["negative", "print", "negative_sha256", "print_sha256"],
+    "properties": {
+     "negative": {"type": "string"},
+     "print": {"type": "string"},
+     "negative_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+     "print_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+     "input_reference_illuminant": {"type": "string"},
+     "input_dwg_to_film_xyz": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 3}
+    }
+   }
+  },
+  "golden": {
+   "type": "object",
+   "propertyNames": {"pattern": "^FR-[A-Z]$"},
+   "additionalProperties": {
+    "type": "object",
+    "required": ["file", "sha256", "rows", "channels", "dtype", "input_space", "output_space", "patch_set_sha256", "commit", "generated_at", "params"],
+    "properties": {
+     "file": {"type": "string"},
+     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+     "rows": {"type": "integer", "minimum": 1},
+     "channels": {"const": 3},
+     "dtype": {"const": "float32-le"},
+     "input_space": {"type": "string"},
+     "output_space": {"type": "string"},
+     "patch_set_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+     "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+     "generated_at": {"type": "string"},
+     "seconds": {"type": "number"},
+     "params": {"type": "object"}
+    }
+   }
+  }
+ }
+}

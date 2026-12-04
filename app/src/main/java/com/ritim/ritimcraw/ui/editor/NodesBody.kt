@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.R
 import com.ritim.ritimcraw.data.grade2.GradeNodeV2
+import com.ritim.ritimcraw.data.grade2.HslCurveKind
 import com.ritim.ritimcraw.data.grade2.NodeListOps
 import java.util.Locale
 
@@ -48,10 +49,12 @@ internal fun NodesBody(
     // keyed by the cube's id + null for None); null keeps the page's radio
     // rows — the honest fallback when the pictures cannot render.
     lutThumbs: Map<String?, LutThumbPixels>? = null,
+    // WP 5.4: the Color panel forwards its modifier to the body it shows.
+    modifier: Modifier = Modifier,
 ) {
     val sel = if (selected >= 0) selected.coerceIn(0, (nodes.size - 1).coerceAtLeast(0)) else -1
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         NodeStrip(
@@ -103,6 +106,7 @@ internal fun NodesBody(
         var tab by rememberSaveable { mutableStateOf(NodeTab.WHEELS) }
         var wheel by rememberSaveable { mutableStateOf(NodeWheelId.LIFT) }
         var curve by rememberSaveable { mutableStateOf(NodeCurveId.Y) }
+        var hslCurve by rememberSaveable { mutableStateOf<HslCurveKind?>(null) }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SegmentedChoice(
                 labels = listOf(
@@ -132,6 +136,8 @@ internal fun NodesBody(
                 onCurveSelect = { curve = it },
                 onNodeChange = { edit(it) },
                 onDragActiveChange = onDragActiveChange,
+                hsl = hslCurve,
+                onHslSelect = { hslCurve = it },
             )
             return@Column
         }

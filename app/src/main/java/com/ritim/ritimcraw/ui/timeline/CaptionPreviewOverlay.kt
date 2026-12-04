@@ -37,11 +37,11 @@ import kotlin.math.roundToInt
  * the same share of the picture on both planes — the proportion is the
  * contract, not the raster).
  *
- * THE FITTED RECT: the preview Image letterboxes with ContentScale.Fit
- * inside the black box; the captions belong to the MOVIE'S picture, so
- * the overlay sits inside the fitted rect (computed here from the
- * frame's own aspect), not the whole box — a caption never floats in a
- * letterbox bar.
+ * THE FITTED RECT: the captions belong to the MOVIE'S picture, so the
+ * overlay sits inside the fitted rect of the given frame aspect, not the
+ * whole box. Since WP 3.3 the timeline passes the PROJECT CANVAS size and
+ * draws the overlay inside the canvas box (ProjectCanvasPreview), so the
+ * fitted rect IS the canvas — where the export burns the captions in.
  */
 @Composable
 fun CaptionPreviewOverlay(
@@ -49,8 +49,8 @@ fun CaptionPreviewOverlay(
     cues: List<StyledCue>,
     /** The output frame index the playhead sits on (the plan's own answer). */
     frame: Int,
-    /** The project's fps — the µs -> frame rule's timebase. */
-    fps: Int,
+    /** The project's exact rate (WP 3.0) — the µs -> frame rule's timebase. */
+    fps: com.ritim.ritimcraw.data.timeline.FrameRate,
     /** The preview frame's own width/height (the fitted rect's aspect source). */
     frameWidthPx: Int,
     frameHeightPx: Int,

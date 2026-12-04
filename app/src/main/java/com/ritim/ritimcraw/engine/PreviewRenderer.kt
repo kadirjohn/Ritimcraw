@@ -100,6 +100,9 @@ object GradeMapping {
         val splitShadowHue: Float,
         val splitHighlightHue: Float,
         val splitBalance: Float,
+        /** WP 6.5: DCP registry handle (0 = Embedded camera) and option flags bitmask. */
+        val dcpHandle: Int = 0,
+        val dcpFlags: Int = 0,
     )
 
     fun toNative(grade: GradeK): NativeArgs = NativeArgs(
@@ -145,6 +148,8 @@ object GradeMapping {
         splitShadowHue = grade.splitShadowHue,
         splitHighlightHue = grade.splitHighlightHue,
         splitBalance = grade.splitBalance,
+        dcpHandle = grade.dcpHandle,
+        dcpFlags = grade.dcpFlags,
     )
 
     /**
@@ -339,6 +344,8 @@ class PreviewRenderer private constructor(
             interp?.output?.gamut?.value ?: -1,
             interp?.output?.transfer?.value ?: -1,
             highlightKneeRef = args.highlightKneeRef,
+            dcpHandle = args.dcpHandle,
+            dcpFlags = args.dcpFlags,
         )
         if (out == null || out.size < 2) {
             val code = NativeSource.jniPreviewErrorCode()

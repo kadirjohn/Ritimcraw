@@ -84,6 +84,8 @@
 
 namespace rawedit {
 
+struct DcpRenderParams; // rawedit/Dcp.h (feature-expansion WP 6.3)
+
 // Grade parameters. All drive developCpu (the shared RAW color path):
 //   exposureEv  : linear gain 2^ev (stage 14)
 //   highlights  : [-100,100] soft shoulder on near-clipped highlights (15)
@@ -318,6 +320,16 @@ struct Grade {
     // per-channel chroma median in Rec.709-encoded values after the denoise
     // stages (stage 8b); only outlier chroma (> kGlitterThreshold) is replaced.
     bool glitterSuppress = false;
+    // DCP camera profile (feature-expansion WP 6.3, rawedit/Dcp.h). nullptr
+    // (default) = today's stage 5/6 camera-matrix path, byte-identical. When
+    // set, stages 5 (as-shot WB divide) and 6 (camera -> Rec.709) are replaced
+    // by applyDcpCameraToWorking (camera -> ProPhoto, HueSatMap, exposure gain,
+    // [look], [tone], -> working space) and the user WB stages 16-17 are
+    // skipped: the user's temperature/tint reach the profile solve as
+    // WhiteSpec::TempTint instead (dcpWhiteForGrade). Stage 3 (highlight
+    // reconstruction) is unchanged, in camera RGB. Not owned; the caller
+    // (DcpRenderCache) keeps it alive for the call.
+    const DcpRenderParams* dcp = nullptr;
 };
 
 // Glitter suppression outlier threshold: the largest |chroma - 3x3 median| (in
@@ -346,6 +358,11 @@ constexpr float kHighlightKneePercentile = 0.85f;
 // ref <= 0 or non-finite (unmeasured) -> kHighlightKneeMax. gainScale = 2^exposureEv
 // (the SAME float stage 14 multiplies by; the GPU passes its uExposure uniform).
 float highlightKnee(float ref, float gainScale);
+
+// XYZ (D50) -> linear Rec.709 (D65) with Bradford adaptation, row-major: the
+// matrix stage 6 ends in (the develop working space). Shared with the DCP
+// path (makeDcpRenderParams) so both land in the same working space.
+void xyzD50ToRec709Matrix(float out[9]);
 
 // Linear RGB float image, row-major, 3 floats per pixel (r, g, b).
 struct ImageF {

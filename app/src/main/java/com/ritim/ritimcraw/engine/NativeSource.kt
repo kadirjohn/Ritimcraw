@@ -40,6 +40,57 @@ data class ContainerIdentityK(
 )
 
 /**
+ * One probed DNG frame (feature-expansion WP 7.3, rawedit::probeDng): the
+ * decode shape the indexer checks for consistency across a sequence plus the
+ * CinemaDNG time tags. cfa uses the [FrameInfoK.cfa] order; [timeCodes] is
+ * the raw 8-byte SMPTE TimeCodes (51043) or null when absent.
+ */
+data class DngProbeK(
+    val width: Int,
+    val height: Int,
+    val bitsPerSample: Int,
+    val compression: Int,
+    val cfa: Int,
+    val tiled: Boolean,
+    val orientationDeg: Int,
+    val warnings: Int,
+    val activeX: Int,
+    val activeY: Int,
+    val activeW: Int,
+    val activeH: Int,
+    val hasFrameRate: Boolean,
+    val frameRateNum: Int,
+    val frameRateDen: Int,
+    val timeCodes: ByteArray?,
+) {
+    /** The fields every frame of one sequence must share (size, bit depth, CFA, compression). */
+    fun sameShape(o: DngProbeK): Boolean =
+        width == o.width && height == o.height && bitsPerSample == o.bitsPerSample &&
+            cfa == o.cfa && compression == o.compression
+
+    override fun equals(other: Any?): Boolean =
+        other is DngProbeK && sameShape(other) && tiled == other.tiled &&
+            orientationDeg == other.orientationDeg && warnings == other.warnings &&
+            activeX == other.activeX && activeY == other.activeY && activeW == other.activeW &&
+            activeH == other.activeH && hasFrameRate == other.hasFrameRate &&
+            frameRateNum == other.frameRateNum && frameRateDen == other.frameRateDen &&
+            timeCodes.contentEquals(other.timeCodes)
+
+    override fun hashCode(): Int = (width * 31 + height) * 31 + compression
+
+    companion object {
+        /** Unpacks the bridge's int[24] (layout in jni_bridge.cpp nativeProbeDng). */
+        fun fromWire(a: IntArray): DngProbeK = DngProbeK(
+            width = a[0], height = a[1], bitsPerSample = a[2], compression = a[3], cfa = a[4],
+            tiled = a[5] != 0, orientationDeg = a[6], warnings = a[7],
+            activeX = a[8], activeY = a[9], activeW = a[10], activeH = a[11],
+            hasFrameRate = a[12] != 0, frameRateNum = a[13], frameRateDen = a[14],
+            timeCodes = if (a[15] != 0) ByteArray(8) { a[16 + it].toByte() } else null,
+        )
+    }
+}
+
+/**
  * Result of a native call. `ok` mirrors rawedit::Result: value is meaningful
  * only when code == 0 (ErrorCode::Ok).
  *
@@ -84,6 +135,13 @@ class NativeSource private constructor(
 
     fun readAudio(): ShortArray =
         requireOpen { nativeReadAudio(handle) ?: error("readAudio returned null") }
+
+    /**
+     * WP 7.4: cumulative prefetch / decode counters of a DNG sequence clip,
+     * null for MCRAW (and when the ring is off). Safe on any thread.
+     */
+    fun ioStats(): DngIoStats? =
+        if (closed || !nativeAvailable) null else ioStatsOf(handle)
 
     override fun close() {
         if (!closed) {
@@ -195,6 +253,55 @@ class NativeSource private constructor(
             }
         }
 
+        /**
+         * Opens a DNG / CinemaDNG sequence (feature-expansion WP 7.3) as a
+         * clip, through the same engine-thread + handle model as [open].
+         * [provider] hands the native reader one fd per frame file;
+         * [slotToFile] is DngSequenceIndex.slotToFile (empty = 1:1);
+         * [gapPolicy] 0 = hold, 1 = black. [prefetchBudgetBytes] sizes the
+         * WP 7.4 read-ahead ring (default min(256 MB, maxMemory / 4); 0 = off).
+         */
+        fun openDngSequence(
+            provider: DngSequenceFdProvider,
+            fps: Double,
+            gapPolicy: Int,
+            slotToFile: IntArray,
+            prefetchBudgetBytes: Long = DngPlaybackAdvisor.prefetchBudgetBytes(Runtime.getRuntime().maxMemory()),
+        ): NativeResult<NativeSource> {
+            if (!nativeAvailable) return NativeResult(3, nativeUnavailableMessage, null)
+            val engine = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "rawedit-engine").apply { isDaemon = true }
+            }
+            return try {
+                val h = engine.submit<Long> {
+                    nativeOpenDngSequence(
+                        provider, provider.frameNumbers, fps, gapPolicy, slotToFile, prefetchBudgetBytes,
+                    )
+                }.get()
+                if (h == 0L) {
+                    engine.shutdown()
+                    NativeResult(2, nativeLastError() ?: "openDngSequence failed", null)
+                } else {
+                    NativeResult(0, "", NativeSource(h, engine))
+                }
+            } catch (e: RejectedExecutionException) {
+                NativeResult(3, "engine shut down", null)
+            } catch (e: java.util.concurrent.ExecutionException) {
+                engine.shutdown()
+                NativeResult(3, "openDngSequence: ${e.cause?.message ?: e.message}", null)
+            }
+        }
+
+        /**
+         * Probes one DNG frame (WP 7.3: the indexer's first / middle / last
+         * check). Stateless (no clip), safe on any thread; [fd] is not closed.
+         */
+        fun probeDng(fd: Int): NativeResult<DngProbeK> {
+            if (!nativeAvailable) return NativeResult(3, nativeUnavailableMessage, null)
+            val a = nativeProbeDng(fd) ?: return NativeResult(2, nativeLastError() ?: "probeDng failed", null)
+            return NativeResult(0, "", DngProbeK.fromWire(a))
+        }
+
         // ---- JNI (implemented in app/src/main/cpp/jni_bridge.cpp) ----
         // All external functions are `private`: Kotlin does not append the
         // $app_debug friend-module suffix to private declarations, so the
@@ -211,6 +318,30 @@ class NativeSource private constructor(
         @JvmStatic private external fun nativeReadAudio(handle: Long): ShortArray?
         @JvmStatic private external fun nativeCloseSource(handle: Long): Long
         @JvmStatic private external fun nativeLastError(): String?
+        @JvmStatic private external fun nativeOpenDngSequence(
+            provider: Any, frameNumbers: LongArray, fps: Double, gapPolicy: Int, slotToFile: IntArray,
+            prefetchBudget: Long,
+        ): Long
+        @JvmStatic private external fun nativeIoStats(handle: Long): LongArray?
+        @JvmStatic private external fun nativeInstallDngOpener(opener: Any, requestClass: Class<*>)
+
+        /** WP 7.6: hands the bridge the DNG sequence index-fd opener (see [DngClipOpener]). */
+        internal fun installDngOpener(opener: DngClipOpener) {
+            if (nativeAvailable) runCatching { nativeInstallDngOpener(opener, DngOpenRequest::class.java) }
+        }
+
+        /** WP 7.4: [ioStats] by clip handle (a preview session's source); null when absent. */
+        fun ioStatsOf(handle: Long): DngIoStats? {
+            if (!nativeAvailable) return null
+            val a = runCatching { nativeIoStats(handle) }.getOrNull() ?: return null
+            return DngIoStats.fromWire(a)
+        }
+        @JvmStatic private external fun nativeProbeDng(fd: Int): IntArray?
+        @JvmStatic private external fun nativeProbeDngReelName(fd: Int): String?
+
+        /** WP 7.5: one DNG frame's ReelName (51081); null when absent. [fd] is not closed. */
+        fun probeDngReelName(fd: Int): String? =
+            if (!nativeAvailable) null else runCatching { nativeProbeDngReelName(fd) }.getOrNull()
 
         /**
          * Toggles the debug stabilization measurement line (audit fix
@@ -407,6 +538,8 @@ class NativeSource private constructor(
             rawLevelsClipG: Float,
             rawLevelsClipB: Float,
             highlightKneeRef: Float,
+            dcpHandle: Int,
+            dcpFlags: Int,
         ): IntArray?
 
         /**
@@ -480,6 +613,8 @@ class NativeSource private constructor(
             rawLevelsClipG: Float,
             rawLevelsClipB: Float,
             highlightKneeRef: Float,
+            dcpHandle: Int,
+            dcpFlags: Int,
         ): IntArray?
 
         /** rawedit::ErrorCode of the last failed preview call (0 ok, 1 truncated, 2 badHeader, 3 ioError, 4 unsupported). */
@@ -550,6 +685,7 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int,
         ): Boolean
 
         /**
@@ -579,6 +715,7 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int,
         ): Boolean
 
         // ---- MP4 export JNI (full-res developCpu -> Rec709 -> RGB888) ----
@@ -632,6 +769,83 @@ class NativeSource private constructor(
             lutOutTransfer: Int,
             chainWire: FloatArray?,
         ): ByteArray?
+
+        /**
+         * WP 5.2 (docs/PROJECT_GRADE.md): [nativeExportFrameParcel]'s working-frame twin — same develop, warp
+         * and clip chain, NO output transform; w*h*3 uint16 DWG/DI working codes (rawedit/ProjectStage.h).
+         */
+        @JvmStatic private external fun nativeExportFrameWorkingParcel(
+            handle: Long,
+            frameIndex: Int,
+            gradeParcel: FloatArray,
+            lutPath: String?,
+            lutStrength: Float,
+            gyroPath: String?,
+            stabMode: Int,
+            stabStrength: Float,
+            stabZoomLimit: Float,
+            stabFocalMm: Float,
+            stabTrimMs: Float,
+            lutRole: Int,
+            lutInGamut: Int,
+            lutInTransfer: Int,
+            lutOutGamut: Int,
+            lutOutTransfer: Int,
+            chainWire: FloatArray?,
+        ): ShortArray?
+
+        /** WP 5.2: project node chain + the ONE output transform on a composed working frame -> RGB888. */
+        @JvmStatic private external fun nativeProjectStage(
+            workingFrame: ShortArray,
+            width: Int,
+            height: Int,
+            projectChainWire: FloatArray?,
+            filmLut: Long,
+            filmExposureEv: Float,
+            filmStrength: Float,
+            displayEncode: Boolean,
+            filmSpatial: FloatArray?,
+            filmSeed: Int,
+            frameIndex: Int,
+        ): ByteArray?
+
+        /** WP 5.9: [nativeProjectStage] with the HDR delivery's output (1 = HLG, 2 = PQ) -> 16-bit signal RGB. */
+        @JvmStatic private external fun nativeProjectStageHdr(
+            workingFrame: ShortArray,
+            width: Int,
+            height: Int,
+            projectChainWire: FloatArray?,
+            filmLut: Long,
+            filmExposureEv: Float,
+            filmStrength: Float,
+            displayEncode: Boolean,
+            filmSpatial: FloatArray?,
+            filmSeed: Int,
+            frameIndex: Int,
+            hdrMode: Int,
+        ): ShortArray?
+
+        /** WP 6.3: a film table (direct buffer of size^3*3 float16 bits) -> native handle; 0 = refused. */
+        @JvmStatic private external fun nativeFilmLutLoad(halfBuffer: java.nio.ByteBuffer, size: Int, log2Values: Boolean): Long
+
+        /** WP 6.3: frees a [nativeFilmLutLoad] handle (unknown handles are ignored). */
+        @JvmStatic private external fun nativeFilmLutFree(handle: Long)
+
+        /** WP 6.3: the clip film on a working frame, in place. False = bad frame / handle. */
+        @JvmStatic private external fun nativeFilmStageWorking(
+            workingFrame: ShortArray,
+            width: Int,
+            height: Int,
+            filmLut: Long,
+            exposureEv: Float,
+            strength: Float,
+            spatial: FloatArray?,
+            seed: Int,
+            frameIndex: Int,
+        ): Boolean
+
+        /** WP 5.2: display-referred RGB888 (Rec.709 OETF codes) -> 16-bit working codes. */
+        @JvmStatic private external fun nativeDisplayToWorking(rgb: ByteArray): ShortArray?
 
         /** ptsUs of frame [index] (frameInfo is throw-free; -1 on a bad handle). */
         @JvmStatic private external fun nativeFramePtsUs(handle: Long, index: Int): Long
@@ -1197,6 +1411,7 @@ class NativeSource private constructor(
          * any thread. Runtime behavior is device-test-pending.
          */
         @JvmStatic private external fun nativeGlesProbe(): DoubleArray?
+        @JvmStatic private external fun nativeGlesInfo(): Array<String>?
 
         /**
          * Single-frame demosaic parity (deliverable C): statelessly opens
@@ -1792,6 +2007,10 @@ class NativeSource private constructor(
             rawLevels: RawLevels? = null,
             /** D3: the clip's luma P85 at unit gain (0 = unmeasured = the legacy knee 0.18, bit-identical). */
             highlightKneeRef: Float = 0f,
+            /** WP 6.5: selected DCP profile registry handle (0 = Embedded camera, byte-identical). */
+            dcpHandle: Int = 0,
+            /** WP 6.5: DCP option flags bitmask (bit 0 look, bit 1 tone, bit 2 exposureOffset). */
+            dcpFlags: Int = 0,
         ): IntArray? = nativePreviewRender(
             handle, frameIndex,
             exposureEv, highlights, tempK, tint,
@@ -1813,6 +2032,7 @@ class NativeSource private constructor(
             rawLevels?.clipR ?: -1f, rawLevels?.clipG ?: -1f,
             rawLevels?.clipB ?: -1f,
             highlightKneeRef,
+            dcpHandle, dcpFlags,
         )
 
         /** JNI bridge: cached interactive render; see nativePreviewSessionRenderCached. */
@@ -1874,6 +2094,10 @@ class NativeSource private constructor(
             rawLevels: RawLevels? = null,
             /** D3: the clip's luma P85 at unit gain (0 = unmeasured = the legacy knee 0.18, bit-identical). */
             highlightKneeRef: Float = 0f,
+            /** WP 6.5: selected DCP profile registry handle (0 = Embedded camera, byte-identical). */
+            dcpHandle: Int = 0,
+            /** WP 6.5: DCP option flags bitmask (bit 0 look, bit 1 tone, bit 2 exposureOffset). */
+            dcpFlags: Int = 0,
         ): IntArray? = nativePreviewSessionRenderCached(
             handle, frameIndex,
             exposureEv, highlights, tempK, tint,
@@ -1895,6 +2119,7 @@ class NativeSource private constructor(
             rawLevels?.clipR ?: -1f, rawLevels?.clipG ?: -1f,
             rawLevels?.clipB ?: -1f,
             highlightKneeRef,
+            dcpHandle, dcpFlags,
         )
 
         /** JNI bridge: rawedit::ErrorCode of the last failed preview call. */
@@ -1924,8 +2149,9 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int = 0,
         ): Boolean =
-            nativeDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath)
+            nativeDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle)
 
         /** JNI bridge: see nativeLinearDngExport (RAW-13 Linear DNG, RAW-09 crop). */
         internal fun jniLinearDngExport(
@@ -1937,8 +2163,60 @@ class NativeSource private constructor(
             cropW: Float,
             cropH: Float,
             outPath: String,
+            dcpHandle: Int = 0,
         ): Boolean =
-            nativeLinearDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath)
+            nativeLinearDngExport(fd, frameIndex, manualRotationDeg, cropX, cropY, cropW, cropH, outPath, dcpHandle)
+
+        // ---- Stacked "Clean frame" DNG export JNI (feature-expansion WP 10.3) ----
+
+        /**
+         * Merges [frameCount] frames around [frameIndex] (rawedit::stackCfa,
+         * [robustness] = ghost protection) and writes the 16-bit CFA DNG at
+         * [outPath] (rawedit::writeStackDng). The crop / manual rotation /
+         * DCP follow the single-frame DNG export. [progress] hears [0, 1] on
+         * the calling thread; returning false cancels (the call then fails
+         * with code 5 = cancelled). Returns {used, rejected, meanEffective,
+         * rejected frame indices...} or null on failure (error accessors say
+         * why). Must run on the export engine thread.
+         */
+        @JvmStatic private external fun nativeStackDngExport(
+            fd: Int,
+            frameIndex: Int,
+            frameCount: Int,
+            robustness: Float,
+            manualRotationDeg: Int,
+            cropX: Float,
+            cropY: Float,
+            cropW: Float,
+            cropH: Float,
+            outPath: String,
+            dcpHandle: Int,
+            progress: java.util.function.DoublePredicate?,
+        ): FloatArray?
+
+        /** JNI bridge: see [nativeStackDngExport]. Throws IllegalStateException when the .so is absent. */
+        internal fun jniStackDngExport(
+            fd: Int,
+            frameIndex: Int,
+            frameCount: Int,
+            robustness: Float,
+            manualRotationDeg: Int,
+            cropX: Float,
+            cropY: Float,
+            cropW: Float,
+            cropH: Float,
+            outPath: String,
+            dcpHandle: Int,
+            progress: java.util.function.DoublePredicate?,
+        ): FloatArray? {
+            if (!nativeAvailable) {
+                throw IllegalStateException(nativeUnavailableMessage)
+            }
+            return nativeStackDngExport(
+                fd, frameIndex, frameCount, robustness, manualRotationDeg,
+                cropX, cropY, cropW, cropH, outPath, dcpHandle, progress,
+            )
+        }
 
         // ---- CinemaDNG sequence export JNI (night E-F, docs/CINEMADNG_EXPORT_PLAN.md) ----
 
@@ -1967,6 +2245,7 @@ class NativeSource private constructor(
             tcFrame: Int,
             frameOffset: Int,
             outFd: Int,
+            dcpHandle: Int,
         ): Boolean
 
         /** JNI bridge: see [nativeCinemaDngExportFrame]. Throws IllegalStateException when the .so is absent. */
@@ -1981,13 +2260,14 @@ class NativeSource private constructor(
             tcFrame: Int,
             frameOffset: Int,
             outFd: Int,
+            dcpHandle: Int = 0,
         ): Boolean {
             if (!nativeAvailable) {
                 throw IllegalStateException(nativeUnavailableMessage)
             }
             return nativeCinemaDngExportFrame(
                 sourceFd, frameIndex, fpsNum, fpsDen,
-                tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd,
+                tcHour, tcMinute, tcSecond, tcFrame, frameOffset, outFd, dcpHandle,
             )
         }
 
@@ -2056,6 +2336,67 @@ class NativeSource private constructor(
             lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer,
             chainWire,
         )
+
+        /** JNI bridge (WP 5.2): see nativeExportFrameWorkingParcel; the caller's requireNative() first. */
+        internal fun jniExportFrameWorkingParcel(
+            handle: Long,
+            frameIndex: Int,
+            gradeParcel: FloatArray,
+            lutPath: String?,
+            lutStrength: Float,
+            gyroPath: String?,
+            stabMode: Int,
+            stabStrength: Float,
+            stabZoomLimit: Float,
+            stabFocalMm: Float,
+            stabTrimMs: Float,
+            lutRole: Int,
+            lutInGamut: Int,
+            lutInTransfer: Int,
+            lutOutGamut: Int,
+            lutOutTransfer: Int,
+            chainWire: FloatArray?,
+        ): ShortArray? = nativeExportFrameWorkingParcel(
+            handle, frameIndex, gradeParcel,
+            lutPath, lutStrength,
+            gyroPath, stabMode, stabStrength, stabZoomLimit, stabFocalMm, stabTrimMs,
+            lutRole, lutInGamut, lutInTransfer, lutOutGamut, lutOutTransfer,
+            chainWire,
+        )
+
+        /** JNI bridge (WP 5.2): see nativeProjectStage. */
+        internal fun jniProjectStage(
+            working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+            filmLut: Long = 0L, filmExposureEv: Float = 0f, filmStrength: Float = 0f, displayEncode: Boolean = false,
+            filmSpatial: FloatArray? = null, filmSeed: Int = 0, frameIndex: Int = 0,
+        ): ByteArray? = nativeProjectStage(
+            working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode,
+            filmSpatial, filmSeed, frameIndex,
+        )
+
+        /** JNI bridge (WP 5.9): see nativeProjectStageHdr. */
+        internal fun jniProjectStageHdr(
+            working: ShortArray, width: Int, height: Int, chainWire: FloatArray?,
+            filmLut: Long, filmExposureEv: Float, filmStrength: Float, displayEncode: Boolean,
+            filmSpatial: FloatArray?, filmSeed: Int, frameIndex: Int, hdrMode: Int,
+        ): ShortArray? = nativeProjectStageHdr(
+            working, width, height, chainWire, filmLut, filmExposureEv, filmStrength, displayEncode,
+            filmSpatial, filmSeed, frameIndex, hdrMode,
+        )
+
+        /** JNI bridge (WP 6.3): see nativeFilmLutLoad / nativeFilmLutFree / nativeFilmStageWorking. */
+        internal fun jniFilmLutLoad(halfBuffer: java.nio.ByteBuffer, size: Int, log2Values: Boolean): Long =
+            nativeFilmLutLoad(halfBuffer, size, log2Values)
+
+        internal fun jniFilmLutFree(handle: Long) = nativeFilmLutFree(handle)
+
+        internal fun jniFilmStageWorking(
+            working: ShortArray, width: Int, height: Int, filmLut: Long, exposureEv: Float, strength: Float,
+            spatial: FloatArray? = null, seed: Int = 0, frameIndex: Int = 0,
+        ): Boolean = nativeFilmStageWorking(working, width, height, filmLut, exposureEv, strength, spatial, seed, frameIndex)
+
+        /** JNI bridge (WP 5.2): see nativeDisplayToWorking. */
+        internal fun jniDisplayToWorking(rgb: ByteArray): ShortArray? = nativeDisplayToWorking(rgb)
 
         /** JNI bridge: ptsUs of frame [index] (-1 on a bad handle). */
         internal fun jniFramePtsUs(handle: Long, index: Int): Long = nativeFramePtsUs(handle, index)
@@ -2734,6 +3075,20 @@ class NativeSource private constructor(
         }
 
         /**
+         * JNI bridge: see nativeGlesInfo (WP 0.3). The same throwaway probe
+         * as [jniGlesProbe] plus the GL/EGL strings and the three
+         * advertised-extension flags, as the 14-entry String array
+         * [GlInfo.fromNative] maps. Throws IllegalStateException when the
+         * .so is absent.
+         */
+        internal fun jniGlesInfo(): Array<String>? {
+            if (!nativeAvailable) {
+                throw IllegalStateException(nativeUnavailableMessage)
+            }
+            return nativeGlesInfo()
+        }
+
+        /**
          * JNI bridge: see nativeGlesParity. Throws IllegalStateException
          * when the .so is absent; ran=0 otherwise means "the GPU pass
          * failed at a named stage" (previewLastError) — never a
@@ -3200,5 +3555,300 @@ class NativeSource private constructor(
 
         /** Last-error detail from the engine thread (thread-local in the bridge). */
         internal fun previewLastError(): String? = nativeLastError()
+
+        // ---- WP 1.2: the layered compositor (jni_compositor.cpp; wrapper: NativeCompositor) ----
+        // Single-thread contract: every call on a handle from the thread that created it.
+
+        @JvmStatic private external fun nativeCompositorCreate(
+            canvasW: Int, canvasH: Int, maxSlots: Int, preferFloat32: Boolean,
+        ): Long
+        @JvmStatic private external fun nativeCompositorIsFloat32(handle: Long): Boolean
+        @JvmStatic private external fun nativeCompositorUpload(
+            handle: Long, slot: Int, codes: ShortArray, w: Int, h: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorBegin(handle: Long, r: Float, g: Float, b: Float): Boolean
+        @JvmStatic private external fun nativeCompositorDrawLayer(
+            handle: Long, slot: Int, placement: FloatArray, opacity: Float, mode: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorDrawTransition(
+            handle: Long, type: Int, p: Float, params: FloatArray?,
+            aSlot: Int, aPlacement: FloatArray?, bSlot: Int, bPlacement: FloatArray?,
+            opacity: Float, mode: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorDrawBlendPair(
+            handle: Long, aSlot: Int, bSlot: Int, w: Float, placement: FloatArray, opacity: Float, mode: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeCompositorReadWorking16(handle: Long, out: ShortArray): Boolean
+        @JvmStatic private external fun nativeCompositorReadArgb(handle: Long, out: IntArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeCompositorDestroy(handle: Long)
+        @JvmStatic private external fun nativeCompositorLastError(): String?
+
+        // ---- WP 6.4: the dcpParity case (jni_dcp.cpp; wrapper: DcpParity) ----
+        @JvmStatic private external fun nativeGlesDcpParity(sources: Array<String>): DoubleArray?
+        @JvmStatic private external fun nativeGlesDcpParityLastError(): String?
+
+        /**
+         * [ran, maxDiffLsb, mismatchCount, samples, sumAbsDiff]: the first four are GlesParityResult.fromArray's
+         * contract (DcpParity slices them), the fifth is the suite's mean numerator (WP 13.1). null = JNI contract failure.
+         */
+        internal fun jniGlesDcpParity(sources: Array<String>): DoubleArray? {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+            return nativeGlesDcpParity(sources)
+        }
+
+        internal fun jniGlesDcpParityLastError(): String? = nativeGlesDcpParityLastError()
+
+        // ---- WP 11.3: ML noise reduction (jni_ml.cpp; wrapper: MlDenoiseNative) ----
+        @JvmStatic private external fun nativeMlCreate(path: String, preferGpu: Boolean, tileW: Int, tileH: Int, fp16: Boolean): Long
+        @JvmStatic private external fun nativeMlLastError(): String?
+        @JvmStatic private external fun nativeMlInfo(handle: Long): IntArray?
+        @JvmStatic private external fun nativeMlDenoiseWorking16(handle: Long, codes: ShortArray, w: Int, h: Int, strength: Float): Boolean
+        @JvmStatic private external fun nativeMlDenoiseRgb888(handle: Long, rgb: ByteArray, w: Int, h: Int, strength: Float): Boolean
+        @JvmStatic private external fun nativeMlDenoiseFloat(
+            handle: Long, input: FloatArray, w: Int, h: Int, strength: Float, out: FloatArray,
+        ): Boolean
+        @JvmStatic private external fun nativeMlRelease(handle: Long)
+
+        internal fun jniMlCreate(path: String, preferGpu: Boolean, tileW: Int, tileH: Int, fp16: Boolean): Long =
+            if (!nativeAvailable) 0L else nativeMlCreate(path, preferGpu, tileW, tileH, fp16)
+
+        internal fun jniMlLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else nativeMlLastError()
+
+        internal fun jniMlInfo(handle: Long): IntArray? = nativeMlInfo(handle)
+
+        internal fun jniMlDenoiseWorking16(handle: Long, codes: ShortArray, w: Int, h: Int, strength: Float): Boolean =
+            nativeMlDenoiseWorking16(handle, codes, w, h, strength)
+
+        internal fun jniMlDenoiseRgb888(handle: Long, rgb: ByteArray, w: Int, h: Int, strength: Float): Boolean =
+            nativeMlDenoiseRgb888(handle, rgb, w, h, strength)
+
+        internal fun jniMlDenoiseFloat(handle: Long, input: FloatArray, w: Int, h: Int, strength: Float, out: FloatArray): Boolean =
+            nativeMlDenoiseFloat(handle, input, w, h, strength, out)
+
+        internal fun jniMlRelease(handle: Long) = nativeMlRelease(handle)
+
+        // ---- WP 6.5: DCP camera profile probe + native handle registry (jni_dcp.cpp) ----
+        @JvmStatic private external fun nativeDcpProbeBytes(bytes: ByteArray): Array<String>?
+        @JvmStatic private external fun nativeDcpProbe(path: String): Array<String>?
+        @JvmStatic private external fun nativeRegisterDcpProfile(path: String): Int
+        @JvmStatic private external fun nativeDcpLastError(): String?
+
+        internal fun jniDcpProbeBytes(bytes: ByteArray): Array<String>? =
+            if (!nativeAvailable) null else runCatching { nativeDcpProbeBytes(bytes) }.getOrNull()
+
+        internal fun jniDcpProbe(path: String): Array<String>? =
+            if (!nativeAvailable) null else runCatching { nativeDcpProbe(path) }.getOrNull()
+
+        internal fun jniRegisterDcpProfile(path: String): Int =
+            if (!nativeAvailable) 0 else runCatching { nativeRegisterDcpProfile(path) }.getOrDefault(0)
+
+        internal fun jniDcpLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else runCatching { nativeDcpLastError() }.getOrNull()
+
+        private fun requireNative() {
+            if (!nativeAvailable) throw IllegalStateException(nativeUnavailableMessage)
+        }
+
+        internal fun jniCompositorCreate(canvasW: Int, canvasH: Int, maxSlots: Int, preferFloat32: Boolean): Long {
+            requireNative()
+            return nativeCompositorCreate(canvasW, canvasH, maxSlots, preferFloat32)
+        }
+
+        internal fun jniCompositorIsFloat32(handle: Long): Boolean = nativeCompositorIsFloat32(handle)
+
+        internal fun jniCompositorUpload(handle: Long, slot: Int, codes: ShortArray, w: Int, h: Int): Boolean =
+            nativeCompositorUpload(handle, slot, codes, w, h)
+
+        internal fun jniCompositorBegin(handle: Long, r: Float, g: Float, b: Float): Boolean =
+            nativeCompositorBegin(handle, r, g, b)
+
+        internal fun jniCompositorDrawLayer(handle: Long, slot: Int, placement: FloatArray, opacity: Float, mode: Int): Boolean =
+            nativeCompositorDrawLayer(handle, slot, placement, opacity, mode)
+
+        internal fun jniCompositorDrawTransition(
+            handle: Long, type: Int, p: Float, params: FloatArray?,
+            aSlot: Int, aPlacement: FloatArray?, bSlot: Int, bPlacement: FloatArray?,
+            opacity: Float, mode: Int,
+        ): Boolean = nativeCompositorDrawTransition(handle, type, p, params, aSlot, aPlacement, bSlot, bPlacement, opacity, mode)
+
+        internal fun jniCompositorDrawBlendPair(
+            handle: Long, aSlot: Int, bSlot: Int, w: Float, placement: FloatArray, opacity: Float, mode: Int,
+        ): Boolean = nativeCompositorDrawBlendPair(handle, aSlot, bSlot, w, placement, opacity, mode)
+
+        internal fun jniCompositorReadWorking16(handle: Long, out: ShortArray): Boolean =
+            nativeCompositorReadWorking16(handle, out)
+
+        internal fun jniCompositorReadArgb(handle: Long, out: IntArray, w: Int, h: Int): Boolean =
+            nativeCompositorReadArgb(handle, out, w, h)
+
+        internal fun jniCompositorDestroy(handle: Long) = nativeCompositorDestroy(handle)
+
+        internal fun jniCompositorLastError(): String? = if (nativeAvailable) nativeCompositorLastError() else null
+
+        // ---- WP 1.5: graphics over the delivery frame (jni_graphics.cpp, core GraphicsOver.h) ----
+        @JvmStatic private external fun nativeGraphicsOver16(
+            frame: ShortArray, w: Int, h: Int, transfer: Int, primaries: Int,
+            pqWhite: Float, hlgWhite: Float,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean
+        @JvmStatic private external fun nativeGraphicsOver8(
+            frame: ByteArray, w: Int, h: Int, transfer: Int,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean
+
+        internal fun jniGraphicsOver16(
+            frame: ShortArray, w: Int, h: Int, transfer: Int, primaries: Int,
+            pqWhite: Float, hlgWhite: Float,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean {
+            requireNative()
+            return nativeGraphicsOver16(frame, w, h, transfer, primaries, pqWhite, hlgWhite, sprite, spriteW, spriteH, x, y, scale, alpha)
+        }
+
+        internal fun jniGraphicsOver8(
+            frame: ByteArray, w: Int, h: Int, transfer: Int,
+            sprite: ByteArray, spriteW: Int, spriteH: Int,
+            x: Float, y: Float, scale: Float, alpha: Float,
+        ): Boolean {
+            requireNative()
+            return nativeGraphicsOver8(frame, w, h, transfer, sprite, spriteW, spriteH, x, y, scale, alpha)
+        }
+
+        // ---- WP 5.2: per-frame title composition (jni_graphics.cpp, core GraphicsOver.h) ----
+        @JvmStatic private external fun nativeComposeGlyphs(
+            sprite: ByteArray, spriteW: Int, spriteH: Int, rects: IntArray,
+            alpha: FloatArray?, dy: FloatArray?, reveal: Int, out: ByteArray,
+        ): Boolean
+        @JvmStatic private external fun nativeBoxBlur3(rgba: ByteArray, w: Int, h: Int, radius: Float): Boolean
+
+        internal fun jniComposeGlyphs(
+            sprite: ByteArray, spriteW: Int, spriteH: Int, rects: IntArray,
+            alpha: FloatArray?, dy: FloatArray?, reveal: Int, out: ByteArray,
+        ): Boolean {
+            requireNative()
+            return nativeComposeGlyphs(sprite, spriteW, spriteH, rects, alpha, dy, reveal, out)
+        }
+
+        internal fun jniBoxBlur3(rgba: ByteArray, w: Int, h: Int, radius: Float): Boolean {
+            requireNative()
+            return nativeBoxBlur3(rgba, w, h, radius)
+        }
+
+        // ---- WP 8.2: ProRes .mov writer (jni_prores.cpp, prores/ProResEncoder.h, core Yuv422.h) ----
+        @JvmStatic private external fun nativeProResAvailable(): Boolean
+        @JvmStatic private external fun nativeProResLastError(): String?
+        @JvmStatic private external fun nativeProResOpen(fd: Int, wire: IntArray): Long
+        @JvmStatic private external fun nativeProResConvertRgb8(handle: Long, slot: Int, rgb: ByteArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResConvertRgb16(handle: Long, slot: Int, rgb: ShortArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResConvertI420(handle: Long, slot: Int, i420: ByteArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResConvertYuv10(handle: Long, slot: Int, yuv: ShortArray, w: Int, h: Int): Boolean
+        @JvmStatic private external fun nativeProResEncodeSlot(handle: Long, slot: Int, pts: Long): Boolean
+        @JvmStatic private external fun nativeProResWriteAudio(handle: Long, pcm: ShortArray, frames: Int, ptsSamples: Long): Boolean
+        @JvmStatic private external fun nativeProResFinish(handle: Long): Boolean
+        @JvmStatic private external fun nativeProResRelease(handle: Long)
+
+        /** True when the library is loaded AND was built with FFmpeg's prores_ks + mov (RITIM_HAVE_FFMPEG=1). */
+        internal fun jniProResAvailable(): Boolean =
+            nativeAvailable && runCatching { nativeProResAvailable() }.getOrDefault(false)
+
+        internal fun jniProResLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else runCatching { nativeProResLastError() }.getOrNull()
+
+        /** Opens the writer on [fd] (ownership passes to native, closed on every path). 0 = failure. */
+        internal fun jniProResOpen(fd: Int, wire: IntArray): Long {
+            requireNative()
+            return nativeProResOpen(fd, wire)
+        }
+
+        internal fun jniProResConvertRgb8(handle: Long, slot: Int, rgb: ByteArray, w: Int, h: Int): Boolean =
+            nativeProResConvertRgb8(handle, slot, rgb, w, h)
+
+        internal fun jniProResConvertRgb16(handle: Long, slot: Int, rgb: ShortArray, w: Int, h: Int): Boolean =
+            nativeProResConvertRgb16(handle, slot, rgb, w, h)
+
+        internal fun jniProResConvertI420(handle: Long, slot: Int, i420: ByteArray, w: Int, h: Int): Boolean =
+            nativeProResConvertI420(handle, slot, i420, w, h)
+
+        internal fun jniProResConvertYuv10(handle: Long, slot: Int, yuv: ShortArray, w: Int, h: Int): Boolean =
+            nativeProResConvertYuv10(handle, slot, yuv, w, h)
+
+        internal fun jniProResEncodeSlot(handle: Long, slot: Int, pts: Long): Boolean =
+            nativeProResEncodeSlot(handle, slot, pts)
+
+        internal fun jniProResWriteAudio(handle: Long, pcm: ShortArray, frames: Int, ptsSamples: Long): Boolean =
+            nativeProResWriteAudio(handle, pcm, frames, ptsSamples)
+
+        internal fun jniProResFinish(handle: Long): Boolean = nativeProResFinish(handle)
+
+        internal fun jniProResRelease(handle: Long) = nativeProResRelease(handle)
+
+        // ---- WP 8.3: APV export (jni_apv.cpp: the P210 packer + the OpenAPV software encoder) ----
+        @JvmStatic private external fun nativeApvLastError(): String?
+        @JvmStatic private external fun nativeApvPackerCreate(w: Int, h: Int, cicpMatrix: Int): Long
+        @JvmStatic private external fun nativeApvPackerConvertBytes(handle: Long, kind: Int, frame: ByteArray): Boolean
+        @JvmStatic private external fun nativeApvPackerConvertShorts(handle: Long, kind: Int, frame: ShortArray): Boolean
+        @JvmStatic private external fun nativeApvPackerWrite(
+            handle: Long,
+            y: java.nio.ByteBuffer, yRow: Int, yPix: Int,
+            u: java.nio.ByteBuffer, uRow: Int, uPix: Int,
+            v: java.nio.ByteBuffer, vRow: Int, vPix: Int,
+        ): Boolean
+        @JvmStatic private external fun nativeApvPackerRelease(handle: Long)
+        @JvmStatic private external fun nativeApvSoftAvailable(): Boolean
+        @JvmStatic private external fun nativeApvSoftOpen(wire: IntArray): Long
+        @JvmStatic private external fun nativeApvSoftConvertBytes(handle: Long, slot: Int, kind: Int, frame: ByteArray): Boolean
+        @JvmStatic private external fun nativeApvSoftConvertShorts(handle: Long, slot: Int, kind: Int, frame: ShortArray): Boolean
+        @JvmStatic private external fun nativeApvSoftEncodeSlot(handle: Long, slot: Int): ByteArray?
+        @JvmStatic private external fun nativeApvSoftConfigRecord(handle: Long): ByteArray?
+        @JvmStatic private external fun nativeApvSoftRelease(handle: Long)
+
+        internal fun jniApvLastError(): String? =
+            if (!nativeAvailable) nativeUnavailableMessage else runCatching { nativeApvLastError() }.getOrNull()
+
+        /** A P210 packer for [w]x[h] frames (core Yuv422 matrix from the CICP [cicpMatrix]). 0 = failure. */
+        internal fun jniApvPackerCreate(w: Int, h: Int, cicpMatrix: Int): Long {
+            requireNative()
+            return nativeApvPackerCreate(w, h, cicpMatrix)
+        }
+
+        internal fun jniApvPackerConvertBytes(handle: Long, kind: Int, frame: ByteArray): Boolean =
+            nativeApvPackerConvertBytes(handle, kind, frame)
+
+        internal fun jniApvPackerConvertShorts(handle: Long, kind: Int, frame: ShortArray): Boolean =
+            nativeApvPackerConvertShorts(handle, kind, frame)
+
+        internal fun jniApvPackerWrite(
+            handle: Long,
+            y: java.nio.ByteBuffer, yRow: Int, yPix: Int,
+            u: java.nio.ByteBuffer, uRow: Int, uPix: Int,
+            v: java.nio.ByteBuffer, vRow: Int, vPix: Int,
+        ): Boolean = nativeApvPackerWrite(handle, y, yRow, yPix, u, uRow, uPix, v, vRow, vPix)
+
+        internal fun jniApvPackerRelease(handle: Long) = nativeApvPackerRelease(handle)
+
+        /** True when the library is loaded AND was built with OpenAPV (RITIM_HAVE_OPENAPV=1). */
+        internal fun jniApvSoftAvailable(): Boolean =
+            nativeAvailable && runCatching { nativeApvSoftAvailable() }.getOrDefault(false)
+
+        internal fun jniApvSoftOpen(wire: IntArray): Long {
+            requireNative()
+            return nativeApvSoftOpen(wire)
+        }
+
+        internal fun jniApvSoftConvertBytes(handle: Long, slot: Int, kind: Int, frame: ByteArray): Boolean =
+            nativeApvSoftConvertBytes(handle, slot, kind, frame)
+
+        internal fun jniApvSoftConvertShorts(handle: Long, slot: Int, kind: Int, frame: ShortArray): Boolean =
+            nativeApvSoftConvertShorts(handle, slot, kind, frame)
+
+        internal fun jniApvSoftEncodeSlot(handle: Long, slot: Int): ByteArray? = nativeApvSoftEncodeSlot(handle, slot)
+
+        internal fun jniApvSoftConfigRecord(handle: Long): ByteArray? = nativeApvSoftConfigRecord(handle)
+
+        internal fun jniApvSoftRelease(handle: Long) = nativeApvSoftRelease(handle)
     }
 }

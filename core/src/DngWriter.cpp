@@ -7,6 +7,7 @@
 // back-patched.
 
 #include <rawedit/DngWriter.h>
+#include <rawedit/Dcp.h>
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +29,10 @@ constexpr uint16_t kTypeAscii = 2;
 constexpr uint16_t kTypeShort = 3;
 constexpr uint16_t kTypeLong = 4;
 constexpr uint16_t kTypeRational = 5;
+constexpr uint16_t kTypeUndefined = 7;
 constexpr uint16_t kTypeSRational = 10;
+constexpr uint16_t kTypeFloat = 11;
+constexpr uint16_t kTypeDouble = 12;
 
 // TIFF/DNG tags written by this file (ascending).
 constexpr uint16_t kTagNewSubfileType = 254;
@@ -70,6 +74,8 @@ constexpr uint16_t kTagForwardMatrix1 = 50964;
 // tinydng reference writer's TIFFTAG_TIMECODE/TIFFTAG_FPS spellings).
 constexpr uint16_t kTagTimeCodes = 51043;
 constexpr uint16_t kTagFrameRate = 51044;
+// Stacked-frame noise (WP 10.3).
+constexpr uint16_t kTagNoiseProfile = 51041;
 // PhotometricInterpretation VALUES (the tag itself is 262).
 constexpr uint16_t kPhotometricCfa = 32803;
 constexpr uint16_t kPhotometricLinearRaw = 34892;
@@ -81,7 +87,10 @@ size_t typeSize(uint16_t type) {
         case kTypeShort:     return 2;
         case kTypeLong:      return 4;
         case kTypeRational:  return 8;
+        case kTypeUndefined: return 1;
         case kTypeSRational: return 8;
+        case kTypeFloat:     return 4;
+        case kTypeDouble:    return 8;
     }
     return 0;
 }
@@ -185,10 +194,174 @@ void addRational(std::vector<ExtraTag>& out, uint16_t tag, double v) {
     out.push_back(std::move(t));
 }
 
+const DcpProfile* embeddableDcp(const DngExtraMeta& x) {
+    if (x.dcpProfile == nullptr) return nullptr;
+    if (!dcpAllowsEmbedding(x.dcpProfile->embedPolicy)) return nullptr;
+    if (x.dcpProfile->illuminantCount < 1) return nullptr;
+    return x.dcpProfile;
+}
+
+bool dcpUsesDng16(const DcpProfile* dcp) {
+    if (dcp == nullptr) return false;
+    if (dcp->illuminantCount >= 3) return true;
+    const int n = std::min(dcp->illuminantCount, 3);
+    for (int i = 0; i < n; ++i) {
+        if (dcp->illuminant[i].custom) return true;
+    }
+    return false;
+}
+
+void putFloat(std::vector<uint8_t>& b, float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    put32(b, bits);
+}
+
+void addShort(std::vector<ExtraTag>& out, uint16_t tag, uint16_t v) {
+    ExtraTag t;
+    t.tag = tag;
+    t.type = kTypeShort;
+    t.count = 1;
+    put16(t.bytes, v);
+    out.push_back(std::move(t));
+}
+
+void addLongs(std::vector<ExtraTag>& out, uint16_t tag,
+              std::initializer_list<uint32_t> vals) {
+    ExtraTag t;
+    t.tag = tag;
+    t.type = kTypeLong;
+    t.count = static_cast<uint32_t>(vals.size());
+    for (uint32_t v : vals) put32(t.bytes, v);
+    out.push_back(std::move(t));
+}
+
+void addSRationals(std::vector<ExtraTag>& out, uint16_t tag,
+                   const float* vals, size_t n) {
+    ExtraTag t;
+    t.tag = tag;
+    t.type = kTypeSRational;
+    t.count = static_cast<uint32_t>(n);
+    for (size_t i = 0; i < n; ++i) putRational(t.bytes, vals[i], /*signedNum=*/true);
+    out.push_back(std::move(t));
+}
+
+void addFloats(std::vector<ExtraTag>& out, uint16_t tag,
+               const std::vector<float>& vals) {
+    if (vals.empty()) return;
+    ExtraTag t;
+    t.tag = tag;
+    t.type = kTypeFloat;
+    t.count = static_cast<uint32_t>(vals.size());
+    t.bytes.reserve(vals.size() * 4);
+    for (float v : vals) putFloat(t.bytes, v);
+    out.push_back(std::move(t));
+}
+
+void appendDcpTags(const DcpProfile& p, std::vector<ExtraTag>& out) {
+    const int n = std::clamp(p.illuminantCount, 1, 3);
+    static const uint16_t kIllumTag[3] = {
+        dcp_tag::CalibrationIlluminant1,
+        dcp_tag::CalibrationIlluminant2,
+        dcp_tag::CalibrationIlluminant3,
+    };
+    static const uint16_t kCmTag[3] = {
+        dcp_tag::ColorMatrix1,
+        dcp_tag::ColorMatrix2,
+        dcp_tag::ColorMatrix3,
+    };
+    static const uint16_t kFmTag[3] = {
+        dcp_tag::ForwardMatrix1,
+        dcp_tag::ForwardMatrix2,
+        dcp_tag::ForwardMatrix3,
+    };
+    static const uint16_t kIllumDataTag[3] = {
+        dcp_tag::IlluminantData1,
+        dcp_tag::IlluminantData2,
+        dcp_tag::IlluminantData3,
+    };
+    static const uint16_t kHsmTag[3] = {
+        dcp_tag::ProfileHueSatMapData1,
+        dcp_tag::ProfileHueSatMapData2,
+        dcp_tag::ProfileHueSatMapData3,
+    };
+
+    for (int i = 0; i < n; ++i) {
+        addShort(out, kIllumTag[i], static_cast<uint16_t>(p.illuminant[i].code));
+        // ColorMatrix1 is written by the base IFD (using p.colorMatrix[0]).
+        if (i >= 1) addSRationals(out, kCmTag[i], p.colorMatrix[i], 9);
+        if (p.hasForward) addSRationals(out, kFmTag[i], p.forwardMatrix[i], 9);
+        if (p.illuminant[i].custom) {
+            ExtraTag t;
+            t.tag = kIllumDataTag[i];
+            t.type = kTypeUndefined;
+            t.count = 18;
+            put16(t.bytes, 0); // kind: xy chromaticity
+            putRational(t.bytes, p.illuminant[i].customXy[0], /*signedNum=*/false);
+            putRational(t.bytes, p.illuminant[i].customXy[1], /*signedNum=*/false);
+            out.push_back(std::move(t));
+        }
+    }
+
+    addAscii(out, dcp_tag::ProfileCalibrationSignature, p.calibrationSignature);
+    addAscii(out, dcp_tag::ProfileName, p.name);
+
+    // HueSatMap tables (all non-empty tables share dims/encoding).
+    int hsIdx = -1;
+    for (int i = 0; i < n; ++i) {
+        if (!p.hueSat[i].empty() && !p.hueSat[i].data.empty()) {
+            if (hsIdx < 0) hsIdx = i;
+            addFloats(out, kHsmTag[i], p.hueSat[i].data);
+        }
+    }
+    if (hsIdx >= 0) {
+        const HsvTable& hs = p.hueSat[hsIdx];
+        addLongs(out, dcp_tag::ProfileHueSatMapDims, {
+            static_cast<uint32_t>(hs.hueDiv),
+            static_cast<uint32_t>(hs.satDiv),
+            static_cast<uint32_t>(hs.valDiv),
+        });
+        if (hs.encoding != 0) {
+            addLongs(out, dcp_tag::ProfileHueSatMapEncoding, {
+                static_cast<uint32_t>(hs.encoding),
+            });
+        }
+    }
+
+    if (!p.toneCurve.empty()) addFloats(out, dcp_tag::ProfileToneCurve, p.toneCurve);
+    addLongs(out, dcp_tag::ProfileEmbedPolicy, {static_cast<uint32_t>(p.embedPolicy)});
+    addAscii(out, dcp_tag::ProfileCopyright, p.copyright);
+
+    if (!p.look.empty() && !p.look.data.empty()) {
+        addLongs(out, dcp_tag::ProfileLookTableDims, {
+            static_cast<uint32_t>(p.look.hueDiv),
+            static_cast<uint32_t>(p.look.satDiv),
+            static_cast<uint32_t>(p.look.valDiv),
+        });
+        addFloats(out, dcp_tag::ProfileLookTableData, p.look.data);
+        if (p.look.encoding != 0) {
+            addLongs(out, dcp_tag::ProfileLookTableEncoding, {
+                static_cast<uint32_t>(p.look.encoding),
+            });
+        }
+    }
+
+    if (p.baselineExposureOffset != 0.0f && std::isfinite(p.baselineExposureOffset)) {
+        const float v = p.baselineExposureOffset;
+        addSRationals(out, dcp_tag::BaselineExposureOffset, &v, 1);
+    }
+    if (p.defaultBlackRender != 0) {
+        addLongs(out, dcp_tag::DefaultBlackRender, {
+            static_cast<uint32_t>(p.defaultBlackRender),
+        });
+    }
+}
+
 // The extras in ascending tag order (the caller merges them into the IFD
 // with a stable sort; ties cannot occur — no extra repeats a base tag).
 std::vector<ExtraTag> buildExtras(const DngExtraMeta& x) {
     std::vector<ExtraTag> out;
+    const DcpProfile* dcp = embeddableDcp(x);
     addAscii(out, kTagMake, x.make);
     addAscii(out, kTagModel, x.model);
     addAscii(out, kTagDateTime, x.captureTimeUtc);
@@ -209,8 +382,12 @@ std::vector<ExtraTag> buildExtras(const DngExtraMeta& x) {
         }
     }
     addAscii(out, kTagLensModel, x.lensModel);
-    addAscii(out, kTagUniqueCameraModel, x.uniqueCameraModel);
-    if (x.hasForwardMatrix1) {
+    if (!x.uniqueCameraModel.empty()) {
+        addAscii(out, kTagUniqueCameraModel, x.uniqueCameraModel);
+    } else if (dcp != nullptr && !dcp->uniqueCameraModel.empty()) {
+        addAscii(out, kTagUniqueCameraModel, dcp->uniqueCameraModel);
+    }
+    if (x.hasForwardMatrix1 && (dcp == nullptr || !dcp->hasForward)) {
         ExtraTag t;
         t.tag = kTagForwardMatrix1;
         t.type = kTypeSRational;
@@ -219,6 +396,7 @@ std::vector<ExtraTag> buildExtras(const DngExtraMeta& x) {
             putRational(t.bytes, x.forwardMatrix1[i], /*signedNum=*/true);
         out.push_back(std::move(t));
     }
+    if (dcp != nullptr) appendDcpTags(*dcp, out);
     return out;
 }
 
@@ -246,6 +424,26 @@ void appendSequenceTags(const DngSequenceMeta& seq,
         t.count = 1;
         put32(t.bytes, seq.frameRateNum);
         put32(t.bytes, seq.frameRateDen);
+        out.push_back(std::move(t));
+    }
+}
+
+// The stacked-frame tags (WP 10.3) for the CFA arms: ImageDescription
+// (270) and NoiseProfile (51041). Absent fields add nothing. The IFD merge
+// sorts every entry, so the append position does not matter.
+void appendStackTags(const DngExtraMeta& x, std::vector<ExtraTag>& out) {
+    addAscii(out, kTagImageDescription, x.imageDescription);
+    if (x.hasNoiseProfile) {
+        ExtraTag t;
+        t.tag = kTagNoiseProfile;
+        t.type = kTypeDouble;
+        t.count = 6;
+        for (double v : x.noiseProfile) {
+            uint64_t bits = 0;
+            std::memcpy(&bits, &v, sizeof(bits));
+            put32(t.bytes, static_cast<uint32_t>(bits & 0xffffffffu));
+            put32(t.bytes, static_cast<uint32_t>(bits >> 32));
+        }
         out.push_back(std::move(t));
     }
 }
@@ -288,6 +486,32 @@ void appendExtras(const std::vector<ExtraTag>& extras,
 }
 
 } // namespace
+
+std::string stackDngDescription(int frames, int used) {
+    return "Ritimcraw stack: " + std::to_string(frames) + " frames (" +
+           std::to_string(used) + " used)";
+}
+
+bool dngNoiseProfilePlanes(const NoiseProfile& np, CfaPattern pattern,
+                           double out[6]) {
+    if (!np.valid) return false;
+    uint8_t codes[4];
+    cfaCodes(pattern, codes);
+    double s[3] = {0, 0, 0}, o[3] = {0, 0, 0};
+    int n[3] = {0, 0, 0};
+    for (int slot = 0; slot < 4; ++slot) {
+        const int c = codes[slot];
+        s[c] += np.s[slot];
+        o[c] += np.o[slot];
+        ++n[c];
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (n[c] == 0) return false;
+        out[2 * c] = s[c] / n[c];
+        out[2 * c + 1] = o[c] / n[c];
+    }
+    return true;
+}
 
 std::string dngDateTimeUtc(int64_t epochMs) {
     if (epochMs < 0) return std::string();
@@ -477,6 +701,7 @@ Result<void> writeCfaDng(const std::string& path, const uint16_t* cfa,
     activeArea.count = 4;
 
     std::vector<ExtraTag> extras = buildExtras(extra);
+    appendStackTags(extra, extras);
     appendSequenceTags(seq, extras);
     const uint32_t ifdOffset = 8;
     const size_t entryCount = 21 + extras.size();
@@ -507,9 +732,11 @@ Result<void> writeCfaDng(const std::string& path, const uint16_t* cfa,
                 useFrameBlack ? fb[i] : meta.black[i]));
     }
 
+    const DcpProfile* dcp = embeddableDcp(extra);
     place(colorMatrix);
+    const float* cm1 = dcp != nullptr ? dcp->colorMatrix[0] : meta.colorMatrix;
     for (int i = 0; i < 9; ++i)
-        putRational(payload, meta.colorMatrix[i], /*signedNum=*/true);
+        putRational(payload, cm1[i], /*signedNum=*/true);
 
     place(asShotNeutral);
     for (int i = 0; i < 3; ++i)
@@ -597,8 +824,8 @@ Result<void> writeCfaDng(const std::string& path, const uint16_t* cfa,
 
     e = Entry{};
     e.tag = kTagDNGVersion; e.type = kTypeByte; e.count = 4;
-    e.value[0] = 1; e.value[1] = 4; e.value[2] = 0; e.value[3] = 0;
-    entries.push_back(e); // DNG 1.4.0.0
+    e.value[0] = 1; e.value[1] = dcpUsesDng16(dcp) ? 6 : 4; e.value[2] = 0; e.value[3] = 0;
+    entries.push_back(e); // DNG 1.4.0.0 (1.6.0.0 when 3rd/custom illuminant embedded)
 
     e = Entry{};
     e.tag = kTagCFALayout; e.type = kTypeShort; e.count = 1;
@@ -745,6 +972,7 @@ Result<std::vector<uint8_t>> serializeCfaDng(
     activeArea.count = 4;
 
     std::vector<ExtraTag> extras = buildExtras(extra);
+    appendStackTags(extra, extras);
     appendSequenceTags(seq, extras);
     const uint32_t ifdOffset = 8;
     const size_t entryCount = 21 + extras.size();
@@ -770,9 +998,11 @@ Result<std::vector<uint8_t>> serializeCfaDng(
                 useFrameBlack ? fb[i] : meta.black[i]));
     }
 
+    const DcpProfile* dcp = embeddableDcp(extra);
     place(colorMatrix);
+    const float* cm1 = dcp != nullptr ? dcp->colorMatrix[0] : meta.colorMatrix;
     for (int i = 0; i < 9; ++i)
-        putRational(payload, meta.colorMatrix[i], /*signedNum=*/true);
+        putRational(payload, cm1[i], /*signedNum=*/true);
 
     place(asShotNeutral);
     for (int i = 0; i < 3; ++i)
@@ -857,7 +1087,7 @@ Result<std::vector<uint8_t>> serializeCfaDng(
 
     e = Entry{};
     e.tag = kTagDNGVersion; e.type = kTypeByte; e.count = 4;
-    e.value[0] = 1; e.value[1] = 4; e.value[2] = 0; e.value[3] = 0;
+    e.value[0] = 1; e.value[1] = dcpUsesDng16(dcp) ? 6 : 4; e.value[2] = 0; e.value[3] = 0;
     entries.push_back(e);
 
     e = Entry{};
@@ -1051,9 +1281,11 @@ Result<void> writeLinearDng(const std::string& path, const uint16_t* rgb,
     // a reader must not subtract a sensor black again.
     put16(payload, 0); put16(payload, 0); put16(payload, 0);
 
+    const DcpProfile* dcp = embeddableDcp(extra);
     place(colorMatrix);
+    const float* cm1 = dcp != nullptr ? dcp->colorMatrix[0] : meta.colorMatrix;
     for (int i = 0; i < 9; ++i)
-        putRational(payload, meta.colorMatrix[i], /*signedNum=*/true);
+        putRational(payload, cm1[i], /*signedNum=*/true);
 
     place(asShotNeutral);
     // AsShotNeutral = (1,1,1): the WB is already baked into the pixels by
@@ -1138,8 +1370,8 @@ Result<void> writeLinearDng(const std::string& path, const uint16_t* rgb,
 
     e = Entry{};
     e.tag = kTagDNGVersion; e.type = kTypeByte; e.count = 4;
-    e.value[0] = 1; e.value[1] = 4; e.value[2] = 0; e.value[3] = 0;
-    entries.push_back(e); // DNG 1.4.0.0
+    e.value[0] = 1; e.value[1] = dcpUsesDng16(dcp) ? 6 : 4; e.value[2] = 0; e.value[3] = 0;
+    entries.push_back(e); // DNG 1.4.0.0 (1.6.0.0 when 3rd/custom illuminant embedded)
 
     e = Entry{};
     e.tag = kTagCFAPlaneColor; e.type = kTypeByte; e.count = 3;

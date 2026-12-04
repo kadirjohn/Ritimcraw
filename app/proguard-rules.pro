@@ -55,6 +55,24 @@
     public void run();
 }
 
+# WP 7.3: nativeOpenDngSequence keeps the DngSequenceFdProvider it is given
+# and calls openFrame(I)I on it by name (GetObjectClass + GetMethodID) for
+# every frame read; a renamed method fails the clip open.
+# The CLASS NAME must survive too: the bridge resolves DngOpenRequest.provider
+# by its field signature "Lcom/ritim/ritimcraw/engine/DngSequenceFdProvider;",
+# so a renamed or merged class aborts the app in ExportApp.onCreate
+# (nativeInstallDngOpener -> NoSuchFieldError).
+-keep class com.ritim.ritimcraw.engine.DngSequenceFdProvider {
+    public int openFrame(int);
+}
+
+# WP 7.6: every fd clip open in the bridge calls DngClipOpener
+# .requestForIndexFd(I) by name and reads DngOpenRequest's fields by name.
+-keep class com.ritim.ritimcraw.engine.DngClipOpener {
+    public com.ritim.ritimcraw.engine.DngOpenRequest requestForIndexFd(int);
+}
+-keep class com.ritim.ritimcraw.engine.DngOpenRequest { *; }
+
 # Manifest-referenced entry points (export foreground service + app class):
 # aapt keep rules already cover these, but the service is startService'd
 # through an explicit Intent (ExportForegroundService.kt:391) — its class
@@ -151,3 +169,14 @@
 # source file to the conventional "SourceFile".
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# R8 8.13.19 register-allocation bug (2026-12-04): TimelineScreen's main
+# Compose lambda is a ~18k-instruction method with >256 registers; when R8
+# optimizes it, an `and-int/lit8` on the `$changed` parameter reads a low
+# register that was never written (v7 instead of the high parameter
+# register), ART rejects the whole TimelineScreenKt class
+# (java.lang.VerifyError) and the release app cannot open the timeline or
+# finish an import. Keeping the file's members unoptimized (names may still
+# be obfuscated) makes R8 emit the same register shape D8 does in debug.
+# Re-check with dexdump after any AGP/R8 upgrade before dropping this.
+-keep,allowobfuscation class com.ritim.ritimcraw.ui.timeline.TimelineScreenKt { *; }

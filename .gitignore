@@ -52,3 +52,23 @@ STEPS/
 
 # GSD dispatch scratch
 .gsd/
+
+# Film referansı (WP 6.1, plan D13): referans kaynağı, venv, manifest ve
+# golden çıktıları yalnız yerelde (~/.ritimcraw-dev/film-ref/). Repoya yalnız
+# tools/film-ref araçları girer; FilmReferenceDataGuardTest ayrıca doğrular.
+.ritimcraw-dev/
+tools/film-ref/golden/
+tools/film-ref/src/
+tools/film-ref/venv/
+tools/film-ref/manifest.json
+# WP 6.2: baked film tables and packs (.rfp) are data too — local only,
+# never in the repo or any APK (~/.ritimcraw-dev/film-ref/tables|packs/).
+tools/film-ref/tables/
+tools/film-ref/packs/
+*.rfp
+*.f16
+*.npz
+*.npy
+*.f32
+*.exr
+__pycache__/

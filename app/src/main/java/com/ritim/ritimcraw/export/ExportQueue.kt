@@ -90,7 +90,7 @@ class ExportQueue(
      * value is (the marker owns the routing, the target is just the
      * persisted format).
      */
-    private val timeline: TimelineMp4Exporter? = null,
+    internal val timeline: TimelineMp4Exporter? = null,
     /**
      * (Export foreground, owner finding 2026-11-14: Android froze the
      * process mid-export once backgrounded) the foreground-priority seam,
@@ -117,6 +117,10 @@ class ExportQueue(
      * exporters whatever its target is.
      */
     private val cinemaDng: ((CinemaDngSettings) -> CinemaDngExporter)? = null,
+    /** (WP 10.3) the "Clean frame (stack)" exporter, for jobs whose [ExportJob.stack] is set. */
+    private val stack: StackDngExporter = StackDngExporter(),
+    /** (WP 9.4) the still exporter, for jobs whose [ExportJob.still] is set; null fails them honestly. */
+    private val still: StillExporter? = null,
 ) {
 
     /**
@@ -458,6 +462,27 @@ class ExportQueue(
                 } else {
                     exporter.export(job, fd, settings, onProgress)
                 }
+            } else if (job.stack != null) {
+                // Clean frame (stack, WP 10.3): the marker owns the
+                // routing like the sequence job — the merged DNG goes to
+                // the same staged [out] and is published like any DNG.
+                stack.export(job, fd, out, job.stack, onProgress)
+            } else if (job.still != null) {
+                // Still (WP 9.4): JPEG / Ultra HDR JPEG through the still
+                // rendition service; the marker owns the routing.
+                val exporter = still
+                if (exporter == null) {
+                    job.copy(
+                        state = State.FAILED,
+                        detail = "Photo export failed (stage: dispatch): " +
+                            "no still exporter is wired — recovery: " +
+                            "update the app and retry the export",
+                        framesDone = null,
+                        framesTotal = null,
+                    )
+                } else {
+                    exporter.export(job, fd, out, job.still, onProgress)
+                }
             } else when (job.target) {
                 // The DNG arm now passes the job's frame index (RAW-11): a
                 // picker-queued DNG develops the picked frame, and every
@@ -652,11 +677,16 @@ class ExportQueue(
          * rows queued before display names existed and by clips the resolver
          * could not name — see [displayOutputName].
          */
-        fun outputName(sourceId: String, target: Target): String =
+        fun outputName(
+            sourceId: String,
+            target: Target,
+            settings: ExportSettings? = null,
+            still: StillExportSettings? = null,
+        ): String =
             sourceId + "-" + target.name.lowercase() + "." + when (target) {
                 Target.DNG -> "dng"
-                Target.MP4 -> "mp4"
-                Target.PHOTO -> "png"
+                Target.MP4 -> movieExtension(settings)
+                Target.PHOTO -> photoExtension(still)
                 // RAW-13: a Linear DNG is still a .dng file — the target
                 // name ("clip1-linear") disambiguates the legacy name.
                 Target.LINEAR -> "dng"
@@ -696,7 +726,26 @@ class ExportQueue(
          * opens via the job's own [ExportJob.publishedUri], so a suffixed
          * rename never misroutes an open.
          */
-        fun displayOutputName(display: String, target: Target): String? {
+        /** (WP 8.2) The movie file's extension: "mov" for a ProRes job, "mp4" for everything else. */
+        fun movieExtension(settings: ExportSettings?): String =
+            if (settings?.codec == ExportCodec.PRORES) "mov" else "mp4"
+
+        /**
+         * (WP 9.4) The photo file's extension: "jpg" for a JPEG / Ultra HDR still job, (WP 9.3) "avif" for an
+         * AVIF one, "png" otherwise.
+         */
+        fun photoExtension(still: StillExportSettings?): String = when (still?.format) {
+            null -> "png"
+            StillFormat.AVIF -> Avif.EXTENSION
+            StillFormat.JPEG, StillFormat.ULTRA_HDR -> "jpg"
+        }
+
+        fun displayOutputName(
+            display: String,
+            target: Target,
+            settings: ExportSettings? = null,
+            still: StillExportSettings? = null,
+        ): String? {
             // Swap the source's extension for the target's: the output wears
             // the format it is written in, not the format it came from.
             val base = display.substringBeforeLast('.', display)
@@ -734,8 +783,8 @@ class ExportQueue(
             if (cleaned.isBlank()) return null
             return cleaned + "." + when (target) {
                 Target.DNG -> "dng"
-                Target.MP4 -> "mp4"
-                Target.PHOTO -> "png"
+                Target.MP4 -> movieExtension(settings)
+                Target.PHOTO -> photoExtension(still)
                 // RAW-13: the display-derived Linear DNG name wears the .dng
                 // extension it is written in (the format, not the pipeline).
                 Target.LINEAR -> "dng"

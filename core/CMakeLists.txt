@@ -45,6 +45,10 @@ set_property(TARGET vqf PROPERTY POSITION_INDEPENDENT_CODE ON)
 # but rides in the same lib so the Phase 4 JNI bridge reaches it.
 add_library(rawedit STATIC
     src/Source.cpp
+    src/DngSequenceBackend.cpp
+    src/DngPrefetcher.cpp
+    src/DngReader.cpp
+    src/Lj92.cpp
     src/Develop.cpp
     src/Thumbnail.cpp
     src/Transfer.cpp
@@ -59,7 +63,9 @@ add_library(rawedit STATIC
     src/OrientationEstimate.cpp
     src/Sync.cpp
     src/OpticalSync.cpp
+    src/BlockMatch.cpp
     src/Temporal.cpp
+    src/Stack.cpp
     src/Stabilization.cpp
     src/Warp.cpp
     src/RawStats.cpp
@@ -72,15 +78,24 @@ add_library(rawedit STATIC
     src/Dynamics.cpp
     src/Ducking.cpp
     src/Yuv.cpp
+    src/Yuv422.cpp
     src/CubeExport.cpp
+    src/ProjectStage.cpp
+    src/FilmStage.cpp
     src/AudioNormalize.cpp
     src/AudioReshape.cpp
     src/DngSequenceWriter.cpp
+    src/Dcp.cpp
+    src/GraphicsOver.cpp
+    src/MlTiling.cpp
     src/WavWriter.cpp)
 # Yuv.cpp is the byte-exact twin of export/YuvConverter.kt: its chroma
 # multiply-add chain must round exactly where the Kotlin float ops round,
 # so this TU alone opts out of FMA contraction (-ffp-contract=off).
 set_source_files_properties(src/Yuv.cpp PROPERTIES
+    COMPILE_OPTIONS "-ffp-contract=off")
+# Yuv422.cpp (WP 8.2, ProRes): NEON and scalar rows must give the same samples.
+set_source_files_properties(src/Yuv422.cpp PROPERTIES
     COMPILE_OPTIONS "-ffp-contract=off")
 # ImageStabPlan.cpp: a pure double-precision plan that must round the same
 # on every target (preview == export == timeline); same opt-out.
@@ -137,6 +152,10 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     target_include_directories(test_source PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_source PRIVATE rawedit)
 
+    add_executable(test_dng_sequence_source tests/test_dng_sequence_source.cpp)
+    target_include_directories(test_dng_sequence_source PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_dng_sequence_source PRIVATE rawedit)
+
     add_executable(test_develop tests/test_develop.cpp)
     target_include_directories(test_develop PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_develop PRIVATE rawedit)
@@ -189,6 +208,9 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     target_include_directories(test_yuv PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_yuv PRIVATE rawedit)
     target_compile_options(test_yuv PRIVATE -ffp-contract=off)
+    add_executable(test_yuv422 tests/test_yuv422.cpp)
+    target_include_directories(test_yuv422 PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_yuv422 PRIVATE rawedit)
     # test_color: managed LUT color model (gamuts, transfers, Bradford CAT,
     # compiled bindings, evaluateManagedLut) — synthetic fixtures only.
     add_executable(test_color tests/test_color.cpp)
@@ -240,6 +262,11 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     add_executable(test_cube_export tests/test_cube_export.cpp)
     target_include_directories(test_cube_export PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_cube_export PRIVATE rawedit)
+    # test_golden_frames: WP 0.3 golden frame harness (synthetic frame ->
+    # node / legacy-stage / LUT / OpenDRT paths vs tests/golden/data).
+    add_executable(test_golden_frames tests/golden/test_golden_frames.cpp)
+    target_include_directories(test_golden_frames PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_golden_frames PRIVATE rawedit)
     # test_audio_normalize: E5 loudness normalization chain (night D2) —
     # synthetic signals only, no cwd needs. The opt-out matches the
     # AudioNormalize.cpp build (desktop tools/build-desktop.sh parity).
@@ -254,6 +281,10 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     target_include_directories(test_audio_reshape PRIVATE ${DOCTEST_DIR})
     target_link_libraries(test_audio_reshape PRIVATE rawedit)
     target_compile_options(test_audio_reshape PRIVATE -ffp-contract=off)
+    # test_film_stage: WP 6.3 film per-pixel stage (synthetic only, D13).
+    add_executable(test_film_stage tests/test_film_stage.cpp)
+    target_include_directories(test_film_stage PRIVATE ${DOCTEST_DIR})
+    target_link_libraries(test_film_stage PRIVATE rawedit)
     # bench_develop: M1 developCpu serial-vs-parallel measurement on the
     # real clip (RAWEDIT_REALCLIP-gated, mirrors tools/build-desktop.sh);
     # asserts byte-exactness, reports (never asserts) the speedup.
@@ -266,6 +297,7 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
 
     enable_testing()
     add_test(NAME source COMMAND test_source)
+    add_test(NAME dng_sequence_source COMMAND test_dng_sequence_source)
     add_test(NAME develop COMMAND test_develop)
     add_test(NAME noise COMMAND test_noise)
     add_test(NAME temporal COMMAND test_temporal)
@@ -289,5 +321,7 @@ if(PROJECT_NAME STREQUAL "rawedit" AND RAWEDIT_TESTS)
     add_test(NAME audio_normalize COMMAND test_audio_normalize)
     add_test(NAME audio_reshape COMMAND test_audio_reshape)
     add_test(NAME cube_export COMMAND test_cube_export)
+    add_test(NAME golden_frames COMMAND test_golden_frames)
+    add_test(NAME film_stage COMMAND test_film_stage)
     add_test(NAME bench_develop COMMAND bench_develop)
 endif()

@@ -154,16 +154,26 @@ class TimelineMp4ExporterTest {
             videoFrames++
             sawPts.add(ptsUs)
             frames.add(i420.copyOf())
+            events.add("V")
         }
+
+        val audioPts = ArrayList<Long>()
+        var audioFrames = 0L
+        val events = ArrayList<String>()
 
         override fun writeAudioBlock(ptsUs: Long, pcm: ShortArray) {
             requireStarted()
+            check(startArgs!![5] as Int > 0) { "audio written but the writer was started video-only" }
+            audioPts.add(ptsUs)
+            audioFrames += pcm.size / 2
+            events.add("A")
         }
 
         override fun finish(): Boolean {
             requireStarted()
             check(!finished) { "the encoder already received end of stream" }
             finished = true
+            events.add("finish")
             if (finishOk) {
                 File(outPath!!).writeBytes(ByteArray(64))
             }
@@ -239,9 +249,13 @@ class TimelineMp4ExporterTest {
         engine: ExecutorService = freshEngine(),
         converter: RgbToI420? = null,
         rotateScale: RgbRotateScale = NativeRgbRotateScale,
-        captionBurnIn: ((ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
+        captionBurnIn: ((ByteArray, Int, Int, Int, com.ritim.ritimcraw.data.timeline.FrameRate, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit)? = null,
         encoderFacts: () -> List<EncoderFacts> = { emptyList() },
         apiLevel: () -> Int = { 34 },
+        audioSources: (() -> ExportAudioSources)? = null,
+        renderGraph: com.ritim.ritimcraw.data.timeline.RenderGraph =
+            com.ritim.ritimcraw.data.timeline.RenderGraph.IDENTITY,
+        stillFor: ((String, Int, Int) -> com.ritim.ritimcraw.data.timeline.StillRaster?)? = null,
     ): TimelineMp4Exporter {
         val fdOf = sources.keys.withIndex().associate { (i, id) -> id to 10 + i }
         return TimelineMp4Exporter(
@@ -259,6 +273,9 @@ class TimelineMp4ExporterTest {
             captionBurnIn = captionBurnIn,
             encoderFacts = encoderFacts,
             apiLevel = apiLevel,
+            audioSources = audioSources,
+            renderGraph = renderGraph,
+            stillFor = stillFor,
         )
     }
 
@@ -525,6 +542,172 @@ class TimelineMp4ExporterTest {
         assertEquals(State.DONE, result.state)
         assertEquals(2, writer.videoFrames) // the video clip only
         assertTrue(lines.any { it.contains("audio") && it.contains("skipped") })
+    }
+
+    // ---- WP 4.2: the audible export ----
+
+    /** Fake audio provider: probe table + decoder-backed constant-level sources; tracks every open/close. */
+    private class FakeAudio(
+        val infos: Map<String, AudioTrackInfo?>,
+        val failOpen: Set<String> = emptySet(),
+    ) : ExportAudioSources {
+        val live = HashSet<Any>()
+        var closedAll = false
+        override fun probe(sourceId: String) = infos[sourceId]
+        override fun open(sourceId: String): ClosablePcmBlockSource {
+            if (sourceId in failOpen) throw java.io.IOException("decoder refused")
+            val info = infos.getValue(sourceId)!!
+            val token = Any()
+            live.add(token)
+            return object : ClosablePcmBlockSource {
+                override val sampleRateHz = info.sampleRateHz
+                override val channels = info.channels
+                override val frameCount = info.frameCount
+                override fun read(sourceSampleStart: Long, frames: Int, out: FloatArray, outOffset: Int) {
+                    for (i in 0 until frames * channels) out[outOffset + i] = 0.25f
+                }
+                override fun close() {
+                    live.remove(token)
+                }
+            }
+        }
+        override fun close() {
+            closedAll = true
+        }
+    }
+
+    /** 8 video frames @ 30 fps (source s1) + one audio clip on the audio track (source s2). */
+    private fun audibleProject(): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(
+                TimelineTrack("v", TrackKind.VIDEO, 0),
+                TimelineTrack("a", TrackKind.AUDIO, 1),
+            ),
+            clips = listOf(
+                TimelineClip("va", "v", "s1", FrameRange(0.0, 8.0), FrameRange(0.0, 8.0)),
+                TimelineClip("aa", "a", "s2", FrameRange(0.0, 8.0), FrameRange(0.0, 8.0)),
+            ),
+        )
+
+    private val goodAudio = AudioTrackInfo(48_000, 2, 48_000L * 30)
+
+    @Test
+    fun audible_export_muxes_a_48k_stereo_track_in_lock_step_with_the_video() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
+        val out = File(tmp.root, "timeline.mp4")
+        val result = runBlocking { e.export(timelineJob(audibleProject()), out) }
+
+        assertEquals(State.DONE, result.state)
+        // The writer was started with the mix's layout, video grid untouched.
+        assertEquals(48_000, writer.startArgs!![4])
+        assertEquals(2, writer.startArgs!![5])
+        assertEquals((0 until 8).map { it * 1_000_000L / 30 }, writer.sawPts)
+        // 8 frames @ 30 fps = 12800 samples: 12 full 1024-blocks + one of 512; PTS from the sample index.
+        assertEquals(12_800L, writer.audioFrames)
+        assertEquals(13, writer.audioPts.size)
+        assertEquals(0L, writer.audioPts[0])
+        for (k in writer.audioPts.indices) {
+            assertEquals(com.ritim.ritimcraw.data.timeline.PcmTime.ptsUs(k * 1024L, 48_000), writer.audioPts[k])
+        }
+        // Lock-step: audio is already flowing before the first video frame, and the whole
+        // audio tail is in before the encoders' end of stream.
+        assertEquals("A", writer.events.first())
+        assertEquals("finish", writer.events.last())
+        assertEquals(13, writer.events.count { it == "A" })
+        assertEquals(8, writer.events.count { it == "V" })
+        // Nothing leaks.
+        assertTrue(audio.live.isEmpty())
+        assertTrue(audio.closedAll)
+        assertTrue(writer.released)
+        assertTrue(lines.any { it.contains("timeline audio: mixing 1 clip") })
+    }
+
+    @Test
+    fun audio_is_cut_to_the_video_end_even_when_the_source_is_longer() {
+        // The audio clip's own span equals the video's; the 30 s source must not extend the movie.
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        runBlocking { e.export(timelineJob(audibleProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(12_800L, writer.audioFrames)
+    }
+
+    @Test
+    fun when_no_source_can_be_decoded_the_export_falls_back_to_video_only_and_says_so() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio), failOpen = setOf("s2"))
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(audibleProject()), File(tmp.root, "timeline.mp4")) }
+
+        assertEquals(State.DONE, result.state)
+        assertEquals(0, writer.startArgs!![4])
+        assertEquals(0, writer.startArgs!![5])
+        assertEquals(8, writer.videoFrames)
+        assertEquals(0, writer.audioPts.size)
+        assertTrue(lines.any { it.contains("timeline audio: skipped") })
+        assertTrue(lines.any { it.contains("timeline audio warning") })
+        assertTrue(audio.closedAll)
+        assertTrue(audio.live.isEmpty())
+    }
+
+    @Test
+    fun a_project_without_audio_clips_exports_video_only_and_claims_no_skip() {
+        // No audio clips and no video source with sound (WP 4.8: a video clip's own sound would count).
+        val audio = FakeAudio(emptyMap())
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        val e = exporter(FakeSession(), writer, stageLog = lines::add, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(twoClipProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(0, writer.startArgs!![4])
+        assertFalse(lines.any { it.contains("timeline audio: skipped") })
+    }
+
+    @Test
+    fun an_unlinked_video_clip_exports_its_own_sound_wp_4_8() {
+        // twoClipProject has no AUDIO track at all; clip b's source s2 has sound and no audio half.
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(twoClipProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(48_000, writer.startArgs!![4])
+        assertTrue(audio.live.isEmpty())
+    }
+
+    @Test
+    fun a_cancelled_audible_export_closes_every_audio_resource() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        val out = File(tmp.root, "timeline.mp4")
+        val result = runBlocking {
+            e.export(timelineJob(audibleProject()), out) { done, _ ->
+                if (done == 3) throw IllegalStateException("cancelled")
+            }
+        }
+        assertEquals(State.FAILED, result.state)
+        assertTrue(writer.released)
+        assertTrue(audio.live.isEmpty())
+        assertTrue(audio.closedAll)
+        assertFalse(out.exists())
+        assertFalse(File(out.parentFile, out.name + ".partial").exists())
+    }
+
+    @Test
+    fun a_failing_writer_start_still_closes_the_audio_resources() {
+        val audio = FakeAudio(mapOf("s2" to goodAudio))
+        val writer = FakeWriter(throwOnStart = true)
+        val e = exporter(FakeSession(), writer, audioSources = { audio })
+        val result = runBlocking { e.export(timelineJob(audibleProject()), File(tmp.root, "timeline.mp4")) }
+        assertEquals(State.FAILED, result.state)
+        assertTrue(audio.live.isEmpty())
+        assertTrue(audio.closedAll)
     }
 
     // ---- the plan's honesty gates at run time ----
@@ -1248,7 +1431,7 @@ class TimelineMp4ExporterTest {
     /** A recording fake burn-in: the (frame, cues) pairs the walk drew. */
     private class RecordingBurnIn {
         val calls = ArrayList<Pair<Int, List<String>>>()
-        val operator: (ByteArray, Int, Int, Int, Int, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit =
+        val operator: (ByteArray, Int, Int, Int, com.ritim.ritimcraw.data.timeline.FrameRate, List<com.ritim.ritimcraw.data.text.StyledCue>) -> Unit =
             { _, _, _, frame, _, cues -> calls.add(frame to cues.map { it.cue.cleanText }) }
     }
 
@@ -1371,5 +1554,280 @@ class TimelineMp4ExporterTest {
         assertEquals(0, frame[0].toInt() and 0xFF) // R = 0
         assertEquals(0, frame[1].toInt() and 0xFF) // G = 0
         assertEquals(255, frame[2].toInt() and 0xFF) // B = 255
+    }
+
+    // ---- WP 3.3: clip transforms on the project canvas ----
+
+    /** A noisy (non-solid) session so framing differences show in the bytes. */
+    private class NoiseSession(w: Int, h: Int, deg: Int = 0) : FakeSession(w, h, deg) {
+        private val w0 = w
+        private val h0 = h
+        override fun renderFrame(
+            handle: Long,
+            frameIndex: Int,
+            grade: GradeK,
+            lutPath: String?,
+            gyroPath: String?,
+            chainWire: FloatArray?,
+        ): ByteArray? {
+            super.renderFrame(handle, frameIndex, grade, lutPath, gyroPath, chainWire) ?: return null
+            val r = kotlin.random.Random(handle.toInt() * 1000 + frameIndex)
+            return ByteArray(w0 * h0 * 3) { r.nextInt(256).toByte() }
+        }
+    }
+
+    private fun projectWithTransform(transform: com.ritim.ritimcraw.data.project2.JsonValue?): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 8, height = 8, fps = 30),
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(
+                TimelineClip("a", "v", "s1", FrameRange(0.0, 3.0), FrameRange(0.0, 3.0), transform = transform),
+            ),
+        )
+
+    @Test
+    fun legacy_project_and_explicit_default_transform_export_byte_identically() {
+        // The visual-invariance proof for old projects: a clip WITHOUT the
+        // transform field (every pre-3.3 file) and the same clip with an
+        // explicit default transform (FILL, a newer build's unknown key kept)
+        // walk the SAME legacy rotate + fill seam and write the SAME bytes.
+        val explicitDefault = com.ritim.ritimcraw.data.timeline.ClipTransformWire.encode(
+            com.ritim.ritimcraw.data.timeline.ClipTransform.DEFAULT,
+            com.ritim.ritimcraw.data.project2.JsonValues.parse("""{"future":1}"""),
+        )
+        assertNotNull(explicitDefault)
+        val runs = listOf(null, explicitDefault).map { tr ->
+            val seamCalls = AtomicInteger()
+            val seam = RgbRotateScale { rgb, inW, inH, deg, outW, outH ->
+                seamCalls.incrementAndGet()
+                NativeRgbRotateScale.rotateScale(rgb, inW, inH, deg, outW, outH)
+            }
+            val writer = FakeWriter()
+            val e = exporter(NoiseSession(12, 6, 90), writer, rotateScale = seam)
+            val out = File(tmp.newFolder(), "t.mp4")
+            val result = runBlocking { e.export(timelineJob(projectWithTransform(tr)), out) }
+            assertEquals(State.DONE, result.state)
+            assertEquals(3, seamCalls.get()) // every clip frame through the legacy seam
+            writer.frames
+        }
+        assertEquals(runs[0].size, runs[1].size)
+        for (i in runs[0].indices) assertTrue("frame $i", runs[0][i].contentEquals(runs[1][i]))
+        // And the legacy bytes are exactly rotate(90) + aspectFill of the decode.
+        val decoded = kotlin.random.Random(10 * 1000 + 0).let { r -> ByteArray(12 * 6 * 3) { r.nextInt(256).toByte() } }
+        val up = RotationState.rotateRgb888(decoded, 12, 6, 90)
+        val legacy = RgbScale.aspectFill(up.rgb, up.width, up.height, 8, 8)
+        assertTrue(runs[0][0].contentEquals(YuvConverter.toI420(legacy, 8, 8)))
+    }
+
+    @Test
+    fun a_fit_transform_takes_the_canvas_compositor_with_black_bars() {
+        val fit = com.ritim.ritimcraw.data.timeline.ClipTransform(
+            mode = com.ritim.ritimcraw.data.timeline.ClipTransform.Mode.FIT,
+        )
+        val seamCalls = AtomicInteger()
+        val seam = RgbRotateScale { rgb, inW, inH, deg, outW, outH ->
+            seamCalls.incrementAndGet()
+            NativeRgbRotateScale.rotateScale(rgb, inW, inH, deg, outW, outH)
+        }
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        // 16x8 (2:1) source into an 8x8 canvas: FIT -> content rows 2..5, bars above/below.
+        val e = exporter(FakeSession(16, 8, 0, Triple(200, 200, 200)), writer, stageLog = lines::add, rotateScale = seam)
+        val out = File(tmp.root, "fit.mp4")
+        val result = runBlocking {
+            e.export(timelineJob(projectWithTransform(com.ritim.ritimcraw.data.timeline.ClipTransformWire.encode(fit))), out)
+        }
+        assertEquals(State.DONE, result.state)
+        assertEquals(0, seamCalls.get()) // never the legacy fill
+        assertTrue(lines.any { it.startsWith("timeline transform: clip=a fit") })
+        // The written frame is exactly the compositor's canvas, converted.
+        val src = ByteArray(16 * 8 * 3) { 200.toByte() }
+        val placement = com.ritim.ritimcraw.data.timeline.TransformMath.place(
+            fit,
+            com.ritim.ritimcraw.data.timeline.SourceFrame(
+                16, 8,
+                com.ritim.ritimcraw.data.timeline.SourceOrientation.IDENTITY,
+                com.ritim.ritimcraw.data.timeline.SourceOrientation.IDENTITY,
+            ),
+            8.0, 8.0,
+        )
+        val canvas = ByteArray(8 * 8 * 3)
+        com.ritim.ritimcraw.data.timeline.CanvasCompositor.composeRgb888(src, 16, 8, placement, canvas, 8, 8)
+        assertEquals(0, canvas[0].toInt()) // the top bar is black
+        assertEquals(200, canvas[(4 * 8 + 4) * 3].toInt() and 0xFF) // the picture
+        assertTrue(writer.frames[0].contentEquals(YuvConverter.toI420(canvas, 8, 8)))
+    }
+
+    @Test
+    fun render_graph_stages_run_once_per_decode_and_once_per_composed_frame() {
+        val clipStage = object : com.ritim.ritimcraw.data.timeline.RenderStage {
+            override val id = "clip"
+            override val isIdentity = false
+            var calls = 0
+            override fun apply(frame: com.ritim.ritimcraw.data.timeline.StageFrame) {
+                calls++
+            }
+        }
+        val compositeStage = object : com.ritim.ritimcraw.data.timeline.RenderStage {
+            override val id = "project"
+            override val isIdentity = false
+            var calls = 0
+            override fun apply(frame: com.ritim.ritimcraw.data.timeline.StageFrame) {
+                calls++
+                // In place: the whole canvas goes white.
+                java.util.Arrays.fill((frame as com.ritim.ritimcraw.data.timeline.StageFrame.Rgb888).rgb, 255.toByte())
+            }
+        }
+        val graph = com.ritim.ritimcraw.data.timeline.RenderGraph(
+            clipStages = { listOf(clipStage) },
+            compositeStages = listOf(compositeStage),
+        )
+        val session = FakeSession()
+        val writer = FakeWriter()
+        // Source at 15 fps on a 30 fps grid: every decoded frame repeats.
+        val e = exporter(
+            session, writer, renderGraph = graph,
+            fps = mapOf("s1" to 15.0, "s2" to 15.0),
+        )
+        val out = File(tmp.root, "graph.mp4")
+        val result = runBlocking { e.export(timelineJob(twoClipProject()), out) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(session.rendered.size, clipStage.calls) // once per DECODE
+        assertEquals(6, compositeStage.calls) // once per composed clip frame
+        assertTrue(session.rendered.size < 6) // the repeats reused the decode
+        val white = YuvConverter.toI420(ByteArray(4 * 4 * 3) { 255.toByte() }, 4, 4)
+        assertTrue(writer.frames[0].contentEquals(white))
+        assertFalse(writer.frames[3].contentEquals(white)) // a gap is not composed
+    }
+
+
+    // ---- WP 3.2: still clips ----
+
+    private fun stillProject(): TimelineProject =
+        TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(
+                TimelineClip("a", "v", "s1", FrameRange(0.0, 2.0), FrameRange(0.0, 2.0)),
+                com.ritim.ritimcraw.data.timeline.StillClips.newStill("p", "v", "img", 2.0, 3.0),
+                com.ritim.ritimcraw.data.timeline.StillClips.newStill("q", "v", "img", 5.0, 3.0),
+            ),
+        )
+
+    private fun imageSources(): Map<String, MediaSource> = mapOf(
+        "s1" to source("s1"),
+        "img" to source("img").copy(kind = SourceKind.IMAGE),
+    )
+
+    private fun solidRaster(value: Int, w: Int = 2, h: Int = 2) =
+        com.ritim.ritimcraw.data.timeline.StillRaster(ByteArray(w * h * 3) { value.toByte() }, w, h, 1)
+
+    @Test
+    fun still_entries_decode_once_per_source_and_open_no_video_session() {
+        val session = FakeSession()
+        val writer = FakeWriter()
+        val calls = ArrayList<Triple<String, Int, Int>>()
+        val raster = solidRaster(200)
+        val e = exporter(
+            session, writer, sources = imageSources(),
+            stillFor = { id, w, h -> calls += Triple(id, w, h); raster },
+        )
+        val result = runBlocking { e.export(timelineJob(stillProject()), File(tmp.root, "still.mp4")) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(8, writer.videoFrames)
+        // Two still entries of one source: ONE decode, at the export canvas.
+        assertEquals(listOf(Triple("img", 4, 4)), calls)
+        // Only the video clip's source was opened / rendered.
+        assertEquals(1, session.opened.get())
+        assertEquals(2, session.rendered.size)
+        // Every still frame is the composed image (FILL covers the canvas).
+        val expected = YuvConverter.toI420(ByteArray(4 * 4 * 3) { 200.toByte() }, 4, 4)
+        for (i in 2 until 8) assertTrue("frame $i", writer.frames[i].contentEquals(expected))
+        // The pts stay on the output grid.
+        assertEquals((0 until 8).map { it * 1_000_000L / 30 }, writer.sawPts)
+        // The cached decode was never written to.
+        assertTrue(raster.rgb.all { it == 200.toByte() })
+    }
+
+    @Test
+    fun still_render_graph_stages_run_once_per_entry_not_per_frame() {
+        val clipStage = object : com.ritim.ritimcraw.data.timeline.RenderStage {
+            override val id = "clip"
+            override val isIdentity = false
+            var calls = 0
+            override fun apply(frame: com.ritim.ritimcraw.data.timeline.StageFrame) {
+                calls++
+                java.util.Arrays.fill((frame as com.ritim.ritimcraw.data.timeline.StageFrame.Rgb888).rgb, 10.toByte())
+            }
+        }
+        val compositeStage = object : com.ritim.ritimcraw.data.timeline.RenderStage {
+            override val id = "project"
+            override val isIdentity = false
+            var calls = 0
+            override fun apply(frame: com.ritim.ritimcraw.data.timeline.StageFrame) {
+                calls++
+            }
+        }
+        val graph = com.ritim.ritimcraw.data.timeline.RenderGraph(
+            clipStages = { id -> if (id == "a") emptyList() else listOf(clipStage) },
+            compositeStages = listOf(compositeStage),
+        )
+        val raster = solidRaster(200)
+        val writer = FakeWriter()
+        val e = exporter(
+            FakeSession(), writer, sources = imageSources(), renderGraph = graph,
+            stillFor = { _, _, _ -> raster },
+        )
+        runBlocking { e.export(timelineJob(stillProject()), File(tmp.root, "still-graph.mp4")) }
+        assertEquals(2, clipStage.calls) // once per still ENTRY (2), never per frame (6)
+        assertEquals(2 + 2, compositeStage.calls) // 2 video frames + once per still entry
+        // POST_CLIP ran on a copy: the cached decode is clean, the output carries the stage.
+        assertTrue(raster.rgb.all { it == 200.toByte() })
+        assertTrue(writer.frames[2].contentEquals(YuvConverter.toI420(ByteArray(4 * 4 * 3) { 10.toByte() }, 4, 4)))
+    }
+
+    @Test
+    fun an_undecodable_still_renders_black_and_says_so() {
+        val writer = FakeWriter()
+        val lines = ArrayList<String>()
+        var calls = 0
+        val e = exporter(
+            FakeSession(), writer, sources = imageSources(), stageLog = lines::add,
+            stillFor = { _, _, _ -> calls++; null },
+        )
+        val result = runBlocking { e.export(timelineJob(stillProject()), File(tmp.root, "still-black.mp4")) }
+        assertEquals(State.DONE, result.state)
+        assertEquals(1, calls) // the failure is remembered for the run
+        val black = TimelineMp4Exporter.blackI420(4, 4)
+        for (i in 2 until 8) assertTrue(writer.frames[i].contentEquals(black))
+        assertTrue(lines.any { it.contains("timeline still") && it.contains("could not be decoded") })
+    }
+
+    @Test
+    fun a_still_honours_its_transform_and_exif_through_the_compositor() {
+        // A 4x2 upright raster (EXIF 6 already applied) placed FIT on a 4x4 canvas:
+        // letterboxed — black bars top and bottom, the picture in the middle rows.
+        val raster = com.ritim.ritimcraw.data.timeline.StillRaster(ByteArray(4 * 2 * 3) { 200.toByte() }, 4, 2, 6)
+        val fit = com.ritim.ritimcraw.data.timeline.ClipTransform.DEFAULT.copy(
+            mode = com.ritim.ritimcraw.data.timeline.ClipTransform.Mode.FIT,
+        )
+        val clip = com.ritim.ritimcraw.data.timeline.StillClips.newStill("p", "v", "img", 0.0, 2.0)
+            .copy(transform = com.ritim.ritimcraw.data.timeline.ClipTransformWire.encode(fit, null))
+        val project = TimelineProject(
+            output = TimelineOutput(width = 4, height = 4, fps = 30),
+            tracks = listOf(TimelineTrack("v", TrackKind.VIDEO, 0)),
+            clips = listOf(clip),
+        )
+        val writer = FakeWriter()
+        val e = exporter(FakeSession(), writer, sources = imageSources(), stillFor = { _, _, _ -> raster })
+        runBlocking { e.export(timelineJob(project), File(tmp.root, "still-fit.mp4")) }
+        val placement = com.ritim.ritimcraw.data.timeline.TransformMath.place(fit, raster.sourceFrame, 4.0, 4.0)
+        assertEquals(com.ritim.ritimcraw.data.timeline.SourceOrientation.IDENTITY, placement.remaining)
+        val canvas = ByteArray(4 * 4 * 3)
+        com.ritim.ritimcraw.data.timeline.CanvasCompositor.composeRgb888(raster.rgb, 4, 2, placement, canvas, 4, 4)
+        assertEquals(0, canvas[0].toInt()) // the top bar is black
+        assertEquals(200, canvas[(1 * 4 + 1) * 3].toInt() and 0xFF)
+        assertTrue(writer.frames[0].contentEquals(YuvConverter.toI420(canvas, 4, 4)))
+        assertTrue(writer.frames[1].contentEquals(writer.frames[0]))
     }
 }

@@ -1,7 +1,15 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import com.ritim.ritimcraw.data.project2.AspectChoice
+import com.ritim.ritimcraw.data.project2.DeliveryProfile
+import com.ritim.ritimcraw.data.project2.FrameOrientation
+import com.ritim.ritimcraw.data.project2.ProjectFormat
+import com.ritim.ritimcraw.data.project2.ProjectFormats
+import com.ritim.ritimcraw.data.project2.ResolutionTier
+import com.ritim.ritimcraw.data.timeline.FrameRate
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineOutput
+import com.ritim.ritimcraw.data.timeline.TimelineOutputFields
 import com.ritim.ritimcraw.data.timeline.TimelineProject
 import com.ritim.ritimcraw.export.TargetFps
 
@@ -24,6 +32,14 @@ import com.ritim.ritimcraw.export.TargetFps
  * FPS is the one dangerous field (it re-interprets every frame number of
  * the project grid), so a change is a [TimelineEdit.Retime] — the
  * duration-preserving re-sampling — never a bare field copy.
+ *
+ * WP 2.5 (docs/CREATE_PROJECT.md §7): the sheet also edits aspect, tier,
+ * the exact (rational) rate, delivery, background and image duration
+ * through the WP 2.4 pickers. Every choice is still ONE history edit: a
+ * rate is [TimelineEdit.RetimeTo] (seconds preserved), everything else a
+ * [TimelineEdit.SetOutput]. A frame change needs no clip edit: FIT/FILL
+ * placements are recomputed from the canvas at every render and CUSTOM is
+ * canvas-normalised (docs/CLIP_TRANSFORM.md, WP 3.3 rule).
  */
 object TimelineSettingsModel {
 
@@ -59,7 +75,27 @@ object TimelineSettingsModel {
         data class Resolution(val preset: ResolutionPreset) : Change
         data class Orient(val orientation: Orientation) : Change
         data class Fps(val fps: Int) : Change
+
+        /** WP 2.5: an aspect chip (null = Custom: the current size is kept). */
+        data class Aspect(val choice: AspectChoice?) : Change
+
+        /** WP 2.5: a resolution tier (short side) of the current aspect. */
+        data class Tier(val tier: ResolutionTier) : Change
+
+        /** WP 2.5: an exact rate (23.976 / 29.97 / 59.94 included). */
+        data class Rate(val rate: FrameRate) : Change
+        data class Delivery(val profile: DeliveryProfile) : Change
+
+        /** 0xRRGGBB. */
+        data class Background(val rgb: Int) : Change
+        data class StillSeconds(val seconds: Int) : Change
     }
+
+    /** The WP 2.4 format the output describes (the pickers' current value). */
+    fun formatOf(output: TimelineOutput): ProjectFormat = ProjectFormats.fromOutput(output)
+
+    /** Only the SIZE of [f] lands on [out] (colour fields, rate, extras untouched). */
+    private fun sized(out: TimelineOutput, f: ProjectFormat): TimelineOutput = out.copy(width = f.width, height = f.height)
 
     /**
      * The export menu's integer frame-rate ladder (its TargetFps enum,
@@ -119,8 +155,37 @@ object TimelineSettingsModel {
             is Change.Orient -> withOrientation(out, change.orientation).takeIf { it != out }
                 ?.let { TimelineEdit.SetOutput(it) }
             is Change.Fps -> if (change.fps > 0 && change.fps != out.fps) TimelineEdit.Retime(change.fps) else null
+            is Change.Aspect -> {
+                val choice = change.choice ?: return null // Custom keeps the current size
+                val f = formatOf(out)
+                val o = if (choice.shape == com.ritim.ritimcraw.data.project2.AspectShape.SQUARE_1_1) FrameOrientation.LANDSCAPE else choice.orientation
+                sized(out, f.copy(shape = choice.shape, orientation = o)).takeIf { it != out }?.let { TimelineEdit.SetOutput(it) }
+            }
+            is Change.Tier -> {
+                val f = formatOf(out)
+                if (f.isCustom) null else sized(out, f.copy(tier = change.tier)).takeIf { it != out }?.let { TimelineEdit.SetOutput(it) }
+            }
+            is Change.Rate -> if (change.rate != out.rate) TimelineEdit.RetimeTo(change.rate) else null
+            is Change.Delivery -> out.copy(
+                colorSpace = change.profile.colorSpace,
+                transfer = change.profile.transfer,
+                hdr = change.profile.hdr,
+            ).takeIf { DeliveryProfile.of(out) != change.profile }?.let { TimelineEdit.SetOutput(it) }
+            is Change.Background -> TimelineOutputFields.withBackground(out, change.rgb and 0xFFFFFF)
+                .takeIf { TimelineOutputFields.backgroundRgb(out) != (change.rgb and 0xFFFFFF) }
+                ?.let { TimelineEdit.SetOutput(it) }
+            is Change.StillSeconds -> {
+                val us = (change.seconds * 1_000_000L)
+                    .coerceIn(TimelineOutputFields.MIN_STILL_DURATION_US, TimelineOutputFields.MAX_STILL_DURATION_US)
+                if (change.seconds <= 0 || TimelineOutputFields.stillDurationUs(out) == us) null
+                else TimelineEdit.SetOutput(TimelineOutputFields.withStillDuration(out, us))
+            }
         }
     }
+
+    /** WP 3.0: [rescalePlayhead] across an exact-rate change (keeps the playhead's time in seconds). */
+    fun rescalePlayhead(frame: Double, old: FrameRate, new: FrameRate): Double =
+        if (old == new) frame else kotlin.math.floor(new.secondsToFrame(old.frameToSeconds(frame)) + 0.5)
 
     /**
      * The playhead is a frame number on the project grid, so a retime

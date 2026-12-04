@@ -5,6 +5,8 @@ import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.LutInterpK
 import com.ritim.ritimcraw.data.ProjectJson
 import com.ritim.ritimcraw.data.RawLevels
+import com.ritim.ritimcraw.data.project2.JsonValue
+import com.ritim.ritimcraw.data.project2.JsonValues
 
 /**
  * One float as the wire writes it (the v1 renderer's own rule).
@@ -114,6 +116,45 @@ data class NodeCurveV2(
 }
 
 /**
+ * WP 5.8 (docs/HSL_CURVES_SCOPES.md): one HSL curve — Hue vs Hue, Hue vs Sat,
+ * Hue vs Lum or Lum vs Sat (core's rawedit::HslCurve). Control points (x, y)
+ * in 0..1; y = 0.5 is the neutral line, so the EMPTY default and a curve whose
+ * points all sit at 0.5 are both the identity. Hue axes are circular. The
+ * wire writes the key ONLY when the curve has points (omit-when-default), so
+ * every pre-5.8 record stays byte-identical and parses with neutral curves.
+ */
+data class HslCurveV2(
+    val points: List<Pair<Float, Float>> = emptyList(),
+) {
+    fun isNeutral(): Boolean = points.all { it.second == NEUTRAL_Y }
+
+    companion object {
+        const val NEUTRAL_Y = 0.5f
+
+        internal fun parse(v: Any?): HslCurveV2 {
+            val arr = v as? List<*> ?: return HslCurveV2()
+            val pts = ArrayList<Pair<Float, Float>>(arr.size)
+            for (p in arr) {
+                val pair = p as? List<*> ?: continue
+                if (pair.size != 2) continue
+                val x = (pair[0] as? Double)?.toFloat() ?: continue
+                val y = (pair[1] as? Double)?.toFloat() ?: continue
+                pts.add(x to y)
+            }
+            return HslCurveV2(pts)
+        }
+    }
+}
+
+/** WP 5.8: the four HSL curve kinds, in core's rawedit::HslCurveKind order (wire mask bits 16 << ordinal). */
+enum class HslCurveKind(val wireKey: String, val periodic: Boolean) {
+    HUE_HUE("hueHue", true),
+    HUE_SAT("hueSat", true),
+    HUE_LUM("hueLum", true),
+    LUM_SAT("lumSat", false),
+}
+
+/**
  * One N1 node (plan §3.3; the knob set rawedit::GradeNode carries —
  * primaries, log wheels, curves, node LUT, mix/enable). Neutral defaults are
  * the identity: [NodeParcel.compileNode] turns a default node into exactly
@@ -156,7 +197,28 @@ data class GradeNodeV2(
      * version does not change (owner decision 2026-11-24).
      */
     val name: String? = null,
-)
+    /** WP 5.8: the HSL curves (empty = neutral; written only when they have points). */
+    val hueHue: HslCurveV2 = HslCurveV2(),
+    val hueSat: HslCurveV2 = HslCurveV2(),
+    val hueLum: HslCurveV2 = HslCurveV2(),
+    val lumSat: HslCurveV2 = HslCurveV2(),
+) {
+    fun hsl(kind: HslCurveKind): HslCurveV2 = when (kind) {
+        HslCurveKind.HUE_HUE -> hueHue
+        HslCurveKind.HUE_SAT -> hueSat
+        HslCurveKind.HUE_LUM -> hueLum
+        HslCurveKind.LUM_SAT -> lumSat
+    }
+
+    fun withHsl(kind: HslCurveKind, curve: HslCurveV2): GradeNodeV2 = when (kind) {
+        HslCurveKind.HUE_HUE -> copy(hueHue = curve)
+        HslCurveKind.HUE_SAT -> copy(hueSat = curve)
+        HslCurveKind.HUE_LUM -> copy(hueLum = curve)
+        HslCurveKind.LUM_SAT -> copy(lumSat = curve)
+    }
+
+    fun hasHsl(): Boolean = !(hueHue.isNeutral() && hueSat.isNeutral() && hueLum.isNeutral() && lumSat.isNeutral())
+}
 
 /**
  * The output transform (plan §3.1 `output`): legacy = v1's exact tonemap+LUT
@@ -302,6 +364,8 @@ data class ClipGradeV2(
     val nodes: List<GradeNodeV2> = emptyList(),
     val output: OutputTransformV2 = OutputTransformV2(),
     val transform: TransformV2 = TransformV2(),
+    /** WP 6.5: selected DCP camera profile (`{ id, look, tone, exposureOffset }`), lossless JsonValue; null = Embedded (camera), omit-when-null. */
+    val inputProfile: JsonValue? = null,
 ) {
     companion object {
         /** The schema-2 marker (the record-level `v2` key; the file's own top-level version is ProjectMigrations.CURRENT_VERSION). */
@@ -320,6 +384,7 @@ data class ClipGradeV2(
             nodes = parseNodes(m["nodes"]),
             output = OutputTransformV2.parse(m["output"] as? Map<*, *> ?: emptyMap<String, Any?>()),
             transform = TransformV2.parse(m["transform"]),
+            inputProfile = InputProfileWire.fromAny(m["inputProfile"]),
         )
 
         private fun parseNodes(v: Any?): List<GradeNodeV2> {
@@ -353,6 +418,10 @@ data class ClipGradeV2(
                         lutId = m["lutId"] as? String,
                         lutMix = (m["lutMix"] as? Double)?.toFloat() ?: 1.0f,
                         name = NodeListOps.normalizeName(m["name"] as? String),
+                        hueHue = HslCurveV2.parse(m["hueHue"]),
+                        hueSat = HslCurveV2.parse(m["hueSat"]),
+                        hueLum = HslCurveV2.parse(m["hueLum"]),
+                        lumSat = HslCurveV2.parse(m["lumSat"]),
                     ),
                 )
             }
@@ -658,6 +727,9 @@ object GradeV2Fiber {
                 .append('}')
         }
         sb.append('}')
+        if (g.inputProfile != null && g.inputProfile != JsonValue.Null) {
+            sb.append(",\"inputProfile\":").append(JsonValues.renderCompact(g.inputProfile))
+        }
         sb.append('}')
         return sb.toString()
     }
@@ -683,6 +755,13 @@ object GradeV2Fiber {
         NodeCurveV2.render(sb, n.curveG)
         sb.append(",\"curveB\":")
         NodeCurveV2.render(sb, n.curveB)
+        // WP 5.8: omit-when-empty, so pre-5.8 nodes keep their exact bytes.
+        for (kind in HslCurveKind.entries) {
+            val c = n.hsl(kind)
+            if (c.points.isEmpty()) continue
+            sb.append(",\"").append(kind.wireKey).append("\":")
+            NodeCurveV2.render(sb, NodeCurveV2(c.points))
+        }
         renderWheel(sb, "logShadow", n.logShadow, first = false)
         renderWheel(sb, "logMid", n.logMid, first = false)
         renderWheel(sb, "logHi", n.logHi, first = false)
@@ -802,6 +881,7 @@ fun ClipGradeV2.toGradeKLenient(): GradeK {
         rawLevelsClipG = develop.rawLevels?.clipG ?: -1f,
         rawLevelsClipB = develop.rawLevels?.clipB ?: -1f,
         highlightKneeRef = develop.highlightKneeRef,
+        inputProfile = InputProfileWire.decode(inputProfile),
     )
 }
 
@@ -888,4 +968,5 @@ fun GradeK.toClipGradeV2(): ClipGradeV2 = ClipGradeV2(
             null
         },
     ),
+    inputProfile = InputProfileWire.encode(inputProfile),
 )

@@ -2,6 +2,8 @@ package com.ritim.ritimcraw.data
 
 import com.ritim.ritimcraw.data.grade2.ClipGradeV2
 import com.ritim.ritimcraw.data.grade2.GradeV2Fiber
+import com.ritim.ritimcraw.data.grade2.InputProfileSpec
+import com.ritim.ritimcraw.data.grade2.InputProfileWire
 import com.ritim.ritimcraw.data.grade2.toClipGradeV2
 import com.ritim.ritimcraw.data.grade2.toGradeK
 import com.ritim.ritimcraw.data.grade2.toGradeKLenient
@@ -231,7 +233,17 @@ data class GradeK(
      * HighlightKneeStore). 0 = unmeasured = the legacy fixed knee 0.18. Written only when > 0.
      */
     val highlightKneeRef: Float = 0f,
+    /** WP 6.5: selected DCP camera profile, or null = Embedded (camera), byte-identical. */
+    val inputProfile: InputProfileSpec? = null,
 ) {
+    /** Native DcpRegistry handle for [inputProfile], or 0 when Embedded (camera) / unresolvable. */
+    val dcpHandle: Int
+        get() = inputProfile?.let { com.ritim.ritimcraw.engine.DcpProfileHandles.handleFor(it.id) } ?: 0
+
+    /** Bitmask of DCP options (bit 0 look, bit 1 tone, bit 2 exposureOffset); 0 when [inputProfile] is null. */
+    val dcpFlags: Int
+        get() = inputProfile?.flags() ?: 0
+
     companion object {
         const val SCHEMA_VERSION = 1
 
@@ -345,6 +357,8 @@ class GradeStore(private val file: File) {
                     // erase it — the same preservation rawLevels gets.
                     exposureKeys = old.develop.exposureKeys,
                 ),
+                // WP 6.5: preserve any unknown keys inside inputProfile (lossless JsonValue).
+                inputProfile = InputProfileWire.encode(grade.inputProfile, previous = old.inputProfile),
             )
             put(sourceId, merged)
         }
@@ -473,6 +487,39 @@ class GradeStore(private val file: File) {
                 ?.let { it as? Map<String, Any?> }
                 ?.get(sourceId) as? Map<String, Any?>
             m?.let { com.ritim.ritimcraw.data.grade2.ClipGradeV2.parse(it) }
+        }
+    }
+
+    /**
+     * WP 5.1 (plan D14): the source's library grade as the FULL v2 value a timeline clip snapshot copies — the
+     * same grade the library export renders ([get] for the flat fields, [getV2] for the node chain / output /
+     * exposure lane). A record that is not a v2 record (a v1 flat record, or none) resolves through [get]'s
+     * GradeK and its v2 twin, so a source without a record is the neutral grade. A v2 record whose output mode
+     * this build cannot name is flagged [com.ritim.ritimcraw.data.grade2.LibraryGrade.legacyRenderer]
+     * (docs/CLIP_GRADE_SNAPSHOT.md §Legacy renderer).
+     */
+    fun libraryGrade(sourceId: String): com.ritim.ritimcraw.data.grade2.LibraryGrade {
+        return synchronized(lock) {
+            load()
+            val raw = if (rejectedNewerVersion != null) null else {
+                @Suppress("UNCHECKED_CAST")
+                loadRoot()?.get("grades")
+                    ?.let { it as? Map<String, Any?> }
+                    ?.get(sourceId) as? Map<String, Any?>
+            }
+            if (raw != null && raw["v2"] is Double) {
+                val mode = (raw["output"] as? Map<*, *>)?.get("mode")
+                val known = mode == null ||
+                    mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_LEGACY ||
+                    mode == com.ritim.ritimcraw.data.grade2.OutputTransformV2.MODE_OPENDRT
+                com.ritim.ritimcraw.data.grade2.LibraryGrade(
+                    grade = com.ritim.ritimcraw.data.grade2.ClipGradeV2.parse(raw),
+                    legacyRenderer = if (known) null
+                    else com.ritim.ritimcraw.data.grade2.ClipGradeSnapshot.LEGACY_RENDERER_FLAT_GRADEK,
+                )
+            } else {
+                com.ritim.ritimcraw.data.grade2.LibraryGrade(get(sourceId).toClipGradeV2())
+            }
         }
     }
 
@@ -829,19 +876,7 @@ class GradeStore(private val file: File) {
          */
         internal fun trimFloat(v: Float): String = if (v.isFinite()) v.toString() else "0"
 
-        private fun quote(s: String): String {
-            val sb = StringBuilder(s.length + 2)
-            sb.append('"')
-            for (c in s) {
-                when (c) {
-                    '"' -> sb.append("\\\"")
-                    '\\' -> sb.append("\\\\")
-                    else -> sb.append(c)
-                }
-            }
-            sb.append('"')
-            return sb.toString()
-        }
+        private fun quote(s: String): String = JsonWire.quote(s)
 
         // ---- reader ----
         /**

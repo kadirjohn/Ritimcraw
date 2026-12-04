@@ -372,6 +372,47 @@ object PreviewMetrics {
                         "(${NativeSource.previewLastError() ?: "no detail"})"
                 }
             }
+
+            // Leg 4e (feature-expansion WP 1.2): the layered compositor's
+            // parity — CompositorParity drives the native TimelineCompositor
+            // and its CPU twin on one fixed 48x32 scene (no clip involved).
+            // Appended after every existing line (append-only block); needs
+            // RGBA32F accumulation, so the floatFbo gate applies.
+            if (!probe.contextOk || !probe.floatFboOk) {
+                lines += GpuParityRules.skippedCompositorLine(
+                    if (!probe.contextOk) "no gles context" else "no EXT_color_buffer_float",
+                )
+            } else {
+                val (comp, detail) = CompositorParity.run()
+                lines += GpuParityRules.compositorParityLine(comp)
+                lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(comp, detail))
+            }
+
+            // Leg 4f (feature-expansion WP 6.4): the DCP develop parity — the
+            // GPU chain's DCP_BLOCK vs developCpu with a profile, on one fixed
+            // synthetic frame + profile (no clip involved). Append-only; the
+            // develop chain's RGBA32F intermediates need the floatFbo gate.
+            if (!probe.contextOk || !probe.floatFboOk) {
+                lines += GpuParityRules.skippedDcpLine(
+                    if (!probe.contextOk) "no gles context" else "no EXT_color_buffer_float",
+                )
+            } else {
+                val (dcp, detail) = DcpParity.run()
+                lines += GpuParityRules.dcpParityLine(dcp)
+                lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(dcp, detail))
+            }
+
+            // Leg 4g (feature-expansion WP 2.2): the transition catalog's
+            // parity (MIX / MASK / MOTION types vs TransitionRef). Same gate.
+            if (!probe.contextOk || !probe.floatFboOk) {
+                lines += GpuParityRules.skippedTransitionLine(
+                    if (!probe.contextOk) "no gles context" else "no EXT_color_buffer_float",
+                )
+            } else {
+                val (tr, detail) = CompositorParity.runTransitions()
+                lines += GpuParityRules.transitionParityLine(tr)
+                lines += GpuParityRules.verdictLine(GpuParityRules.runtimeVerdict(tr, detail))
+            }
         } catch (e: IllegalStateException) {
             lines += "probe: native unavailable (${e.message})"
         } finally {

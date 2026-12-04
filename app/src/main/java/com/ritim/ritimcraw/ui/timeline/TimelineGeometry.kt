@@ -1,5 +1,6 @@
 package com.ritim.ritimcraw.ui.timeline
 
+import com.ritim.ritimcraw.data.timeline.StillClips
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineEdit
 import com.ritim.ritimcraw.data.timeline.TimelineOps
@@ -135,6 +136,9 @@ object TimelineGeometry {
         edge: TrimEdge,
         deltaFrames: Double,
     ): Double? {
+        // WP 3.2: a still has no source-duration limit — its edges EXTEND as
+        // well as trim (the model clamps to 0 / the neighbours).
+        if (StillClips.isFreeLength(clip)) return StillClips.trimDragPosition(clip, edge, deltaFrames)
         val range = clip.sourceRange
         // coerceIn throws when its window is empty (min > max) — the
         // sub-2-frame clip is checked BEFORE the call.
@@ -164,9 +168,13 @@ object TimelineGeometry {
     fun moveEdit(
         clip: TimelineClip,
         newTimelineStart: Double,
-    ): TimelineEdit? =
-        if (newTimelineStart == clip.timelineRange.start) null
-        else TimelineEdit.MoveClip(clip.id, newTimelineStart)
+        /** WP 3.2: the drop track (null or the clip's own = same track). */
+        newTrackId: String? = null,
+    ): TimelineEdit? {
+        val track = newTrackId?.takeIf { it != clip.trackId }
+        return if (newTimelineStart == clip.timelineRange.start && track == null) null
+        else TimelineEdit.MoveClip(clip.id, newTimelineStart, track)
+    }
 
     /**
      * The edit a trim drag commits (TL-04) — or null when there is
@@ -310,6 +318,30 @@ object TimelineGeometry {
 
     fun addDuration(sourceFrameCount: Int): Double =
         if (sourceFrameCount > 0) sourceFrameCount.toDouble() else UNKNOWN_DURATION_FRAMES
+
+    /**
+     * WP 3.0: a NEW video clip's length on the PROJECT grid, through SECONDS —
+     * the source's frames last frameCount / sourceFps s, which is
+     * round(seconds * projectRate) project frames (at least 1). This is what
+     * the export's source mapping (pos * sourceFps / projectRate) needs to
+     * reach the source's last frame: a 30 fps source in a 60 fps project gets
+     * twice its frame count, not its frame count (the WP 2.4 bug). The rate is
+     * the measured fps, else derived from [durationUs] (last - first pts:
+     * (n - 1) intervals); neither known -> the old frame-count rule.
+     */
+    fun addDuration(
+        sourceFrameCount: Int,
+        sourceFps: Double?,
+        durationUs: Long,
+        projectRate: com.ritim.ritimcraw.data.timeline.FrameRate,
+    ): Double {
+        if (sourceFrameCount <= 0) return UNKNOWN_DURATION_FRAMES
+        val fps = sourceFps?.takeIf { it.isFinite() && it > 0.0 }
+            ?: if (sourceFrameCount > 1 && durationUs > 0L) (sourceFrameCount - 1) * 1_000_000.0 / durationUs else null
+        if (fps == null) return sourceFrameCount.toDouble()
+        val frames = Math.rint(projectRate.secondsToFrame(sourceFrameCount / fps))
+        return maxOf(1.0, frames)
+    }
 
     /**
      * The ruler's tick plan (TL-17): major ticks every [majorStepFrames]

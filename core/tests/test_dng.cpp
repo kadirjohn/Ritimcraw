@@ -11,6 +11,7 @@
 
 #include <rawedit/DngWriter.h>
 #include <rawedit/Source.h>
+#include <rawedit/Stack.h>
 
 #include <cstdio>
 #include <cstring>
@@ -56,7 +57,7 @@ std::map<uint16_t, Tag> parseIfd(const std::vector<uint8_t>& b) {
     const uint32_t ifdOff = rd32(b, 4);
     const uint16_t n = rd16(b, ifdOff);
 
-    static const size_t kSizes[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8};
+    static const size_t kSizes[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8};
     std::map<uint16_t, Tag> tags;
     for (uint16_t i = 0; i < n; ++i) {
         const size_t e = ifdOff + 2 + static_cast<size_t>(i) * 12;
@@ -64,7 +65,7 @@ std::map<uint16_t, Tag> parseIfd(const std::vector<uint8_t>& b) {
         Tag t;
         t.type = rd16(b, e + 2);
         t.count = rd32(b, e + 4);
-        const size_t len = t.count * kSizes[t.type < 11 ? t.type : 0];
+        const size_t len = t.count * kSizes[t.type < 13 ? t.type : 0];
         if (len <= 4) {
             t.value.assign(b.begin() + e + 8, b.begin() + e + 8 + len);
         } else {
@@ -566,7 +567,7 @@ double tagRational(const std::map<uint16_t, Tag>& tags, uint16_t tag, size_t i =
 // Every external value offset in the IFD must be even (TIFF word rule)
 // and the tags strictly ascending.
 void checkIfdShape(const std::vector<uint8_t>& b) {
-    static const size_t kSizes[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8};
+    static const size_t kSizes[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8};
     const uint32_t ifdOff = rd32(b, 4);
     const uint16_t n = rd16(b, ifdOff);
     int prev = -1;
@@ -576,7 +577,7 @@ void checkIfdShape(const std::vector<uint8_t>& b) {
         CHECK(static_cast<int>(tag) > prev);
         prev = tag;
         const uint16_t type = rd16(b, e + 2);
-        const size_t len = rd32(b, e + 4) * kSizes[type < 11 ? type : 0];
+        const size_t len = rd32(b, e + 4) * kSizes[type < 13 ? type : 0];
         // The pre-existing linear payload (BlackLevel after the odd-length
         // description) is grandfathered; the NEW tags must be even.
         const bool newTag = tag == 271 || tag == 272 || tag == 306 ||
@@ -721,4 +722,82 @@ TEST_CASE("dng_rotated_orientation_values_both_arms") {
     }
     std::remove("/tmp/rawedit-x-o1.dng");
     std::remove("/tmp/rawedit-x-o2.dng");
+}
+
+// ---- WP 10.3: the stacked-frame DNG tag set ----
+TEST_CASE("stack_dng_tag_set") {
+    const char* path = "/tmp/rawedit-stack.dng";
+    StackResult r;
+    r.w = 64;
+    r.h = 48;
+    r.cfa.resize(64 * 48);
+    for (size_t i = 0; i < r.cfa.size(); ++i)
+        r.cfa[i] = static_cast<uint16_t>((i * 37) % 65536);
+    r.info = extraFrame(90);
+    r.info.cfa = CfaPattern::GRBG;
+    r.info.dynamicBlack[0] = 60; // reference's own levels must NOT leak
+    r.info.dynamicWhite = 1000;
+    r.meta = extraRawMeta();
+    const float cm[9] = {0.9f, -0.2f, 0.1f, -0.3f, 1.2f, 0.1f, 0.0f, 0.2f, 0.7f};
+    for (int i = 0; i < 9; ++i) r.meta.colorMatrix[i] = cm[i];
+    r.meta.asShotNeutral[0] = 0.5f;
+    r.meta.asShotNeutral[2] = 0.6f;
+    r.noise.valid = true;
+    const float ns[4] = {1e-4f, 2e-4f, 3e-4f, 4e-4f}; // GRBG slots: G R B G
+    for (int s = 0; s < 4; ++s) {
+        r.noise.s[s] = ns[s];
+        r.noise.o[s] = ns[s] * 0.01f;
+    }
+    r.stats.used = 7;
+    r.stats.rejected = 1;
+
+    DngExtraMeta extra = fullExtra();
+    REQUIRE(writeStackDng(path, r, extra).isOk());
+    const std::vector<uint8_t> b = readFile(path);
+    const auto tags = parseIfd(b);
+    checkIfdShape(b);
+
+    // 16-bit CFA, merged levels.
+    CHECK(tagShort(tags, 258) == 16);
+    CHECK(tagShort(tags, 262) == 32803);
+    const Tag black = get(tags, 50714);
+    REQUIRE(black.count == 4);
+    for (int i = 0; i < 4; ++i) CHECK(rd16(black.value, i * 2) == 0);
+    CHECK(tagLong(tags, 50717) == 65535u);
+    // CFAPattern follows the reference (GRBG = 1 0 2 1).
+    const Tag pat = get(tags, 33422);
+    CHECK(pat.value == std::vector<uint8_t>({1, 0, 2, 1}));
+    // ImageDescription names the window and the used count.
+    CHECK(tagAscii(tags, 270) == "Ritimcraw stack: 8 frames (7 used)");
+    // NoiseProfile: DOUBLE x 6 = (S, O) for R, G, B.
+    const Tag np = get(tags, 51041);
+    REQUIRE(np.type == 12);
+    REQUIRE(np.count == 6);
+    double v[6];
+    std::memcpy(v, np.value.data(), sizeof(v));
+    CHECK(v[0] == doctest::Approx(2e-4));             // R = slot 1
+    CHECK(v[1] == doctest::Approx(2e-6));
+    CHECK(v[2] == doctest::Approx((1e-4 + 4e-4) / 2)); // G = slots 0, 3
+    CHECK(v[4] == doctest::Approx(3e-4));             // B = slot 2
+    // Colour, white balance, orientation, active area preserved.
+    CHECK(tagRational(tags, 50721, 0) == doctest::Approx(0.9));
+    CHECK(tagRational(tags, 50721, 4) == doctest::Approx(1.2));
+    CHECK(tagRational(tags, 50728, 0) == doctest::Approx(0.5));
+    CHECK(tagRational(tags, 50728, 2) == doctest::Approx(0.6));
+    CHECK(tagShort(tags, 274) == 6);
+    const Tag aa = get(tags, 50829);
+    CHECK(rd32(aa.value, 8) == 48u);
+    CHECK(rd32(aa.value, 12) == 64u);
+    // Camera identity and the rest of the provenance set preserved.
+    checkFullExtraTags(tags);
+    // Pixels are the merged CFA verbatim.
+    const uint32_t stripOff = tagLong(tags, 273);
+    REQUIRE(stripOff + 64u * 48u * 2u == b.size());
+    CHECK(std::memcmp(b.data() + stripOff, r.cfa.data(), r.cfa.size() * 2) == 0);
+
+    // No profile on the reference -> no NoiseProfile tag (never invented).
+    r.noise.valid = false;
+    REQUIRE(writeStackDng(path, r, extra).isOk());
+    CHECK(parseIfd(readFile(path)).count(51041) == 0);
+    std::remove(path);
 }

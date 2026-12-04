@@ -2,7 +2,9 @@ package com.ritim.ritimcraw.engine
 
 import com.ritim.ritimcraw.data.GradeK
 import com.ritim.ritimcraw.data.MediaSource
+import com.ritim.ritimcraw.data.ImageOrientation
 import com.ritim.ritimcraw.data.RotationState
+import com.ritim.ritimcraw.data.SourceKind
 import com.ritim.ritimcraw.data.ThumbnailRules
 import com.ritim.ritimcraw.data.ThumbnailStore
 import com.ritim.ritimcraw.export.ExportEngine
@@ -109,6 +111,8 @@ class ClipThumbnails(
     private val jpegWriter: JpegWriter = BitmapJpegWriter(),
     private val iconExtractor: IconExtractor = BitmapIconExtractor(pngWriter),
     private val scaledFrames: ScaledFrameGrabber = RetrieverFrameGrabber,
+    private val images: ImageThumbnailDecoder = BitmapImageThumbnailDecoder,
+    private val io: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
 ) {
 
     /**
@@ -131,10 +135,43 @@ class ClipThumbnails(
      */
     suspend fun generate(clip: PendingClip) {
         if (!ThumbnailRules.needsThumbnail(clip.media, store.has(clip.media.id))) return
-        when (clip.path) {
-            SourcePath.MCRAW -> generateMcraw(clip)
-            SourcePath.ENCODED -> generateEncoded(clip)
+        // WP 2.2: the KIND routes first — only video kinds may reach the
+        // video engines ([clip.path] is the video decision and is
+        // meaningless for the other kinds).
+        when (clip.media.kind) {
+            SourceKind.MCRAW, SourceKind.ENCODED -> when (clip.path) {
+                SourcePath.MCRAW -> generateMcraw(clip)
+                SourcePath.ENCODED -> generateEncoded(clip)
+            }
+            // WP 7.6: a DNG sequence develops its first frame through the
+            // RAW path (its index fd opens the sequence natively).
+            SourceKind.DNG_SEQUENCE -> generateMcraw(clip)
+            SourceKind.IMAGE -> generateImage(clip)
+            // Audio shows a glyph (a real waveform is WP 4.5's); an unknown
+            // kind is never opened.
+            SourceKind.AUDIO, SourceKind.UNKNOWN -> Unit
         }
+    }
+
+    /**
+     * The still-image path (WP 2.2): a sampled, EXIF-upright decode
+     * ([ImageThumbnailDecoder]) scaled to [maxDim], written at the SAME
+     * <id>.png name the video icons use (the [ThumbnailStore] cache key —
+     * the Library rows need no new lookup). The stats land as the STORED
+     * pixel size with frameCount/duration 0, and the EXIF rotation as the
+     * "container orientation" (so the aspect rules and the
+     * [ThumbnailRules.needsThumbnail] re-probe guard work unchanged).
+     */
+    private suspend fun generateImage(clip: PendingClip) {
+        val decoded = kotlinx.coroutines.withContext(io) {
+            images.decode(clip.fdProvider, maxDim)
+        } ?: return // failed decode: placeholder, retried on the next Library open
+        kotlinx.coroutines.withContext(io) {
+            store.ensureDir()
+            pngWriter.write(decoded.argb, decoded.width, decoded.height, store.targetPath(clip.media.id))
+        }
+        clip.onOrientation(ImageOrientation.rotationDegrees(decoded.exifOrientation))
+        clip.onStats(decoded.storedWidth, decoded.storedHeight, 0, 0L)
     }
 
     /**

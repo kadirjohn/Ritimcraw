@@ -15,6 +15,7 @@ import android.opengl.GLES30
 import android.util.Log
 import android.view.Surface
 import com.ritim.ritimcraw.engine.GlesShaderSources
+import com.ritim.ritimcraw.engine.NativeSource
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -129,6 +130,21 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
      */
     private var sessionSurfaceMode = false
 
+    /** WP 5.9: the 10-bit BUFFER input (COLOR_FormatYUVP010) — the timeline's CPU HDR path. */
+    private var tenBitBufferMode = false
+
+    /**
+     * WP 8.3: the APV buffer input (COLOR_FormatYUVP210, 10-bit 4:2:2). On whenever the plan's MIME is
+     * [Apv.MIME] (set by [configureVideo], enforced at start): every frame — the delivery RGB (8 or 16
+     * bit), I420 or 10-bit 4:2:0 — goes through the native packer ([p210Packer]: core Yuv422 + P210
+     * words straight into the input Image). It overrides the Surface and P010 requests (APV has no
+     * Surface input in v1). Off for every other MIME: those paths are untouched.
+     */
+    private var p210BufferMode = false
+
+    /** The native P210 packer handle (0 = none; created at start in [p210BufferMode]). */
+    private var p210Packer = 0L
+
     /** True once start() brought the whole Surface path up. */
     private var surfaceInputActive = false
 
@@ -179,7 +195,18 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
             )
         }
         plan = p
-        if (p.bitDepth == 10 && !sessionSurfaceMode) {
+        if (p.mime == Apv.MIME) {
+            // WP 8.3: APV is a P210 buffer encode, whatever the pipeline requested before the plan existed.
+            p210BufferMode = true
+            tenBitBufferMode = false
+            surfaceInputRequested = false
+            sessionSurfaceMode = false
+            p210Packer = NativeSource.jniApvPackerCreate(width, height, if (p.colorTags.colorStandard == Cicp.STANDARD_BT2020) 9 else 1)
+            if (p210Packer == 0L) {
+                throw encodeFailure("the APV frame converter did not open: ${NativeSource.jniApvLastError()}")
+            }
+        }
+        if (p.bitDepth == 10 && !sessionSurfaceMode && !tenBitBufferMode && !p210BufferMode) {
             // 10-bit exists only on the session-owned GPU surface path (the
             // pipeline plans it only then); anything else is a wiring bug and
             // must not become an 8-bit file in a 10-bit container.
@@ -239,6 +266,77 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
             throw encodeFailure("configureVideo must be called before start")
         }
         this.plan = plan
+        // WP 8.3: an APV plan converts every frame itself (takesRgbFrames answers from this).
+        p210BufferMode = plan.mime == Apv.MIME
+    }
+
+    /** WP 8.3: in the APV P210 mode the exporters hand over the delivery RGB frame itself. */
+    override fun takesRgbFrames(): Boolean = p210BufferMode
+
+    /**
+     * WP 8.3: one frame into the P210 input: [convert] fills the packer's 4:2:2 scratch, then the
+     * packer writes P210 words through the input Image's own plane strides (or, without an Image, the
+     * canonical semi-planar layout of the input format's stride: Cb at uv + 0, Cr at uv + 2).
+     */
+    private fun writeP210(ptsUs: Long, convert: (Long) -> Boolean) {
+        val codec = videoCodec ?: throw notStarted()
+        val packer = p210Packer
+        if (!convert(packer)) throw encodeFailure("APV frame conversion refused: ${NativeSource.jniApvLastError()}")
+        val timing = this.timing
+        val tWait0 = System.nanoTime()
+        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        if (index < 0) throw encodeFailure("$videoMime returned no input buffer")
+        val tCopy0 = System.nanoTime()
+        val w = width
+        val h = height
+        val cw = (w + 1) / 2
+        val image = codec.getInputImage(index)
+        val size: Int
+        val ok: Boolean
+        if (image != null) {
+            val yP = image.planes[0]
+            val uP = image.planes[1]
+            val vP = image.planes[2]
+            ok = NativeSource.jniApvPackerWrite(
+                packer,
+                yP.buffer, yP.rowStride, yP.pixelStride,
+                uP.buffer, uP.rowStride, uP.pixelStride,
+                vP.buffer, vP.rowStride, vP.pixelStride,
+            )
+            val chromaBase = h * yP.rowStride
+            size = if (uP.pixelStride >= 4) {
+                chromaBase + (h - 1) * uP.rowStride + cw * 4 // semi-planar: V rides U's plane
+            } else {
+                chromaBase + h * uP.rowStride + (h - 1) * vP.rowStride + cw * vP.pixelStride
+            }
+        } else {
+            val buf = codec.getInputBuffer(index) ?: throw encodeFailure("$videoMime gave no input buffer for this frame")
+            val fmt = codec.inputFormat
+            val stride = if (fmt.containsKey(MediaFormat.KEY_STRIDE)) fmt.getInteger(MediaFormat.KEY_STRIDE) else w * 2
+            val slice = if (fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT) else h
+            val uvBase = stride * maxOf(slice, h)
+            buf.clear()
+            val y = buf.duplicate().also { it.position(0) }.slice()
+            val u = buf.duplicate().also { it.position(uvBase) }.slice()
+            val v = buf.duplicate().also { it.position(uvBase + 2) }.slice()
+            ok = NativeSource.jniApvPackerWrite(packer, y, stride, 2, u, stride, 4, v, stride, 4)
+            size = uvBase + (h - 1) * stride + cw * 4
+        }
+        if (!ok) throw encodeFailure("APV P210 packing refused: ${NativeSource.jniApvLastError()}")
+        codec.queueInputBuffer(index, 0, size, ptsUs, 0)
+        val tDrain0 = System.nanoTime()
+        drain(codec, isVideo = true, timeoutUs = 0)
+        timing?.markWriterStages(
+            encWaitNanos = tCopy0 - tWait0,
+            planeCopyNanos = tDrain0 - tCopy0,
+            drainNanos = System.nanoTime() - tDrain0,
+        )
+    }
+
+    override fun writeVideoFrameRgb16(ptsUs: Long, rgb16: ShortArray, width: Int, height: Int): Boolean {
+        if (!p210BufferMode) return false
+        writeP210(ptsUs) { NativeSource.jniApvPackerConvertShorts(it, ApvFrameKind.RGB16, rgb16) }
+        return true
     }
 
     override fun expectVideoConfig() {
@@ -271,7 +369,7 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     private fun createVideoEncoder(p: ExportPlan): MediaCodec {
         val name = p.encoderName
         if (name != null) return MediaCodec.createByCodecName(name)
-        if (p.mime == "video/hevc" && p.bitDepth == 10) {
+        if (p.mime == "video/hevc" && p.bitDepth == 10 && !tenBitBufferMode) {
             // The warmable shape in this writer: a Surface-input 10-bit
             // HEVC plan (both Surface modes; the CPU/YUV420Flexible
             // 8-bit path honestly never matches a warm entry). The spec
@@ -307,7 +405,82 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     }
 
     private fun videoMediaFormat(p: ExportPlan, surface: Boolean): MediaFormat =
-        toMediaFormat(ExportFormats.video(p, surface))
+        toMediaFormat(ExportFormats.video(p, surface, p010 = tenBitBufferMode && !surface, p210 = p210BufferMode && !surface))
+
+    override fun requestTenBitBufferInput() {
+        if (videoCodec != null || muxer != null) throw encodeFailure("requestTenBitBufferInput must be called before start")
+        tenBitBufferMode = true
+    }
+
+    /**
+     * WP 5.9: one planar 10-bit frame ([Yuv10]) into the P010 input: each sample's 10 bits in the HIGH bits
+     * of a little-endian 16-bit word (value << 6), written through the input Image's own plane strides
+     * (semi-planar P010: chroma pixelStride 4). A codec without an input Image gets the raw buffer in the
+     * canonical P010 layout (KEY_STRIDE / KEY_SLICE_HEIGHT of its input format).
+     */
+    override fun writeVideoFrame10(ptsUs: Long, yuv10: ShortArray) {
+        if (p210BufferMode) {
+            writeP210(ptsUs) { NativeSource.jniApvPackerConvertShorts(it, ApvFrameKind.YUV10, yuv10) }
+            return
+        }
+        val codec = videoCodec ?: throw notStarted()
+        if (!tenBitBufferMode) throw encodeFailure("the writer is not in the 10-bit buffer mode")
+        val w = width
+        val h = height
+        val cw = (w + 1) / 2
+        val ch = (h + 1) / 2
+        if (yuv10.size != Yuv10.size(w, h)) throw encodeFailure("10-bit frame must hold ${Yuv10.size(w, h)} samples")
+        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        if (index < 0) throw encodeFailure("$videoMime returned no input buffer")
+        val image = codec.getInputImage(index)
+        val size: Int
+        if (image != null) {
+            val yP = image.planes[0]
+            val uP = image.planes[1]
+            val vP = image.planes[2]
+            putPlane(yP.buffer, yuv10, 0, w, h, yP.rowStride, yP.pixelStride)
+            putPlane(uP.buffer, yuv10, w * h, cw, ch, uP.rowStride, uP.pixelStride)
+            putPlane(vP.buffer, yuv10, w * h + cw * ch, cw, ch, vP.rowStride, vP.pixelStride)
+            val chromaBase = h * yP.rowStride
+            size = if (uP.pixelStride >= 4) {
+                chromaBase + (ch - 1) * uP.rowStride + cw * 4 // semi-planar: V rides U's plane
+            } else {
+                chromaBase + ch * uP.rowStride + (ch - 1) * vP.rowStride + cw * vP.pixelStride
+            }
+        } else {
+            val buf = codec.getInputBuffer(index) ?: throw encodeFailure("$videoMime gave no input buffer for this frame")
+            val fmt = codec.inputFormat
+            val stride = if (fmt.containsKey(MediaFormat.KEY_STRIDE)) fmt.getInteger(MediaFormat.KEY_STRIDE) else w * 2
+            val slice = if (fmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) fmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT) else h
+            val uvBase = stride * maxOf(slice, h)
+            buf.clear()
+            putPlane(buf, yuv10, 0, w, h, stride, 2)
+            buf.position(0)
+            val uv = buf.duplicate().also { it.position(uvBase) }.slice()
+            putPlane(uv, yuv10, w * h, cw, ch, stride, 4)
+            uv.position(0)
+            val v = buf.duplicate().also { it.position(uvBase + 2) }.slice()
+            putPlane(v, yuv10, w * h + cw * ch, cw, ch, stride, 4)
+            size = uvBase + (ch - 1) * stride + cw * 4
+        }
+        codec.queueInputBuffer(index, 0, size, ptsUs, 0)
+        drain(codec, isVideo = true, timeoutUs = 0)
+    }
+
+    private fun putPlane(
+        buf: java.nio.ByteBuffer, src: ShortArray, offset: Int, pw: Int, ph: Int, rowStride: Int, pixelStride: Int,
+    ) {
+        val b = buf.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (row in 0 until ph) {
+            var dst = row * rowStride
+            var i = offset + row * pw
+            for (col in 0 until pw) {
+                b.putShort(dst, ((src[i].toInt() and 0x3FF) shl 6).toShort())
+                dst += pixelStride
+                i++
+            }
+        }
+    }
 
     /**
      * The explicit encoder-Surface input request (GPU deliverable F,
@@ -857,6 +1030,10 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         toMediaFormat(ExportFormats.audio(rate, ch, kbps))
 
     override fun writeVideoFrame(ptsUs: Long, i420: ByteArray) {
+        if (p210BufferMode) {
+            writeP210(ptsUs) { NativeSource.jniApvPackerConvertBytes(it, ApvFrameKind.I420, i420) }
+            return
+        }
         val codec = videoCodec ?: throw notStarted()
         if (surfaceInputActive || sessionSurfaceMode) {
             throw encodeFailure(
@@ -918,6 +1095,10 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
      * (texelFetch integer coordinates — exact, no half-pixel math).
      */
     override fun writeVideoFrameRgb(ptsUs: Long, rgb: ByteArray, w: Int, h: Int): Boolean {
+        if (p210BufferMode) {
+            writeP210(ptsUs) { NativeSource.jniApvPackerConvertBytes(it, ApvFrameKind.RGB8, rgb) }
+            return true
+        }
         if (!surfaceInputActive) {
             throw encodeFailure(
                 "writeVideoFrameRgb needs the encoder-Surface mode " +
@@ -995,6 +1176,8 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     private var heldAcquireWaitNanos: Long = 0
 
     override fun acquireVideoFramePlanes(): YuvFramePlanes? {
+        // WP 8.3: the APV input is P210, never 8-bit I420 planes: the caller takes the packed path.
+        if (p210BufferMode) return null
         val codec = videoCodec ?: throw notStarted()
         if (surfaceInputActive || sessionSurfaceMode) {
             throw encodeFailure(
@@ -1204,6 +1387,12 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
         sessionSurfaceMode = false
         videoCodecFromWarmup = false
 
+        // WP 8.3: the APV packer (native scratch).
+        if (p210Packer != 0L) {
+            NativeSource.jniApvPackerRelease(p210Packer)
+            p210Packer = 0L
+        }
+
         // ---- the CPU-path teardown, unchanged ----
         videoCodec?.let { c ->
             try {
@@ -1251,7 +1440,7 @@ internal class MediaCodecMp4Writer : Mp4MediaWriter {
     private fun refillWarmAfterRelease() {
         val p = plan ?: return
         if (p.encoderName != null) return
-        if (p.mime != "video/hevc" || p.bitDepth != 10) return
+        if (p.mime != "video/hevc" || p.bitDepth != 10 || tenBitBufferMode) return
         if (!surfaceInputRequested && !sessionSurfaceMode) return
         // The SAME spec shape createVideoEncoder matches against (the
         // plan's own color tags + rate mode — the 9f95 lesson: a warm

@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -112,19 +113,22 @@ import com.ritim.ritimcraw.data.ThemeMode
 import com.ritim.ritimcraw.data.ThumbnailRules
 import com.ritim.ritimcraw.data.ThumbnailStore
 import com.ritim.ritimcraw.data.VideoTree
-import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.metadata.Field
 import com.ritim.ritimcraw.data.metadata.FieldStatus
 import com.ritim.ritimcraw.data.metadata.MetadataExtractor
 import com.ritim.ritimcraw.data.metadata.MetadataStore
+import com.ritim.ritimcraw.data.audio.AudioStore
 import com.ritim.ritimcraw.data.timeline.FrameRange
 import com.ritim.ritimcraw.data.timeline.TimelineClip
 import com.ritim.ritimcraw.data.timeline.TimelineIds
-import com.ritim.ritimcraw.data.timeline.TimelineStore
 import com.ritim.ritimcraw.data.timeline.TrackKind
 import com.ritim.ritimcraw.engine.ClipThumbnails
 import com.ritim.ritimcraw.engine.CodecMeasurer
 import com.ritim.ritimcraw.engine.CodecProbe
+import com.ritim.ritimcraw.engine.DeviceCapabilityProfile
+import com.ritim.ritimcraw.engine.DeviceCapabilityProfiles
+import com.ritim.ritimcraw.engine.GpuParitySuite
+import com.ritim.ritimcraw.engine.ParitySuiteReport
 import com.ritim.ritimcraw.engine.ExportAbSweep
 import com.ritim.ritimcraw.engine.FolderThumbnails
 import com.ritim.ritimcraw.engine.GradeParitySweep
@@ -163,6 +167,7 @@ import com.ritim.ritimcraw.ui.components.NavExports
 import com.ritim.ritimcraw.ui.components.NavLibrary
 import com.ritim.ritimcraw.ui.components.NavProjects
 import com.ritim.ritimcraw.ui.components.NavSettings
+import com.ritim.ritimcraw.ui.components.RitimSheet
 import com.ritim.ritimcraw.ui.components.SystemMonitorBar
 import com.ritim.ritimcraw.ui.editor.ClipEditorScreen
 import com.ritim.ritimcraw.ui.exports.ExportsScreen
@@ -176,10 +181,13 @@ import com.ritim.ritimcraw.ui.projects.ProjectsScreen
 import com.ritim.ritimcraw.ui.settings.DeviceReportScreen
 import com.ritim.ritimcraw.ui.settings.LicensesScreen
 import com.ritim.ritimcraw.ui.settings.SettingsScreen
+import com.ritim.ritimcraw.update.releaseOrNull
 import com.ritim.ritimcraw.ui.theme.SystemBarIconsEffect
 import com.ritim.ritimcraw.ui.theme.SystemBars
 import com.ritim.ritimcraw.ui.theme.ThemePalettes
 import com.ritim.ritimcraw.ui.theme.ThemeSelection
+import com.ritim.ritimcraw.ui.timeline.MediaOffline
+import com.ritim.ritimcraw.ui.timeline.MediaPanelFolderHost
 import com.ritim.ritimcraw.ui.timeline.TimelineGeometry
 import com.ritim.ritimcraw.ui.timeline.TimelineScreen
 import java.io.File
@@ -260,6 +268,12 @@ fun AppNav(
         AutoHidePlayerBarStore(File(context.filesDir, "project.json"))
     }
     var autoHidePlayerBar by remember { mutableStateOf(autoHidePlayerBarStore.get()) }
+    // WP 1.3: the timeline is bound to a project identity. One process-wide
+    // binding (MainActivity already started its legacy migration; start() is
+    // idempotent). See docs/PROJECT_BINDING.md.
+    val timelineBinding = remember {
+        com.ritim.ritimcraw.data.project2.TimelineProjectsHost.get(context).also { it.start() }
+    }
     val stores = remember {
         val project = File(context.filesDir, "project.json")
         Stores(
@@ -321,15 +335,16 @@ fun AppNav(
             // the probe launched alongside generateThumbnail on import
             // and relink; the UI surface is a later stage's.
             metadata = MetadataStore(project),
-            // The timeline (spec TL-01): the same shared project.json,
-            // own top-level "timeline" section (TimelineStore) — the
-            // timeline core model's own store, opened from Projects.
-            timeline = TimelineStore(project),
-            // The audio track state (spec AUD-02/AUD-03): the same
-            // shared project.json, own "audio" section (AudioStore)
-            // — the audio model's own store, same file as every other
-            // section-scoped store.
-            audio = AudioStore(project),
+            // The timeline (spec TL-01) is no longer a global store
+            // (WP 1.3): it lives in the open project, reached through a
+            // TimelineLease from timelineBinding.open().
+            // The audio track state (spec AUD-02/AUD-03) is PER PROJECT
+            // since WP 1.3 (owner decision R1.7). The timeline screen
+            // writes it through its lease; THIS store is the project-less
+            // READERS' view (the per-clip export's audioLinkFor, the
+            // editor's link state): the last bound project's audio, the
+            // global "audio" section until a project is known.
+            audio = timelineBinding.readerAudioStore,
             // The Library toolbar's sort + view choices (library toolbar
             // redesign, 2026-11-16): same shared project.json, own THREE
             // top-level scalars (library_sort_key, library_sort_ascending,
@@ -362,7 +377,19 @@ fun AppNav(
             // (Auto / Raw Log Bypass) — own "inputProfiles" section keyed
             // by sourceId, AUTO absent (old files round-trip untouched).
             inputProfiles = com.ritim.ritimcraw.data.ClipInputProfileStore(project),
+            // WP 6.5: app-private DCP camera profile store (files/profiles/dcp/<sha256>.dcp + index.json).
+            cameraProfiles = com.ritim.ritimcraw.data.CameraProfileStore(
+                File(context.filesDir, "profiles/dcp").apply { mkdirs() },
+            ),
         )
+    }
+    // WP 1.3: the binding's library view (where each source lives now) —
+    // the manifest's first location and the open-time media check's target.
+    remember(stores) {
+        timelineBinding.catalog = object : com.ritim.ritimcraw.data.project2.SourceCatalog {
+            override fun uriOf(sourceId: String): String? = stores.sources.get(sourceId)?.uri
+        }
+        Unit
     }
     // Image-based stabilization analysis service (S4, ships dark behind
     // FeatureFlags.IMAGE_STABILIZATION_ENABLED; the S5 Stabilize tab is its
@@ -544,6 +571,18 @@ fun AppNav(
                 pngWriter = BitmapPngWriter(),
                 lutPathFor = { id -> stores.luts.pathFor(id) },
             ),
+            // WP 9.4: the still arm — JPEG / Ultra HDR JPEG through the
+            // still rendition service (same LUT resolution as the photo arm).
+            still = com.ritim.ritimcraw.export.StillExporter(
+                lutPathFor = { id -> stores.luts.pathFor(id) },
+                // WP 11.3: ML noise reduction on the still's working frame (the installed model).
+                mlDenoiser = com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
+                    com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
+                ),
+                // WP 9.3: 10-bit AVIF; a job resumed in a new process runs the (cached) AV1 trial first.
+                avif = com.ritim.ritimcraw.export.AvifStillWriter(),
+                avifChoice = { com.ritim.ritimcraw.export.AvifTrialRunner.ensure(context) },
+            ),
             // Timeline export (TL-EX): the timeline arm — walks the
             // queued project snapshot clip by clip (trims/splits/order,
             // black for gaps and skipped clips, frame-nearest fps
@@ -583,6 +622,11 @@ fun AppNav(
                 },
                 gradeFor = { sourceId -> stores.grades.get(sourceId) },
                 lutPathFor = { id -> stores.luts.pathFor(id) },
+                // WP 5.1 (D14): every clip renders its OWN grade snapshot
+                // (the full v2 chain, the library export's parameters); a
+                // clip without one renders this — the source's FULL library
+                // grade, live (docs/CLIP_GRADE_SNAPSHOT.md §Export).
+                libraryGradeFor = { sourceId -> stores.grades.libraryGrade(sourceId) },
                 // S7 (brif 2026-11-27): the image engine's analysis
                 // pre-stage for the TIMELINE arm — the same urgent ensure
                 // the per-clip MP4 arm uses: a placed source whose grade
@@ -629,6 +673,91 @@ fun AppNav(
                 // seat, the preview/export chain untouched.
                 captionBurnIn = { rgb, w, h, frame, fps, cues ->
                     timelineCaptionBurnIn.drawFrame(rgb, w, h, frame, fps, cues)
+                },
+                // (WP 4.2) The AUDIBLE export: the project's audio clips are mixed
+                // offline (48 kHz stereo, -1 dBFS limiter), AAC-LC encoded and muxed
+                // beside the video. The source audio is read through MediaExtractor +
+                // MediaCodec straight from the Library's uri (the persisted audio
+                // project — links, per-clip settings, master — is read LIVE at run time,
+                // the same world the preview mixes). Track mute/solo/gain arrive with
+                // WP 4.3 through the exporter's audioTracks seam.
+                audioSources = {
+                    com.ritim.ritimcraw.export.MediaCodecExportAudioSources(context) { sourceId ->
+                        stores.sources.get(sourceId)?.uri
+                    }
+                },
+                audioProject = { stores.audio.load() },
+                // (WP 4.3) The job's project retime cache (shared with the preview).
+                retimeCacheFor = { pid ->
+                    com.ritim.ritimcraw.data.timeline.FileRetimeAudioCache.forDir(retimeCacheDirFor(context, pid))
+                },
+                // (WP 3.2) Still clips: the IMAGE source decoded once per export
+                // run, upright (EXIF applied in the decode), covering the canvas.
+                stillFor = { sourceId, w, h ->
+                    val source = stores.sources.get(sourceId)
+                    if (source == null) {
+                        null
+                    } else {
+                        com.ritim.ritimcraw.engine.StillImageDecoder.decodeRgb888({
+                            try {
+                                context.contentResolver
+                                    .openFileDescriptor(Uri.parse(source.uri), "r")
+                                    ?.detachFd() ?: -1
+                            } catch (e: Exception) {
+                                -1
+                            }
+                        }, w, h)
+                    }
+                },
+                // (WP 6.3) Films read the user's imported packs (D13: never bundled); a fresh store per
+                // lookup — the run itself caches one table upload per pair.
+                filmLuts = com.ritim.ritimcraw.export.FilmLutSource { packId, pairCode ->
+                    com.ritim.ritimcraw.export.FilmLutSource.of(
+                        com.ritim.ritimcraw.film.FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)),
+                    ).lookup(packId, pairCode)
+                },
+                // (WP 11.3) The ML quality mode's denoiser (a job with mlDenoise only).
+                mlDenoiser = com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
+                    com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
+                ),
+                // (WP 5.3) Title clips: laid out and rasterized on the platform text stack (bundled
+                // Inter), composited over the delivery signal at graphics white. Used only by a
+                // project with titles; every other export never touches it.
+                titleRasterizer = com.ritim.ritimcraw.export.TitleRasterizer(
+                    com.ritim.ritimcraw.export.TitleLayoutEngine(context.applicationContext),
+                ),
+                // (WP 3.3) The layered walk's encoded sources: decoded through the encoded session
+                // (the per-clip MP4 arm's input profile + warp seams) on the decoder budget's codec
+                // choice. A LEGACY project never reads these.
+                isEncoded = { sourceId ->
+                    val source = stores.sources.get(sourceId)
+                    source != null && com.ritim.ritimcraw.engine.SourcePathDecision.decide(
+                        source.kind,
+                        try {
+                            context.contentResolver.getType(Uri.parse(source.uri))
+                        } catch (e: Exception) { null },
+                    ) == com.ritim.ritimcraw.engine.SourcePath.ENCODED
+                },
+                encodedSessionFor = { sourceId, codec ->
+                    val inputTransfer = stores.inputProfiles.get(sourceId).transferOverride
+                    com.ritim.ritimcraw.export.EncodedMp4Session(
+                        newSource = {
+                            com.ritim.ritimcraw.engine.EncodedSource(
+                                transferOverride = inputTransfer,
+                                preferredCodecName = codec,
+                            )
+                        },
+                        stabWarpFor = { analysisPath, mode, strength, zoomLimit, frameIndex, w, h ->
+                            if (!com.ritim.ritimcraw.engine.NativeSource.nativeAvailable) null
+                            else com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpResolveFile(
+                                analysisPath, mode, strength, zoomLimit, 0, -1, frameIndex, w, h,
+                            )
+                        },
+                        stabWarpArgb = { argb, w, h, verdict ->
+                            com.ritim.ritimcraw.engine.NativeSource.jniImageStabWarpArgb(argb, w, h, verdict)
+                                ?: argb
+                        },
+                    )
                 },
             ),
             io = object : ExportIo {
@@ -787,11 +916,8 @@ fun AppNav(
             clipInfoFor = { fingerprint ->
                 val rec = recordFor(fingerprint) ?: return@ProxyRuntime null
                 val meta = metaFor(rec.id)
-                val kind = if (rec.kind == com.ritim.ritimcraw.data.SourceKind.ENCODED) {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.ENCODED
-                } else {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW
-                }
+                // WP 2.2: audio / image / unknown kinds have no proxy.
+                val kind = com.ritim.ritimcraw.proxy.ProxySourceKind.of(rec.kind) ?: return@ProxyRuntime null
                 com.ritim.ritimcraw.proxy.ProxyClipInfo(
                     kind = kind,
                     width = meta?.resolution?.value?.substringBefore('x')?.toIntOrNull() ?: rec.width,
@@ -806,11 +932,8 @@ fun AppNav(
                 // A clip without an honest frame count cannot be VALIDATED
                 // against its source — no signature, no build (never a guess).
                 if (frames <= 0L) return@ProxyRuntime null
-                val kind = if (rec.kind == com.ritim.ritimcraw.data.SourceKind.ENCODED) {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.ENCODED
-                } else {
-                    com.ritim.ritimcraw.proxy.ProxySourceKind.MCRAW
-                }
+                // WP 2.2: audio / image / unknown kinds have no proxy.
+                val kind = com.ritim.ritimcraw.proxy.ProxySourceKind.of(rec.kind) ?: return@ProxyRuntime null
                 // The MCRAW kind's own signature (the 2026-11-28 brief): the
                 // proxy's transfer is ITS OWN (the neutral develop coded
                 // through the log-like proxy curve), so the color key names
@@ -891,6 +1014,9 @@ fun AppNav(
     // same library the Look tab uses (an unresolvable id is refused honestly, never dropped).
     NodeLutHandles.pathFor = { id -> stores.luts.pathFor(id) }
     var lutEntries by remember { mutableStateOf(stores.luts.all()) }
+    // WP 6.5: DCP camera profiles ride the grade parcel / preview / DNG doors as native handles.
+    com.ritim.ritimcraw.engine.DcpProfileHandles.pathFor = { id -> stores.cameraProfiles.pathFor(id) }
+    var cameraProfileEntries by remember { mutableStateOf(stores.cameraProfiles.all()) }
     // The saved presets (owner request 2026-11-11 §4): plain state
     // refreshed after every save/delete so the clip-info sheet's rows
     // stay current — the same pattern as the LUT list.
@@ -1088,6 +1214,30 @@ fun AppNav(
     // open), and the full-screen branch below composes TimelineScreen
     // exactly like the editor branch above.
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
+    // WP 1.5: the project the timeline opens on (the Projects screen always
+    // sets it); null = the id-less path (share flow / legacy timeline row).
+    var timelineProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    // WP 5.9 (docs/HDR_DELIVERY.md): an HLG/PQ project on a device that cannot encode 10-bit HEVC HDR asks
+    // BEFORE anything is queued: continue as 709 SDR (the queued snapshot says SDR) or cancel. Never a
+    // silent SDR file. (delivery name, the SDR enqueue)
+    var hdrFallbackAsk by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    hdrFallbackAsk?.let { (deliveryName, proceedSdr) ->
+        AlertDialog(
+            onDismissRequest = { hdrFallbackAsk = null },
+            title = { Text(stringResource(R.string.timeline_hdr_unsupported_title)) },
+            text = { Text(stringResource(R.string.timeline_hdr_unsupported_body, deliveryName)) },
+            confirmButton = {
+                TextButton(onClick = { hdrFallbackAsk = null; proceedSdr() }) {
+                    Text(stringResource(R.string.timeline_hdr_unsupported_sdr))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { hdrFallbackAsk = null }) {
+                    Text(stringResource(R.string.timeline_hdr_unsupported_cancel))
+                }
+            },
+        )
+    }
     // The Device report route (owner spec 2026-11-14,
     // device_report_screen): the SAME full-screen pattern — a
     // rememberSaveable Boolean flag (rotation keeps the report open),
@@ -1096,6 +1246,24 @@ fun AppNav(
     // bottom-bar gate below hides the NavigationBar while it is open.
     var deviceReportOpen by rememberSaveable { mutableStateOf(false) }
     var licensesOpen by rememberSaveable { mutableStateOf(false) }
+    // Settings → Updates (WP 12.2): the same full-screen route pattern.
+    // The controller is process-wide (the app-level sheet and the screen
+    // share it); the opt-in weekly check runs once per launch, off the main
+    // thread, and only when the toggle is on (D14).
+    var updatesOpen by rememberSaveable { mutableStateOf(false) }
+    val updateController = remember { com.ritim.ritimcraw.update.UpdateController.get(context) }
+    LaunchedEffect(Unit) { updateController.maybeWeeklyCheck() }
+    // (WP 8.4) A saved APV codec (the timeline export reads the last sheet settings) needs this process's
+    // APV verdict before a job plans: run the trial once now, off the main thread (cached after the first).
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= com.ritim.ritimcraw.export.Apv.MIN_SDK &&
+            ExportSettingsPrefs.load(context).codec == com.ritim.ritimcraw.export.ExportCodec.APV
+        ) {
+            com.ritim.ritimcraw.export.ApvTrialRunner.ensure(context)
+        }
+    }
+    // Settings → AI models (WP 11.2): the same full-screen route pattern.
+    var aiModelsOpen by rememberSaveable { mutableStateOf(false) }
     // The Sources route (brief 04 storage, A1): the SAME full-screen
     // pattern as the Device report — rememberSaveable Boolean (rotation
     // keeps the screen open), the branch below sits FIRST in the chain,
@@ -1146,6 +1314,26 @@ fun AppNav(
     // The runner's own busy flag, not the UI-local `measuring`: it survives an
     // Activity recreate (see CodecMeasurer.runningFlow).
     val codecMeasureRunning by CodecMeasurer.runningFlow.collectAsState()
+    // WP 0.3: the device capability profile (files/device/capability.json).
+    // Loaded / measured off the main thread only when the Device report
+    // opens (one throwaway GL context the first time on a build); never on
+    // a render or decode path.
+    var capabilityProfile by remember {
+        mutableStateOf<DeviceCapabilityProfile?>(DeviceCapabilityProfiles.cached())
+    }
+    LaunchedEffect(deviceReportOpen) {
+        if (deviceReportOpen) {
+            capabilityProfile = withContext(Dispatchers.IO) {
+                runCatching { DeviceCapabilityProfiles.ensure(context) }.getOrNull()
+            } ?: capabilityProfile
+        }
+    }
+    // WP 13.1: the GPU parity suite's last report (process-wide cache, so a
+    // reopened Device report shows it) and its one-at-a-time run flag. The
+    // run is user-triggered from the Device report and stays off the main
+    // thread (each case opens its own throwaway EGL context).
+    var parityReport by remember { mutableStateOf<ParitySuiteReport?>(GpuParitySuite.latest()) }
+    var parityRunning by remember { mutableStateOf(false) }
     var codecMeasureReport by remember {
         mutableStateOf(codecMeasureStore.latest(Build.FINGERPRINT ?: ""))
     }
@@ -1290,6 +1478,13 @@ fun AppNav(
     // the import, and the UI surface is a later stage's (the mission's
     // file boundary kept ui/library untouched).
     suspend fun probeMetadata(source: MediaSource) {
+        // WP 2.2: audio / image facts live on the source record (their own probes).
+        if (!com.ritim.ritimcraw.data.SourceKindRules.hasVideoMetadata(source.kind)) {
+            if (com.ritim.ritimcraw.ui.library.SourceImportRunner.probeAndPersist(context, stores.sources, source) != null) {
+                sources = stores.sources.all()
+            }
+            return
+        }
         val uri = source.uri
         val record = MetadataExtractor().probe(
             source.id,
@@ -1326,6 +1521,30 @@ fun AppNav(
     // over whatever screen is composed, editor included.
     val exportSnackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    // WP 2.6: the relink sheet's device side; a rebound source refreshes like a Library relink (IN-16).
+    val relinkIo = remember {
+        com.ritim.ritimcraw.data.project2.RelinkIo(context, stores.sources) { rebound ->
+            scope.launch {
+                sources = stores.sources.all()
+                generateThumbnail(rebound)
+            }
+            scope.launch { probeMetadata(rebound) }
+        }
+    }
+    // WP 7.1: `.ritimproj` export/import on the Projects screen (docs/PROJECT_ARCHIVE.md).
+    val projectArchiveHost = remember {
+        com.ritim.ritimcraw.ui.projects.AndroidProjectArchiveHost(
+            context = context,
+            library = com.ritim.ritimcraw.data.project2.StoreArchiveLibrary(
+                sources = stores.sources,
+                luts = stores.luts,
+                filmPacks = com.ritim.ritimcraw.film.FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)),
+                onChanged = { scope.launch { sources = stores.sources.all() } },
+            ),
+            appVersion = BuildConfig.VERSION_NAME,
+            posterFile = { id -> thumbnailStore.fileFor(id) },
+        )
+    }
     val exportQueuedText = stringResource(R.string.export_queued_snackbar)
     // Ask mode: ONE small non-blocking prompt after an import settles (a short quiet
     // period lets a whole batch land first). Only still-eligible, not-yet-built clips
@@ -1373,6 +1592,57 @@ fun AppNav(
     // for the export's output file name, the Exports row label, and the
     // job's snapshot name.
     val timelineTitleText = stringResource(R.string.timeline_export_name)
+    // WP 1.3: the open timeline's lease (project session or the legacy
+    // fallback). Opened when the route opens — the open waits for the
+    // app-start migration — and released (flush + close, on the binding's
+    // own scope so it outlives this composition) when it closes.
+    val projectOpenFailedText = stringResource(R.string.project_open_failed)
+    var timelineLease by remember {
+        mutableStateOf<com.ritim.ritimcraw.data.project2.TimelineLease?>(null)
+    }
+    // WP 5.1 (D14, docs/CLIP_GRADE_SNAPSHOT.md): the library a timeline clip's
+    // grade snapshot is copied from — the source's FULL v2 library grade, and
+    // the LUT files that exist (a missing one is reported and bypassed).
+    val libraryFilms = remember { com.ritim.ritimcraw.data.LibraryFilmStore.inFilesDir(context.filesDir) }
+    val gradeLibrary = remember(stores) {
+        com.ritim.ritimcraw.data.timeline.GradeLibrary.of(
+            // WP 6.6: + the source's library film (a new clip snapshot starts with it).
+            gradeFor = { id -> stores.grades.libraryGrade(id).copy(film = libraryFilms.get(id)) },
+            lutExists = { id -> stores.luts.pathFor(id) != null },
+        )
+    }
+    LaunchedEffect(timelineOpen) {
+        if (timelineOpen) {
+            if (timelineLease == null) {
+                timelineLease = try {
+                    timelineBinding.open(
+                        timelineProjectId?.let { com.ritim.ritimcraw.data.project2.ProjectId.parse(it) },
+                    )
+                } catch (e: com.ritim.ritimcraw.data.project2.ProjectError) {
+                    Log.w("RitimcrawProjects", "timeline project could not be opened", e)
+                    timelineOpen = false
+                    exportSnackbar.showSnackbar(projectOpenFailedText, duration = SnackbarDuration.Long)
+                    null
+                }
+            }
+        } else {
+            timelineProjectId = null
+            timelineLease?.let { lease ->
+                timelineLease = null
+                timelineBinding.releaseLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.SCREEN_EXIT)
+            }
+        }
+    }
+    // WP 1.3 flush policy: the app going to the background writes every open
+    // project's pending edits NOW (the 500 ms debounce is not waited for).
+    val lifecycleActivity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(lifecycleActivity) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) timelineBinding.flushAllLater()
+        }
+        lifecycleActivity?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleActivity?.lifecycle?.removeObserver(observer) }
+    }
     fun enqueueFeedback() {
         // SHORT (not LONG): confirmation, not an error the user must read.
         scope.launch { exportSnackbar.showSnackbar(exportQueuedText, duration = SnackbarDuration.Short) }
@@ -1682,6 +1952,7 @@ fun AppNav(
         // FeatureFlags.GYRO_STABILIZATION_ENABLED): no folder hint, no
         // GyroTree query, no GyroMatcher, no jniGyroSyncProbe at import.
         if (!StabilizationGate.gyroWorkAllowed()) return false
+        if (!com.ritim.ritimcraw.data.SourceKindRules.canAttachGyro(source.kind)) return false // WP 2.2
         if (source.gyroId.isNotBlank()) return true
         val folder = gyroFolder
         if (folder == null) {
@@ -1797,7 +2068,11 @@ fun AppNav(
                 val withGyro = autoMatchGyro(imported)
                 Toast.makeText(
                     context,
-                    if (withGyro) gyroImportedWithText else importDoneText,
+                    when (imported.kind) { // WP 2.2: the honest kind word
+                        SourceKind.AUDIO -> context.getString(R.string.library_import_done_audio)
+                        SourceKind.IMAGE -> context.getString(R.string.library_import_done_image)
+                        else -> if (withGyro) gyroImportedWithText else importDoneText
+                    },
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -1984,6 +2259,106 @@ fun AppNav(
         return BulkImportOutcome(importedCount, failedCount, firstError)
     }
 
+    // ---- WP 2.3 · the folder flow's seams, ONE pipeline for the Library's
+    // folder browser and the timeline media panel's Folder tab ----
+    // Single file: the duplicate ask (an OK-record fingerprint match parks the
+    // import behind the dialog; the parked continuation re-runs the exact
+    // folder pipeline with the chosen policy, rename LAST), else the import.
+    fun importOneFromFolder(uri: String, kind: SourceKind, editedName: String?): Result<MediaSource> {
+        val duplicate = stores.sources.findDuplicate(uri)
+        return if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
+            pendingDuplicate = duplicate to
+                { policy ->
+                    importFolderClip(uri, kind, editedName, policy)
+                }
+            Result.success(duplicate)
+        } else {
+            importFolderClip(uri, kind, editedName, null)
+        }
+    }
+
+    // The folder browser's delete-from-disk (owner request 2026-11-28), shared
+    // by the Library's browser and the media panel's Folder tab.
+    fun deleteFromFolder(
+        targets: List<com.ritim.ritimcraw.ui.library.FolderDeleteTarget>,
+    ): com.ritim.ritimcraw.ui.library.FolderDeleteOutcome {
+        return com.ritim.ritimcraw.ui.library.FolderDelete.apply(
+            targets = targets,
+            remover = { uri ->
+                // SAF's own delete (the CinemaDngFolder.deleteChild call
+                // shape): throws SecurityException on a read-only grant (the
+                // browser's re-pick recovery message keys on it). A false
+                // return (a provider that refused without throwing) maps to an
+                // IOException so every failure is an exception for the batch
+                // counter.
+                val deleted = android.provider.DocumentsContract.deleteDocument(
+                    context.contentResolver,
+                    Uri.parse(uri),
+                )
+                if (!deleted) {
+                    throw java.io.IOException("provider refused $uri")
+                }
+            },
+            removeRecords = { ids ->
+                com.ritim.ritimcraw.data.ClipDeletion.delete(
+                    ids = ids,
+                    sources = stores.sources,
+                    grades = stores.grades,
+                    thumbnails = thumbnailStore,
+                    imageStab = imageStabService,
+                )
+                sources = stores.sources.all()
+            },
+            // The document-keyed pre-import preview dies with the file (a
+            // no-op when none was persisted).
+            cleanupPreview = { uri ->
+                thumbnailStore.removeFolder(uri)
+            },
+        )
+    }
+
+    // A landed folder pick: release the OLD grant under FolderFlow's guard
+    // (the import and gyro folders are often the SAME tree), persist the new
+    // tree, and keep the last-used bookkeeping.
+    fun onImportFolderPicked(oldUri: String?, newUri: String) {
+        FolderFlow.grantToRelease(oldUri, newUri, gyroFolder)
+            ?.let { uri ->
+                runCatching {
+                    context.contentResolver
+                        .releasePersistableUriPermission(
+                            Uri.parse(uri),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                }
+            }
+        stores.importFolder.put(newUri)
+        importFolder = newUri
+        lastUsedSource = newUri
+    }
+
+    // The folder browser's pre-import preview: the bounded generation pass
+    // and the retention sweep riding it (the only moment the namespace grows).
+    suspend fun generateFolderPreview(uri: String, displayName: String) {
+        folderThumbnails.preview(
+            uri = uri,
+            displayName = displayName,
+            fdProvider = {
+                try {
+                    context.contentResolver
+                        .openFileDescriptor(Uri.parse(uri), "r")
+                        ?.detachFd() ?: -1
+                } catch (e: Exception) {
+                    -1
+                }
+            },
+            gate = folderPreviewGate,
+        )
+        withContext(Dispatchers.IO) {
+            thumbnailStore.trimFolder(folderPreviewRetention)
+        }
+    }
+
     // ---- F-01 · the share import runner (the SAF picker's exact
     // per-file pipeline, driven by the intent instead of the picker) ----
     // Runs once per pendingShareKick (MainActivity bumps it on every
@@ -2052,7 +2427,11 @@ fun AppNav(
             } catch (e: Throwable) {
                 null
             }
-            val kind = ShareIntents.kindFor(sniffed)
+            val sniffedKind = ShareIntents.kindFor(sniffed, name)
+            // WP 2.2: an audio file must pass the WP 4.7 probe (AudioImportAdvice).
+            val kind = if (sniffedKind == SourceKind.AUDIO &&
+                com.ritim.ritimcraw.ui.library.SourceImportRunner.gate(context, uri) !is com.ritim.ritimcraw.data.ImportGateVerdict.Accept
+            ) null else sniffedKind
             val size = try {
                 resolver.size(uri)
             } catch (e: Throwable) {
@@ -2110,7 +2489,8 @@ fun AppNav(
                                     // editor-or-timeline question on
                                     // overwrite (the single-import shape).
                                     if (remaining.isEmpty() &&
-                                        policy == DuplicatePolicy.REFRESH
+                                        policy == DuplicatePolicy.REFRESH &&
+                                        com.ritim.ritimcraw.data.SourceKindRules.opensEditor(imported.kind)
                                     ) {
                                         shareDialog = imported
                                     }
@@ -2174,7 +2554,12 @@ fun AppNav(
         // MCRAW burst still gets the honest question); anything else
         // announces through the shell snackbar (the enqueue feedback's
         // surface — it shows over whatever screen is composed).
-        val single = if (importedCount == 1 && rejectedCount == 0) firstImported else null
+        // WP 2.2: the editor-or-timeline question is for video only.
+        val single = if (importedCount == 1 && rejectedCount == 0) {
+            firstImported?.takeIf { com.ritim.ritimcraw.data.SourceKindRules.opensEditor(it.kind) }
+        } else {
+            null
+        }
         if (single != null) {
             shareDialog = single
         } else {
@@ -2204,6 +2589,15 @@ fun AppNav(
     // stale dialog (the newest request wins; one pending question at a
     // time is the honest state), so the single import runs visibly
     // instead of behind a stale dialog.
+    // WP 7.6: "DNG sequence (folder)" — the Library toolbar and the media
+    // panel's Folder tab share ONE flow; a landed sequence refreshes the
+    // list and runs the usual thumbnail + metadata passes.
+    val launchDngSequenceImport = com.ritim.ritimcraw.ui.library.rememberDngSequenceImport(stores.sources) { src ->
+        sources = stores.sources.all()
+        scope.launch { generateThumbnail(src) }
+        scope.launch { probeMetadata(src) }
+    }
+
     LaunchedEffect(pendingShareKick) {
         val request = pendingShare ?: return@LaunchedEffect
         if (ShareIntents.multiShareConfirmation(request.uris) != null) {
@@ -2224,19 +2618,39 @@ fun AppNav(
     // committed state the timeline's own BackHandler does not own), and
     // the snackbar announces with the Open action routing to the
     // timeline.
-    fun addToTimeline(source: MediaSource) {
-        val project = stores.timeline.load()
-        val trackId = project.tracks
-            .firstOrNull { it.kind == TrackKind.VIDEO }?.id
-            ?: return
+    // WP 1.3: written into the default timeline project through a lease
+    // (opened after the migration, flushed and released right away).
+    fun addToTimeline(source: MediaSource) = scope.launch {
+        val lease = try {
+            timelineBinding.open()
+        } catch (e: com.ritim.ritimcraw.data.project2.ProjectError) {
+            Log.w("RitimcrawProjects", "timeline project could not be opened", e)
+            exportSnackbar.showSnackbar(projectOpenFailedText, duration = SnackbarDuration.Long)
+            return@launch
+        }
+        val project = lease.timeline.load()
+        val trackId = com.ritim.ritimcraw.data.timeline.TimelineTracks.primaryVideo(project)?.id
+        if (trackId == null) {
+            timelineBinding.releaseLater(lease)
+            return@launch
+        }
         val start = TimelineGeometry.appendStart(project, trackId)
-        val duration = TimelineGeometry.addDuration(source.frameCount)
+        val duration = TimelineGeometry.addDuration(
+            source.frameCount,
+            stores.metadata.get(source.id)?.fpsMeasured?.value,
+            source.durationUs,
+            project.output.rate,
+        )
         val clip = TimelineClip(
             id = TimelineIds.newId(),
             trackId = trackId,
             sourceId = source.id,
             sourceRange = FrameRange(0.0, duration),
             timelineRange = FrameRange(start, start + duration),
+            // WP 5.1: the clip copies its source's library grade NOW.
+            grade = com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.snapshotValue(
+                source.id, gradeLibrary, System.currentTimeMillis(),
+            ),
         )
         val audioTrackId = project.tracks
             .firstOrNull { it.kind == TrackKind.AUDIO }?.id
@@ -2251,83 +2665,85 @@ fun AppNav(
             val audioClip = clip.copy(
                 id = TimelineIds.newId(),
                 trackId = audioTrackId,
+                grade = null, // the audio half carries no grade
             )
             // The AddClipPair apply rule: the video half carries the link.
             project.copy(clips = project.clips + clip.copy(linkedAudioId = audioClip.id) + audioClip)
         } else {
             project.copy(clips = project.clips + clip)
         }
-        stores.timeline.save(next)
+        lease.timeline.save(next)
+        timelineBinding.releaseLater(lease)
         sources = stores.sources.all()
         destination = Destination.LIBRARY
         val text = context.getString(R.string.share_timeline_added)
-        scope.launch {
-            if (exportSnackbar.showSnackbar(
-                    text,
-                    actionLabel = shareOpenActionText,
-                    duration = SnackbarDuration.Long,
-                ) == SnackbarResult.ActionPerformed
-            ) {
-                timelineOpen = true
-            }
+        if (exportSnackbar.showSnackbar(
+                text,
+                actionLabel = shareOpenActionText,
+                duration = SnackbarDuration.Long,
+            ) == SnackbarResult.ActionPerformed
+        ) {
+            timelineOpen = true
         }
     }
 
     // The share dialog (the brief's UX): a single video asks the
     // editor-or-timeline question. AlertDialog over M3 (the rename
-    // dialog's shape), 48dp rows (the TimelineAddDialog row rule),
+    // dialog's shape), 48dp rows (the old timeline add picker's row rule),
     // dismiss = library. An MCRAW burst (≤ 30 frames, the D-F photo
     // rule) still asks honestly — the timeline answer adds the clip,
     // the editor answer opens whatever the record holds.
+    // WP 2.1: a bottom sheet now (the shared RitimSheet shell — pickers
+    // open from the bottom, only short confirms stay dialogs); the same
+    // preview, body copy, two rows and "Later" action as the old dialog.
+    // The found-update sheet (WP 12.2): drawn once here so the Updates
+    // screen and the weekly launch check share it.
+    com.ritim.ritimcraw.ui.settings.UpdateSheetHost(updateController)
     shareDialog?.let { shared ->
-        AlertDialog(
-            onDismissRequest = { shareDialog = null },
-            title = { Text(stringResource(R.string.share_dialog_title)) },
-            text = {
-                // Audit #3: the preview adds ~108dp — in landscape the last
-                // row must stay reachable, so the column scrolls.
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    // TL-I1: the imported clip's first frame leads the dialog.
-                    SharedClipPreview(
-                        sourceId = shared.id,
-                        displayName = shared.displayOrId,
-                        revision = thumbnailRevision,
-                        thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                    Text(stringResource(R.string.share_dialog_body))
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.share_open_editor)) },
-                        supportingContent = { Text(shared.displayOrId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable {
-                                shareDialog = null
-                                destination = Destination.LIBRARY
-                                editorSourceId = shared.id
-                            },
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.share_add_to_timeline)) },
-                        supportingContent = { Text(shared.displayOrId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable {
-                                shareDialog = null
-                                addToTimeline(shared)
-                            },
-                    )
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
+        RitimSheet(
+            title = stringResource(R.string.share_dialog_title),
+            onDismiss = { shareDialog = null },
+            footer = {
                 TextButton(onClick = { shareDialog = null }) {
                     Text(stringResource(R.string.share_dialog_cancel))
                 }
             },
-        )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                // TL-I1: the imported clip's first frame leads the sheet.
+                SharedClipPreview(
+                    sourceId = shared.id,
+                    displayName = shared.displayOrId,
+                    revision = thumbnailRevision,
+                    thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                Text(stringResource(R.string.share_dialog_body))
+            }
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.share_open_editor)) },
+                supportingContent = { Text(shared.displayOrId) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable {
+                        shareDialog = null
+                        destination = Destination.LIBRARY
+                        editorSourceId = shared.id
+                    },
+            )
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.share_add_to_timeline)) },
+                supportingContent = { Text(shared.displayOrId) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable {
+                        shareDialog = null
+                        addToTimeline(shared)
+                    },
+            )
+        }
     }
 
     // S-CONF · the multi-share confirmation (owner request 2026-11-29):
@@ -2364,8 +2780,12 @@ fun AppNav(
     pendingMultiShare?.let { request ->
         val count = ShareIntents.multiShareConfirmation(request.uris) ?: request.uris.size
         val sharePreviewFresh = remember(request) { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
-        AlertDialog(
-            onDismissRequest = {
+        // WP 2.1: a bottom sheet (the shared RitimSheet shell). Every escape
+        // (X, back, scrim, swipe) is the old dialog's dismiss: nothing is
+        // imported and the cancellation snackbar says so.
+        RitimSheet(
+            title = stringResource(R.string.share_multi_dialog_title, count),
+            onDismiss = {
                 pendingMultiShare = null
                 dropSharePreviews(request.uris)
                 ShareLog.i("share multi dismissed count=${request.uris.size}")
@@ -2376,89 +2796,7 @@ fun AppNav(
                     )
                 }
             },
-            title = { Text(stringResource(R.string.share_multi_dialog_title, count)) },
-            text = {
-                Column {
-                    SharePreviewStripRow(
-                        uris = request.uris,
-                        resolveTarget = { uri ->
-                            withContext(Dispatchers.IO) {
-                                val mime = try {
-                                    context.contentResolver.getType(Uri.parse(uri))
-                                } catch (e: Exception) {
-                                    null
-                                }
-                                val name = try {
-                                    AndroidUriResolver(context).displayName(uri)
-                                } catch (e: Throwable) {
-                                    null
-                                }
-                                val verdict = SharePreviewStrip.target(mime, request.mime, name)
-                                // Audit #1: the name/MIME verdict is a hint; the
-                                // file's own head bytes (the import's byte gate,
-                                // 4 KB) decide before the decoder ever sees it.
-                                if (verdict.previewName == null) {
-                                    verdict
-                                } else {
-                                    val sniffed = try {
-                                        val resolver = AndroidUriResolver(context)
-                                        val head = ByteArray(ShareIntents.SNIFF_HEAD_BYTES)
-                                        var read = 0
-                                        resolver.open(uri).use { input ->
-                                            while (read < head.size) {
-                                                val n = input.read(head, read, head.size - read)
-                                                if (n < 0) break
-                                                read += n
-                                            }
-                                        }
-                                        ShareIntents.sniff(head.copyOf(read), resolver.size(uri))
-                                    } catch (e: Throwable) {
-                                        ShareIntents.Sniff.UNKNOWN
-                                    }
-                                    SharePreviewStrip.gateBySniff(verdict, sniffed)
-                                }
-                            }
-                        },
-                        previewAt = { uri ->
-                            // First look per request drops a stale cached frame
-                            // (a provider may reuse one uri for new content).
-                            if (sharePreviewFresh.add(uri)) thumbnailStore.removeFolder(uri)
-                            thumbnailStore.folderFileFor(uri)?.absolutePath
-                        },
-                        generate = { uri, previewName ->
-                            folderThumbnails.preview(
-                                uri = uri,
-                                displayName = previewName,
-                                fdProvider = {
-                                    try {
-                                        context.contentResolver
-                                            .openFileDescriptor(Uri.parse(uri), "r")
-                                            ?.detachFd() ?: -1
-                                    } catch (e: Exception) {
-                                        -1
-                                    }
-                                },
-                                gate = folderPreviewGate,
-                            )
-                            withContext(Dispatchers.IO) {
-                                thumbnailStore.trimFolder(folderPreviewRetention)
-                            }
-                        },
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                    Text(stringResource(R.string.share_multi_dialog_body))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingMultiShare = null
-                    dropSharePreviews(request.uris)
-                    scope.launch { runShareImport(request) }
-                }) {
-                    Text(stringResource(R.string.share_multi_dialog_confirm))
-                }
-            },
-            dismissButton = {
+            footer = {
                 TextButton(onClick = {
                     pendingMultiShare = null
                     dropSharePreviews(request.uris)
@@ -2472,8 +2810,86 @@ fun AppNav(
                 }) {
                     Text(stringResource(R.string.share_multi_dialog_cancel))
                 }
+                TextButton(onClick = {
+                    pendingMultiShare = null
+                    dropSharePreviews(request.uris)
+                    scope.launch { runShareImport(request) }
+                }) {
+                    Text(stringResource(R.string.share_multi_dialog_confirm))
+                }
             },
-        )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                SharePreviewStripRow(
+                    uris = request.uris,
+                    resolveTarget = { uri ->
+                        withContext(Dispatchers.IO) {
+                            val mime = try {
+                                context.contentResolver.getType(Uri.parse(uri))
+                            } catch (e: Exception) {
+                                null
+                            }
+                            val name = try {
+                                AndroidUriResolver(context).displayName(uri)
+                            } catch (e: Throwable) {
+                                null
+                            }
+                            val verdict = SharePreviewStrip.target(mime, request.mime, name)
+                            // Audit #1: the name/MIME verdict is a hint; the
+                            // file's own head bytes (the import's byte gate,
+                            // 4 KB) decide before the decoder ever sees it.
+                            if (verdict.previewName == null) {
+                                verdict
+                            } else {
+                                val sniffed = try {
+                                    val resolver = AndroidUriResolver(context)
+                                    val head = ByteArray(ShareIntents.SNIFF_HEAD_BYTES)
+                                    var read = 0
+                                    resolver.open(uri).use { input ->
+                                        while (read < head.size) {
+                                            val n = input.read(head, read, head.size - read)
+                                            if (n < 0) break
+                                            read += n
+                                        }
+                                    }
+                                    ShareIntents.sniff(head.copyOf(read), resolver.size(uri))
+                                } catch (e: Throwable) {
+                                    ShareIntents.Sniff.UNKNOWN
+                                }
+                                SharePreviewStrip.gateBySniff(verdict, sniffed)
+                            }
+                        }
+                    },
+                    previewAt = { uri ->
+                        // First look per request drops a stale cached frame
+                        // (a provider may reuse one uri for new content).
+                        if (sharePreviewFresh.add(uri)) thumbnailStore.removeFolder(uri)
+                        thumbnailStore.folderFileFor(uri)?.absolutePath
+                    },
+                    generate = { uri, previewName ->
+                        folderThumbnails.preview(
+                            uri = uri,
+                            displayName = previewName,
+                            fdProvider = {
+                                try {
+                                    context.contentResolver
+                                        .openFileDescriptor(Uri.parse(uri), "r")
+                                        ?.detachFd() ?: -1
+                                } catch (e: Exception) {
+                                    -1
+                                }
+                            },
+                            gate = folderPreviewGate,
+                        )
+                        withContext(Dispatchers.IO) {
+                            thumbnailStore.trimFolder(folderPreviewRetention)
+                        }
+                    },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                Text(stringResource(R.string.share_multi_dialog_body))
+            }
+        }
     }
 
     // DUP · the duplicate-ask dialog (owner request 2026-11-29): "This
@@ -2591,7 +3007,7 @@ fun AppNav(
                 File(exportDir, name),
             ),
         )
-        val mime = MediaPublish.placement(job.sourceId, job.target, job.outputName).mime
+        val mime = MediaPublish.placement(job.sourceId, job.target, job.fileName).mime
         when (open) {
             is ExportOpen.Open.Store -> viewExport(Uri.parse(open.uri), mime, job)
             is ExportOpen.Open.Internal -> {
@@ -2902,7 +3318,7 @@ fun AppNav(
     // screen without nav; the browse destinations show it (bottom bar on
     // phones, rail on wide windows).
     val showNav = editorRoute == null && !timelineOpen && !deviceReportOpen &&
-        !licensesOpen && !sourcesOpen
+        !licensesOpen && !sourcesOpen && !updatesOpen && !aiModelsOpen
     val wideNav = LocalConfiguration.current.screenWidthDp >= WIDE_NAV_MIN_WIDTH_DP
     // Status/navigation bar icon colors follow the APP's resolved theme, not
     // the system's (owner report 2026-11-23); the editor and timeline are
@@ -2989,7 +3405,17 @@ fun AppNav(
             // here and confirms through the shell's snackbar (the
             // screen stays presentation-only, no Android clipboard type
             // in its API).
-            if (licensesOpen) {
+            if (aiModelsOpen) {
+                com.ritim.ritimcraw.ui.settings.AiModelsScreen(
+                    controller = remember { com.ritim.ritimcraw.ml.MlModelController.get(context) },
+                    onBack = { aiModelsOpen = false },
+                )
+            } else if (updatesOpen) {
+                com.ritim.ritimcraw.ui.settings.UpdatesScreen(
+                    controller = updateController,
+                    onBack = { updatesOpen = false },
+                )
+            } else if (licensesOpen) {
                 LicensesScreen(onBack = { licensesOpen = false })
             } else if (sourcesOpen) {
                 // The Sources screen (brief 04 storage, A1-A4): the saved
@@ -3096,6 +3522,32 @@ fun AppNav(
                     // then never renders). The JSON copy rides the SAME
                     // clipboard + snackbar seam as the codec report copy.
                     measureReport = codecMeasureReport,
+                    capabilityProfile = capabilityProfile,
+                    parityReport = parityReport,
+                    parityRunning = parityRunning,
+                    onRunParity = {
+                        if (!parityRunning) {
+                            parityRunning = true
+                            scope.launch {
+                                try {
+                                    parityReport = withContext(Dispatchers.IO) {
+                                        runCatching { GpuParitySuite.run() }.getOrNull()
+                                    } ?: parityReport
+                                } finally {
+                                    parityRunning = false
+                                }
+                            }
+                        }
+                    },
+                    onCopyParity = { text ->
+                        clipboardManager.setText(AnnotatedString(text))
+                        scope.launch {
+                            exportSnackbar.showSnackbar(
+                                reportCopiedText,
+                                duration = SnackbarDuration.Short,
+                            )
+                        }
+                    },
                     onCopyMeasureJson = { text ->
                         clipboardManager.setText(AnnotatedString(text))
                         scope.launch {
@@ -3106,18 +3558,70 @@ fun AppNav(
                         }
                     },
                 )
+            } else if (timelineOpen && timelineLease == null) {
+                // WP 1.3: the project is being opened (waits for the
+                // app-start migration — local file work): a plain dark
+                // stand-in, never the old global timeline.
+                Box(modifier = Modifier.fillMaxSize())
             } else if (timelineOpen) {
+                val lease = timelineLease!!
+                val leaseNotice by lease.notice.collectAsState()
+                val leaseMedia by lease.mediaStatus.collectAsState()
+                Box(modifier = Modifier.fillMaxSize()) {
                 // The timeline (spec TL-01): a full-screen sibling of the
                 // editor branch above — entered instantly like the editor
                 // (the branch swap, not a Crossfade: there is one timeline
                 // route, nothing to crossfade between), TimelineScreen
                 // owns its own back handling (save + close), and the
                 // sources list feeds the add-clip picker.
+                // WP 5.1: the snapshot rules at the store boundary — the
+                // D14 migration on load, the freeze of newly added clips
+                // on save (remembered per lease: the screen's history is
+                // keyed on the store instance).
+                val snapshotStore = remember(lease) {
+                    com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.store(lease.timeline, { gradeLibrary })
+                }
+                // WP 11.3 (c): Light mode's one-shot ML preview through the timeline exporter's still path.
+                val mlPreviewRunner = remember(queue) {
+                    queue.timeline?.let { exporter ->
+                        com.ritim.ritimcraw.ml.MlPreviewRunner(
+                            exporter,
+                            com.ritim.ritimcraw.engine.MlDenoiseNative.opener(
+                                com.ritim.ritimcraw.ml.MlModelStore(java.io.File(context.filesDir, "ml")),
+                            ),
+                        )
+                    }
+                }
                 TimelineScreen(
-                    store = stores.timeline,
+                    mlPreview = mlPreviewRunner?.let { runner ->
+                        { p, frame, strength, modelId -> runner.run(p, frame, strength, modelId) }
+                    },
+                    store = snapshotStore,
                     sources = sources,
                     metadata = stores.metadata,
-                    audio = stores.audio,
+                    audio = lease.audio,
+                    // WP 4.3: retimed audio renders into projects/<pid>/cache/retime.
+                    retimeCacheDir = retimeCacheDirFor(context, lease.projectId),
+                    // WP 4.4: the reverse-preview proxy hint (the Library's proxy state + its create action).
+                    proxyStatusFor = { id ->
+                        if (proxyEffectiveMode == com.ritim.ritimcraw.proxy.ProxyMode.OFF) {
+                            com.ritim.ritimcraw.proxy.ProxyStatus.None
+                        } else {
+                            stores.sources.get(id)?.let { proxyStatuses[it.fingerprint] }
+                                ?: com.ritim.ritimcraw.proxy.ProxyStatus.None
+                        }
+                    },
+                    onCreateProxy = if (com.ritim.ritimcraw.proxy.ProxyImportDecision.manualActionsVisible(proxyEffectiveMode)) {
+                        { id -> stores.sources.get(id)?.let { proxyCreate(listOf(it.fingerprint)) } }
+                    } else {
+                        null
+                    },
+                    // WP 5.3: the preview renders each clip with the export's colour (same seams).
+                    gradeLibrary = gradeLibrary,
+                    lutPathFor = { id -> stores.luts.pathFor(id) },
+                    // WP 5.5: the Light mode's LUT lists (the library's imported LUTs).
+                    lutEntries = lutEntries,
+                    cameraProfileEntries = cameraProfileEntries,
                     // The preview's seams (the editor's sourceFdProvider /
                     // sourceMime pattern): a FRESH read-only fd per open
                     // and the content type for the MCRAW/ENCODED decision.
@@ -3155,6 +3659,31 @@ fun AppNav(
                     // asks for each missing thumbnail, one at a time.
                     thumbnailRevision = thumbnailRevision,
                     requestThumbnail = { src -> generateThumbnail(src) },
+                    // WP 2.3: the media panel's offline badges (this project's
+                    // MediaCheck verdicts) and its Folder tab (the Library's
+                    // own folder pipeline: everything lands in the Library first).
+                    mediaOffline = leaseMedia.mapNotNull { (id, status) ->
+                        MediaOffline.of(status.state)?.let { id to it }
+                    }.toMap(),
+                    // WP 1.6: "şu an ulaşılamıyor" — a soft look, never called missing.
+                    mediaUnreachable = leaseMedia.filterValues {
+                        it.state == com.ritim.ritimcraw.data.project2.MediaState.TEMPORARILY_UNAVAILABLE
+                    }.keys,
+                    folderHost = MediaPanelFolderHost(
+                        rememberedFolder = importFolder,
+                        onFolderPicked = ::onImportFolderPicked,
+                        importOne = ::importOneFromFolder,
+                        importMany = { docs -> runBulkFolderImport(docs, null) },
+                        folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
+                        generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
+                        relink = com.ritim.ritimcraw.ui.relink.RelinkPanelHost(
+                            io = relinkIo,
+                            baselineOf = lease::baselineOf,
+                            onApplied = { out -> lease.acceptRelinked(out.linked) },
+                        ),
+                        importDngSequence = launchDngSequenceImport,
+                        deleteFromDisk = ::deleteFromFolder,
+                    ),
                     onBack = { timelineOpen = false },
                     // Timeline export (TL-EX): the screen hands up the
                     // COMMITTED project (its own state var — never a
@@ -3171,33 +3700,78 @@ fun AppNav(
                     // the projects model lands later), so the honest
                     // name is the localized screen title, used for the
                     // output file name and the row label.
-                    onExportTimeline = { project ->
+                    onExportTimeline = { unfrozen, selectedClipId ->
                         val title = timelineTitleText
+                        // WP 5.1: clips added in this session take their
+                        // grade snapshot now, so the queued job renders
+                        // exactly what is saved (never a later library edit).
+                        val project = com.ritim.ritimcraw.data.timeline.ClipGradeSnapshots.attachMissing(
+                            unfrozen, gradeLibrary, System.currentTimeMillis(),
+                        )
+                        // WP 1.3 flush policy: the exported state is also
+                        // the project's saved state, written NOW.
+                        snapshotStore.save(project)
+                        timelineBinding.flushLater(lease, com.ritim.ritimcraw.data.project2.FlushPoint.EXPORT_START)
+                        val exportSettings = ExportSettingsPrefs.load(context)
+                        // WP 11.3: the sheet's ML quality mode, snapshotted now (null = off / no model).
+                        val mlDenoise = com.ritim.ritimcraw.ml.MlDenoisePrefs.load(context).videoSettings(
+                            com.ritim.ritimcraw.ml.MlDenoisePrefs.installedModelId(context), selectedClipId,
+                        )
+                        val enqueue: (com.ritim.ritimcraw.data.timeline.TimelineProject) -> Unit = { queued ->
                         stores.exports.add(
                             ExportJob(
                                 id = "job-" + System.nanoTime(),
                                 sourceId = "timeline",
                                 // The per-clip grade field is unused by
-                                // the timeline walk (grades resolve per
-                                // SOURCE at run time); neutral default.
+                                // the timeline walk (WP 5.1: every clip
+                                // renders its own snapshot from the
+                                // queued project); neutral default.
                                 snapshot = GradeK(),
                                 target = Target.MP4,
                                 state = State.QUEUED,
-                                outputName = ExportQueue.displayOutputName(title, Target.MP4),
-                                timeline = TimelineRef.capture(title, project),
+                                outputName = ExportQueue.displayOutputName(title, Target.MP4, exportSettings),
+                                // R1.8: the row records its project (null on the legacy path).
+                                timeline = TimelineRef.capture(title, queued, lease.projectId),
                                 // (E1) the timeline has no export sheet yet: it
                                 // exports with the MP4 settings the user last
                                 // chose in the clip export sheet (the default
                                 // preset when none), snapshotted now like the
                                 // grade. The DONE row reports what was made.
-                                settings = ExportSettingsPrefs.load(context),
+                                settings = exportSettings,
+                                mlDenoise = mlDenoise,
                             )
                         )
                         exportJobs = stores.exports.all()
                         queueKick += 1
                         enqueueFeedback()
+                        }
+                        // WP 5.9: an HDR delivery this device cannot encode asks first (SDR or cancel).
+                        val delivery = com.ritim.ritimcraw.export.HdrDelivery.of(project.output)
+                        val canDeliver = com.ritim.ritimcraw.export.HdrDelivery.deviceCanDeliver(
+                            delivery, exportSettings,
+                            (project.output.width / 2) * 2, (project.output.height / 2) * 2, project.output.rate.value,
+                            com.ritim.ritimcraw.export.DeviceEncoderFacts.all(), android.os.Build.VERSION.SDK_INT,
+                        )
+                        if (canDeliver) {
+                            enqueue(project)
+                        } else {
+                            hdrFallbackAsk = delivery.name to {
+                                enqueue(
+                                    project.copy(
+                                        output = project.output.copy(hdr = false, transfer = "sdr-video", colorSpace = "rec709"),
+                                    )
+                                )
+                            }
+                        }
                     },
                 )
+                // R1.10: a refused / failed save is visible (read-only banner).
+                ProjectNoticeBanner(
+                    notice = leaseNotice,
+                    onDismiss = { lease.dismissNotice() },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+                }
             } else if (route != null) {
                 // Fade between browse and editor (DESIGN.md Motion).
                 Crossfade(targetState = route, animationSpec = tween(220), label = "editor") { r ->
@@ -3455,7 +4029,7 @@ fun AppNav(
                                     // <sourceId>-<target> name, not capture
                                     // "<id>.dng".
                                     outputName = display?.takeIf { it.isNotBlank() }
-                                        ?.let { ExportQueue.displayOutputName(it, target) },
+                                        ?.let { ExportQueue.displayOutputName(it, target, exportSettings.takeIf { target == Target.MP4 }) },
                                     // Manual rotation snapshot at queue time
                                     // (§5, the grade-snapshot rule): a later
                                     // rotate tap must not change an in-flight
@@ -3544,17 +4118,21 @@ fun AppNav(
                             queueKick += 1
                             enqueueFeedback()
                         },
-                        // ---- Frame Picker (RAW-11) ----
-                        // Develops the transport's CURRENT frame as a photo
-                        // (PNG) through the SAME serial queue. The grade
-                        // snapshot is taken at queue time, exactly like
-                        // onExport: separate = false carries the clip's
-                        // CURRENT grade (the photo matches the preview),
-                        // separate = true carries a FRESH neutral grade
-                        // (the clip's own grade is untouched). The frame
-                        // index is the editor's 0-based transport position.
-                        onDevelopPhoto = { frameIndex, separate ->
+                        // ---- Photo export sheet (RAW-11 Frame Picker -> WP 9.4) ----
+                        // Exports the transport's CURRENT frame through the
+                        // SAME serial queue in the sheet's format. The grade
+                        // snapshot is taken at queue time: separate = false
+                        // carries the clip's CURRENT grade (the photo matches
+                        // the preview), separate = true a FRESH neutral grade.
+                        // PNG = the RAW-11 photo job; JPEG / Ultra HDR = a
+                        // PHOTO job with the still marker (StillExporter);
+                        // DNG = the single-frame DNG job at this frame.
+                        onExportPhoto = { frameIndex, request ->
                             val display = stores.sources.get(r.sourceId)?.displayName
+                            val dng = request.format == com.ritim.ritimcraw.export.PhotoExportFormat.DNG
+                            val separate = request.separate && !dng
+                            val still = request.stillSettings()
+                            val target = if (dng) Target.DNG else Target.PHOTO
                             val v2Snapshot = if (separate) null else stores.grades.getV2(r.sourceId)
                                 ?.takeIf { com.ritim.ritimcraw.export.ExportStore.chainWireFor(it) != null }
                             stores.exports.add(
@@ -3565,28 +4143,67 @@ fun AppNav(
                                         stores.grades.get(r.sourceId),
                                         separate,
                                     ),
-                                    target = Target.PHOTO,
+                                    target = target,
                                     state = State.QUEUED,
                                     frameIndex = frameIndex,
                                     outputName = display?.takeIf { it.isNotBlank() }
-                                        ?.let { ExportQueue.displayOutputName(it, Target.PHOTO) },
+                                        ?.let { ExportQueue.displayOutputName(it, target, still = still) },
                                     // Manual rotation snapshot at queue time
                                     // (§5, the grade-snapshot rule).
                                     manualRotationDeg = manualRotation,
                                     // Render backend snapshot at queue time
                                     // (GPU deliverable F, §10) — the photo
-                                    // develop path renders on the CPU
-                                    // reference regardless; the snapshot
-                                    // keeps the job's record honest about
-                                    // what the picker held.
+                                    // paths render on the CPU reference
+                                    // regardless; the snapshot keeps the
+                                    // job's record honest.
                                     renderBackend = renderBackend,
                                     snapshotChainWire = com.ritim.ritimcraw.export.ExportStore.chainWireFor(v2Snapshot),
                                     snapshotV2 = v2Snapshot,
+                                    still = still,
+                                    // WP 11.3: ML noise reduction rides only on a still job.
+                                    mlDenoise = request.mlDenoise?.takeIf { still != null },
                                 )
                             )
                             exportJobs = stores.exports.all()
                             queueKick += 1
                             enqueueFeedback()
+                        },
+                        // ---- Clean frame (stack, WP 10.3) ----
+                        // Queues the stacked DNG through the SAME serial
+                        // queue (background engine thread, staging,
+                        // Exports + media publish). Target DNG names the
+                        // file family; the stack marker owns the routing.
+                        // The grade snapshot carries the crop and the DCP
+                        // handle exactly like a single-frame DNG job.
+                        onStackFrame = { frameIndex, frameCount, robustness ->
+                            val display = stores.sources.get(r.sourceId)?.displayName
+                            val id = "job-" + System.nanoTime()
+                            stores.exports.add(
+                                ExportJob(
+                                    id = id,
+                                    sourceId = r.sourceId,
+                                    snapshot = stores.grades.get(r.sourceId),
+                                    target = Target.DNG,
+                                    state = State.QUEUED,
+                                    frameIndex = frameIndex,
+                                    outputName = display?.takeIf { it.isNotBlank() }
+                                        ?.let { ExportQueue.displayOutputName(it.substringBeforeLast('.', it) + "-stack", Target.DNG) },
+                                    manualRotationDeg = manualRotation,
+                                    stack = com.ritim.ritimcraw.export.StackDngSettings(
+                                        frameCount = frameCount,
+                                        robustness = robustness,
+                                    ),
+                                )
+                            )
+                            exportJobs = stores.exports.all()
+                            queueKick += 1
+                            enqueueFeedback()
+                            id
+                        },
+                        stackJobFor = { id -> exportJobs.firstOrNull { it.id == id } },
+                        onCancelExport = { id ->
+                            queue.cancel(id)
+                            exportJobs = stores.exports.all()
                         },
                         sourceFd = sourceFd,
                         sourceFdProvider = sourceFdProvider,
@@ -3642,7 +4259,9 @@ fun AppNav(
                         // carries none — the container's tags then stand,
                         // the honest fallback).
                         proxyMcrawTransfer =
-                            if (sourceKind == com.ritim.ritimcraw.data.SourceKind.MCRAW) {
+                            if (sourceKind == com.ritim.ritimcraw.data.SourceKind.MCRAW ||
+                                sourceKind == com.ritim.ritimcraw.data.SourceKind.DNG_SEQUENCE
+                            ) {
                                 com.ritim.ritimcraw.data.color.SourceTransfer.McrawProxy
                             } else {
                                 com.ritim.ritimcraw.proxy.sourceTransferOf(
@@ -3709,6 +4328,10 @@ fun AppNav(
                         // the id as fallback — displayOrId never blank.
                         sourceName = sourceName,
                         sourceOriginalName = sourceOriginalName,
+                        onDngSequenceStats = { frames, durationUs ->
+                            stores.sources.setFrameStats(r.sourceId, frames, durationUs)
+                            sources = stores.sources.all()
+                        },
                         onRenameClip = { name ->
                             val accepted = renameClipWithFile(r.sourceId, name)
                             if (accepted) {
@@ -3725,6 +4348,19 @@ fun AppNav(
                         // ---- LUT wiring (COL-07, managed interpretations
                         // 2026-11-13) ----
                         lutEntries = lutEntries,
+                        // ---- WP 6.5: DCP camera profile store + camera model match ----
+                        cameraProfileEntries = cameraProfileEntries,
+                        clipCameraModel = stores.metadata.get(r.sourceId)?.camera?.value,
+                        onImportCameraProfile = { uri, fallbackName ->
+                            stores.cameraProfiles.import(uri, AndroidUriResolver(context), fallbackName).also {
+                                if (it.isSuccess) cameraProfileEntries = stores.cameraProfiles.all()
+                            }
+                        },
+                        onDeleteCameraProfile = { profile ->
+                            stores.cameraProfiles.delete(profile.id)
+                            com.ritim.ritimcraw.engine.DcpProfileHandles.evict(profile.id)
+                            cameraProfileEntries = stores.cameraProfiles.all()
+                        },
                         // Import = copy under the user-confirmed name +
                         // interpretation, then the native probe as
                         // VALIDATION only. A probe failure (bad .cube, or
@@ -4148,6 +4784,7 @@ fun AppNav(
                     when (d) {
                             Destination.LIBRARY -> LibraryScreen(
                                 isActivePage = isActivePage,
+                                onImportDngSequence = launchDngSequenceImport,
                                 sources = sources,
                                 // The toolbar's persisted sort + view state
                                 // (library toolbar redesign, 2026-11-16):
@@ -4343,26 +4980,7 @@ fun AppNav(
                                     thumbnailStore.folderFileFor(uri)?.absolutePath
                                 },
                                 onGenerateFolderPreview = { uri, displayName ->
-                                    folderThumbnails.preview(
-                                        uri = uri,
-                                        displayName = displayName,
-                                        fdProvider = {
-                                            try {
-                                                context.contentResolver
-                                                    .openFileDescriptor(Uri.parse(uri), "r")
-                                                    ?.detachFd() ?: -1
-                                            } catch (e: Exception) {
-                                                -1
-                                            }
-                                        },
-                                        gate = folderPreviewGate,
-                                    )
-                                    // The retention sweep rides the generation
-                                    // (the only moment the namespace grows) —
-                                    // a dir listing, off the main dispatcher.
-                                    withContext(Dispatchers.IO) {
-                                        thumbnailStore.trimFolder(folderPreviewRetention)
-                                    }
+                                    generateFolderPreview(uri, displayName)
                                 },
                                 // Folder import (owner request 2026-11-15), single
                                 // file: the SAME per-file pipeline the SAF picker
@@ -4385,26 +5003,12 @@ fun AppNav(
                                 // id-keyed icon, so the document-keyed pre-import
                                 // preview is redundant — deleted (a no-op when
                                 // none existed).
+                                // DUP (owner request 2026-11-29): the single-file
+                                // folder flow asks too (a degraded match is the
+                                // silent re-link) — importOneFromFolder above,
+                                // shared with the timeline media panel (WP 2.3).
                                 onImportFromFolder = { uri, kind, editedName ->
-                                    // DUP (owner request 2026-11-29): the single-file
-                                    // folder flow asks too (an OK-record fingerprint
-                                    // match parks the import behind the duplicate
-                                    // dialog; a degraded match is the silent
-                                    // re-link). The parked continuation re-runs this
-                                    // callback's own body with the chosen policy, so
-                                    // the dialog answer runs the exact folder
-                                    // pipeline — including the rename, which lands
-                                    // LAST and wins either way.
-                                    val duplicate = stores.sources.findDuplicate(uri)
-                                    if (ImportDuplicateRule.shouldAsk(duplicate) && duplicate != null) {
-                                        pendingDuplicate = duplicate to
-                                            { policy ->
-                                                importFolderClip(uri, kind, editedName, policy)
-                                            }
-                                        Result.success(duplicate)
-                                    } else {
-                                        importFolderClip(uri, kind, editedName, null)
-                                    }
+                                    importOneFromFolder(uri, kind, editedName)
                                 },
                                 // Folder import, bulk: each document rides the
                                 // SAME per-file pipeline in sequence — its own
@@ -4446,24 +5050,10 @@ fun AppNav(
                                 // it). The release itself is best-effort: a dead
                                 // grant (already revoked) throws, and runCatching
                                 // swallows exactly that.
+                                // (WP 2.3: onImportFolderPicked above, shared with
+                                // the timeline media panel's Folder tab.)
                                 onFolderPicked = { oldUri, newUri ->
-                                    FolderFlow.grantToRelease(oldUri, newUri, gyroFolder)
-                                        ?.let { uri ->
-                                            runCatching {
-                                                context.contentResolver
-                                                    .releasePersistableUriPermission(
-                                                        Uri.parse(uri),
-                                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                                                    )
-                                            }
-                                        }
-                                    stores.importFolder.put(newUri)
-                                    importFolder = newUri
-                                    // The pick is also a source USE: the
-                                    // last-used bookkeeping follows the
-                                    // folder the browser just keyed onto.
-                                    lastUsedSource = newUri
+                                    onImportFolderPicked(oldUri, newUri)
                                 },
                                 // The Sources screen's open (A3): the saved
                                 // source's tree routes the browser straight
@@ -4490,52 +5080,38 @@ fun AppNav(
                                 // ClipDeletion no-release rule), and the
                                 // per-document persistable grants self-prune
                                 // when the system drops dead entries.
-                                onDeleteFromDisk = { targets ->
-                                    com.ritim.ritimcraw.ui.library.FolderDelete.apply(
-                                        targets = targets,
-                                        remover = { uri ->
-                                            // SAF's own delete (the
-                                            // CinemaDngFolder.deleteChild
-                                            // call shape): throws
-                                            // SecurityException on a
-                                            // read-only grant (the
-                                            // browser's re-pick recovery
-                                            // message keys on it). A
-                                            // false return (a provider
-                                            // that refused without
-                                            // throwing) maps to an
-                                            // IOException so every
-                                            // failure is an exception
-                                            // for the batch counter.
-                                            val deleted = android.provider.DocumentsContract.deleteDocument(
-                                                context.contentResolver,
-                                                Uri.parse(uri),
-                                            )
-                                            if (!deleted) {
-                                                throw java.io.IOException("provider refused $uri")
-                                            }
-                                        },
-                                        removeRecords = { ids ->
-                                            com.ritim.ritimcraw.data.ClipDeletion.delete(
-                                                ids = ids,
-                                                sources = stores.sources,
-                                                grades = stores.grades,
-                                                thumbnails = thumbnailStore,
-                                                imageStab = imageStabService,
-                                            )
-                                            sources = stores.sources.all()
-                                        },
-                                        // The document-keyed pre-import
-                                        // preview dies with the file (a
-                                        // no-op when none was persisted).
-                                        cleanupPreview = { uri ->
-                                            thumbnailStore.removeFolder(uri)
-                                        },
-                                    )
-                                },
+                                onDeleteFromDisk = ::deleteFromFolder,
                             )
                             Destination.PROJECTS -> ProjectsScreen(
-                                onOpenTimeline = { timelineOpen = true },
+                                binding = timelineBinding,
+                                thumbnailPathFor = { id -> thumbnailStore.fileFor(id)?.absolutePath },
+                                snackbar = exportSnackbar,
+                                // WP 2.4 create sheet: the media panel's seams + metadata + encoder list.
+                                createHost = com.ritim.ritimcraw.ui.projects.CreateProjectHost(
+                                    sources = sources,
+                                    metadataFor = { id -> stores.metadata.get(id) },
+                                    thumbnailAt = { id -> thumbnailStore.fileFor(id)?.absolutePath },
+                                    thumbnailRevision = thumbnailRevision,
+                                    requestThumbnail = { src -> generateThumbnail(src) },
+                                    folderHost = MediaPanelFolderHost(
+                                        rememberedFolder = importFolder,
+                                        onFolderPicked = ::onImportFolderPicked,
+                                        importOne = ::importOneFromFolder,
+                                        importMany = { docs -> runBulkFolderImport(docs, null) },
+                                        folderPreviewAt = { uri -> thumbnailStore.folderFileFor(uri)?.absolutePath },
+                                        generateFolderPreview = { uri, name -> generateFolderPreview(uri, name) },
+                                        importDngSequence = launchDngSequenceImport,
+                                        deleteFromDisk = ::deleteFromFolder,
+                                    ),
+                                    encoders = com.ritim.ritimcraw.data.project2.AndroidEncoderCaps,
+                                ),
+                                onOpenProject = { id ->
+                                    timelineProjectId = id
+                                    timelineOpen = true
+                                },
+                                relinkIo = relinkIo,
+                                sourceName = { id -> stores.sources.get(id)?.displayOrId },
+                                archiveHost = projectArchiveHost,
                             )
                             Destination.EXPORTS -> ExportsScreen(
                                 isActivePage = isActivePage,
@@ -4621,6 +5197,9 @@ fun AppNav(
                                 onOpenDeviceReport = { deviceReportOpen = true },
                                 onOpenSources = { sourcesOpen = true },
                                 onOpenLicenses = { licensesOpen = true },
+                                onOpenUpdates = { updatesOpen = true },
+                                updatesHint = updatesHint(updateController),
+                                onOpenAiModels = { aiModelsOpen = true },
                                 onMeasure = if (BuildConfig.DEBUG) {
                                     {
                                         if (!measuring) {
@@ -4951,11 +5530,8 @@ private class Stores(
     // Per-source metadata records (spec IN-13, Stage A): same shared
     // project.json, own "metadata" section keyed by sourceId.
     val metadata: MetadataStore,
-    // The timeline (spec TL-01): same shared project.json, own
-    // top-level "timeline" section (TimelineStore).
-    val timeline: TimelineStore,
-    // The audio track state (spec AUD-02/AUD-03): same shared
-    // project.json, own "audio" section (AudioStore) — link states
+    // The audio track state (spec AUD-02/AUD-03): since WP 1.3 the
+    // READERS' view of the bound project's "audio" section — link states
     // and per-clip audio settings. The timeline's add path reads it
     // through the metadata gate; the audio settings sheet (AUD-03)
     // is the same store's UI.
@@ -4975,4 +5551,28 @@ private class Stores(
     val proxyMode: com.ritim.ritimcraw.data.ProxyModeStore,
     // A2 (12-parity): the ENCODED clip's input transform choice, per sourceId.
     val inputProfiles: com.ritim.ritimcraw.data.ClipInputProfileStore,
+    // WP 6.5: app-private DCP camera profile store (files/profiles/dcp).
+    val cameraProfiles: com.ritim.ritimcraw.data.CameraProfileStore,
 )
+
+/** The Settings → Updates row hint (WP 12.2). */
+@Composable
+private fun updatesHint(controller: com.ritim.ritimcraw.update.UpdateController): String {
+    val state by controller.state.collectAsState()
+    val lastCheck by controller.lastCheckMs.collectAsState()
+    if (!controller.enabled) return stringResource(R.string.settings_updates_hint_off)
+    state.releaseOrNull()?.let {
+        return stringResource(R.string.settings_updates_hint_available, it.manifest.versionName)
+    }
+    return com.ritim.ritimcraw.ui.settings.formatUpdateTime(lastCheck)
+        ?.let { stringResource(R.string.settings_updates_hint_last, it) }
+        ?: stringResource(R.string.settings_updates_hint_never)
+}
+
+/**
+ * WP 4.3: the retimed-audio cache folder of [projectId] (`projects/<pid>/cache/retime`);
+ * a project-less (legacy) timeline uses the app cache instead.
+ */
+internal fun retimeCacheDirFor(context: android.content.Context, projectId: String?): java.io.File =
+    if (projectId != null) com.ritim.ritimcraw.data.timeline.FileRetimeAudioCache.dirFor(context.filesDir, projectId)
+    else java.io.File(context.cacheDir, "retime-audio")

@@ -44,11 +44,100 @@ object TimelineOps {
         trackId: String? = null,
     ): TimelineProject {
         val clip = project.clip(clipId) ?: return project
+        // WP 4.3: a linked A/V pair moves TOGETHER — the partner shifts by the same
+        // delta on its OWN track (moving the audio half to another audio track keeps
+        // the video where it is). The delta never pushes either half before frame 0.
+        val partner = linkedPartner(project, clipId)
+        var delta = timelineStart - clip.timelineRange.start
+        if (partner != null) {
+            delta = maxOf(delta, -minOf(clip.timelineRange.start, partner.timelineRange.start))
+        }
+        val start = clip.timelineRange.start + delta
         val moved = clip.copy(
             trackId = trackId ?: clip.trackId,
-            timelineRange = FrameRange(timelineStart, timelineStart + clip.sourceRange.duration),
+            timelineRange = FrameRange(start, start + clip.timelineRange.duration),
         )
-        return project.copy(clips = project.clips.map { if (it.id == clipId) moved else it })
+        return project.copy(
+            clips = project.clips.map {
+                when (it.id) {
+                    clipId -> moved
+                    partner?.id -> it.copy(
+                        timelineRange = FrameRange(it.timelineRange.start + delta, it.timelineRange.end + delta),
+                    )
+                    else -> it
+                }
+            },
+        )
+    }
+
+    // ---------------------------------------------------------------
+    // WP 4.3: linked A/V pairs
+    // ---------------------------------------------------------------
+
+    /**
+     * The other half of [clipId]'s linked A/V pair, or null. The join is the
+     * video's `linkedAudioId` (TL-05, the authority); `linkId` mirrors it on both
+     * halves ([pairLinkId]) for the schema. A dangling link has no partner.
+     */
+    fun linkedPartner(project: TimelineProject, clipId: String): TimelineClip? {
+        val clip = project.clip(clipId) ?: return null
+        clip.linkedAudioId?.let { return project.clip(it) }
+        return boundVideo(project, clipId)
+    }
+
+    /** The VIDEO clip whose `linkedAudioId` points at [audioClipId], or null. */
+    fun boundVideo(project: TimelineProject, audioClipId: String): TimelineClip? =
+        project.clips.firstOrNull { it.linkedAudioId == audioClipId }
+
+    /** The shared `linkId` of the pair whose video half is [videoId] (deterministic: redo-safe). */
+    fun pairLinkId(videoId: String): String = "l-$videoId"
+
+    /**
+     * "Sesi ayır" (WP 4.3): breaks [clipId]'s pair (either half may be given). The
+     * audio clip becomes INDEPENDENT (it keeps playing, now movable on its own); the
+     * video loses the link and gets [AudioPlan.DETACHED_AUDIO_EXTRA], so its own
+     * source sound does NOT come back — never double audio. Null = not a live pair.
+     */
+    fun detachAudio(project: TimelineProject, clipId: String): TimelineProject? {
+        val clip = project.clip(clipId) ?: return null
+        val video = if (clip.linkedAudioId != null) clip else boundVideo(project, clipId) ?: return null
+        val audioId = video.linkedAudioId ?: return null
+        if (project.clip(audioId) == null) return null
+        return project.copy(
+            clips = project.clips.map {
+                when (it.id) {
+                    video.id -> it.copy(
+                        linkedAudioId = null,
+                        linkId = null,
+                        extras = it.extras + (AudioPlan.DETACHED_AUDIO_EXTRA to
+                            com.ritim.ritimcraw.data.project2.JsonValue.Str(audioId)),
+                    )
+                    audioId -> it.copy(linkId = null)
+                    else -> it
+                }
+            },
+        )
+    }
+
+    /**
+     * WP 4.6 "Kaynağı değiştir": [clipId] (an audio clip) plays [sourceId] from its
+     * start in the SAME timeline slot, shortened to [sourceFrames] when the new file
+     * is shorter. A linked half is detached first (the video must not fall back to
+     * its own sound, nor play the new file). Null = no such clip / nothing changes.
+     */
+    fun replaceSource(project: TimelineProject, clipId: String, sourceId: String, sourceFrames: Double): TimelineProject? {
+        val base = detachAudio(project, clipId) ?: project
+        val clip = base.clip(clipId) ?: return null
+        val duration = minOf(clip.timelineRange.duration, sourceFrames).coerceAtLeast(1.0)
+        val replaced = clip.copy(
+            sourceId = sourceId,
+            sourceRange = FrameRange(0.0, duration),
+            timelineRange = FrameRange(clip.timelineRange.start, clip.timelineRange.start + duration),
+            // WP 4.2: the new file plays from its start at 1x (the old map described the old source).
+            timeMap = null,
+        )
+        if (replaced == clip && base === project) return null
+        return base.copy(clips = base.clips.map { if (it.id == clipId) replaced else it })
     }
 
     /**
@@ -60,9 +149,26 @@ object TimelineOps {
      * carries a link; the model does not guess a second audio clip into
      * existence), so the copy's linkedAudioId is null.
      */
-    fun duplicate(project: TimelineProject, clipId: String, newId: String): TimelineProject {
+    fun duplicate(project: TimelineProject, clipId: String, newId: String, partnerNewId: String? = null): TimelineProject {
         val clip = project.clip(clipId) ?: return project
-        val copy = clip.copy(id = newId, linkedAudioId = null)
+        // WP 4.3: with [partnerNewId], a linked half duplicates the WHOLE pair — both
+        // copies get fresh ids and a NEW pair link (never the original's).
+        val partner = partnerNewId?.let { linkedPartner(project, clipId) }
+        if (partner != null && partnerNewId != null) {
+            val clipIsVideo = clip.linkedAudioId != null
+            val video = if (clipIsVideo) clip else partner
+            val audio = if (clipIsVideo) partner else clip
+            val vId = if (clipIsVideo) newId else partnerNewId
+            val aId = if (clipIsVideo) partnerNewId else newId
+            val lid = pairLinkId(vId)
+            return project.copy(
+                clips = project.clips +
+                    video.copy(id = vId, linkedAudioId = aId, linkId = lid) +
+                    audio.copy(id = aId, linkedAudioId = null, linkId = lid),
+            )
+        }
+        // linkId (schema v2) names one A/V pair; the twin is not part of it.
+        val copy = clip.copy(id = newId, linkedAudioId = null, linkId = null)
         return project.copy(clips = project.clips + copy)
     }
 
@@ -124,6 +230,22 @@ object TimelineOps {
         newPosition: Double,
     ): TimelineProject? {
         val clip = project.clip(clipId) ?: return null
+        // WP 3.2: a still has no source-duration limit — its edges trim AND
+        // extend (clamped to 0 / the neighbours, >= 1 frame), see StillClips.trim.
+        if (StillClips.isFreeLength(clip)) return StillClips.trim(project, clipId, edge, newPosition)
+        // WP 4.3: trimming the AUDIO half of a pair trims the pair — the video drives
+        // (same edge, same delta), and the video's own rule drags the audio along.
+        boundVideo(project, clipId)?.takeIf { !StillClips.isStill(it) }?.let { v ->
+            val d = deltaFor(edge, clip.sourceRange, newPosition)
+            val vEdge = if (edge == TrimEdge.START) v.sourceRange.start else v.sourceRange.end
+            return trim(project, v.id, edge, vEdge + d)
+        }
+        // WP 4.2: a RETIMED clip trims on its timeline axis — the delta (newPosition
+        // minus the edge's current source position, the UI's "one delta") is
+        // TIMELINE frames, cut off the segment list; the source edge follows s(t).
+        RetimeOps.mapOf(clip)?.let { map ->
+            return RetimeOps.trim(project, clip, map, edge, deltaFor(edge, clip.sourceRange, newPosition))
+        }
         val range = clip.sourceRange
         // Both edges share ONE validity rule (the TL-04 contract, made
         // symmetric): the new edge position must be STRICTLY inside the
@@ -171,6 +293,15 @@ object TimelineOps {
     ): TimelineProject? {
         val clip = project.clip(clipId) ?: return null
         val s = clip.sourceRange
+        // WP 4.3: the audio half's trim was the pair's — restore the pair through the video.
+        boundVideo(project, clipId)?.takeIf { !StillClips.isStill(it) }?.let { v ->
+            val d = when (edge) {
+                TrimEdge.START -> oldPosition - s.start
+                TrimEdge.END -> oldPosition - s.end
+            }
+            val vEdge = if (edge == TrimEdge.START) v.sourceRange.start else v.sourceRange.end
+            return trimRestore(project, v.id, edge, vEdge + d)
+        }
         // The restore delta: how far the edge moves back. The linked
         // audio follows by the SAME delta (the forward trim's rule,
         // mirrored) — one number, both clips, no separate inversion.
@@ -205,7 +336,7 @@ object TimelineOps {
         }
 
     /** Trims one clip (no linked-audio follow) by a delta at an edge. */
-    private fun trimClipOnly(clip: TimelineClip, edge: TrimEdge, delta: Double): TimelineClip {
+    internal fun trimClipOnly(clip: TimelineClip, edge: TrimEdge, delta: Double): TimelineClip {
         val s = clip.sourceRange
         val t = clip.timelineRange
         return when (edge) {
@@ -268,7 +399,9 @@ object TimelineOps {
         val clip = project.clip(clipId) ?: return null
         val t = clip.timelineRange
         if (frame <= t.start || frame >= t.end) return null
-        val splitPair = splitClip(clip, frame, rightId)
+        val raw = splitClip(clip, frame, rightId)
+        // WP 3.2: a still's halves both keep the meaningless source offset at 0.
+        val splitPair = SplitResult(StillClips.normalized(raw.left), StillClips.normalized(raw.right))
         var clips = ArrayList<TimelineClip>(project.clips.size + 1)
         // Replace the original with left, insert right after it.
         for (c in project.clips) {
@@ -290,17 +423,24 @@ object TimelineOps {
                     clips[idx] = audioPair.left
                     clips.add(idx + 1, audioPair.right)
                     // Re-link: each video piece to its audio piece.
+                    // WP 4.3: the right pieces are a NEW pair (new linkId); the left keeps its own.
+                    val rightLink = pairLinkId(splitPair.right.id)
                     clips = clips.map { c ->
                         when (c.id) {
                             splitPair.left.id -> c.copy(linkedAudioId = audioPair.left.id)
-                            splitPair.right.id -> c.copy(linkedAudioId = audioPair.right.id)
+                            splitPair.right.id -> c.copy(linkedAudioId = audioPair.right.id, linkId = rightLink)
+                            audioPair.right.id -> c.copy(linkId = rightLink)
                             else -> c
                         }
                     }.let { ArrayList(it) }
                 }
             }
         }
-        return project.copy(clips = clips)
+        // WP 2.1 (d): the transition at the old clip's out point now belongs to the right piece.
+        val transitions = if (project.transitions.none { it.leftClipId == clipId }) project.transitions
+        else project.transitions.map { if (it.leftClipId == clipId) it.copy(leftClipId = splitPair.right.id) else it }
+        val result = project.copy(clips = clips, transitions = transitions)
+        return if (clip.timeMap != null) RetimeOps.transitionHook(result, listOf(clipId, splitPair.right.id)) else result
     }
 
     /**
@@ -319,19 +459,33 @@ object TimelineOps {
         // Offset of the split inside the clip — identical in both grids
         // (the timebase contract), so one offset splits both ranges.
         val offset = frame - t.start
+        // WP 4.2: a RETIMED clip splits its segment list at the offset (left =
+        // prefix, right = suffix) and its source at s(offset), reverse-aware.
+        val retimed = RetimeOps.mapOf(clip)?.let { RetimeOps.split(clip, it, offset) }
         val left = clip.copy(
-            sourceRange = FrameRange(s.start, s.start + offset),
+            sourceRange = retimed?.leftSource ?: FrameRange(s.start, s.start + offset),
             timelineRange = FrameRange(t.start, frame),
+            timeMap = if (retimed != null) retimed.leftMap else clip.timeMap,
         )
         val right = TimelineClip(
             id = rightId,
             trackId = clip.trackId,
             sourceId = clip.sourceId,
-            sourceRange = FrameRange(s.start + offset, s.end),
+            sourceRange = retimed?.rightSource ?: FrameRange(s.start + offset, s.end),
             timelineRange = FrameRange(frame, t.end),
             colorDefinition = clip.colorDefinition,
             text = clip.text,
             linkedAudioId = clip.linkedAudioId,
+            // Schema v2 (WP 1.2): the clip's kind, grade/transform placeholders
+            // and unknown fields are properties of the clip's LOOK, so both
+            // halves carry them. linkId is deliberately NOT copied: a link id
+            // names one A/V pair, and the right half is a new pair.
+            kind = clip.kind,
+            grade = clip.grade,
+            transform = clip.transform,
+            // An unreadable map (plays 1x) is carried verbatim to both halves.
+            timeMap = if (retimed != null) retimed.rightMap else clip.timeMap,
+            extras = clip.extras,
         )
         return SplitResult(left, right)
     }
@@ -413,10 +567,22 @@ object TimelineOps {
      */
     fun retime(project: TimelineProject, newFps: Int): TimelineProject {
         require(newFps > 0) { "project fps $newFps is not a usable timebase" }
-        val oldFps = project.output.fps
-        require(oldFps > 0) { "project fps $oldFps is not a usable timebase" }
-        if (newFps == oldFps) return project
-        val scale = newFps.toDouble() / oldFps.toDouble()
+        return retime(project, FrameRate(newFps))
+    }
+
+    /**
+     * WP 3.0: [retime] to an EXACT rate (29.97 = 30000/1001 included). The
+     * scale is the ratio of the real rates, so every clip keeps its position
+     * and length in SECONDS, each edge rounded to the new grid (the rules
+     * above, unchanged). Whole -> whole runs the very same Double scale as the
+     * Int overload. The same exact rate is a no-op (the same instance); a
+     * nominal-equal but different rate (30 <-> 29.97) DOES re-sample.
+     */
+    fun retime(project: TimelineProject, newRate: FrameRate): TimelineProject {
+        require(project.output.fps > 0) { "project fps ${project.output.fps} is not a usable timebase" }
+        val oldRate = project.output.rate
+        if (newRate == oldRate) return project
+        val scale = newRate.num.toDouble() * oldRate.den / (newRate.den.toDouble() * oldRate.num)
         fun grid(frame: Double): Double = kotlin.math.floor(frame * scale + 0.5)
         val clips = project.clips.map { clip ->
             val t = clip.timelineRange
@@ -424,14 +590,27 @@ object TimelineOps {
             var end = grid(t.end)
             if (t.duration > 0.0 && end <= start) end = start + 1.0
             if (t.duration <= 0.0) end = start
-            val srcStart = grid(clip.sourceRange.start)
+            // WP 3.2: a still's source offset stays 0 (it has no source timeline).
+            val srcStart = if (StillClips.isStill(clip)) 0.0 else grid(clip.sourceRange.start)
+            // WP 4.2: a retimed clip's map stretches with its new duration (speeds
+            // are grid-free ratios); the consumed source follows from the map.
+            val tm = if (StillClips.isStill(clip) || t.duration <= 0.0) null else RetimeOps.mapOf(clip)
+            if (tm != null) {
+                val scaled = RetimeOps.scaled(tm, (end - start) / t.duration)
+                val consumed = TimeMapMath.Table(scaled).s(end - start)
+                return@map clip.copy(
+                    timelineRange = FrameRange(start, end),
+                    sourceRange = FrameRange(srcStart, srcStart + consumed),
+                    timeMap = ClipTimeMapWire.encode(scaled, clip.timeMap),
+                )
+            }
             clip.copy(
                 timelineRange = FrameRange(start, end),
                 sourceRange = FrameRange(srcStart, srcStart + (end - start)),
             )
         }
         return project.copy(
-            output = project.output.copy(fps = newFps),
+            output = project.output.withRate(newRate),
             clips = clips,
             projectEnd = project.projectEnd?.let(::grid),
             backgroundDuration = project.backgroundDuration?.let(::grid),

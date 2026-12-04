@@ -47,13 +47,20 @@ object ExportFormats {
      * YuvConverter's matrix). HLG/HDR10/DV are not selectable yet; the
      * planner resolves them to SDR, so this builder only ever sees SDR.
      */
-    fun video(plan: ExportPlan, surface: Boolean): FormatSpec {
-        // 10-bit frames exist only on the GPU encoder-surface path: the CPU
-        // develop output is 8-bit RGB888, so a 10-bit CPU format would be a lie.
-        require(!(plan.bitDepth == 10 && !surface)) { "10-bit needs the encoder-Surface input" }
+    fun video(plan: ExportPlan, surface: Boolean, p010: Boolean = false, p210: Boolean = false): FormatSpec {
+        // 10-bit frames come from the GPU encoder-surface path, or (WP 5.9)
+        // the timeline's 10-bit buffer path ([p010]: real 10-bit samples from
+        // the project stage), or (WP 8.3) the APV P210 buffer path ([p210]: the
+        // writer converts every frame to 10-bit 4:2:2 itself). An 8-bit CPU
+        // frame in a 10-bit format would be a lie.
+        require(!(plan.bitDepth == 10 && !surface && !p010 && !p210)) { "10-bit needs the encoder-Surface, P010 or P210 input" }
         val v = LinkedHashMap<String, Number>()
         v[MediaFormat.KEY_COLOR_FORMAT] = if (surface) {
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        } else if (p210) {
+            Apv.COLOR_FORMAT_P210
+        } else if (p010 && plan.bitDepth == 10) {
+            EncoderFacts.P010
         } else {
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
         }

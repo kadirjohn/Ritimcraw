@@ -26,6 +26,14 @@
          process death drops it with the fd anyway. Tags: ritim:export /
          ritim:proxy (dumpsys power | grep ritim). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- In-app updater (WP 12.1, F11): a verified release APK is handed to
+         the system installer through a PackageInstaller session; the system
+         always asks the user to confirm (USER_ACTION_REQUIRED, D14). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Network for the in-app updater (WP 12.1) and AI model downloads
+         (WP 11.2): both fetch over HTTPS from GitHub Releases. Without it
+         every request throws SecurityException at DNS lookup. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:name=".export.ExportApp"
@@ -89,6 +97,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
 
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="image/x-adobe-dng" />
                 <data android:mimeType="application/octet-stream" />
@@ -99,6 +108,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
 
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="image/x-adobe-dng" />
                 <data android:mimeType="application/octet-stream" />
@@ -119,6 +129,7 @@
 
                 <data android:scheme="content" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="image/x-adobe-dng" />
                 <data android:mimeType="application/octet-stream" />
@@ -148,6 +159,12 @@
             android:name=".proxy.ProxyForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- In-app updater (WP 12.1): the PackageInstaller session's status
+             callback, reached only through the app's own explicit
+             PendingIntent — never exported. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
         <!-- Own exports through content:// (owner request 2026-11-11 §1): a
              DONE row whose media-store publish failed still opens, through
              FileProvider with a temporary read grant — the file never leaves
