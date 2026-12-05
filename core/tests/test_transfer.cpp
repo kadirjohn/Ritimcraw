@@ -1246,3 +1246,68 @@ TEST_CASE("bug03_pq_hlg_decode_through_developEncoded") {
     // PQ and HLG are their own curves too (never aliases of each other).
     CHECK(pq.rgb[0] != doctest::Approx(hlg.rgb[0]).epsilon(1e-2));
 }
+
+// ---- Insta360 I-Log + GoPro GP-Log2 (2026-12-05) ----------------------------
+//
+// Insta360 I-Log (I-Log White Paper, June 2026): a straight toe below the
+// encoded cut 0.154402, then a log10 segment. Anchors of 1023: 0% at code 93
+// (0.0905593), 18% grey at code 432 (0.422003), 2200% at code 1.0.
+TEST_CASE("insta_ilog_whitepaper_anchors") {
+    // The 18% grey anchor: the log segment owns it.
+    CHECK(instaLogToLinear(0.422003f) == doctest::Approx(0.18f).epsilon(1e-4));
+    // The toe's bottom anchor (0% = code 93): code 0.0905593 decodes 0.
+    CHECK(instaLogToLinear(0.0905593f) == doctest::Approx(0.0f).epsilon(1e-6));
+    // The top: code 1.0 decodes to 2200% = 22.0 scene.
+    CHECK(instaLogToLinear(1.0f) == doctest::Approx(22.0f).epsilon(1e-3));
+    // The toe is straight: the cut itself is the two pieces' meeting point.
+    const float atCut = instaLogToLinear(0.154402f);
+    const float toeAtCut = (0.154402f - 0.09055934f) / 5.77837328f;
+    CHECK(atCut == doctest::Approx(toeAtCut).epsilon(1e-6));
+}
+
+TEST_CASE("insta_ilog_roundtrip_and_encode") {
+    float worst = 0.0f;
+    for (int i = 0; i <= 2000; ++i) {
+        const float y = (1.2f * i) / 2000.0f;
+        const float err = std::fabs(linearToInstaLog(instaLogToLinear(y)) - y);
+        if (err > worst) worst = err;
+    }
+    CHECK(worst <= 1e-6f);
+    // The two pieces are each the other's exact inverse (both closed forms).
+    CHECK(linearToInstaLog(0.18f) == doctest::Approx(0.422003f).epsilon(1e-5));
+    CHECK(linearToInstaLog(0.0f) == doctest::Approx(0.0905593f).epsilon(1e-5));
+}
+
+// GoPro GP-Log2 (GoPro Labs' white paper: log base 600; 18% grey at log-unit
+// L = 0.0517, i.e. code 0.542 of 1.0 — printed as 554 of 1023).
+TEST_CASE("gopro_gplog2_whitepaper_anchors") {
+    // 18% grey: code 0.542 (554/1023) decodes to 0.18 scene.
+    CHECK(gpLog2ToLinear(0.542f) == doctest::Approx(0.18f).epsilon(1e-3));
+    // The log-unit form: v such that L = 0.0517.
+    const float vGrey = std::log(0.0517f * 599.0f + 1.0f) / std::log(600.0f);
+    CHECK(gpLog2ToLinear(vGrey) == doctest::Approx(0.18f).epsilon(1e-5));
+    // 0 codes black, 1.0 codes the top: L = 1.0 -> 0.18/0.0517 ≈ 3.48 scene.
+    CHECK(gpLog2ToLinear(0.0f) == doctest::Approx(0.0f).epsilon(1e-7));
+    CHECK(gpLog2ToLinear(1.0f) == doctest::Approx(0.18f / 0.0517f).epsilon(1e-4));
+}
+
+TEST_CASE("gopro_gplog2_roundtrip") {
+    float worst = 0.0f;
+    for (int i = 0; i <= 2000; ++i) {
+        const float v = (1.2f * i) / 2000.0f;
+        const float err = std::fabs(linearToGpLog2(gpLog2ToLinear(v)) - v);
+        if (err > worst) worst = err;
+    }
+    CHECK(worst <= 1e-5f);
+}
+
+TEST_CASE("new_log_entrances_through_decodeEncodedTransfer") {
+    // The ordinals route through the shared decode switch.
+    CHECK(decodeEncodedTransfer(0.422003f, EncodedTransfer::InstaLog)
+          == doctest::Approx(0.18f).epsilon(1e-4));
+    CHECK(decodeEncodedTransfer(0.542f, EncodedTransfer::GpLog2)
+          == doctest::Approx(0.18f).epsilon(1e-3));
+    // And they are their own curves, never aliases.
+    CHECK(std::fabs(decodeEncodedTransfer(0.42f, EncodedTransfer::InstaLog)
+          - decodeEncodedTransfer(0.42f, EncodedTransfer::GpLog2)) > 1e-2f);
+}

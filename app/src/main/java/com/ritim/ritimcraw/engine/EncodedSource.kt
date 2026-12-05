@@ -1118,6 +1118,16 @@ class EncodedSource(
                             transfer = transferOverride,
                             transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
                         )
+                    // (2026-12-05) the two new phone/action-cam log profiles
+                    // ride the same rule: I-Log and GP-Log2 both carry
+                    // Rec.2020/D65 primaries (their own white papers).
+                    com.ritim.ritimcraw.data.color.SourceTransfer.InstaLog,
+                    com.ritim.ritimcraw.data.color.SourceTransfer.GpLog2 ->
+                        baseProfile.copy(
+                            primaries = com.ritim.ritimcraw.data.color.SourcePrimaries.BT2020,
+                            transfer = transferOverride,
+                            transferProvenance = com.ritim.ritimcraw.data.color.ProfileProvenance.UserOverride,
+                        )
                     else ->
                         baseProfile.copy(
                             transfer = transferOverride,

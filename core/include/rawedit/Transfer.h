@@ -82,6 +82,30 @@ float appleLog2ToLinear(float p);
 // The forward curve, for round-trip tests and a future encode target.
 float linearToAppleLog2(float r);
 
+// ---- Insta360 I-Log + GoPro GP-Log2 (2026-12-05) ----
+//
+// Two more ENCODED-SOURCE phone/action-cam log curves, both Rec.2020/D65
+// primaries. Like Mi-Log / Samsung Log: never container-declared on Android —
+// the clip's Kotlin-side input profile (or the import probe's tag) resolves
+// them.
+//
+// Insta360 I-Log (Insta360's I-Log White Paper, June 2026; the X6 / Luna
+// 10-bit log). Inverse (the decode this file carries):
+//   x = (y - 0.09055934) / 5.77837328          if y < 0.154402   (linear toe)
+//   x = 10^((y - 0.623992) / 0.280055) - 0.01  otherwise          (log segment)
+// Anchors (of 1023): 0% at code 93, 18% grey at code 432, 2200% at 1.0.
+float instaLogToLinear(float y);
+// The forward curve (scene linear -> encoded), for round-trip tests.
+float linearToInstaLog(float x);
+
+// GoPro GP-Log2 (GoPro Labs' GP-Log2 white paper: log base 600).
+//   forward:  L = (600^v - 1) / 599     (v = encoded 0..1; L = "log units")
+//            scene = L * 0.18 / 0.0517  (18% grey sits at L = 0.0517, code 0.542)
+//   inverse (the decode): the same two steps reversed.
+float gpLog2ToLinear(float v);
+// The forward curve, for round-trip tests.
+float linearToGpLog2(float scene);
+
 // Scene linear -> Rec.709 display code (standard Rec.709 OETF).
 // lin < 0.018 : 4.5*lin, else 1.099 * lin^0.45 - 0.099. Output is not
 // clamped; callers clamp to [0,1] for display.
@@ -194,6 +218,16 @@ enum class EncodedTransfer : int {
     // rebase onto the F-03 merge (SamsungLog/AppleLog2 took 6/7 first).
     Pq = 8,
     Hlg = 9,
+    // (2026-12-05) Insta360 I-Log — instaLogToLinear above. Rec.2020/D65
+    // primaries, so an InstaLog frame pairs with EncodedPrimaries::BT2020.
+    // Never container-declared on Android — the Kotlin-side input profile
+    // or the import probe's Insta360 trailer tag resolves it.
+    InstaLog = 10,
+    // (2026-12-05) GoPro GP-Log2 — gpLog2ToLinear above. Rec.2020 primaries
+    // (GoPro Labs' white paper), so a GpLog2 frame pairs with
+    // EncodedPrimaries::BT2020. The GPMF PTCL tag names it on files GoPro
+    // made ("GPLOG2"); re-saved clips resolve it by hand.
+    GpLog2 = 11,
 };
 
 // The per-channel transfer decode of an encoded clip's expanded RGB samples

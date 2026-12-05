@@ -63,7 +63,7 @@ data class EncodedColorSpec(
             SourceMatrix.BT2020 -> 2
         }
 
-    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass, 6 SamsungLog, 7 AppleLog2, 8 Pq, 9 Hlg. */
+    /** core EncodedTransfer ordinal: 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy, 5 MiLogBypass, 6 SamsungLog, 7 AppleLog2, 8 Pq, 9 Hlg, 10 InstaLog, 11 GpLog2. */
     val nativeTransfer: Int
         get() = when (profile.transfer) {
             SourceTransfer.MiLog -> 0
@@ -84,6 +84,9 @@ data class EncodedColorSpec(
             // 8/9 in the rebase onto the F-03 merge (Samsung/Apple took 6/7).
             SourceTransfer.Pq -> 8
             SourceTransfer.Hlg -> 9
+            // (2026-12-05) the two new encoded log entrances (Insta360 / GoPro).
+            SourceTransfer.InstaLog -> 10
+            SourceTransfer.GpLog2 -> 11
         }
 
     /** core EncodedPrimaries ordinal: 0 BT709 (the working space), 1 BT2020, 2 AppleWideGamut. */

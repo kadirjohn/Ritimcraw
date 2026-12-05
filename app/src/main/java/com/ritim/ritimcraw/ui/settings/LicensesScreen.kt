@@ -103,7 +103,12 @@ fun LicensesScreen(onBack: () -> Unit) {
     val filmPacks by produceState(initialValue = emptyList<FilmPackLicenseRow>()) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                filmPackLicenseRows(FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context)).list().packs)
+                // (2026-12-05 fix) Ensure the built-in pack is installed even if
+                // LicensesScreen is opened before the Film panel (or immediately
+                // on cold boot); builtinLock serializes with MainActivity startup.
+                val store = FilmPackStore.withAssets(context, AndroidUriResolver(context))
+                store.installBuiltin()
+                filmPackLicenseRows(store.list().packs)
             }.getOrDefault(emptyList())
         }
     }

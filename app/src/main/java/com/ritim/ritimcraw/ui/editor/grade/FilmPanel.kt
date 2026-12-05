@@ -138,7 +138,7 @@ fun rememberFilmPackShelf(): FilmPackShelf {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val store = FilmPackStore.inFilesDir(context.filesDir, AndroidUriResolver(context))
+            val store = FilmPackStore.withAssets(context, AndroidUriResolver(context))
             val r = withContext(Dispatchers.IO) { store.importFrom(uri.toString()) }
             shelf.message = when (r) {
                 is FilmPackStore.ImportResult.Imported -> imported.format(r.entry.packId)
@@ -150,7 +150,18 @@ fun rememberFilmPackShelf(): FilmPackShelf {
         }
     }
     shelf.launchImport = { picker.launch(arrayOf("*/*")) }
-    LaunchedEffect(shelf) { shelf.refresh() }
+    // (2026-12-05) the BUILT-IN pack: installed off the main thread before the
+    // first listing — idempotent, and a user-imported newer pack of the same
+    // id is never downgraded.
+    LaunchedEffect(shelf) {
+        val installed = withContext(Dispatchers.IO) {
+            runCatching {
+                FilmPackStore.withAssets(context, AndroidUriResolver(context)).installBuiltin()
+            }.getOrNull()
+        }
+        if (installed is FilmPackStore.BuiltinResult.Installed) shelf.revision++
+        shelf.refresh()
+    }
     androidx.compose.runtime.DisposableEffect(shelf) { onDispose { shelf.release() } }
     return shelf
 }
@@ -206,9 +217,30 @@ class FilmCardSource(
 }
 
 /** A stock pair's shown name: the manifest's display name in the UI language, else English, else the code. */
-fun filmPairName(pair: FilmStockPair, locale: Locale = Locale.getDefault()): String =
-    pair.displayName[locale.toLanguageTag()] ?: pair.displayName[locale.language]
+fun filmPairName(pair: FilmStockPair, locale: Locale = Locale.getDefault()): String {
+    val raw = pair.displayName[locale.toLanguageTag()] ?: pair.displayName[locale.language]
         ?: pair.displayName["en"] ?: pair.displayName.values.firstOrNull() ?: pair.code
+    return formatRawProfileLabel(raw)
+}
+
+/**
+ * (2026-12-05 fix) Turns raw snake_case profile stems emitted by pack.py
+ * (e.g. `kodak_vision3_250d / kodak_2383`) into readable labels while leaving
+ * already-formatted names from user packs untouched.
+ */
+private fun formatRawProfileLabel(raw: String): String {
+    if ('_' !in raw) return raw
+    return raw.split(" / ").joinToString(" / ") { part ->
+        part.split('_').filter { it.isNotEmpty() }.joinToString(" ") { w ->
+            when {
+                w == "typeii" -> "Type II"
+                w.length >= 2 && w[0].isDigit() && w.last() in listOf('d', 't', 'h', 'f') ->
+                    w.dropLast(1) + w.last().uppercaseChar()
+                else -> w.replaceFirstChar { it.titlecase(Locale.ROOT) }
+            }
+        }
+    }
+}
 
 /**
  * The Film sub-tab body (WP 6.6): a card strip ("No film" + every stock pair of the installed packs, each

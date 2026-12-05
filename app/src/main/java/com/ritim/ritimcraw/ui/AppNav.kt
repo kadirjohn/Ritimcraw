@@ -1511,6 +1511,29 @@ fun AppNav(
                 ?: record.fileIdentity,
         )
         stores.metadata.put(recordWithFile)
+        // (2026-12-05 fix) Wire ClipLogProbe on encoded import/relink:
+        // reads moov + head/tail via FileChannel, maps any decodable curve
+        // (Apple Log 2 / Insta360 I-Log / GoPro GP-Log2) onto ClipInputProfile
+        // ONLY when the clip is still at default AUTO (explicit user choices
+        // in ClipInputProfileStore always win). Persisting here keeps Preview,
+        // Proxy and Export in parity.
+        if (source.kind == SourceKind.ENCODED) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { pfd ->
+                        java.io.FileInputStream(pfd.fileDescriptor).use { fis ->
+                            val found = com.ritim.ritimcraw.engine.ClipLogProbe.readFromChannel(fis.channel)
+                            val suggested = com.ritim.ritimcraw.data.ClipInputProfile.forNamedCurve(found.curve)
+                            if (suggested != null &&
+                                stores.inputProfiles.get(source.id) == com.ritim.ritimcraw.data.ClipInputProfile.AUTO
+                            ) {
+                                stores.inputProfiles.put(source.id, suggested)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // The clip's facts are known now: the proxy mode decides (enqueue / offer / nothing).
         proxyConsider(source.fingerprint, com.ritim.ritimcraw.proxy.ProxyTrigger.IMPORT)
     }
@@ -3922,13 +3945,35 @@ fun AppNav(
                             }
                         }
                     }
+                    var clipInputProfile by remember(r.sourceId) {
+                        mutableStateOf(stores.inputProfiles.get(r.sourceId))
+                    }
+                    var detectedLogProbe by remember(r.sourceId) {
+                        mutableStateOf<com.ritim.ritimcraw.engine.ClipLogProbe.Found?>(null)
+                    }
                     LaunchedEffect(r.sourceId) {
+                        clipInputProfile = stores.inputProfiles.get(r.sourceId)
                         val source = stores.sources.get(r.sourceId)
                         if (source == null) {
                             sourceFd = -1
                             accessLost = false
                             sourceDims = 0 to 0
                         } else {
+                            if (source.kind == SourceKind.ENCODED) {
+                                // (2026-12-05 fix) Probe container log tags off the main thread for ClipInfo.
+                                val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        context.contentResolver.openFileDescriptor(Uri.parse(source.uri), "r")?.use { p ->
+                                            java.io.FileInputStream(p.fileDescriptor).use { fis ->
+                                                com.ritim.ritimcraw.engine.ClipLogProbe.readFromChannel(fis.channel)
+                                            }
+                                        }
+                                    }.getOrNull()
+                                }
+                                detectedLogProbe = found
+                                // If import probing just finished before editor open, refresh profile.
+                                clipInputProfile = stores.inputProfiles.get(r.sourceId)
+                            }
                             sourceDims = source.width to source.height
                             // First-open backfill (owner request §2b): a
                             // record imported before display names existed
@@ -4272,9 +4317,22 @@ fun AppNav(
                         // (Auto / Raw Log Bypass) from the shared store — one
                         // value, read by the preview session open, the proxy
                         // switch and the exports below (the parity rule).
-                        inputProfile = stores.inputProfiles.get(r.sourceId),
+                        // (2026-12-05 fix) Backed by Compose state so tapping the
+                        // row recomposes and reopens the session immediately, plus
+                        // surfaces ClipLogProbe's container tag in ClipInfo.
+                        inputProfile = clipInputProfile,
+                        detectedLogTag = detectedLogProbe?.let { found ->
+                            found.curve?.displayLabel
+                                ?: when {
+                                    found.xiaomiLogSwitch -> stringResource(R.string.editor_input_transform_detected_xiaomi)
+                                    found.instaApp -> stringResource(R.string.editor_input_transform_detected_insta_app)
+                                    found.dolbyVision -> "Dolby Vision"
+                                    else -> null
+                                }
+                        },
                         onInputProfileChange = { p ->
                             stores.inputProfiles.put(r.sourceId, p)
+                            clipInputProfile = p
                         },
                         // In-session switch: the tick bumps when a build for
                         // this clip lands; the screen reopens at the next

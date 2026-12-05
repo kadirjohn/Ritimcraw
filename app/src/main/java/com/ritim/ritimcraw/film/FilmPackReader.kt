@@ -101,6 +101,37 @@ object FilmPackReader {
         val totalLength: Long get() = HEADER_SIZE + manifestLength + payloadLength + TRAILER_SIZE
     }
 
+    /** (2026-12-05 fix) Header + manifest bytes read from a stream before copying payload. */
+    internal data class StreamManifest(
+        val formatMajor: Int,
+        val formatMinor: Int,
+        val manifest: FilmPackManifest,
+        val headerBytes: ByteArray,
+        val manifestBytes: ByteArray,
+    )
+
+    internal sealed class StreamManifestResult {
+        data class Ok(val value: StreamManifest) : StreamManifestResult()
+        data class Err(val error: FilmPackError) : StreamManifestResult()
+    }
+
+    /**
+     * Reads ONLY the 32-byte header and JSON manifest from [input], stopping
+     * before the payload. Used by [FilmPackStore.installBuiltin] to compare
+     * packId/version without copying or inflating the whole asset every time.
+     */
+    internal fun readManifest(input: InputStream): StreamManifestResult = try {
+        val head = readUpTo(input, HEADER_SIZE)
+        val h = parseHeader(head)
+        val mBytes = readExactly(input, h.manifestLength.toInt())
+        val manifest = parseManifest(mBytes, h.payloadLength)
+        StreamManifestResult.Ok(StreamManifest(h.major, h.minor, manifest, head, mBytes))
+    } catch (e: FilmPackException) {
+        StreamManifestResult.Err(e.error)
+    } catch (e: IOException) {
+        StreamManifestResult.Err(FilmPackError(FilmPackError.Kind.IO, e.message ?: e.javaClass.simpleName))
+    }
+
     fun read(bytes: ByteArray): FilmPackResult = guard { readFrom(ByteArrayInputStream(bytes), bytes.size.toLong()) }
 
     fun read(file: File): FilmPackResult = guard {

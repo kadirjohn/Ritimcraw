@@ -38,7 +38,7 @@ uniform ivec2 uSrcSize;    // luma plane size
 uniform ivec2 uChromaSize; // chroma plane size (ceil(w/2), ceil(h/2))
 uniform vec4 uRange;       // offY, rangeY, offC, rangeC (code units)
 uniform vec4 uCoef;        // rV, gU, gV, bU
-uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough), 6 SamsungLog, 7 AppleLog2, 8 Pq (ST.2084 EOTF inverse, 1.0 = 203 nit reference white), 9 Hlg (ARIB STD-B67 inverse OETF, scene light)
+uniform int uTransfer;     // 0 MiLog, 1 Rec709, 2 Srgb, 3 Linear, 4 McrawProxy (the neutral develop proxy's curve), 5 MiLogBypass (the Raw Log/Bypass input choice — passthrough), 6 SamsungLog, 7 AppleLog2, 8 Pq (ST.2084 EOTF inverse, 1.0 = 203 nit reference white), 9 Hlg (ARIB STD-B67 inverse OETF, scene light), 10 InstaLog (Insta360 I-Log), 11 GpLog2 (GoPro GP-Log2)
 uniform int uGamut;        // 1 = BT.2020 -> Rec.709 matrix, 2 = Apple Wide Gamut -> Rec.709
 uniform mat3 uGm;          // row-major (uploaded with transpose)
 uniform vec3 uGain;        // WB/temp/tint gains
@@ -153,6 +153,32 @@ float hlgDecodeScene(float signal) {
     return (exp((signal - c) / a) + b) / 12.0;
 }
 
+// (2026-12-05 fix) GLSL twins of core/src/Transfer.cpp instaLogToLinear /
+// gpLog2ToLinear: commit a80ff9a4 wired ordinals 10/11 in EncodedColorSpec
+// and Transfer.cpp, leaving uTransfer == 10/11 to fall through to the
+// passthrough `return x;` below on GPU. Plain const-literal constants only
+// (no const-from-param / const-from-const; Adreno driver legality rule).
+const float kInstaToeCut = 0.154402;
+const float kInstaToeBlack = 0.09055934;
+const float kInstaToeSlope = 5.77837328;
+const float kInstaLogAnchor = 0.623992;
+const float kInstaLogSpan = 0.280055;
+const float kInstaLogOffset = 0.01;
+
+float instaLogToLinear(float y) {
+    if (y < kInstaToeCut) return (y - kInstaToeBlack) / kInstaToeSlope;
+    return pow(10.0, (y - kInstaLogAnchor) / kInstaLogSpan) - kInstaLogOffset;
+}
+
+const float kGp2Base = 600.0;
+const float kGp2Grey = 0.0517;
+const float kGp2SceneGrey = 0.18;
+
+float gpLog2ToLinear(float v) {
+    float l = (pow(kGp2Base, v) - 1.0) / (kGp2Base - 1.0);
+    return l * (kGp2SceneGrey / kGp2Grey);
+}
+
 float decodeOne(float x) {
     if (uTransfer == 0) return miLogToLinear(x);
     if (uTransfer == 1) return x <= 0.081 ? x / 4.5 : spowf((x + 0.099) / 1.099, 1.0 / 0.45);
@@ -168,6 +194,10 @@ float decodeOne(float x) {
     // Ordinals re-anchored 8/9 in the rebase onto the F-03 merge.
     if (uTransfer == 8) return pqDecodeNits(x) / 203.0;
     if (uTransfer == 9) return hlgDecodeScene(x);
+    // (2026-12-05 fix) Insta360 I-Log (10) and GoPro GP-Log2 (11) — must
+    // match EncodedColorSpec.nativeTransfer and jni_bridge.cpp encodedTransferOf.
+    if (uTransfer == 10) return instaLogToLinear(x);
+    if (uTransfer == 11) return gpLog2ToLinear(x);
     // A2 (12-parity): uTransfer 5 (MiLogBypass) and 3 (Linear) both fall
     // through to the passthrough — the sample code IS the working-space value
     // (the Raw Log / Bypass input choice; Linear was always this shape).

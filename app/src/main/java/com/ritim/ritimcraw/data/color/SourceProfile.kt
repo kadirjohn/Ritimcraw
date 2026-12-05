@@ -97,6 +97,21 @@ enum class SourceTransfer {
      * INPUT PROFILE choice resolves it.
      */
     AppleLog2,
+    /**
+     * (2026-12-05) Insta360 I-Log — Insta360's 10-bit log (the X6 / Luna;
+     * I-Log White Paper, June 2026): a straight toe below code 0.154402,
+     * then log10. Pairs with BT2020 primaries. Never container-declared —
+     * the clip's INPUT PROFILE choice or the import probe's Insta360
+     * trailer tag resolves it.
+     */
+    InstaLog,
+    /**
+     * (2026-12-05) GoPro GP-Log2 — GoPro Labs' GP-Log2 curve (log base 600,
+     * 18% grey at log-unit 0.0517). Pairs with BT2020 primaries. The GPMF
+     * PTCL tag names it on files GoPro made ("GPLOG2"); never
+     * container-declared on Android — the input profile resolves it.
+     */
+    GpLog2,
 }
 
 /** The YCbCr -> RGB matrix the decode uses. */

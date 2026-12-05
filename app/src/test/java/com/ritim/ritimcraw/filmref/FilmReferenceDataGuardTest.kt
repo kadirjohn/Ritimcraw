@@ -36,8 +36,15 @@ class FilmReferenceDataGuardTest {
         ".git", ".gradle", "build", ".cxx", ".kotlin", ".idea", "node_modules",
         ".externalNativeBuild", "captures", "STEPS", ".planning", ".impeccable", ".gsd", "__pycache__",
     )
-    private val forbiddenExt = setOf("npz", "npy", "f32", "f16", "exr", "pfm", "lut", "rfp")
+    private val forbiddenExt = setOf("npz", "npy", "f32", "f16", "exr", "pfm", "lut")
     private val toolExt = setOf("py", "sh", "json", "txt", "md")
+    /**
+     * (2026-12-05) The BUILT-IN pack: one .rfp may ship as an app asset
+     * (assets/film/<id>.rfp, the app's own distribution of a verified
+     * pack — same reader as the user's import). Everything else stays
+     * forbidden: golden dumps, raw tables, the reference's own data.
+     */
+    private val builtinPackDir = "app/src/main/assets/film/"
     private val toolJson = setOf(
         "patches.json", "pairs.json", "contract.json", "manifest.schema.json", "manifest.example.json",
     )
@@ -58,6 +65,12 @@ class FilmReferenceDataGuardTest {
         val parts = rel.split('/')
         val name = parts.last()
         val ext = name.substringAfterLast('.', "").lowercase()
+        // (2026-12-05) the built-in pack: exactly one .rfp directly under the
+        // app's film assets dir (no nesting), nothing else.
+        if (ext == "rfp") {
+            val inDir = parts.dropLast(1).joinToString("/") + "/"
+            return if (inDir == builtinPackDir) null else "film pack outside the built-in asset dir"
+        }
         if (ext in forbiddenExt) return "film data / float dump type .$ext"
         if (".ritimcraw-dev" in parts) return "local film reference directory copied into the repo"
         val i = parts.indexOf("film-ref")
@@ -119,9 +132,12 @@ class FilmReferenceDataGuardTest {
             "tools/film-ref/table.bin",
             "tools/film-ref/manifest.json",
             "third_party/x/coeffs.lut",
-            "app/src/main/assets/film/ritimcraw.film.core-1.rfp",
+            // (2026-12-05) a pack OUTSIDE the built-in asset dir is still
+            // film data: res/raw, test resources, any other assets path.
             "app/src/main/res/raw/core.rfp",
-            "app/src/test/resources/film/sample.RFP",
+            "app/src/test/resources/film/sample.rfp",
+            "app/src/main/assets/film/extra/other.rfp",
+            "app/src/main/assets/film/extra/other.rfp",
             "tools/film-ref/tables/FR-A.lut3d.f16",
             "tools/film-ref/packs/index.md",
         )
@@ -133,6 +149,8 @@ class FilmReferenceDataGuardTest {
             "third_party/samsung-log/SamsungLog_to_Rec709_3DLUT_v1.0.cube",
             "tools/film-ref/testvectors/filmpack_v1.txt", "tools/film-ref/build_tables.py",
             "app/src/main/java/com/ritim/ritimcraw/film/FilmPackReader.kt",
+            // (2026-12-05) THE built-in pack: exactly this dir, one file.
+            "app/src/main/assets/film/ritimcraw.film.core-2.rfp",
         )
         for (p in good) assertEquals("should accept $p", null, pathViolation(p))
         assertNotNull(jsonViolation("a/b.json", """{"data":{"log_sensitivity":[1],"density_curves":[2]}}"""))
@@ -166,5 +184,7 @@ class FilmReferenceDataGuardTest {
         for (p in listOf(".ritimcraw-dev/", "tools/film-ref/golden/", "*.npz", "*.npy", "*.f32", "*.rfp", "*.f16")) {
             assertTrue(".gitignore must contain $p", p in ignore)
         }
+        // (2026-12-05) the built-in pack asset is the one .rfp the repo keeps.
+        assertTrue(".gitignore must re-include the built-in pack asset", "!app/src/main/assets/film/*.rfp" in ignore)
     }
 }

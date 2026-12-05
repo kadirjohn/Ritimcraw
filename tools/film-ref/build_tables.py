@@ -192,18 +192,22 @@ def main(argv=None) -> int:
 
     failed = []
     for code, nm in names.items():
+        # A pair may need a larger grid than the default (pairs.json "size";
+        # 49 passes for most pairs, the high-contrast and tungsten stocks
+        # and the saturated slide films need 57 — measured per pair).
+        pair_size = nm.get("size") or args.size
         t0 = time.perf_counter()
         params = gen.build_params(api, nm["negative"], nm["print"])
-        table = bake(params, args.size, args.value_encoding)
+        table = bake(params, pair_size, args.value_encoding)
         want = gd.read_rows(paths.golden_dir(home) / code)
-        got = evaluate(table, args.size, rows, args.interpolation, args.value_encoding)
+        got = evaluate(table, pair_size, rows, args.interpolation, args.value_encoding)
         val = summarize(cc.compare(want, got, doc["patches"], limits))
         if hold_in:
             ref_out = reference(params, hold_in).tolist()
-            val["holdout"] = holdout_stats(ref_out, evaluate(table, args.size, hold_in, args.interpolation,
-                                                              args.value_encoding))
+            val["holdout"] = holdout_stats(ref_out, evaluate(table, pair_size, hold_in, args.interpolation,
+                                                             args.value_encoding))
         secs = time.perf_counter() - t0
-        log(f"{code}: {args.size}^3 {args.interpolation} {args.value_encoding} -> table tier "
+        log(f"{code}: {pair_size}^3 {args.interpolation} {args.value_encoding} -> table tier "
             f"{'PASS' if val['pass'] else 'FAIL'}  dE2000 mean={val['de2000_mean']} max={val['de2000_max']}  "
             f"dE_ITP max={val['de_itp_max']}  abs max={val['abs_max']}"
             + (f"  hold-out mean={val['holdout']['de2000_mean']} p99={val['holdout']['de2000_p99']} "
@@ -219,7 +223,7 @@ def main(argv=None) -> int:
             "code": code, "negative": nm["negative"], "print": nm["print"],
             "negative_sha256": nm["negative_sha256"], "print_sha256": nm["print_sha256"],
             "file": tpath.name, "sha256": mf.sha256_bytes(raw), "bytes": len(raw),
-            "descriptor": table_descriptor(code, args.size, args.interpolation, args.value_encoding),
+            "descriptor": table_descriptor(code, pair_size, args.interpolation, args.value_encoding),
             "golden_sha256": gold.get("sha256"), "validation": val, "built_at": mf.now_iso(),
         }
     index_path.write_text(json.dumps(index, indent=1, sort_keys=True) + "\n")
