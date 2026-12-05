@@ -195,72 +195,79 @@ class OrientationLayoutTest {
         assertEquals(64, OrientationLayout.railWidthDp(widthDp = 800, heightDp = 400))
     }
 
-    // ---- sliding panel share (owner request 2026-11-27: the landscape
-    // hide/show becomes a smooth slide between the same band endpoints) ----
+    // ---- sliding panel translation (owner device feedback 2026-11-27:
+    // the width-animation rewrapped the texts mid-slide — "Highlights"
+    // became "High\nlights" — so the slide became a pure TRANSLATION of
+    // the full-width column: the children never re-measure, only the
+    // position moves; the offset is a fraction of the panel's own FULL
+    // width) ----
 
     @Test
-    fun slide_one_is_the_visible_band_share() {
-        // The slide's open endpoint is byte-identical to the steady
-        // visible layout: the same responsive band fraction the weighted
-        // column always used.
+    fun slide_one_places_the_panel_fully_visible() {
+        // The open endpoint: no translation — today's steady geometry.
         assertEquals(
-            OrientationLayout.panelWidthFraction(800),
-            OrientationLayout.panelWidthFractionSliding(slide = 1f, widthDp = 800, heightDp = 400),
+            0f,
+            OrientationLayout.panelSlideOffsetFraction(slide = 1f, widthDp = 800, heightDp = 400),
             0f,
         )
     }
 
     @Test
-    fun slide_zero_hides_the_panel_column() {
-        // The closed endpoint removes the column's footprint: the preview
-        // (the flexing weighted column) takes the whole width.
+    fun slide_zero_slides_the_panel_out_by_its_own_width() {
+        // The closed endpoint: the offset equals the panel's full
+        // width (fraction 1 of it), so the column's left edge lands on
+        // its container's right edge — nothing stays inside the clip.
         assertEquals(
-            0f,
-            OrientationLayout.panelWidthFractionSliding(slide = 0f, widthDp = 800, heightDp = 400),
+            1f,
+            OrientationLayout.panelSlideOffsetFraction(slide = 0f, widthDp = 800, heightDp = 400),
             0f,
         )
     }
 
     @Test
-    fun slide_interpolates_between_the_endpoints() {
-        // A mid-slide value is the band share scaled by the slide — the
-        // portrait sheet's "height IS the offset" model, horizontal.
-        val open = OrientationLayout.panelWidthFraction(800)
+    fun slide_interpolates_the_translation_between_the_endpoints() {
+        // A mid-slide value translates by the complementary fraction —
+        // linear, like the portrait sheet's drag offset.
         assertEquals(
-            open * 0.5f,
-            OrientationLayout.panelWidthFractionSliding(slide = 0.5f, widthDp = 800, heightDp = 400),
+            0.5f,
+            OrientationLayout.panelSlideOffsetFraction(slide = 0.5f, widthDp = 800, heightDp = 400),
+            1e-4f,
+        )
+        assertEquals(
+            0.25f,
+            OrientationLayout.panelSlideOffsetFraction(slide = 0.75f, widthDp = 800, heightDp = 400),
             1e-4f,
         )
     }
 
     @Test
     fun slide_is_clamped_into_the_unit_interval() {
-        // A caller handing a value outside 0..1 (a reversed animation
-        // overshoot, a restored state) never leaves the band's endpoints.
+        // A caller handing a value outside 0..1 (an overshoot, a
+        // restored state) never leaves the two endpoints.
         assertEquals(
-            OrientationLayout.panelWidthFraction(800),
-            OrientationLayout.panelWidthFractionSliding(slide = 1.5f, widthDp = 800, heightDp = 400),
+            0f,
+            OrientationLayout.panelSlideOffsetFraction(slide = 1.5f, widthDp = 800, heightDp = 400),
             0f,
         )
         assertEquals(
-            0f,
-            OrientationLayout.panelWidthFractionSliding(slide = -0.25f, widthDp = 800, heightDp = 400),
+            1f,
+            OrientationLayout.panelSlideOffsetFraction(slide = -0.25f, widthDp = 800, heightDp = 400),
             0f,
         )
     }
 
     @Test
-    fun no_sliding_share_outside_the_two_column_workspace() {
-        // Portrait/square: there is no panel column to slide — the
-        // share is 0 whatever the slide value.
+    fun no_slide_translation_outside_the_two_column_workspace() {
+        // Portrait/square: there is no panel column to translate — the
+        // offset is 0 whatever the slide value.
         assertEquals(
             0f,
-            OrientationLayout.panelWidthFractionSliding(slide = 1f, widthDp = 400, heightDp = 800),
+            OrientationLayout.panelSlideOffsetFraction(slide = 0f, widthDp = 400, heightDp = 800),
             0f,
         )
         assertEquals(
             0f,
-            OrientationLayout.panelWidthFractionSliding(slide = 1f, widthDp = 600, heightDp = 600),
+            OrientationLayout.panelSlideOffsetFraction(slide = 0f, widthDp = 600, heightDp = 600),
             0f,
         )
     }

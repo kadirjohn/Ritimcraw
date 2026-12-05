@@ -17,6 +17,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -85,6 +86,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.ritim.ritimcraw.BuildConfig
 import com.ritim.ritimcraw.R
@@ -6373,148 +6375,219 @@ fun ClipEditorScreen(
             // bottom bar is portrait-only now, never a wide landscape
             // bottom row). Both navs read the same shared `tab`.
             if (landscapeTwoColumn) {
-                // The landscape slide (owner request 2026-11-27) mirrors
-                // the PORTRAIT SHEET's mechanism, not a recomposing
-                // weight animation: the panel column's WIDTH IS the
-                // slide, read in the LAYOUT phase inside the modifier's
-                // measure block (never in composition), so an animating
-                // panel re-measures its own width per frame without
-                // recomposing the screen — the same rule the portrait
-                // sheet's drag layout states. The preview column is the
-                // FLEXING weighted column that takes whatever the
-                // sliding panel leaves (the portrait "the preview Box
-                // takes the flex space" shape, section 11.7, carried to
-                // the horizontal axis); the rail is the fixed bracket on
-                // the end edge. The panel column composes in EVERY panel
-                // state — like the portrait sheet, which stays composed
-                // (clipped, not removed) while collapsed: the slide to
-                // zero width IS the hide, so there is no hard cut to
-                // animate around, and the per-category scroll/sub-tab
-                // states (screen-level, section 11.6) survive by the
-                // same construction they always did.
+                // The line-style hide affordance's accessible label,
+                // resolved once per composition (the header below reads
+                // the resolved value, not the resource, so the header
+                // lambda stays a plain layout block).
+                val hideDescription = stringResource(R.string.editor_panel_hide)
+                // The landscape slide (owner request 2026-11-27, revised by
+                // the owner's device pass the same night): the first cut
+                // animated the panel column's WIDTH, and every width change
+                // re-measured the panel's children mid-slide — the texts
+                // REWRAPPED ("Highlights" became "High\nlights"). The
+                // revision is the PORTRAIT SHEET's own model, carried to the
+                // horizontal axis: the panel content NEVER re-measures; only
+                // its POSITION moves. The panel keeps its FULL layout width
+                // (the responsive band share, measured ONCE per layout —
+                // never per animation frame), and the slide TRANSLATES the
+                // whole column toward the rail edge: slide=1 sits at
+                // today's geometry, slide=0 slides it out by its own full
+                // width. The overlay shape: the preview + rail Row measures
+                // at the FULL workspace width (the preview takes the whole
+                // flex share under the panel — the Telegram-drawer layout:
+                // the panel slides OVER the preview's edge and the
+                // revealed strip is the preview itself, never an empty
+                // gap), and the panel is this Box's overlay child,
+                // clipped at the workspace's right edge so the translated
+                // tail never paints past it. The portrait sheet's
+                // offset-read rule carries over unchanged: the slide
+                // value is read in the LAYOUT phase inside the place
+                // block, so an animating panel re-places its subtree per
+                // frame without recomposing the screen.
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    // LEFT column: preview over transport — the flexing
-                    // weighted column. Full share while the panel is
-                    // hidden, the panel's complement while it shows
-                    // (section 17.3: the preview expands horizontally,
-                    // never vertically, in the landscape workspace) —
-                    // CONTINUOUSLY while the panel slides, because the
-                    // weighted share is measured after the sliding panel
-                    // column's width is decided each frame.
-                    Column(
+                    // LEFT: the preview region — the flexing weighted
+                    // column the panel slides OVER (the preview takes
+                    // the whole flex share under the panel; it expands
+                    // to the full width instantly as the panel
+                    // retracts, because it was never shrunk to begin
+                    // with; section 17.3's horizontal expansion carried
+                    // through the whole slide, not only at rest). The
+                    // panel overlay composes INSIDE this region's
+                    // clipping Box, so the slide travels only over the
+                    // PREVIEW — the rail (this Row's second child,
+                    // drawn after the Box) sits in front of the panel
+                    // in z-order and stays reachable at every slide
+                    // value.
+                    Box(
                         Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            // The clip the slide rides: the panel's
+                            // translated tail stops at the preview
+                            // region's right edge — the panel slides
+                            // away INTO this clip, the same way the
+                            // portrait sheet's content slides under
+                            // its own collapsed strip.
+                            .clipToBounds(),
                     ) {
-                        previewRegion()
-                        transportRegion()
-                        // The scope strip stays with the preview it
-                        // describes (the workspace's preview column), the
-                        // panel column keeps its full height.
-                        scopeRegion()
-                    }
-                    // RIGHT column: the adjustment panel, full height and
-                    // independently scrollable (section 17.2) — the same
-                    // sheet composable in landscape mode: no drag handle
-                    // (section 17.3 does not force the portrait's vertical
-                    // panel dragging here), the same resolved scroll state,
-                    // the same panel content. The header row
-                    // carries section 17.3's hide affordance. Composed
-                    // while the slide is above zero and removed at rest
-                    // (panelColumnComposed above) — the old removal
-                    // semantics; the hide animates the width to zero
-                    // FIRST, so the removal is never a visible cut. The
-                    // width modifier below measures the column at the
-                    // responsive band share of the MEASURED weighted base
-                    // (the Row's width minus the fixed rail column — the
-                    // same base the old weight(1f * fraction) divided)
-                    // scaled by the 0..1 slide, so the steady state at
-                    // slide = 1 is byte-identical to the old weighted
-                    // layout.
-                    if (panelColumnComposed) {
-                        EditorPanelSheet(
-                            dragState = panelDrag,
-                            scrollState = activePanelScrollState,
-                            modifier = Modifier
-                                .layout { measurable, constraints ->
-                                    // The slide is read HERE, in the measure
-                                    // block: a layout-phase state read
-                                    // re-measures without recomposing (the
-                                    // portrait sheet's offset-read rule).
-                                    val railPx = OrientationLayout.railWidthDp(
-                                        configuration.screenWidthDp,
-                                        configuration.screenHeightDp,
-                                    ).dp.roundToPx()
-                                    val base = (constraints.maxWidth - railPx).coerceAtLeast(0)
-                                    val fraction = OrientationLayout.panelWidthFractionSliding(
-                                        slide = panelSlide.value,
-                                        widthDp = configuration.screenWidthDp,
-                                        heightDp = configuration.screenHeightDp,
-                                    )
-                                    val w = (base * fraction).roundToInt()
-                                    val placeable = measurable.measure(
-                                        constraints.copy(minWidth = w, maxWidth = w)
-                                    )
-                                    layout(placeable.width, placeable.height) {
-                                        placeable.place(0, 0)
-                                    }
-                                }
-                                .fillMaxHeight()
-                                .clipToBounds(),
-                            landscape = true,
-                            header = {
-                                IconButton(
-                                    onClick = { panelVisible = false },
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_panel_hide),
-                                        contentDescription = stringResource(R.string.editor_panel_hide),
-                                    )
-                                }
-                            },
-                            // The active tab's pinned sub-tab row
-                            // (segmentation plan): fixed at the panel top
-                            // in the landscape column too — the row is
-                            // layout-agnostic, only the sheet's own
-                            // chrome differs. The slot is resolved once
-                            // (with the scroll state) so both call sites
-                            // hand the sheet the same row.
-                            pinnedContent = pinnedSubTabRow,
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(),
                         ) {
-                            panelRegion()
+                            previewRegion()
+                            transportRegion()
+                            // The scope strip stays with the preview it
+                            // describes (the workspace's preview
+                            // column), the panel column keeps its full
+                            // height.
+                            scopeRegion()
+                        }
+                        // THE PANEL OVERLAY: the adjustment panel, full
+                        // height and independently scrollable (section
+                        // 17.2) — the same sheet composable in landscape
+                        // mode: no drag handle (section 17.3 does not
+                        // force the portrait's vertical panel dragging
+                        // here), the same resolved scroll state, the
+                        // same panel content. The header row carries
+                        // section 17.3's hide affordance. TRANSLATED by
+                        // the slide: the measure block below pins the
+                        // column to its FULL band width ONCE (never a
+                        // mid-animation re-measure — that is the whole
+                        // point of the revision: the children keep
+                        // their laid-out text the entire slide), and
+                        // the PLACE block reads the slide value in the
+                        // layout phase and slides the column by the
+                        // pure fraction
+                        // (OrientationLayout.panelSlideOffsetFraction)
+                        // of its own full width — slide=1 places it
+                        // against the region's right edge (today's
+                        // geometry: the preview flex column under it
+                        // loses exactly the band share to the panel),
+                        // slide=0 slides it fully out past the clip.
+                        // Composed while the slide is above zero and
+                        // removed at rest-hidden (panelColumnComposed
+                        // above) — the old removal semantics; the hide
+                        // animates the translation to the clip FIRST,
+                        // so the removal is never a visible cut.
+                        if (panelColumnComposed) {
+                            EditorPanelSheet(
+                                dragState = panelDrag,
+                                scrollState = activePanelScrollState,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .layout { measurable, constraints ->
+                                        val base = constraints.maxWidth
+                                        val w = (base * OrientationLayout.panelWidthFraction(
+                                            configuration.screenWidthDp,
+                                        )).roundToInt().coerceAtMost(base)
+                                        val placeable = measurable.measure(
+                                            constraints.copy(minWidth = w, maxWidth = w)
+                                        )
+                                        layout(placeable.width, placeable.height) {
+                                            // The slide is read HERE, in
+                                            // the place block: a
+                                            // layout-phase state read
+                                            // re-places without
+                                            // re-measuring OR
+                                            // recomposing (the portrait
+                                            // sheet's offset-read rule)
+                                            // — the children were
+                                            // measured at the FULL width
+                                            // above, so their text never
+                                            // rewraps. Base x: the
+                                            // panel's right edge at the
+                                            // region's right edge
+                                            // (slide=1 — today's
+                                            // geometry); the fraction
+                                            // slides it toward the clip.
+                                            val x = (base - w) +
+                                                (w * OrientationLayout.panelSlideOffsetFraction(
+                                                    slide = panelSlide.value,
+                                                    widthDp = configuration.screenWidthDp,
+                                                    heightDp = configuration.screenHeightDp,
+                                                )).roundToInt()
+                                            placeable.place(x, 0)
+                                        }
+                                    },
+                                landscape = true,
+                                header = {
+                                    // The line-style hide affordance
+                                    // (owner device feedback 2026-11-27:
+                                    // the icon was unnecessary): the
+                                    // portrait sheet's grab strip is a
+                                    // 36x4dp rounded bar
+                                    // (EditorPanelHandle), so the
+                                    // landscape's hide affordance is the
+                                    // SAME bar — no icon glyph, the
+                                    // portrait's visual family. The
+                                    // 48dp-tall row keeps the
+                                    // touch-target floor (DESIGN.md); a
+                                    // tap hides the panel through the
+                                    // same smooth slide as the rail's
+                                    // dismiss (the state write is the
+                                    // shared panelVisible).
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(PanelHandleHeight)
+                                            .clickable { panelVisible = false }
+                                            .semantics {
+                                                contentDescription = hideDescription
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .width(36.dp)
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(MaterialTheme.colorScheme.onSurfaceVariant),
+                                        )
+                                    }
+                                },
+                                // The active tab's pinned sub-tab row
+                                // (segmentation plan): fixed at the panel
+                                // top in the landscape column too — the
+                                // row is layout-agnostic, only the
+                                // sheet's own chrome differs. The slot
+                                // is resolved once (with the scroll
+                                // state) so both call sites hand the
+                                // sheet the same row.
+                                pinnedContent = pinnedSubTabRow,
+                            ) {
+                                panelRegion()
+                            }
                         }
                     }
-                    // FAR-RIGHT column: the compact vertical category
-                    // rail (layout-refactor spec 2026-11-12 section 5 —
-                    // it REVERSES the old section 17.1 note that kept
-                    // the bottom bar in landscape). The rail is the
-                    // ONLY navigation in the two-column workspace, so
-                    // it composes in EVERY panel state — including
-                    // while the panel is hidden — exactly like the
-                    // portrait bar it replaces (navigation stays
-                    // reachable, section 10.1's contract carried into
-                    // landscape). A tap while the panel is hidden
-                    // reopens it: the landscape analog of section 10.3's
-                    // collapsed-tap rule (selecting a category reveals
-                    // the controls) — and a tap on the SELECTED category
-                    // while the panel is visible HIDES the column
-                    // (owner request 2026-11-27: the landscape's
-                    // panel-dismiss gesture, with the same smooth slide
-                    // as the hide header); the pure decision lives in
+                    // FAR-RIGHT: the compact vertical category rail
+                    // (layout-refactor spec 2026-11-12 section 5 — it
+                    // REVERSES the old section 17.1 note that kept the
+                    // bottom bar in landscape). The rail is the ONLY
+                    // navigation in the two-column workspace, so it
+                    // composes in EVERY panel state — including while
+                    // the panel is hidden — and, drawn AFTER the
+                    // preview region's Box, it stays ABOVE the sliding
+                    // panel in z-order (the panel slides under the
+                    // rail's edge, never over it). A tap while the
+                    // panel is hidden reopens it: the landscape analog
+                    // of section 10.3's collapsed-tap rule (selecting a
+                    // category reveals the controls) — and a tap on the
+                    // SELECTED category while the panel is visible HIDES
+                    // the column (owner request 2026-11-27: the
+                    // landscape's panel-dismiss gesture); the pure
+                    // decision lives in
                     // PanelSheet.landscapeRailTapHidesPanel, nothing
                     // here re-derives. The tab stays selected in every
                     // branch — both navs read the same shared Int
                     // (section 6), and the portrait bar keeps the
-                    // category highlighted while collapsed. The width is
-                    // OrientationLayout's measured band value — NEVER a
-                    // hardcoded dp — and it is a FIXED column, so the
-                    // weighted preview and panel columns to its left
-                    // keep sharing the remaining space in the same
-                    // 60-70/30-40 band.
+                    // category highlighted while collapsed. The width
+                    // is OrientationLayout's measured band value —
+                    // NEVER a hardcoded dp — and it is a FIXED column.
                     EditorCategoryRail(
                         selected = tab,
                         onCategoryTap = { category ->

@@ -108,23 +108,37 @@ object OrientationLayout {
         }
 
     /**
-     * The panel column's share while the landscape hide/show SLIDES
-     * (owner request 2026-11-27): the visible endpoint is the same
-     * responsive band share [panelWidthFraction] returns, the hidden
-     * endpoint is 0, and [slide] interpolates between them — the
-     * portrait sheet's "the panel's height IS the drag offset" model
-     * carried to the landscape's horizontal axis. The wiring multiplies
-     * this share by its MEASURED base (the Row width minus the fixed
-     * rail column) inside a layout-phase modifier, so the slide
-     * re-measures without recomposing the screen (the portrait sheet's
-     * offset-read mechanism, mirrored).
+     * The panel column's TRANSLATION share while the landscape hide/show
+     * slides (owner device feedback 2026-11-27: the first slide
+     * mechanism animated the column's WIDTH, and every width change
+     * re-measured the panel's children mid-slide — the texts rewrapped,
+     * "Highlights" became "High\nlights". The fix is the portrait sheet's
+     * own model: the content NEVER re-measures; only its position
+     * moves). The panel column keeps its FULL layout width at every
+     * slide value (the responsive band share [panelWidthFraction]
+     * returns), and this function gives the horizontal offset as a
+     * fraction of that full width:
+     *
+     *  - slide = 1 → 0 (fully visible, today's steady geometry);
+     *  - slide = 0 → 1 (slid out by its own full width — the panel's
+     *    left edge lands exactly on its container's right edge, so
+     *    nothing of it remains inside the clip);
+     *  - between: (1 - slide), coerced.
+     *
+     * The wiring multiplies this fraction by the panel's measured full
+     * width and reads it in the LAYOUT phase (the portrait sheet's
+     * offset-read rule), so the slide re-measures nothing but the
+     * placement — the texts keep their laid-out positions the whole
+     * way, exactly as the portrait panel's content stays put while the
+     * sheet collapses.
      *
      * Degenerate inputs are clamped: [slide] is coerced into 0..1 and a
-     * non-two-column workspace has no panel column at all.
+     * non-two-column workspace has no panel column at all (offset 0 —
+     * the column never composes there).
      */
-    fun panelWidthFractionSliding(slide: Float, widthDp: Int, heightDp: Int): Float {
+    fun panelSlideOffsetFraction(slide: Float, widthDp: Int, heightDp: Int): Float {
         if (!isTwoColumn(widthDp, heightDp)) return 0f
-        return panelWidthFraction(widthDp) * slide.coerceIn(0f, 1f)
+        return (1f - slide.coerceIn(0f, 1f))
     }
 
     /**
