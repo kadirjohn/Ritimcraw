@@ -445,7 +445,7 @@ uniform int uHasProfile;        // 1 = apply uCam2rgb (stage 6); 0 = identity (n
      */
     private const val kDevelopPointwiseUniforms: String = """uniform float uExposure;        // 2^ev (stage 14); 1.0 = neutral
 uniform float uHighlights;      // raw grade.highlights (stage 15); 0.0 = the CPU's own skip
-uniform float uHighlightKneeRef; // D3: clip luma P85 at unit gain; 0.0 = unmeasured = the legacy knee 0.18
+uniform float uHighlightKneeRef; // D3: clip luma P99.5 at unit gain; 0.0 = unmeasured = the 0.8 cap
 uniform float uBlackPoint;      // raw grade.blackPoint (stage 9); 0.0 = the CPU's own skip
 uniform float uWhitePoint;      // raw grade.whitePoint (stage 10); 0.0 = the CPU's own skip
 uniform float uShadows;         // raw grade.shadows (stage 11); 0.0 = the CPU's own skip
@@ -1125,7 +1125,7 @@ vec3 lutManagedPixel(vec3 px) {
      * pointwise pass appends [kDevelopWriteOut]; the fused pass continues
      * straight into [kDevelopTailBody].
      */
-    private const val kDevelopPointwiseBody: String = """    // Stage 9: black point - the CPU stage-9 endpoint remap, verbatim
+    private const val kDevelopStages9to14Body: String = """    // Stage 9: black point - the CPU stage-9 endpoint remap, verbatim
     // (core/src/Develop.cpp). uBlackPoint carries the RAW grade.blackPoint
     // value; 0.0 skips the whole stage exactly like the CPU's `if
     // (grade.blackPoint != 0.0f)`. lift is uniform-derived so it must NOT
@@ -1174,35 +1174,49 @@ vec3 lutManagedPixel(vec3 px) {
         c = pivot + (c - pivot) * slope;
     }
     c *= uExposure;
-    // Stage 15: highlights - the CPU stage-15 shoulder, verbatim (core/src/
-    // Develop.cpp). uHighlights carries the RAW grade.highlights value; 0.0
-    // skips the whole stage exactly like the CPU's `if (grade.highlights
-    // != 0.0f)`. knee/span are literal-only so they keep const; s/mx/over/
-    // t/shoulder/newMx/gain are uniform-derived and must NOT (GLSL ES 3.00).
+"""
+
+    /**
+     * Stage 15 in the FUSED parity pass: a no-op placeholder. Highlights is a LOCAL (neighbourhood) tone map
+     * since 2026-11-30 and needs the POST chain's low-res base layer, which the frozen single-pass harness has
+     * no texture for; the harness cases pin uHighlights = 0.0 (the gate stays so the stage order check holds).
+     */
+    private const val kDevelopStage15FusedStub: String = """    // Stage 15: highlights - LOCAL tone mapping lives in the POST chain only (it reads a base layer
+    // texture); the fused parity harness pins uHighlights = 0.0, so this gate is a no-op here.
     if (uHighlights != 0.0) {
-        // D3 adaptive knee (core highlightKnee): the clip knee is clamp(P85 * gainScale, 0.02, 0.18)
-        // (uExposure IS the gain scale 2^ev stage 14 multiplied by). The shoulder keeps the legacy
-        // shape (knee 0.18) but runs on the clip-normalised max channel mx * kScale, kScale = 0.18 /
-        // clip knee >= 1, so a dark clip is treated as if its own P85 sat at 0.18. Unmeasured ->
-        // kScale = 1.0 literally (no 0.18/0.18 division), the legacy stage bit for bit.
-        const float knee = 0.18;
-        const float span = 1.0 - knee;
-        float kScale = uHighlightKneeRef > 0.0
-            ? 0.18 / clamp(uHighlightKneeRef * uExposure, 0.02, 0.18) : 1.0;
+    }
+"""
+
+    /**
+     * Stage 15 in the POST pass: highlights as local tone mapping, the GLSL twin of rawedit::applyHighlightsLocal
+     * (core/src/Develop.cpp, contract in Develop.h). uHlBase (unit 7) is the low-res base layer q the
+     * HIGHLIGHTS_BASE passes wrote this frame; uHlPivot is log2 of the clip-follow knee (CPU-computed).
+     */
+    private const val kDevelopStage15Body: String = """    // Stage 15: highlights - LOCAL tone mapping (CPU applyHighlightsLocal). 0.0 skips the stage exactly.
+    if (uHighlights != 0.0) {
         float s = -uHighlights / 100.0;  // recovery -> +1, lift -> -1
-        float mx = kScale * max(c.r, max(c.g, c.b));
-        if (mx > knee) {
-            float over = mx - knee;
-            float t = over / span;               // 0..1+ above the knee
-            // Monotone shoulder: bounded, order-preserving for all t.
-            float shoulder = knee + span * (t / (1.0 + t));
-            // Blend original -> shoulder by strength (s in [-1, 1]).
-            float newMx = mx + s * (shoulder - mx);
-            float gain = mx > 0.0 ? newMx / mx : 1.0;
-            c *= gain;
+        float L = log2(max(hlNorm(c), 1e-6));  // the unmodified pixel's own log norm (the guide of the base model)
+        float prox = 0.0;
+        if (s > 0.0) {
+            // The pixel's OWN clip proximity (never a full-res neighbour: nothing leaks past the clipped pixels).
+            prox = smoothstepf(kHlClipLo * uExposure, kHlClipHi * uExposure, max(c.r, max(c.g, c.b)));
+            if (prox > 0.0) {
+                c = hlClipColour(g, c, s * prox);  // clipped colour: OKLab chroma toward the reliable neighbourhood
+            }
+        }
+        float q = hlBaseQ(g, L);
+        float d = q - uHlPivot;
+        if (d > 0.0) {
+            float dNew = hlShoulderEv(d, s);
+            float wD = 1.0 - s * prox * (1.0 - kHlDetailMin);  // detail weight: 1 -> kHlDetailMin near clipping
+            float det = L - q;
+            float detD = det > 0.0 ? det : det * prox;  // darker-than-base detail: damped by P^2 only (never lifted)
+            c *= exp2((dNew - d) + (wD - 1.0) * detD);  // ONE scalar gain: RGB ratios untouched
         }
     }
-    // Stage 16: temperature - the CPU stage-16 warm/cool diagonal gain,
+"""
+
+    private const val kDevelopStages16to20Body: String = """    // Stage 16: temperature - the CPU stage-16 warm/cool diagonal gain,
     // verbatim (core/src/Develop.cpp). uWbManual carries the CPU-computed
     // !grade.asShot gate (0 = as-shot: skip both 16 and 17 exactly like
     // the CPU's `if (!grade.asShot)`); uTempK carries the RAW grade.tempK
@@ -1292,6 +1306,256 @@ vec3 lutManagedPixel(vec3 px) {
         c = luma + (c - luma) * f;
     }
 """
+
+    /** The fused pass's pointwise body: stages 9-14, the stage-15 placeholder, 16-20. */
+    private const val kDevelopPointwiseBody: String =
+        kDevelopStages9to14Body + kDevelopStage15FusedStub + kDevelopStages16to20Body
+
+    /** The POST pass's pointwise body: stages 9-14, the LOCAL stage 15, 16-20. */
+    private const val kDevelopPostPointwiseBody: String =
+        kDevelopStages9to14Body + kDevelopStage15Body + kDevelopStages16to20Body
+
+    // Highlights local-tone-map constants: the CPU's kHl* (core/include/rawedit/Develop.h), pinned equal by
+    // GlesShaderValidatorTest (it reads the header).
+    const val HL_GUIDE_EPS: Float = 0.1f
+    const val HL_UP_SIGMA_EV: Float = 1.5f
+    const val HL_RECOVER_SLOPE: Float = 0.12f
+    const val HL_RECOVER_SOFT: Float = 0.4f
+    const val HL_LIFT_EV: Float = 1.0f
+    const val HL_CLIP_LO: Float = 0.9f
+    const val HL_CLIP_HI: Float = 1.0f
+    const val HL_DETAIL_MIN: Float = 0.4f
+    const val HL_CHROMA_LO: Float = 0.15f
+    const val HL_CHROMA_HI: Float = 0.5f
+    const val HL_CHROMA_CONF: Float = 0.05f
+
+    private const val kHlConstDecl: String =
+        "const float kHlGuideEps = ${HL_GUIDE_EPS};      // rawedit::kHlGuideEps\n" +
+            "const float kHlUpSigmaEv = ${HL_UP_SIGMA_EV};    // rawedit::kHlUpSigmaEv\n" +
+            "const float kHlRecoverSlope = ${HL_RECOVER_SLOPE};   // rawedit::kHlRecoverSlope\n" +
+            "const float kHlRecoverSoft = ${HL_RECOVER_SOFT};   // rawedit::kHlRecoverSoft\n" +
+            "const float kHlLiftEv = ${HL_LIFT_EV};        // rawedit::kHlLiftEv\n" +
+            "const float kHlClipLo = ${HL_CLIP_LO};     // rawedit::kHlClipLo\n" +
+            "const float kHlClipHi = ${HL_CLIP_HI};     // rawedit::kHlClipHi\n" +
+            "const float kHlDetailMin = ${HL_DETAIL_MIN};     // rawedit::kHlDetailMin\n" +
+            "const float kHlChromaLo = ${HL_CHROMA_LO};     // rawedit::kHlChromaLo\n" +
+            "const float kHlChromaHi = ${HL_CHROMA_HI};     // rawedit::kHlChromaHi\n" +
+            "const float kHlChromaConf = ${HL_CHROMA_CONF};     // rawedit::kHlChromaConf\n"
+
+    /** rawedit hlCbrt / hlToOklab / hlFromOklab (Ottosson OKLab), verbatim: pow-based signed cube root (no cbrt in GLSL ES). */
+    private const val kHlOklabFunctions: String = """// rawedit hlCbrt: signed cube root via pow (the CPU uses the same pow, so both round alike).
+float hlCbrt(float x) {
+    return x < 0.0 ? -pow(-x, 1.0 / 3.0) : pow(x, 1.0 / 3.0);
+}
+// rawedit hlToOklab: linear Rec.709 -> OKLab (L, a, b).
+vec3 hlToOklab(vec3 c) {
+    float l = hlCbrt(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b);
+    float m = hlCbrt(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b);
+    float s = hlCbrt(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b);
+    return vec3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+// rawedit hlFromOklab: OKLab -> linear Rec.709.
+vec3 hlFromOklab(float L, float a, float b) {
+    float l0 = L + 0.3963377774 * a + 0.2158037573 * b;
+    float m0 = L - 0.1055613458 * a - 0.0638541728 * b;
+    float s0 = L - 0.0894841775 * a - 1.2914855480 * b;
+    float l = l0 * l0 * l0;
+    float m = m0 * m0 * m0;
+    float s = s0 * s0 * s0;
+    return vec3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
+"""
+
+    /** The stage 9-14 band as a function (the base pass runs it per sample; POST keeps its inline copy). */
+    private const val kHlBandFunction: String =
+        "// Stages 9-14 of the grade on one pixel (the SAME text POST runs inline), for the highlights base layer\n" +
+            "// (the base layer and its reliable-chroma plane read post-stage-14 samples).\n" +
+            "vec3 hlBand914(vec3 c) {\n" + kDevelopStages9to14Body + "    return c;\n}\n" +
+            "// rawedit hlNorm: the norm of the local tone map, half luma and half max channel.\n" +
+            "float hlNorm(vec3 v) {\n" +
+            "    float y = 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;\n" +
+            "    float m = max(v.r, max(v.g, v.b));\n" +
+            "    return 0.5 * (y + m);\n}\n" + kHlOklabFunctions
+
+    /** POST-only: the uniforms of the local stage 15. */
+    private const val kDevelopHighlightsDecl: String =
+        "uniform highp sampler2D uHlBase;  // low-res guided-filter coefficients (mean a, mean b), unit 7\n" +
+            "uniform highp sampler2D uHlGuide; // low-res guide I = log2(block-mean norm) + reliable chroma (.gba), unit 8\n" +
+            "uniform ivec2 uHlLow;            // the base layer's size (CPU highlightsGeometry)\n" +
+            "uniform int uHlBlock;            // full-res px per low-res cell (CPU highlightsGeometry().block)\n" +
+            "uniform float uHlPivot;          // log2(highlightKnee(ref, 2^ev)), CPU-computed\n"
+
+    private const val kDevelopHighlightsHelpers: String = """// Highlights helpers (rawedit::applyHighlightsLocal, core/src/Develop.cpp).
+// The base at a pixel: the 4 neighbouring low-res cells' filtered values q_i = a_i * I_i + b_i (a, b from uHlBase,
+// the guide I from uHlGuide), bilinear weights times a range weight exp(-(L - I)^2 / (2 sigma^2)) (joint
+// bilateral upsampling, so a dark cell never votes for a bright pixel). Explicit fetches: RGBA32F is not
+// filterable in ES 3.0.
+float hlBaseQ(ivec2 g, float L) {
+    vec2 f = min(max((vec2(g) + 0.5) * (1.0 / float(uHlBlock)) - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));
+    ivec2 i0 = ivec2(floor(f));
+    vec2 t = f - vec2(i0);
+    ivec2 i1 = min(i0 + ivec2(1), uHlLow - ivec2(1));
+    float num = 0.0;
+    float den = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        ivec2 q = ivec2((k & 1) == 0 ? i0.x : i1.x, (k & 2) == 0 ? i0.y : i1.y);
+        float bw = ((k & 1) == 0 ? 1.0 - t.x : t.x) * ((k & 2) == 0 ? 1.0 - t.y : t.y);
+        float gi = texelFetch(uHlGuide, q, 0).r;
+        float dl = L - gi;
+        float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);
+        vec2 ab = texelFetch(uHlBase, q, 0).rg;
+        num += wgt * (ab.x * gi + ab.y);
+        den += wgt;
+    }
+    return num / den;
+}
+// rawedit::applyHighlightsLocal's clipped-colour move: the pixel's OKLab chroma-per-lightness goes toward the reliable
+// chroma of the SAME 4 cells (same bilinear weights) the base uses: uHlGuide .g/.b/.a = (sum w a/L, sum w b/L, sum w) /
+// block count. Lightness kept; an out-of-gamut result is pulled toward grey along the same hue (8 bisection steps).
+vec3 hlClipColour(ivec2 g, vec3 c, float alphaScale) {
+    vec2 f = min(max((vec2(g) + 0.5) * (1.0 / float(uHlBlock)) - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));
+    ivec2 i0 = ivec2(floor(f));
+    vec2 t = f - vec2(i0);
+    ivec2 i1 = min(i0 + ivec2(1), uHlLow - ivec2(1));
+    float na = 0.0;
+    float nb = 0.0;
+    float nw = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        ivec2 q = ivec2((k & 1) == 0 ? i0.x : i1.x, (k & 2) == 0 ? i0.y : i1.y);
+        float bw = ((k & 1) == 0 ? 1.0 - t.x : t.x) * ((k & 2) == 0 ? 1.0 - t.y : t.y);
+        vec3 cp = texelFetch(uHlGuide, q, 0).gba;
+        na += bw * cp.x;
+        nb += bw * cp.y;
+        nw += bw * cp.z;
+    }
+    float alpha = alphaScale * smoothstepf(0.0, kHlChromaConf, nw);
+    if (!(alpha > 0.0 && nw > 1e-6)) return c;
+    vec3 lab = hlToOklab(c);
+    float Lk = max(lab.x, 1e-6);
+    float ta = na / nw * Lk;
+    float tb = nb / nw * Lk;
+    float a1 = lab.y + alpha * (ta - lab.y);
+    float b1 = lab.z + alpha * (tb - lab.z);
+    vec3 o = hlFromOklab(lab.x, a1, b1);
+    if (min(o.r, min(o.g, o.b)) < 0.0) {
+        float lo = 0.0;
+        float hi = 1.0;
+        for (int it = 0; it < 8; ++it) {
+            float mid = 0.5 * (lo + hi);
+            vec3 om = hlFromOklab(lab.x, a1 * mid, b1 * mid);
+            if (min(om.r, min(om.g, om.b)) < 0.0) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        o = hlFromOklab(lab.x, a1 * lo, b1 * lo);
+    }
+    return o;
+}
+// rawedit::highlightsShoulderEv: new EV above the pivot for old d > 0, strength s = -highlights/100.
+float hlShoulderEv(float d, float s) {
+    if (s >= 0.0) {
+        float drop = (1.0 - kHlRecoverSlope) * (sqrt(d * d + kHlRecoverSoft * kHlRecoverSoft) - kHlRecoverSoft);
+        return d - s * drop;
+    }
+    float t = -s;
+    return d + t * (d * kHlLiftEv / (d + kHlLiftEv));
+}
+"""
+
+    /**
+     * HIGHLIGHTS_BASE: the five low-res passes of the local Highlights stage, ONE program selected by uMode
+     * (registered once with the native side, compiled lazily on the first Highlights frame). The viewport is
+     * the low-res grid (uLow), the passes ping-pong three RGBA32F textures (the third ends holding (ma, mb)):
+     *   0  block mean of norm(stages 9-14 of uSrc) over uBlock x uBlock -> I = log2(mean), plus the reliable-chroma
+     *      sums (.gba, see rawedit highlightsBaseLayer)                                           (reads the chain texture)
+     *   1  horizontal box (radius uRadius, window clamped, own count): (mean I, mean I^2)
+     *   2  vertical box -> var = max(mean I^2 - mean I^2, 0); a = var/(var+eps); b = mean I (1 - a)  -> (a, b)
+     *   3  horizontal box of (a, b)
+     *   4  vertical box of (a, b) -> (mean a, mean b), the coefficients POST samples; the base at a full-res
+     *      pixel is q = mean(a) * L + mean(b) with L that pixel's own log norm (fast guided filter)
+     * Sums run in ascending order exactly like the CPU (highlightsBaseLayer) so the two agree to float noise.
+     */
+    const val HIGHLIGHTS_BASE: String =
+        "#version 300 es\n\n// Highlights local tone map: low-res base layer (guided filter on log luminance).\n\n" +
+            "precision highp float;\nprecision highp int;\n\n" +
+            "uniform highp sampler2D uSrc;    // mode 0: the chain intermediate (full res); else the previous low-res pass\n" +
+            "uniform ivec2 uSize;             // full-res dims of the chain intermediate\n" +
+            "uniform ivec2 uLow;              // low-res grid dims (the viewport)\n" +
+            "uniform int uRadius;             // box radius on the low-res grid\n" +
+            "uniform int uBlock;              // full-res px per low-res cell\n" +
+            "uniform int uMode;               // 0..4, see above\n" +
+            kDevelopPointwiseUniforms + kDevelopOutDecl + "\n" + kHlConstDecl + "\n" +
+            kDevelopPointwiseHelpers + "\n" + kHlBandFunction + "\n" + """void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    if (g.x >= uLow.x || g.y >= uLow.y) discard;
+    if (uMode == 0) {
+        ivec2 b0 = g * uBlock;
+        ivec2 b1 = min(b0 + ivec2(uBlock), uSize);
+        float cLo = kHlClipLo * uExposure;
+        float cHi = kHlClipHi * uExposure;
+        float rLo = kHlChromaLo * uExposure;
+        float rHi = kHlChromaHi * uExposure;
+        float sum = 0.0;
+        float sa = 0.0;
+        float sb = 0.0;
+        float sw = 0.0;
+        for (int y = b0.y; y < b1.y; ++y) {
+            for (int x = b0.x; x < b1.x; ++x) {
+                vec3 p = hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb);
+                sum += hlNorm(p);
+                // reliable chroma: unclipped and bright enough (rawedit highlightsBaseLayer's chroma plane)
+                float mx = max(p.r, max(p.g, p.b));
+                float w = (1.0 - smoothstepf(cLo, cHi, mx)) * smoothstepf(rLo, rHi, mx);
+                if (w > 0.0) {
+                    vec3 lab = hlToOklab(p);
+                    float il = 1.0 / max(lab.x, 1e-6);
+                    sa += w * lab.y * il;
+                    sb += w * lab.z * il;
+                    sw += w;
+                }
+            }
+        }
+        float cnt = float((b1.x - b0.x) * (b1.y - b0.y));
+        float mean = sum / cnt;
+        oCol = vec4(log2(max(mean, 1e-6)), sa / cnt, sb / cnt, sw / cnt);
+        return;
+    }
+    bool horiz = (uMode == 1 || uMode == 3);
+    int pos = horiz ? g.x : g.y;
+    int n = horiz ? uLow.x : uLow.y;
+    int lo = max(pos - uRadius, 0);
+    int hi = min(pos + uRadius, n - 1);
+    float s0 = 0.0;
+    float s1 = 0.0;
+    for (int i = lo; i <= hi; ++i) {
+        vec2 v = texelFetch(uSrc, horiz ? ivec2(i, g.y) : ivec2(g.x, i), 0).rg;
+        if (uMode == 1) {
+            s0 += v.r;
+            s1 += v.r * v.r;
+        } else {
+            s0 += v.r;
+            s1 += v.g;
+        }
+    }
+    float cnt = float(hi - lo + 1);
+    s0 /= cnt;
+    s1 /= cnt;
+    if (uMode == 2) {
+        float var = max(s1 - s0 * s0, 0.0);
+        float a = var / (var + kHlGuideEps);
+        oCol = vec4(a, s0 - a * s0, 0.0, 1.0);
+    } else {
+        oCol = vec4(s0, s1, 0.0, 1.0);
+    }
+}
+"""
+
 
     /**
      * main()'s TAIL body: the stage-24 LUT block, the tonemap, the OETF and
@@ -1812,272 +2076,427 @@ vec3 dcpCameraToWorking(vec3 cam) {
             kDevelopPreBody + kDcpApplyPre + kDevelopWriteOut
 
 
-    // ---- Highlight RECOVERY passes (docs/HIGHLIGHT_RECOVERY_PLAN.md) --------
+    // ---- Highlight RECOVERY = highlight reconstruction on the CFA (highlights round 4, 2026-11-30) ----------
     //
-    // The GPU twin of the CPU oracle rawedit::recoverClippedHighlights (core/
-    // src/Develop.cpp). Drawn INSTEAD of the PRE pass only when the request
-    // carries highlightRecovery, so the no-recovery chain is untouched:
-    //   RECOVERY_PRE        CFA -> white-balanced camera RGB + a 3-bit clip
-    //                       mask in alpha (the demosaiced 0/1 mask >= 0.5)
-    //   RECOVERY_BLOCK0     per-8-pixel-block sums (W, A, B) of every ordered
-    //                       channel pair's unclipped-pair statistics
-    //   RECOVERY_BLOCK_UP   4x4 block sums -> the 32/128/512 pixel blocks
-    //   RECOVERY_COMPOSITE  per pixel: finest scale with >= 5% support
-    //                       (9x9 box, then 3x3 neighbourhoods of the 8/32/
-    //                       128/512 blocks) -> ratio -> estimate; then the
-    //                       camera matrix, into the slot PRE would write.
-    // The block pyramids are sampler2DArray layers (layer = ordered pair
-    // index c*2 + (r > c ? r-1 : r)) so the composite never indexes a sampler
-    // array dynamically (invalid on Adreno ES 3.00); layer is a coordinate.
+    // The GPU twin of rawedit::reconstructHighlightsCfa (core/src/Develop.cpp; design in core/include/rawedit/
+    // Develop.h). Drawn INSTEAD of the PRE pass only when the request carries highlightRecovery, so the
+    // no-recovery chain is untouched. Same loops, same order as the CPU; the host-GPU harness
+    // core/tests/hlr_gpu_parity.cpp (HlrHostGpuParityTest) holds the shipped texts to <= 1 LSB:
+    //   HLR_QUAD      quad grid (w/2 x h/2): white-balanced R, mean G, B of each 2x2 cell + clip bits
+    //                 (1/2/4 R/G/B clipped, 8 a colour missing)
+    //   HLR_BLOCK     per 4x4 quads: the candidates' pair sums (MRT: w*log2 ratio for RG/GB/BR, then the weights)
+    //   HLR_GRID      per grid cell: the sum of its blocks (MRT, same layout)
+    //   HLR_CHROMA    per cell: multi-scale normalized convolution -> pair ratios -> kappa (least squares)
+    //   HLR_FILL      full res: every site's post-shading value, clipped sites reconstructed (only upward)
+    //   HLR_DEMOSAIC  the PRE pass's bilinear demosaic + WB + camera matrix, reading HLR_FILL's sites
 
-    /** Recovery's own banner + precision block. */
-    private const val kRecoveryBanner: String = """// Highlight recovery - GPU twin of rawedit::recoverClippedHighlights
-// (core/src/Develop.cpp). Same math as the CPU oracle: ratio-from-unclipped-
-// neighbours at the finest of five scales with >= 5% support.
+    /** rawedit::kHlr* (core/include/rawedit/Develop.h), pinned equal by GlesShaderValidatorTest (it reads the header). */
+    const val HLR_EPS: Float = 1e-4f
+    const val HLR_CHROMA_MAX: Float = 4.0f
+    const val HLR_HEADROOM: Float = 4.0f
+    const val HLR_FULL_CHROMA: Float = 0.5f
+    const val HLR_PARTIAL_WEIGHT: Float = 0.05f
+    const val HLR_RING_MAX: Int = 6
+    private const val HLR_WINDOW: Int = 16  // the BLOCK pass's ring window, 4 + 2 * HLR_RING_MAX quads per side
+
+    private const val kHlrBanner: String = """// Highlight reconstruction on the CFA - GPU twin of rawedit::reconstructHighlightsCfa (core/src/Develop.cpp).
 
 precision highp float;
 precision highp int;
+
+const float kHlrEps = 0.0001;          // rawedit::kHlrEps
+const float kHlrChromaMax = 4.0;       // rawedit::kHlrChromaMax
+const float kHlrHeadroom = 4.0;        // rawedit::kHlrHeadroom
+const float kHlrFullChroma = 0.5;      // rawedit::kHlrFullChroma
+const float kHlrPartialWeight = 0.05;  // rawedit::kHlrPartialWeight
 """
 
-    /** The pair statistic shared by the block sums and the 9x9 box: (W, A, B) of one pixel. */
-    private const val kRecoveryPairTerm: String = """// One pixel's contribution to the (c, r) pair statistics: weight 1 and the
-// two channel values when BOTH channels are unclipped and the reference
-// is above the CPU's kEps (1e-4); zero otherwise.
-// mc / mr are the channels' bit masks (1 << c), sc / sr their one-hot selectors: channel values are picked
-// with a dot product, not a dynamic vector index (which Adreno compiles to slow scratch-memory code).
-vec3 pairTerm(vec4 t, int bits, int mc, int mr, vec3 sc, vec3 sr) {
-    float vc = dot(t.rgb, sc);
-    float vr = dot(t.rgb, sr);
-    bool ok = (bits & mc) == 0 && (bits & mr) == 0 && vr > 1e-4 && vc >= 0.0;
-    return ok ? vec3(1.0, vc, vr) : vec3(0.0);
+    private const val kHlrQuadBody: String = """void main() {
+    ivec2 q = ivec2(gl_FragCoord.xy);
+    if (q.x >= uHlrQuads.x || q.y >= uHlrQuads.y) discard;
+    int x0 = q.x * 2;
+    int y0 = q.y * 2;
+    int x1 = min(x0 + 1, uSize.x - 1);
+    int y1 = min(y0 + 1, uSize.y - 1);
+    vec3 sum = vec3(0.0);
+    vec3 cnt = vec3(0.0);
+    int bits = 0;
+    for (int yy = y0; yy <= y1; ++yy) {
+        for (int xx = x0; xx <= x1; ++xx) {
+            ivec2 p = ivec2(xx, yy);
+            int c = siteAt(p);
+            vec3 sel = vec3(float(c == 0), float(c == 1), float(c == 2));
+            sum += sel * (normAt(p) * uWb[c]);
+            cnt += sel;
+            if (clipFlag(p)) bits |= 1 << c;
+        }
+    }
+    vec3 v = vec3(cnt.x > 0.0 ? sum.x / cnt.x : 0.0, cnt.y > 0.0 ? sum.y / cnt.y : 0.0, cnt.z > 0.0 ? sum.z / cnt.z : 0.0);
+    if (cnt.x == 0.0 || cnt.y == 0.0 || cnt.z == 0.0) bits |= 8;
+    oCol = vec4(v, float(bits));
 }
 """
 
-    /** RECOVERY_PRE's own extra uniform + the raw clip-mask helper. */
-    private const val kRecoveryPreExtra: String = ""
+    /**
+     * HLR_QUAD - pass 1: the quad grid ((w+1)/2 x (h+1)/2, RGBA32F): white-balanced R, mean G, B of every aligned
+     * 2x2 CFA cell (post-shading normAt x uWb, edge cells clamped like stage 3) and the clip bits in alpha
+     * (1/2/4 R/G/B clipped, 8 a colour missing).
+     */
+    const val HLR_QUAD: String =
+        "#version 300 es\n\n" + kHlrBanner + "\n" +
+            kDevelopPreUniforms +
+            "uniform ivec2 uHlrQuads;        // quad grid size (rawedit::hlrGeometry qw, qh)\n\n" +
+            kDevelopOutDecl + "\n" + kDevelopPreHelpers + "\n" + kHlrQuadBody
 
-    private const val kRecoveryClipHelper: String = """// The raw clip mask at a site: the stage-1 value (before lens shading) at or over its channel's threshold.
-float clipAt(ivec2 p) {
-    return clipFlag(p) ? 1.0 : 0.0;
+    /** HLR_BLOCK - pass 2: per 4x4 quads, the candidates' pair sums (MRT 0: w*log2(vi/vj) RG, GB, BR; MRT 1: the weights). */
+    const val HLR_BLOCK: String =
+        "#version 300 es\n\n" + kHlrBanner + """
+uniform highp sampler2D uHlrQuad;  // HLR_QUAD's output, unit 12
+uniform ivec2 uHlrQuads;           // quad grid size
+uniform int uHlrRing;              // candidate ring, quads
+
+layout(location = 0) out vec4 oS;
+layout(location = 1) out vec4 oW;
+
+int qbits(ivec2 q) {
+    return int(texelFetch(uHlrQuad, q, 0).a + 0.5);
+}
+
+void main() {
+    ivec2 b = ivec2(gl_FragCoord.xy);
+    ivec2 o = b * 4;
+    // Ring test for the block's 16 quads, separably over the (4 + 2 ring)^2 window of clip bits: rowm[r] bit i =
+    // some quad within ring (horizontally) of column i on window row r is clipped; near(i, j) = any of rows j..j+2R.
+    int rowm[${HLR_WINDOW}];
+    for (int r = 0; r < ${HLR_WINDOW}; ++r) {
+        int m = 0;
+        int y = o.y - uHlrRing + r;
+        if (r < 4 + 2 * uHlrRing && y >= 0 && y < uHlrQuads.y) {
+            for (int x = 0; x < ${HLR_WINDOW}; ++x) {
+                int xx = o.x - uHlrRing + x;
+                if (x >= 4 + 2 * uHlrRing || xx < 0 || xx >= uHlrQuads.x) continue;
+                if ((qbits(ivec2(xx, y)) & 7) != 0) {
+                    for (int i = 0; i < 4; ++i) {
+                        if (x >= i && x <= i + 2 * uHlrRing) m |= 1 << i;
+                    }
+                }
+            }
+        }
+        rowm[r] = m;
+    }
+    // The 6x6 quads around the block (q - 1 .. q + 4): every candidate's 3x3 and its interpolation taps.
+    vec4 win[36];
+    for (int wy = 0; wy < 6; ++wy) {
+        for (int wx = 0; wx < 6; ++wx) {
+            ivec2 p = clamp(o + ivec2(wx - 1, wy - 1), ivec2(0), uHlrQuads - 1);
+            win[wy * 6 + wx] = texelFetch(uHlrQuad, p, 0);
+        }
+    }
+    vec4 s = vec4(0.0);
+    vec4 w = vec4(0.0);
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            ivec2 q = o + ivec2(i, j);
+            // Colour interpolated to the quad centre from the 3x3 quads (all in the frame and complete; a colour is
+            // unclipped when none of them clips it), the CPU's candidate rule.
+            if (q.x < 1 || q.y < 1 || q.x + 1 >= uHlrQuads.x || q.y + 1 >= uHlrQuads.y) continue;
+            int c0 = (j + 1) * 6 + (i + 1);  // the quad's own index in win
+            int qany = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    qany |= int(win[c0 + dy * 6 + dx].a + 0.5) & 15;
+                }
+            }
+            if ((qany & 8) != 0 || (qany & 7) == 7) continue;
+            bool near = false;
+            for (int r = 0; r < ${HLR_WINDOW}; ++r) {
+                if (r >= j && r <= j + 2 * uHlrRing && ((rowm[r] >> i) & 1) != 0) near = true;
+            }
+            if (!near) continue;
+            vec4 t00 = win[c0];
+            vec4 t10 = win[c0 + 1];
+            vec4 t01 = win[c0 + 6];
+            vec4 t11 = win[c0 + 7];
+            vec4 tm0 = win[c0 - 1];
+            vec4 t0m = win[c0 - 6];
+            vec4 tmm = win[c0 - 7];
+            float cr = 0.5625 * t00.r + 0.1875 * t10.r + 0.1875 * t01.r + 0.0625 * t11.r;
+            float cb = 0.5625 * t00.b + 0.1875 * tm0.b + 0.1875 * t0m.b + 0.0625 * tmm.b;
+            vec3 v = vec3(cr, t00.g, cb);
+            vec3 l = vec3(log2(max(v.r, kHlrEps)), log2(max(v.g, kHlrEps)), log2(max(v.b, kHlrEps)));
+            if ((qany & 3) == 0) {
+                float m = max(v.r, v.g);
+                if (m > kHlrEps) {
+                    float wgt = (qany & 7) != 0 ? kHlrPartialWeight * m * m : m * m;
+                    s.x += wgt * clamp(l.r - l.g, -kHlrChromaMax, kHlrChromaMax);
+                    w.x += wgt;
+                }
+            }
+            if ((qany & 6) == 0) {
+                float m = max(v.g, v.b);
+                if (m > kHlrEps) {
+                    float wgt = (qany & 7) != 0 ? kHlrPartialWeight * m * m : m * m;
+                    s.y += wgt * clamp(l.g - l.b, -kHlrChromaMax, kHlrChromaMax);
+                    w.y += wgt;
+                }
+            }
+            if ((qany & 5) == 0) {
+                float m = max(v.b, v.r);
+                if (m > kHlrEps) {
+                    float wgt = (qany & 7) != 0 ? kHlrPartialWeight * m * m : m * m;
+                    s.z += wgt * clamp(l.b - l.r, -kHlrChromaMax, kHlrChromaMax);
+                    w.z += wgt;
+                }
+            }
+        }
+    }
+    oS = s;
+    oW = w;
 }
 """
 
-    private const val kRecoveryPreBody: String = """    int maxI = uSize.x - 1;
+    /** HLR_GRID - pass 3: per grid cell, the sum of its uHlrBpc x uHlrBpc blocks (MRT, HLR_BLOCK's layout). */
+    const val HLR_GRID: String =
+        "#version 300 es\n\n" + kHlrBanner + """
+uniform highp sampler2D uHlrS;  // HLR_BLOCK's pair sums, unit 12
+uniform highp sampler2D uHlrW;  // HLR_BLOCK's weights, unit 13
+uniform ivec2 uHlrBlocks;       // block grid size
+uniform int uHlrBpc;            // blocks per cell side (cellQ / 4)
+
+layout(location = 0) out vec4 oS;
+layout(location = 1) out vec4 oW;
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    vec4 s = vec4(0.0);
+    vec4 w = vec4(0.0);
+    for (int j = 0; j < uHlrBpc; ++j) {
+        for (int i = 0; i < uHlrBpc; ++i) {
+            ivec2 b = g * uHlrBpc + ivec2(i, j);
+            if (b.x >= uHlrBlocks.x || b.y >= uHlrBlocks.y) continue;
+            s += texelFetch(uHlrS, b, 0);
+            w += texelFetch(uHlrW, b, 0);
+        }
+    }
+    oS = s;
+    oW = w;
+}
+"""
+
+    /** HLR_CHROMA - pass 4: per cell, the multi-scale pair ratios and their least-squares kappa (rgb). */
+    const val HLR_CHROMA: String =
+        "#version 300 es\n\n" + kHlrBanner + """
+uniform highp sampler2D uHlrS;  // HLR_GRID's pair sums, unit 12
+uniform highp sampler2D uHlrW;  // HLR_GRID's weights, unit 13
+uniform ivec2 uHlrGrid;         // grid size
+
+out vec4 oCol;
+
+// rawedit hlrSolveKappa, the same expression order: (L + lambda I) kappa = b on the colour triangle.
+vec3 hlrSolveKappa(vec3 num, vec3 den) {
+    float oRG = den.x;
+    float oGB = den.y;
+    float oBR = den.z;
+    float tot = oRG + oGB + oBR;
+    if (!(tot > 0.0)) return vec3(0.0);
+    float lam = 1.0e-3 * tot;
+    float a00 = oRG + oBR + lam;
+    float a11 = oRG + oGB + lam;
+    float a22 = oGB + oBR + lam;
+    float a01 = -oRG;
+    float a02 = -oBR;
+    float a12 = -oGB;
+    float b0 = num.x - num.z;
+    float b1 = num.y - num.x;
+    float b2 = num.z - num.y;
+    float c00 = a11 * a22 - a12 * a12;
+    float c01 = a02 * a12 - a01 * a22;
+    float c02 = a01 * a12 - a02 * a11;
+    float c11 = a00 * a22 - a02 * a02;
+    float c12 = a01 * a02 - a00 * a12;
+    float c22 = a00 * a11 - a01 * a01;
+    float det = a00 * c00 + a01 * c01 + a02 * c02;
+    return vec3((c00 * b0 + c01 * b1 + c02 * b2) / det,
+                (c01 * b0 + c11 * b1 + c12 * b2) / det,
+                (c02 * b0 + c12 * b1 + c22 * b2) / det);
+}
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    vec3 num = vec3(0.0);
+    vec3 den = vec3(0.0);
+    // Levels 0..2: radius 1, 3, 8 cells, weights 1, 1/32, 1/1024 (rawedit::kHlrLevelRadius / kHlrLevelWeight).
+    for (int lv = 0; lv < 3; ++lv) {
+        int r = lv == 0 ? 1 : (lv == 1 ? 3 : 8);
+        float a = lv == 0 ? 1.0 : (lv == 1 ? 0.03125 : 0.0009765625);
+        vec4 ss = vec4(0.0);
+        vec4 sw = vec4(0.0);
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                ivec2 c = g + ivec2(dx, dy);
+                if (dy < -r || dy > r || dx < -r || dx > r) continue;
+                if (c.x < 0 || c.y < 0 || c.x >= uHlrGrid.x || c.y >= uHlrGrid.y) continue;
+                ss += texelFetch(uHlrS, c, 0);
+                sw += texelFetch(uHlrW, c, 0);
+            }
+        }
+        num += a * ss.xyz;
+        den += a * sw.xyz;
+    }
+    // Level 3: the whole frame, weight 1/32768.
+    vec4 allS = vec4(0.0);
+    vec4 allW = vec4(0.0);
+    for (int y = 0; y < uHlrGrid.y; ++y) {
+        for (int x = 0; x < uHlrGrid.x; ++x) {
+            allS += texelFetch(uHlrS, ivec2(x, y), 0);
+            allW += texelFetch(uHlrW, ivec2(x, y), 0);
+        }
+    }
+    num += 0.000030517578125 * allS.xyz;
+    den += 0.000030517578125 * allW.xyz;
+    oCol = vec4(hlrSolveKappa(num, den), 1.0);
+}
+"""
+
+    private const val kHlrFillBody: String = """// kappa at site p: bilinear between cell centres, clamped at the frame edge (the CPU's expression order).
+vec3 hlrKappaAt(ivec2 p) {
+    float u = (float(p.x) + 0.5) / uHlrCellPx - 0.5;
+    float v = (float(p.y) + 0.5) / uHlrCellPx - 0.5;
+    float fu = floor(u);
+    float fv = floor(v);
+    float tu = u - fu;
+    float tv = v - fv;
+    int ix0 = clamp(int(fu), 0, uHlrGrid.x - 1);
+    int ix1 = clamp(int(fu) + 1, 0, uHlrGrid.x - 1);
+    int iy0 = clamp(int(fv), 0, uHlrGrid.y - 1);
+    int iy1 = clamp(int(fv) + 1, 0, uHlrGrid.y - 1);
+    vec3 a = texelFetch(uHlrChroma, ivec2(ix0, iy0), 0).rgb;
+    vec3 b = texelFetch(uHlrChroma, ivec2(ix1, iy0), 0).rgb;
+    vec3 c = texelFetch(uHlrChroma, ivec2(ix0, iy1), 0).rgb;
+    vec3 d = texelFetch(uHlrChroma, ivec2(ix1, iy1), 0).rgb;
+    vec3 top = a + (b - a) * tu;
+    vec3 bot = c + (d - c) * tu;
+    return top + (bot - top) * tv;
+}
+
+// One site's reconstructed post-shading value (unclipped sites pass through bit-exactly).
+float hlrSite(ivec2 p) {
+    float n = normAt(p);
+    if (!clipFlag(p)) return n;
+    int c = siteAt(p);
+    vec3 k = hlrKappaAt(p);
+    vec3 sum = vec3(0.0);
+    vec3 cnt = vec3(0.0);
+    int bits = 1 << c;
+    int maxI = uSize.x - 1;
+    int maxJ = uSize.y - 1;
+    for (int t = 0; t < 8; ++t) {
+        ivec2 np = ivec2(min(max(p.x + kDx[t], 0), maxI), min(max(p.y + kDy[t], 0), maxJ));
+        int col = siteAt(np);
+        if (col == c) continue;
+        vec3 sel = vec3(float(col == 0), float(col == 1), float(col == 2));
+        sum += sel * (normAt(np) * uWb[col]);
+        cnt += sel;
+        if (clipFlag(np)) bits |= 1 << col;
+    }
+    float s = n * uWb[c];
+    vec3 selc = vec3(float(c == 0), float(c == 1), float(c == 2));
+    sum += selc * s;
+    cnt += selc;
+    if (bits == 7) k *= kHlrFullChroma;
+    float refU = -1.0e30;
+    float refC = -1.0e30;
+    float su = 0.0;
+    float nu = 0.0;
+    for (int ch = 0; ch < 3; ++ch) {
+        if (!(cnt[ch] > 0.0)) continue;
+        float l = log2(max(sum[ch] / cnt[ch], kHlrEps)) - k[ch];
+        if ((bits & (1 << ch)) == 0) {
+            su += l;
+            nu += 1.0;
+        } else {
+            refC = max(refC, l);
+        }
+    }
+    if (nu > 0.0) refU = su / nu;
+    float est = exp2(max(refU, refC) + k[c]);
+    if (!(est > s)) return n;
+    return min(est, kHlrHeadroom * s) / uWb[c];
+}
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    if (g.x >= uSize.x || g.y >= uSize.y) discard;
+    oCol = vec4(hlrSite(g), 0.0, 0.0, 1.0);
+}
+"""
+
+    /** HLR_FILL - pass 5: every site's post-shading value (.r), the clipped ones reconstructed. */
+    const val HLR_FILL: String =
+        "#version 300 es\n\n" + kHlrBanner + "\n" +
+            kDevelopPreUniforms +
+            "uniform highp sampler2D uHlrChroma;  // HLR_CHROMA's kappa per cell, unit 12\n" +
+            "uniform ivec2 uHlrGrid;              // grid size\n" +
+            "uniform float uHlrCellPx;            // pixels per cell side (2 * cellQ)\n\n" +
+            kDevelopOutDecl + "\n" + kDevelopPreHelpers + "\n" + kHlrFillBody
+
+    /** HLR_DEMOSAIC - pass 6: PRE's bilinear demosaic + WB + camera matrix (+ WP 6.4 DCP) on HLR_FILL's sites (no stage 3). */
+    const val HLR_DEMOSAIC: String =
+        "#version 300 es\n\n" + kHlrBanner + """
+uniform highp sampler2D uSrc;   // HLR_FILL's output (.r = the site value), unit 1
+uniform ivec2 uSize;            // CFA width/height in pixels
+uniform ivec4 uCell;            // layoutFor cell
+uniform vec3 uWb;               // WB gains = 1/asShotNeutral
+uniform mat3 uCam2rgb;          // camera->Rec.709, uploaded with transpose=GL_TRUE
+uniform int uHasProfile;        // 1 = apply uCam2rgb
+""" + kDcpBlock + """
+out vec4 oCol;
+
+""" + kDcpHelpers + """
+int siteAt(ivec2 p) {
+    int row = p.y & 1;
+    int col = p.x & 1;
+    return row == 0 ? (col == 0 ? uCell.x : uCell.y)
+                    : (col == 0 ? uCell.z : uCell.w);
+}
+
+float siteValue(ivec2 p) {
+    return texelFetch(uSrc, p, 0).r;
+}
+
+const int kDx[8] = int[8](-1, 1, 0, 0, -1, -1, 1, 1);
+const int kDy[8] = int[8](0, 0, -1, 1, -1, 1, -1, 1);
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    if (g.x >= uSize.x || g.y >= uSize.y) discard;
+    int maxI = uSize.x - 1;
     int maxJ = uSize.y - 1;
     int ownSite = siteAt(g);
     float px[3];
-    float mk[3];
     for (int t = 0; t < 3; ++t) {
         if (t == ownSite) {
-            px[t] = normAt(g);
-            mk[t] = clipAt(g);
+            px[t] = siteValue(g);
         } else {
             float sum = 0.0;
-            float msum = 0.0;
             int n = 0;
             for (int k = 0; k < 8; ++k) {
                 int nx = min(max(g.x + kDx[k], 0), maxI);
                 int ny = min(max(g.y + kDy[k], 0), maxJ);
                 ivec2 np = ivec2(nx, ny);
                 if (siteAt(np) == t) {
-                    sum += normAt(np);
-                    msum += clipAt(np);
+                    sum += siteValue(np);
                     n += 1;
                 }
             }
-            px[t] = n > 0 ? sum / float(n) : normAt(g);
-            mk[t] = n > 0 ? msum / float(n) : clipAt(g);
+            px[t] = n > 0 ? sum / float(n) : siteValue(g);
         }
     }
     vec3 c = vec3(px[0], px[1], px[2]) * uWb;
-    float bits = (mk[0] >= 0.5 ? 1.0 : 0.0) + (mk[1] >= 0.5 ? 2.0 : 0.0) + (mk[2] >= 0.5 ? 4.0 : 0.0);
-    oCol = vec4(c, bits);
-}
-"""
-
-    /**
-     * RECOVERY_PRE - stages 1, 2 and 4 + WB of the recovery path: the demosaiced,
-     * lens-shaded, white-balanced camera RGB (NO stage 3, NO camera matrix) and
-     * the clip mask. The mask is the PRE-shading normalized site value against
-     * the per-channel clip thresholds (uClipThr, the CPU's recoveryClipLevels),
-     * demosaiced by the same bilinear as the pixels and thresholded at 0.5.
-     */
-    const val RECOVERY_PRE: String =
-        "#version 300 es\n\n" + kRecoveryBanner + "\n" +
-            kDevelopPreUniforms + kRecoveryPreExtra + "\n" +
-            kDevelopOutDecl + "\n" + kDevelopPreHelpers + "\n" +
-            kRecoveryClipHelper + "\n" + kDevelopMainHead + kRecoveryPreBody
-
-    /** RECOVERY_BLOCK0 - 4x4 block sums of the pair statistics, three ordered pairs per draw (MRT). */
-    const val RECOVERY_BLOCK0: String =
-        "#version 300 es\n\n" + kRecoveryBanner + "\n" + """uniform highp sampler2D uSrc;  // RECOVERY_PRE's output (rgb + clip bits in alpha), unit 1
-uniform ivec2 uSize;           // full-resolution size
-uniform int uPairBase;         // first ordered-pair index of this draw (0 or 3); attachment i = pair uPairBase + i
-
-layout(location = 0) out vec4 oP0;
-layout(location = 1) out vec4 oP1;
-layout(location = 2) out vec4 oP2;
-
-""" + kRecoveryPairTerm + """
-void main() {
-    ivec2 b = ivec2(gl_FragCoord.xy);
-    // The three ordered pairs of this draw (pair p = c*2 + (r > c ? r-1 : r)), as masks and one-hot selectors.
-    int p0 = uPairBase, p1 = uPairBase + 1, p2 = uPairBase + 2;
-    int c0 = p0 / 2, c1 = p1 / 2, c2 = p2 / 2;
-    int q0 = p0 - c0 * 2, q1 = p1 - c1 * 2, q2 = p2 - c2 * 2;
-    int r0 = q0 >= c0 ? q0 + 1 : q0, r1 = q1 >= c1 ? q1 + 1 : q1, r2 = q2 >= c2 ? q2 + 1 : q2;
-    int mc0 = 1 << c0, mc1 = 1 << c1, mc2 = 1 << c2, mr0 = 1 << r0, mr1 = 1 << r1, mr2 = 1 << r2;
-    vec3 sc0 = vec3(float(c0 == 0), float(c0 == 1), float(c0 == 2));
-    vec3 sc1 = vec3(float(c1 == 0), float(c1 == 1), float(c1 == 2));
-    vec3 sc2 = vec3(float(c2 == 0), float(c2 == 1), float(c2 == 2));
-    vec3 sr0 = vec3(float(r0 == 0), float(r0 == 1), float(r0 == 2));
-    vec3 sr1 = vec3(float(r1 == 0), float(r1 == 1), float(r1 == 2));
-    vec3 sr2 = vec3(float(r2 == 0), float(r2 == 1), float(r2 == 2));
-    vec3 s0 = vec3(0.0);
-    vec3 s1 = vec3(0.0);
-    vec3 s2 = vec3(0.0);
-    ivec2 o = b * 4;
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
-            ivec2 p = o + ivec2(x, y);
-            // Constant loop bounds + a coordinate clamp (no `continue`) so the compiler unrolls the 16 taps and
-            // issues the fetches together; out-of-frame taps are weighted to zero.
-            float inb = (p.x < uSize.x && p.y < uSize.y) ? 1.0 : 0.0;
-            vec4 t = texelFetch(uSrc, min(p, uSize - 1), 0);
-            int bits = int(t.a + 0.5);
-            s0 += inb * pairTerm(t, bits, mc0, mr0, sc0, sr0);
-            s1 += inb * pairTerm(t, bits, mc1, mr1, sc1, sr1);
-            s2 += inb * pairTerm(t, bits, mc2, mr2, sc2, sr2);
-        }
-    }
-    oP0 = vec4(s0, 0.0);
-    oP1 = vec4(s1, 0.0);
-    oP2 = vec4(s2, 0.0);
-}
-"""
-
-    /** RECOVERY_BLOCK_UP - uFactor x uFactor children of the previous level's block sums (2: 4 -> 8 px; 4: 8 -> 32 -> 128 -> 512), three layers per draw (MRT). */
-    const val RECOVERY_BLOCK_UP: String =
-        "#version 300 es\n\n" + kRecoveryBanner + "\n" + """uniform highp sampler2DArray uPrev;  // the previous level's block sums (layer = ordered pair), unit 1
-uniform ivec2 uPrevSize;            // the previous level's block grid
-uniform int uPairBase;              // first layer of this draw; attachment i = layer uPairBase + i
-uniform int uFactor;                // children per axis (2 or 4)
-
-layout(location = 0) out vec4 oP0;
-layout(location = 1) out vec4 oP1;
-layout(location = 2) out vec4 oP2;
-
-vec3 sumLayer(ivec2 o, int layer) {
-    vec3 s = vec3(0.0);
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
-            ivec2 p = o + ivec2(x, y);
-            float w = (x < uFactor && y < uFactor && p.x < uPrevSize.x && p.y < uPrevSize.y) ? 1.0 : 0.0;
-            s += w * texelFetch(uPrev, ivec3(min(p, uPrevSize - 1), layer), 0).rgb;
-        }
-    }
-    return s;
-}
-
-void main() {
-    ivec2 o = ivec2(gl_FragCoord.xy) * uFactor;
-    oP0 = vec4(sumLayer(o, uPairBase), 0.0);
-    oP1 = vec4(sumLayer(o, uPairBase + 1), 0.0);
-    oP2 = vec4(sumLayer(o, uPairBase + 2), 0.0);
-}
-"""
-
-    /** RECOVERY_COMPOSITE - ratio selection + estimate + camera matrix, into the slot PRE would have written. */
-    const val RECOVERY_COMPOSITE: String =
-        "#version 300 es\n\n" + kRecoveryBanner + "\n" + """uniform highp sampler2D uSrc;          // RECOVERY_PRE's output, unit 1
-uniform highp sampler2DArray uL0;      // 8-pixel block sums, unit 12
-uniform highp sampler2DArray uL1;      // 32-pixel block sums, unit 13
-uniform highp sampler2DArray uL2;      // 128-pixel block sums, unit 14
-uniform highp sampler2DArray uL3;      // 512-pixel block sums, unit 15
-uniform ivec2 uSize;                   // full-resolution size
-uniform mat3 uCam2rgb;                 // camera->Rec.709 (row-major CPU matrix uploaded with transpose=GL_TRUE)
-uniform int uHasProfile;               // 1 = apply uCam2rgb
-""" + kDcpBlock + """
-out vec4 oCol;
-
-""" + kRecoveryPairTerm + kDcpHelpers + """
-// The 3x3 block neighbourhood sum around pixel g's block, clipped to the
-// grid (the CPU's blockNeighbourhoodSums): (W, A, B) of the ordered pair.
-vec3 nbSum(highp sampler2DArray s, ivec2 g, int blk, int layer) {
-    ivec2 dims = (uSize + (blk - 1)) / blk;
-    ivec2 bc = g / blk;
-    vec3 a = vec3(0.0);
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            ivec2 q = bc + ivec2(dx, dy);
-            if (q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y) continue;
-            a += texelFetch(s, ivec3(q, layer), 0).rgb;
-        }
-    }
-    return a;
-}
-
-// The ratio v_c / v_r near g at the finest scale with >= 5% unclipped-pair
-// support (the CPU's five scales, same thresholds), or -1 when none has any.
-float ratioFor(ivec2 g, int c, int r) {
-    int layer = c * 2 + (r > c ? r - 1 : r);
-    int mc = 1 << c;
-    int mr = 1 << r;
-    vec3 sc = vec3(float(c == 0), float(c == 1), float(c == 2));
-    vec3 sr = vec3(float(r == 0), float(r == 1), float(r == 2));
-    vec3 s = vec3(0.0);
-    for (int dy = -4; dy <= 4; ++dy) {
-        for (int dx = -4; dx <= 4; ++dx) {
-            ivec2 q = g + ivec2(dx, dy);
-            if (q.x < 0 || q.y < 0 || q.x >= uSize.x || q.y >= uSize.y) continue;
-            vec4 t = texelFetch(uSrc, q, 0);
-            s += pairTerm(t, int(t.a + 0.5), mc, mr, sc, sr);
-        }
-    }
-    if (s.x >= 4.05 && s.z > 0.0) return s.y / s.z;
-    s = nbSum(uL0, g, 8, layer);
-    if (s.x >= 28.8 && s.z > 0.0) return s.y / s.z;
-    s = nbSum(uL1, g, 32, layer);
-    if (s.x >= 460.8 && s.z > 0.0) return s.y / s.z;
-    s = nbSum(uL2, g, 128, layer);
-    if (s.x >= 7372.8 && s.z > 0.0) return s.y / s.z;
-    s = nbSum(uL3, g, 512, layer);
-    if (s.x >= 117964.8 && s.z > 0.0) return s.y / s.z;
-    return -1.0;
-}
-
-void main() {
-    ivec2 g = ivec2(gl_FragCoord.xy);
-    if (g.x >= uSize.x || g.y >= uSize.y) discard;
-    vec4 t = texelFetch(uSrc, g, 0);
-    vec3 v = t.rgb;
-    int bits = int(t.a + 0.5);
-    bool cf[3] = bool[3]((bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0);
-    int nc = int(cf[0]) + int(cf[1]) + int(cf[2]);
-    if (nc == 3) {
-        float m = min(v.r, min(v.g, v.b));
-        v = vec3(m);  // no information: neutral at the lowest level, nothing invented
-    } else if (nc > 0) {
-        int r;
-        if (!cf[1]) r = 1;
-        else r = (v.r >= v.b) ? (cf[0] ? 2 : 0) : (cf[2] ? 0 : 2);
-        float vr = v[r];
-        vec3 o = v;
-        for (int c = 0; c < 3; ++c) {
-            if (!cf[c]) continue;
-            float rho = ratioFor(g, c, r);
-            if (rho > 0.0) {
-                float e = max(v[c], vr * rho);  // the clipped value is a lower bound
-                if (v[c] > 0.0) e = min(e, 4.0 * v[c]);  // headroom cap K = 4 (CPU kRecoveryHeadroom)
-                o[c] = e;
-            }
-        }
-        v = o;
-    }
     if (uHasProfile == 1) {
-        v = uCam2rgb * v;
+        c = uCam2rgb * c;
     }
-""" + kDcpApplyComposite + """    oCol = vec4(v, 1.0);
+""" + kDcpApplyPre + """    oCol = vec4(c, 1.0);
 }
 """
 
@@ -2103,9 +2522,11 @@ void main() {
         "#version 300 es\n\n" + kDevelopPostBanner + "\n" +
             "uniform highp sampler2D uSrc;  // the chain's RGBA32F intermediate: the pre pass's or the NR passes' output\n" +
             "uniform ivec2 uSize;            // width/height in pixels (the intermediate; same dims as the CFA)\n" +
-            kDevelopPointwiseUniforms + kDevelopGlitterDecl + "\n" + kGlitterConstDecl + kDevelopOutDecl + "\n" +
-            kDevelopPointwiseHelpers + "\n" + kDevelopGlitterHelpers + "\n" + kDevelopMainHead +
-            kDevelopPostFetch + kDevelopGlitterBody + kDevelopPointwiseBody + kDevelopWriteOut
+            kDevelopPointwiseUniforms + kDevelopGlitterDecl + kDevelopHighlightsDecl + "\n" + kGlitterConstDecl +
+            kHlConstDecl + kDevelopOutDecl + "\n" +
+            kDevelopPointwiseHelpers + "\n" + kHlBandFunction + "\n" + kDevelopHighlightsHelpers + "\n" +
+            kDevelopGlitterHelpers + "\n" + kDevelopMainHead +
+            kDevelopPostFetch + kDevelopGlitterBody + kDevelopPostPointwiseBody + kDevelopWriteOut
 
     /**
      * The develop chain's TAIL pass (the sharpness/detail port's 20/23
@@ -3352,7 +3773,20 @@ void main() {
      * HALF-TEXEL CLAMP: uSrcSize exists for the clamp (an unused uniform
      * would be optimized out and the session's all-uniforms lookup would
      * fail loudly) — normalized st never crosses the source's edge
-     * texel centers.
+     * texel centers. Since the blit fix (below) this branch serves ONLY the
+     * stats draw.
+     *
+     * THE PRESENT FILTER (GPU preview blit fix, 2026-11-30): uFilter = 1 on
+     * the WINDOW draw replaces the uncropped texture() read with
+     * filteredSample — manual bilinear (4x texelFetch, taps clamped to
+     * [0,1] like the CPU Image's 8-bit bitmap) when magnifying or minifying
+     * up to 2:1, an n x n grid of such taps over the pixel footprint past
+     * 2:1. Owner report: GPU preview stair-stepped (curtain lines) while
+     * the CPU preview looked smooth — the cause was this pass's NEAREST
+     * read of the same-size develop frame (the render dims are identical
+     * on both backends), not a lower tier. The stats draw passes uFilter
+     * = 0 and keeps the NEAREST read, so the stats pack (scopes, parity
+     * sweeps) is byte-identical to the pre-fix pass.
      *
      * Input: uSrc — the session's RGBA32F develop texture (top-row-first)
      * for BOTH the window and stats draws, sampled NEAREST — the NEAREST
@@ -3485,12 +3919,67 @@ uniform int uZebraOn;          // 1 = the zebra decisions run (the gate)
 uniform int uZebraThreshold;   // the clip value, luma8 >= this stripes
 uniform int uZebraPeriod;      // the stripe period in window pixels
 uniform float uZebraAlpha;     // [0,1]: the black blend fraction
+// The present filter (GPU preview blit fix, 2026-11-30): 1 = the WINDOW draw's
+// filtered resample (manual bilinear, supersampled when minifying), 0 = the
+// legacy NEAREST texture() read the STATS draw keeps (its pack stays
+// byte-identical). See filteredSample below.
+uniform int uFilter;
 
 out vec4 oCol;
 
 // The 8-bit level of a float color: clamp [0,1], round-ties-up x255 (toByte's shape).
 vec3 q8(vec3 v) {
     return floor(clamp(v, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+}
+
+// One manual bilinear tap at SOURCE pixel position sp (texel centers at
+// i + 0.5): 4x texelFetch with per-axis index clamping, the crop branch's
+// tap geometry. Each tap is clamped to [0,1] first -- the CPU preview's
+// Compose Image interpolates the already clamped 8-bit bitmap, so a
+// clipped highlight (> 1.0 in this float texture) must not bleed into its
+// neighbours. texelFetch only: the RGBA32F develop texture stays NEAREST
+// (the white-window pin), no LINEAR sampler state is ever read.
+vec3 bilinearTap(vec2 sp) {
+    ivec2 p0 = clamp(ivec2(floor(sp - 0.5)), ivec2(0), uSrcSize - ivec2(1));
+    ivec2 p1 = min(p0 + 1, uSrcSize - 1);
+    vec2 f = clamp(sp - 0.5 - vec2(p0), 0.0, 1.0);
+    vec3 c00 = clamp(texelFetch(uSrc, p0, 0).rgb, 0.0, 1.0);
+    vec3 c10 = clamp(texelFetch(uSrc, ivec2(p1.x, p0.y), 0).rgb, 0.0, 1.0);
+    vec3 c01 = clamp(texelFetch(uSrc, ivec2(p0.x, p1.y), 0).rgb, 0.0, 1.0);
+    vec3 c11 = clamp(texelFetch(uSrc, p1, 0).rgb, 0.0, 1.0);
+    vec3 t = c00 + (c10 - c00) * f.x;
+    vec3 b = c01 + (c11 - c01) * f.x;
+    return t + (b - t) * f.y;
+}
+
+// The window present's resample (GPU preview blit fix, 2026-11-30). Before
+// this the window draw read the NEAREST-pinned develop texture with
+// texture(): a 960x540 paused-tier frame drawn into a 1432x802 window
+// duplicated every other texel (stair-stepped curtain lines), and the
+// full-res settle frame drawn smaller dropped texels (aliasing), while the
+// CPU backend's Compose Image filters bilinearly. fp is the footprint of
+// one window pixel in SOURCE texels per source axis (the 90/270 fold swaps
+// which window axis feeds which source axis). Magnifying (fp <= 2): one
+// bilinear tap at the pixel centre -- the CPU Image's own filter.
+// Minifying past 2:1: an n x n grid of bilinear taps spread over the
+// footprint (n = ceil(fp / 2), at most 4), so every source texel under the
+// pixel contributes (a box-like filter) instead of being skipped.
+vec3 filteredSample(vec2 st) {
+    vec2 sp = st * vec2(uSrcSize);
+    // (% 180: the 90/270 arms, spelled apart from the fold's own token,
+    // which the compose-order pin locates by its first occurrence.)
+    vec2 fp = (uOrientation % 180 == 90)
+        ? vec2(uSrcSize) / uRect.wz : vec2(uSrcSize) / uRect.zw;
+    ivec2 n = clamp(ivec2(ceil(fp * 0.5)), ivec2(1), ivec2(4));
+    if (n.x == 1 && n.y == 1) return bilinearTap(sp);
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < n.y; ++j) {
+        for (int i = 0; i < n.x; ++i) {
+            vec2 o = (vec2(float(i), float(j)) + 0.5) / vec2(n) - 0.5;
+            acc += bilinearTap(sp + o * fp);
+        }
+    }
+    return acc / float(n.x * n.y);
 }
 
 void main() {
@@ -3574,7 +4063,11 @@ void main() {
         vec3 topo = c00 + (c10 - c00) * f.x;
         vec3 bottom = c01 + (c11 - c01) * f.x;
         c = topo + (bottom - topo) * f.y;
+    } else if (uFilter == 1) {
+        // The window present (uncropped): the filtered resample above.
+        c = filteredSample(st);
     } else {
+        // The stats draw (uFilter 0), byte-identical to the pre-fix pass.
         // Half-texel clamp: normalized sampling never crosses the source's
         // edge texel centers (bilinear would blend against the clamp border
         // otherwise). This line is why uSrcSize exists.

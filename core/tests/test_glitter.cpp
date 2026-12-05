@@ -77,10 +77,19 @@ std::vector<Grade> synthGrades() {
 // Re-baselined 2026-11-27: grades 0 and 1 (highlight reconstruction ON) changed on main by the
 // owner-approved stage-3 'cap the cell to the clipped ceiling' fix (29422794, Formula X).
 // New values = pristine main fe87e77f output; grades 2 and 3 are unchanged. Not a loosening.
+// Re-baselined 2026-11-30: grade 2 (Highlights -40) changed ON PURPOSE: Highlights is local tone mapping now
+// (feat-highlights-local-tonemap), so every grade with highlights != 0 has a new frozen hash; grades 0, 1, 3 are untouched.
+// Re-baselined AGAIN 2026-11-30 (round 2, same grade 2 only): knee cap 0.8 + shoulder slope + pure luminance gain changed the
+// Highlights -40 output on purpose; grades 0, 1, 3 still untouched.
+// Re-baselined round 3 (2026-11-30, grade 2 only): own-pixel clip proximity (no 5x5 dilation), P^2 damping of darker
+// detail and the OKLab clipped-colour move replace the hot-pixel chroma cleanup; grades 0, 1, 3 still untouched.
+// Re-baselined highlights round 4 (2026-11-30, grade 3 only = highlightRecovery): Recovery is now the highlight
+// reconstruction on the CFA before the demosaic (reconstructHighlightsCfa) instead of the post-demosaic ratio
+// estimate, so the Recovery-ON output changes on purpose; grades 0, 1, 2 (Recovery off) are untouched.
 const uint64_t kSynthOff[3][4] = {
-    {0x4b1a286eb9d68bc8ULL, 0x06d6b138197ceaf0ULL, 0x0f95238b45ac3c63ULL, 0x6fb225fe7f86acccULL},
-    {0xb4c5034f429bb54cULL, 0xd534e2b3c04d2c76ULL, 0x553ecfbd21fb1b78ULL, 0xd750b49a2f0eae22ULL},
-    {0xb7ca524ff51815c0ULL, 0x35fb520b6645df68ULL, 0xfaa3a0e254d758e2ULL, 0xfc36421df47b7742ULL},
+    {0x4b1a286eb9d68bc8ULL, 0x06d6b138197ceaf0ULL, 0xb62da815b068f83eULL, 0x94df676bf74ba616ULL},
+    {0xb4c5034f429bb54cULL, 0xd534e2b3c04d2c76ULL, 0x0b08b6c43e09bb48ULL, 0x584726a21c38d77dULL},
+    {0xb7ca524ff51815c0ULL, 0x35fb520b6645df68ULL, 0x2b3d38c9df020722ULL, 0xb9044df19f0557f7ULL},
 };
 // Real clip frames 1 and 2, grades {default, chroma 40 + luma 30 + sat 15}.
 const uint64_t kRealOff[2][2] = {

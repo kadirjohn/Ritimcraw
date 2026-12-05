@@ -309,11 +309,11 @@ struct Grade {
     float splitShadowHue = -1.0f;    // degrees, -1 = off
     float splitHighlightHue = -1.0f; // degrees, -1 = off
     float splitBalance = 0.0f;       // [-100,100], crossover shift
-    // Adaptive Highlights knee (owner decision D3, 2026-11-26): the clip's own
-    // luma P85 measured ONCE per clip at unit gain (stage-13 linear luma, see
-    // measureHighlightKneeRef in Develop.h below) and stored with the grade. The
-    // stage-15 knee is then highlightKnee(ref, 2^exposureEv). 0 = unmeasured =
-    // the legacy fixed knee 0.18 (bit-identical to the pre-D3 pipeline). Appended
+    // Adaptive Highlights knee (owner decision D3, 2026-11-26; P99.5 / cap 0.8 since
+    // 2026-11-30): the clip's own luma P99.5 measured ONCE per clip at unit gain
+    // (stage-13 linear luma, see measureHighlightKneeRef in Develop.h below) and
+    // stored with the grade. The stage-15 knee is then highlightKnee(ref,
+    // 2^exposureEv). 0 = unmeasured = kHighlightKneeMax (0.8). Appended
     // last so every earlier field/JNI/parcel position stays stable.
     float highlightKneeRef = 0.0f;
     // Glitter suppression (opt-in, default off = exact bypass): conditional 3x3
@@ -341,19 +341,19 @@ struct Grade {
 #endif
 constexpr float kGlitterThreshold = RAWEDIT_GLITTER_THRESHOLD;
 
-// ---- Adaptive Highlights knee (D3) ----
-// The Highlights stage works above a knee. A fixed 0.18 leaves a dark clip (the
-// DCG night frames: almost every pixel below 0.18 after Gain) with nothing to act
-// on, so the knee follows the clip: the start of its top ~15% of linear luma after
-// Gain, bounded so very dark or very bright clips stay sane.
-//   knee = clamp(P85_unitGain * gainScale, kHighlightKneeMin, kHighlightKneeMax)
-// kHighlightKneeMax equals the legacy knee, so a clip whose top 15% already starts
-// above 0.18 is bit-identical to today. P85 is measured at unit gain and scaled by
-// 2^ev here, which is exactly the post-Gain percentile (Gain is a uniform scale),
-// so a Gain change re-derives the knee with no re-measurement.
-constexpr float kHighlightKneeMax = 0.18f;
+// ---- Adaptive Highlights knee (D3, re-tuned for the local tone map 2026-11-30) ----
+// The Highlights stage works above a knee. The knee is a CLIP-LEVEL constant (measured once, never per frame):
+//   knee = clamp(P99.5_unitGain * gainScale, kHighlightKneeMin, kHighlightKneeMax)
+// Round 2 (owner, wedding clip vs Lightroom): the old P85 / 0.18 knee put DIFFUSE WHITE (white curtains, ~0.5-0.9
+// scene-linear) inside the compression zone and turned it grey-brown. The knee now sits at the top 0.5% of the
+// clip and is capped at kHighlightKneeMax = 0.8 (display-linear after Gain: the start of diffuse white's upper
+// shelf), so only true highlights (lamps, windows, speculars) are pulled down; a dark clip (night frames) still
+// gets a low knee from its own percentile. P99.5 is measured at unit gain and scaled by 2^ev here, which is
+// exactly the post-Gain percentile (Gain is a uniform scale), so a Gain change re-derives the knee with no
+// re-measurement.
+constexpr float kHighlightKneeMax = 0.8f;
 constexpr float kHighlightKneeMin = 0.02f;
-constexpr float kHighlightKneePercentile = 0.85f;
+constexpr float kHighlightKneePercentile = 0.995f;
 
 // ref <= 0 or non-finite (unmeasured) -> kHighlightKneeMax. gainScale = 2^exposureEv
 // (the SAME float stage 14 multiplies by; the GPU passes its uExposure uniform).
@@ -410,7 +410,77 @@ void tonemapFrame(ImageF& img, int mode);
 // not per-pixel pure and a 3D LUT cannot carry them. developCpu calls this
 // at the stage 9-20 position, so its pixels are bit-identical (the golden
 // hashes in test_develop lock that).
-void applyToneColorStagesCpu(ImageF& img, const Grade& grade);
+//
+// Stage 15 (highlights) is LOCAL since 2026-11-30 (see applyHighlightsLocal): it reads
+// neighbours, so it is NOT a pure per-pixel op any more. Callers that run this on a
+// real frame get it; the .cube bake (a lattice, not a picture) zeroes grade.highlights
+// first (CubeExport.cpp). stage15Source (optional) is the stage-15 neighbourhood source
+// image BEFORE stages 9-14 when it differs from img's own state (glitter suppression
+// rewrites img first, but the GPU's base pass reads the pre-glitter chain texture):
+// pass the pre-8b copy, or nullptr when img is that state.
+void applyToneColorStagesCpu(ImageF& img, const Grade& grade, const ImageF* stage15Source = nullptr);
+
+// ---- Stage 15: highlights as LOCAL tone mapping (Lightroom style) ----
+// Contract (CPU reference; GlesShaderSources.HIGHLIGHTS_BASE + the POST stage-15 block are the GLSL twin):
+//  norm  = 0.5 * (Rec.709 luma + max channel) of the post-stage-14 pixel; L = log2(norm).
+//  base  = edge-aware smooth of L: a self-guided guided filter run on a LOW-RES grid (box-mean of norm over
+//          block x block px blocks (block = highlightsGeometry().block), log2 after; radius = kHlRadiusFrac of the low-res width, eps =
+//          kHlGuideEps EV^2). Its (a, b) coefficients are sampled back with a JOINT-BILATERAL bilinear upsample (each of the 4
+//          neighbouring cells votes with its bilinear weight times exp(-(L - I_cell)^2/(2 sigma^2)), L the
+//          FULL-res pixel's own log norm, so a dark cell never votes for a bright pixel) and the base at a pixel is
+//          q = sum w_i (a_i I_i + b_i) / sum w_i: smooth (texture-free) yet snapped to edges (no halo).
+//          Radius and grid scale with the frame width, so a preview tier and the export look the same.
+//  Pure LUMINANCE GAIN (round 2): the pixel is multiplied by one scalar on all three channels, so the RGB ratios (hue AND
+//  saturation) are untouched; Lightroom's Highlights does not desaturate either (that happens later, Whites / tone curve).
+//  detail = L - base rides along, except near clipping (recovery direction): the detail weight falls 1 -> kHlDetailMin
+//  with the pixel's OWN clip proximity P = smoothstep(kHlClipLo, kHlClipHi, max channel / gain scale), so the noise of a
+//  clipped boundary is not amplified (no "deep fry"). Darker-than-base detail is damped by P^2 only, so a bright but
+//  unclipped pixel next to a lamp (a lit curtain) is never lifted toward the lamp's base (round 3: no spill).
+//  pivot  = log2(highlightKnee(highlightKneeRef, 2^ev)): the clip-level P99.5 knee, capped at 0.8 (once per clip, no flicker).
+//  Below the pivot nothing changes. Above it, d = base - pivot (EV) maps through a log-domain shoulder
+//  d' = d - s*(1-r)*(sqrt(d^2+w^2) - w) (recovery: slope r above the knee, C1 at the pivot) or a bounded lift (positive).
+//  Clipped colour (round 3, recovery direction): a pixel at the clip carries no usable chroma (Recovery OFF: cream/white;
+//  Recovery ON: a block-scale ratio estimate that can read salmon). Its OKLab chroma-per-lightness (a/L, b/L) is moved,
+//  by s * P * confidence, toward the chroma of the RELIABLE neighbourhood: per low-res cell the base pass also stores the
+//  weighted mean a/L, b/L of its unclipped, reasonably bright pixels (weight (1 - P) * smoothstep(kHlChromaLo, kHlChromaHi,
+//  max channel / gain)), and the pixel gathers the SAME 4 cells, with the same bilinear weights, as its base (smooth: no
+//  block steps; reach ~1 cell: a wider reach was measured to drag the lamp's orange onto a clipped curtain glow). OKLab lightness is kept (constant-hue blend, no Abney shift to salmon); a result with a negative channel
+//  is pulled back toward grey along the same hue. Only pixels that are themselves near the clip move.
+//  Resolution independence: every spatial constant scales with the frame width. The low-res grid is ~kHlGridCells cells
+//  wide (block = max(kHlBlockMin, round(W / kHlGridCells)) px); the box radius and the chroma gather are in cells.
+constexpr uint32_t kHlBlockMin = 4;
+constexpr uint32_t kHlGridCells = 160;
+constexpr float kHlRadiusFrac = 0.03f;
+constexpr float kHlGuideEps = 0.1f;
+constexpr float kHlUpSigmaEv = 1.5f;   // joint-bilateral upsample: a cell votes with exp(-(L - I_cell)^2 / (2 sigma^2))
+constexpr float kHlRecoverSlope = 0.12f; // recovery: slope of the base above the knee (1 = no compression)
+constexpr float kHlRecoverSoft = 0.4f;   // recovery: EV width of the knee's roll-in
+constexpr float kHlLiftEv = 1.0f;       // lift: + t * d*B/(d+B) -> at most +t*B EV
+constexpr float kHlClipLo = 0.9f;       // clip proximity P ramps over [kHlClipLo, kHlClipHi] * gain scale (own pixel)
+constexpr float kHlClipHi = 1.0f;
+constexpr float kHlDetailMin = 0.4f;    // detail weight at full clip proximity (recovery at -100)
+constexpr float kHlChromaLo = 0.15f;    // reliable-neighbour brightness ramp [lo, hi] * gain scale (dark = noisy chroma)
+constexpr float kHlChromaHi = 0.5f;
+constexpr float kHlChromaConf = 0.05f;  // neighbourhood reliable-weight density for the full chroma move
+
+struct HighlightsGeometry {
+    uint32_t lw = 0, lh = 0;  // low-res grid
+    int radius = 1;           // box radius on the low-res grid
+    int block = 8;            // full-res px per low-res cell (>= kHlBlockMin)
+};
+HighlightsGeometry highlightsGeometry(uint32_t w, uint32_t h);
+// log2 of the clip-follow knee: the pivot in EV.
+float highlightsPivotLog2(float kneeRef, float gainScale);
+// New base EV above the pivot for old d (> 0) and strength s = -highlights/100 in [-1, 1].
+float highlightsShoulderEv(float d, float s);
+// The post-stage-14 image's low-res guided-filter coefficients (mean a, mean b) per cell, lw*lh*2 floats.
+// guide = the low-res guide plane I (log2 of the block-mean norm), lw*lh floats.
+// chroma (optional, gainScale needed): per cell (sum w*a/L, sum w*b/L, sum w) / block pixel count of the reliable
+// (unclipped, bright enough) pixels, lw*lh*3 floats (the GPU's mode-0 .gba).
+void highlightsBaseLayer(const ImageF& post14, std::vector<float>& base, std::vector<float>& guide, HighlightsGeometry* geo,
+                         std::vector<float>* chroma = nullptr, float gainScale = 1.0f);
+// Stage 15 on a post-stage-14 image. src14 = the neighbourhood source with stages 9-14 applied (nullptr = img).
+void applyHighlightsLocal(ImageF& img, const Grade& grade, const ImageF* src14);
 
 // Develops one CFA frame into linear RGB.
 //   cfa: width*height uint16 samples, row-major, 2x2 repeating pattern
@@ -566,7 +636,51 @@ struct RecoveryStats {
 void recoverClippedHighlights(ImageF& img, const ImageF& clipMask, const RecoveryParams& params = RecoveryParams(),
                               RecoveryStats* stats = nullptr);
 // Tool/test override: when set, developCpu uses these params (and fills the stats) instead of the shipped constants.
+// Since highlights round 4 developCpu's Recovery is the CFA reconstruction below; these only steer direct
+// recoverClippedHighlights calls (the hr_* tools), developCpu no longer reads them.
 void setRecoveryDiagnostics(const RecoveryParams* params, RecoveryStats* stats);
+
+// ---- Highlight reconstruction on the CFA, BEFORE the demosaic (highlights round 4, 2026-11-30) ----------------
+// What Recovery ON runs (developCpu + the GPU passes GlesShaderSources.HLR_*). In the spirit of "inpaint opposed"
+// (research report section 5), implemented from the published description, not from any project's source:
+//  1. Quads: every aligned 2x2 CFA cell -> white-balanced camera RGB (R, mean G, B: post-shading value x 1/asShotNeutral)
+//     + per-colour clip bits (the PRE-shading site value at/over its channel's clip threshold, recoveryClipLevels).
+//  2. Candidates: quads within `ring` quads (Chebyshev, ~width/320, 2..kHlrRingMax) of a clipped quad, their colour
+//     interpolated to the quad centre from the 3x3 quads around (no false chroma on a steep edge). Each feeds the
+//     log2 RATIO of every colour pair (RG, GB, BR) whose two colours are unclipped in all 3x3 quads, weight (max of
+//     the two)^2; a candidate with one clipped colour (inside a clipped glow) feeds its one pair at kHlrPartialWeight.
+//  3. Local field: pair sums per 4x4-quad block, per grid cell (~64 cells across the frame, cellQ quads), then per
+//     cell a multi-scale normalized convolution (3x3, 7x7, 17x17 cells, whole frame; weights 1, 1/32, 1/1024,
+//     1/32768: a nearby source wins, a far one only fills gaps) -> pair ratios D_p, and the opposed chroma
+//     kappa (zero-sum, kappa_c = log2 v_c - mean log2 v) as their weighted least-squares fit (neutral when nothing
+//     constrains it). Bilinear between cell centres at every site.
+//  4. Fill (only clipped sites, written to a copy): the other colours at the site come from its 8 neighbours like
+//     the bilinear demosaic interpolates them; a colour with a clipped neighbour is a lower bound. ref = max(mean
+//     over the unclipped colours of (log2 v_u - kappa_u)  ["unclipped structure + offset"], max over the clipped
+//     ones of (log2 v_c - kappa_c) [the lowest level every clipped lower bound allows]); a fully clipped site uses
+//     kappa' = kHlrFullChroma x kappa (a damped near-neighbour tint). est = 2^(ref + kappa_c); a site only ever
+//     goes UP (the clipped value is a lower bound) and at most kHlrHeadroom x its clipped value.
+// Unclipped sites are never touched (bit-identical), so an unclipped frame is an exact no-op.
+constexpr float kHlrEps = 1e-4f;             // log2 floor
+constexpr float kHlrChromaMax = 4.0f;        // |log2 ratio| clamp (ratio 16)
+constexpr float kHlrHeadroom = 4.0f;         // a reconstructed site is at most 4x its clipped value (kRecoveryHeadroom)
+constexpr float kHlrFullChroma = 0.5f;       // fully clipped sites take half the neighbour chroma (log domain)
+constexpr float kHlrPartialWeight = 0.05f;   // weight of a candidate with one clipped colour (feeds one pair)
+constexpr float kHlrLevelWeight[4] = {1.0f, 1.0f / 32.0f, 1.0f / 1024.0f, 1.0f / 32768.0f};
+constexpr int kHlrLevelRadius[3] = {1, 3, 8};  // cells; level 3 = the whole frame
+constexpr int kHlrRingMax = 6;               // candidate ring cap, quads (the GLSL loop bound)
+struct HlrGeometry {
+    uint32_t qw = 0, qh = 0;  // quad grid ((w+1)/2 x (h+1)/2)
+    uint32_t bw = 0, bh = 0;  // 4x4-quad blocks
+    uint32_t gw = 0, gh = 0;  // grid cells
+    int ring = 2;             // candidate ring, quads (2..kHlrRingMax, ~width/320)
+    int cellQ = 4;            // quads per cell side (multiple of 4, ~64 cells across the width)
+};
+HlrGeometry hlrGeometry(uint32_t w, uint32_t h);
+// norm: the post-shading CFA (stage 2 output, w*h); clip: the pre-shading clip flags (1 = clipped); wb = 1/asShotNeutral.
+// Rewrites the clipped sites of norm. Optional output for tests: the per-cell kappa (gw*gh*3).
+void reconstructHighlightsCfa(std::vector<float>& norm, const std::vector<uint8_t>& clip, uint32_t w, uint32_t h,
+                              CfaPattern cfa, const float wb[3], std::vector<float>* cellChroma = nullptr);
 
 // Per-frame, per-channel (R, G, B) clip thresholds in normalized raw units (1.0 = no measured plateau: only sites at the
 // white level itself count). Used by BOTH stage 3 (Neutral) and Recovery. Measured on a real clip (docs/HIGHLIGHT_RECOVERY_PLAN.md, M0): the sensor/capture pipeline can

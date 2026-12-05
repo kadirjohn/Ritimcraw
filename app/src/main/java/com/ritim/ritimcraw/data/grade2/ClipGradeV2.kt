@@ -502,7 +502,7 @@ data class DevelopV2(
                 sharpness = (m["sharpness"] as? Double)?.toFloat() ?: 0f,
                 detail = (m["detail"] as? Double)?.toFloat() ?: 0f,
                 rawLevels = parseRawLevels(m["rawLevels"]),
-                highlightKneeRef = ((m["highlightKneeRef"] as? Double)?.toFloat() ?: 0f)
+                highlightKneeRef = ((m["highlightKneeRef995"] as? Double)?.toFloat() ?: 0f)
                     .let { if (it.isFinite() && it > 0f) it else 0f },
                 // F-16: the exposure lane. The wire stores the lane's JSON
                 // ARRAY as one quoted string (one parse through the codec's
@@ -618,7 +618,7 @@ object GradeV2Fiber {
             .append(",\"highlightReconstruction\":").append(d.highlightReconstruction)
             .append(",\"keepVignetting\":").append(d.keepVignetting)
             .append(if (d.highlightRecovery) ",\"highlightRecovery\":true" else "")
-            .append(if (d.highlightKneeRef > 0f) ",\"highlightKneeRef\":" + num(d.highlightKneeRef) else "")
+            .append(if (d.highlightKneeRef > 0f) ",\"highlightKneeRef995\":" + num(d.highlightKneeRef) else "")
             .append(if (d.glitterSuppress) ",\"glitterSuppress\":true" else "")
             .append(",\"noiseReduction\":").append(num(d.noiseReduction))
             .append(",\"chromaDenoise\":").append(num(d.chromaDenoise))

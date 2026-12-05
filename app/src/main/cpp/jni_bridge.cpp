@@ -30,6 +30,8 @@
 #include <vector>
 
 #include <android/log.h>
+#include <sys/stat.h>
+#include <sys/system_properties.h>
 
 #include <rawedit/Develop.h>
 #include <rawedit/DngWriter.h>
@@ -68,6 +70,7 @@
 #include "gles/GlesPipeline.h"
 #include "gles/GlesPreviewSession.h"
 #include "gles/NodeChainWire.h"
+#include "gles/PreviewDims.h"
 // Pure planner (A1 async stats, 2026-11-23): the statsMode clamp the
 // render door's kill-switch fold uses — header-only, no GL.
 #include "gles/StatsRing.h"
@@ -1604,22 +1607,10 @@ jstring toJavaString(JNIEnv* env, const std::string& s) {
 // long edge, per the thumbnail math (outW = 2*ceil(width/2/N)). N = 1 is the
 // identity full-res develop.
 int strideFor(const rawedit::FrameInfo& info, int maxDim) {
-    const long long w = info.width;
-    const long long h = info.height;
-    const long long longEdge = std::max(w, h);
-    if (maxDim <= 0 || longEdge <= maxDim) return 1;
-    // N cells of the source map to 1 cell of the thumbnail, so the long edge
-    // shrinks by ~N; start from the exact ratio and walk up until it fits.
-    int n = static_cast<int>((longEdge + maxDim - 1) / maxDim);
-    if (n < 1) n = 1;
-    while (n < 64) {
-        const uint32_t outW = rawedit::thumbnailWidth(info.width, n);
-        const uint32_t outH = rawedit::thumbnailHeight(info.height, n);
-        if (outW == 0 || outH == 0) break;
-        if (static_cast<long long>(std::max(outW, outH)) <= maxDim) return n;
-        ++n;
-    }
-    return n;
+    // Single-sourced in gles/PreviewDims.h (GPU preview blit fix,
+    // 2026-11-30): the CPU and GPU previews and the warp resolvers all
+    // read the same rule; core/tests/test_preview_dims.cpp pins it.
+    return gles::previewStrideFor(info.width, info.height, maxDim);
 }
 
 // GradeK -> rawedit::Grade: identity field mapping, floats as-is. The grade
@@ -1852,6 +1843,49 @@ static bool v2ChainFor(JNIEnv* env, jfloatArray wire,
 // applyV2ChainCpu after the warp and, for the OpenDRT output, the ARGB
 // tail quantizes the display code values (the bridge OETF SKIPPED,
 // plan §3.4).
+// DEBUG (setprop debug.ritim.hldump 1, debug builds only): the Highlights CPU-vs-GPU check. Logs the tier each
+// preview door actually develops at (tag "ritim-hl") and, one shot per arming, writes the CPU preview's developed
+// linear frame to <cache>/hldump/cpu.f32 (+ cpu.txt: w h stride). The GPU side dumps POST in/out from
+// GpuDevelopPipeline (same property). Compiled out of release builds.
+bool hlDumpPropOn() {
+#ifdef NDEBUG
+    return false;
+#else
+    char v[PROP_VALUE_MAX] = {0};
+    return __system_property_get("debug.ritim.hldump", v) > 0 && v[0] == '1';
+#endif
+}
+void hlDebugCpuPreview(const rawedit::ImageF& img, const rawedit::Grade& grade, int strideEvery, int maxDim,
+                       const rawedit::FrameInfo& info) {
+#ifdef NDEBUG
+    (void)img; (void)grade; (void)strideEvery; (void)maxDim; (void)info;
+#else
+    static bool armed = true;
+    if (!hlDumpPropOn()) { armed = true; return; }
+    const rawedit::HighlightsGeometry geo = rawedit::highlightsGeometry(img.w, img.h);
+    __android_log_print(ANDROID_LOG_INFO, "ritim-hl",
+                        "cpu-preview %ux%u (src %ux%u stride %d maxDim %d) block %d grid %ux%u highlights %.1f recovery %d",
+                        img.w, img.h, info.width, info.height, strideEvery, maxDim, geo.block, geo.lw, geo.lh,
+                        static_cast<double>(grade.highlights), grade.highlightRecovery ? 1 : 0);
+    if (!armed || grade.highlights == 0.0f) return;
+    armed = false;
+    char dir[PROP_VALUE_MAX] = {0};
+    std::string base = "/data/data/com.kadirjohn.ritimcraw.debug/cache";
+    if (__system_property_get("debug.ritim.hldump.dir", dir) > 0) base = dir;
+    const std::string out = base + "/hldump";
+    ::mkdir(out.c_str(), 0770);
+    if (FILE* f = std::fopen((out + "/cpu.f32").c_str(), "wb")) {
+        std::fwrite(img.rgb.data(), sizeof(float), img.rgb.size(), f);
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen((out + "/cpu.txt").c_str(), "w")) {
+        std::fprintf(f, "w %u\nh %u\nstride %d\nmaxDim %d\nsrcW %u\nsrcH %u\n", img.w, img.h, strideEvery, maxDim,
+                     info.width, info.height);
+        std::fclose(f);
+    }
+#endif
+}
+
 jintArray developToArgb(JNIEnv* env,
                         const std::vector<uint16_t>& cfa,
                         const rawedit::FrameInfo& info,
@@ -1872,6 +1906,7 @@ jintArray developToArgb(JNIEnv* env,
                  "(recovery: re-import the clip)");
         return nullptr;
     }
+    hlDebugCpuPreview(img, grade, strideEvery, maxDim, info);
 
     // Gyro warp on the stored-orientation thumbnail (no-op without a
     // resolved log; identity/Unsynced frames cost nothing). maxDim rides
@@ -2690,18 +2725,18 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeSetStabDebugLog(
     gStabDebugLog.store(enabled == JNI_TRUE, std::memory_order_relaxed);
 }
 
-// Highlight recovery shader texts (GlesShaderSources.RECOVERY_*): registered once from the companion init so
+// Highlight recovery shader texts (GlesShaderSources.HLR_*): registered once from the companion init so
 // the GPU pipelines can compile them lazily on the first recovery draw (no session open signature changes).
 JNIEXPORT void JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterRecoveryShaders(
-        JNIEnv* env, jclass, jstring pre, jstring block0, jstring blockUp, jstring composite) {
+        JNIEnv* env, jclass, jstring quad, jstring block, jstring grid, jstring chroma, jstring fill, jstring demosaic) {
     const auto text = [&](jstring j) {
         const char* c = env->GetStringUTFChars(j, nullptr);
         std::string out = c != nullptr ? c : "";
         if (c != nullptr) env->ReleaseStringUTFChars(j, c);
         return out;
     };
-    gles::setRecoveryShaderSources(text(pre), text(block0), text(blockUp), text(composite));
+    gles::setRecoveryShaderSources(text(quad), text(block), text(grid), text(chroma), text(fill), text(demosaic));
 }
 
 // F1-8d node LUTs: registers (parses once, cached by path) the .cube at [path] and returns its handle for the
@@ -2731,6 +2766,17 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterGlitterShader(
     const std::string text = c != nullptr ? c : "";
     if (c != nullptr) env->ReleaseStringUTFChars(encode, c);
     gles::setGlitterShaderSource(text);
+}
+
+// Highlights local tone map's base-layer shader text (GlesShaderSources.HIGHLIGHTS_BASE), registered once from the
+// companion init; the GPU pipelines compile it lazily on the first Highlights frame.
+JNIEXPORT void JNICALL
+Java_com_ritim_ritimcraw_engine_NativeSource_nativeRegisterHighlightsShader(
+        JNIEnv* env, jclass, jstring base) {
+    const char* c = env->GetStringUTFChars(base, nullptr);
+    const std::string text = c != nullptr ? c : "";
+    if (c != nullptr) env->ReleaseStringUTFChars(base, c);
+    gles::setHighlightsShaderSource(text);
 }
 
 // Export sub-stage timing toggle (commit (d)): same companion-init pattern
@@ -6126,18 +6172,18 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderFrameParc
         // the CPU and GPU previews cannot drift apart). N = 1 hands the
         // decoded frame through untouched (the export guarantee).
         const SteadyClock::time_point tCfa0 = SteadyClock::now();
-        const int strideN = strideFor(info, maxDim);
-        uint32_t reducedW = 0;
-        uint32_t reducedH = 0;
+        // The develop dims: gles::gpuPreviewDevelopDims, the SAME rule the
+        // CPU preview's developThumbnail lands on (test_preview_dims).
+        const gles::PreviewDevelopDims dims =
+            gles::gpuPreviewDevelopDims(info.width, info.height, maxDim);
+        const int strideN = dims.stride;
+        const uint32_t reducedW = dims.width;
+        const uint32_t reducedH = dims.height;
         const std::vector<uint16_t>* reducedCfa = nullptr;
         gles::DevelopGrade effectiveGrade = grade;
         if (strideN <= 1) {
             reducedCfa = cfa.get();
-            reducedW = info.width;
-            reducedH = info.height;
         } else {
-            reducedW = rawedit::thumbnailWidth(info.width, strideN);
-            reducedH = rawedit::thumbnailHeight(info.height, strideN);
             thread_local std::vector<uint16_t> scratch;
             const bool reconstructBeforeBin =
                 grade.highlightReconstruction || grade.highlightRecovery;
@@ -6162,6 +6208,11 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativePreviewSessionRenderFrameParc
         rawedit::FrameInfo reducedInfo = info;
         reducedInfo.width = reducedW;
         reducedInfo.height = reducedH;
+        if (hlDumpPropOn())
+            __android_log_print(ANDROID_LOG_INFO, "ritim-hl",
+                                "gpu-preview %ux%u (src %ux%u stride %d maxDim %d) recovery %d reconstructBeforeBin %d",
+                                reducedW, reducedH, info.width, info.height, strideN, static_cast<int>(maxDim),
+                                grade.highlightRecovery ? 1 : 0, strideN > 1 && (grade.highlightReconstruction || grade.highlightRecovery) ? 1 : 0);
         const SteadyClock::time_point tCfa1 = SteadyClock::now();
         const double cfaUs = elapsedUs(tCfa0, tCfa1);
 
@@ -7053,15 +7104,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeStabWarpResolve(
     // math over the frame's recorded info, so H is computed at the buffer
     // the fragment pass samples (the pixel focal scales with width).
     const rawedit::FrameInfo info = s->frameInfo(static_cast<size_t>(frameIndex));
-    const int strideN = strideFor(info, maxDim);
-    int bufW = static_cast<int>(info.width);
-    int bufH = static_cast<int>(info.height);
-    if (strideN > 1) {
-        const int cellCols = static_cast<int>(info.width) / 2;
-        const int cellRows = static_cast<int>(info.height) / 2;
-        bufW = 2 * ((cellCols + strideN - 1) / strideN);
-        bufH = 2 * ((cellRows + strideN - 1) / strideN);
-    }
+    // gles::gpuPreviewDevelopDims: the exact dims the preview session
+    // develops (single-sourced, GPU preview blit fix 2026-11-30).
+    const gles::PreviewDevelopDims dims =
+        gles::gpuPreviewDevelopDims(info.width, info.height, maxDim);
+    const int bufW = static_cast<int>(dims.width);
+    const int bufH = static_cast<int>(dims.height);
     if (bufW <= 0 || bufH <= 0) return nullptr; // no recorded dims: inactive
 
     // The full plan evaluation the CPU renders run, at the session's own
@@ -7242,15 +7290,12 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeImageStabWarpResolve(
         return nullptr;  // no analysis loaded / out of range: no verdict
     // The dims the session will warp (the gyro resolver's own reduction).
     const rawedit::FrameInfo info = s->frameInfo(static_cast<size_t>(frameIndex));
-    const int strideN = strideFor(info, maxDim);
-    int bufW = static_cast<int>(info.width);
-    int bufH = static_cast<int>(info.height);
-    if (strideN > 1) {
-        const int cellCols = static_cast<int>(info.width) / 2;
-        const int cellRows = static_cast<int>(info.height) / 2;
-        bufW = 2 * ((cellCols + strideN - 1) / strideN);
-        bufH = 2 * ((cellRows + strideN - 1) / strideN);
-    }
+    // gles::gpuPreviewDevelopDims: the exact dims the preview session
+    // develops (single-sourced, GPU preview blit fix 2026-11-30).
+    const gles::PreviewDevelopDims dims =
+        gles::gpuPreviewDevelopDims(info.width, info.height, maxDim);
+    const int bufW = static_cast<int>(dims.width);
+    const int bufH = static_cast<int>(dims.height);
     if (bufW <= 0 || bufH <= 0) return nullptr;
     double m[9];
     bool active = false;

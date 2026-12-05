@@ -78,6 +78,9 @@ object GlesShaderValidator {
         /** NR_LUMA — GLSL ES 3.00 fragment, the spatial luma bilateral (stage 8). */
         NR_LUMA("#version 300 es"),
 
+        /** HIGHLIGHTS_BASE - GLSL ES 3.00 fragment, the local Highlights stage's five low-res base-layer passes (stage 15). */
+        HIGHLIGHTS_BASE("#version 300 es"),
+
         /** GLITTER_ENCODE - GLSL ES 3.00 fragment, glitter suppression's one-OETF-per-pixel chroma encode (stage 8b, pass 1 of 2). */
         GLITTER_ENCODE("#version 300 es"),
 
@@ -112,17 +115,23 @@ object GlesShaderValidator {
          */
         DEVELOP_FRAGMENT_TAIL_DRT("#version 300 es"),
 
-        /** RECOVERY_PRE - GLSL ES 3.00 fragment, highlight recovery's demosaic + WB + clip-mask pass (replaces PRE when recovery is on). */
-        RECOVERY_PRE("#version 300 es"),
+        /** HLR_QUAD - GLSL ES 3.00 fragment, Recovery (round 4) pass 1: the white-balanced quad grid + clip bits. */
+        HLR_QUAD("#version 300 es"),
 
-        /** RECOVERY_BLOCK0 - GLSL ES 3.00 fragment, the 8-pixel block sums of the ordered-pair statistics (MRT). */
-        RECOVERY_BLOCK0("#version 300 es"),
+        /** HLR_BLOCK - GLSL ES 3.00 fragment, pass 2: the candidates' pair sums per 4x4 quads (MRT). */
+        HLR_BLOCK("#version 300 es"),
 
-        /** RECOVERY_BLOCK_UP - GLSL ES 3.00 fragment, the 4x4 block-sum reduction to the 32/128/512 levels (MRT). */
-        RECOVERY_BLOCK_UP("#version 300 es"),
+        /** HLR_GRID - GLSL ES 3.00 fragment, pass 3: per grid cell, the sum of its blocks (MRT). */
+        HLR_GRID("#version 300 es"),
 
-        /** RECOVERY_COMPOSITE - GLSL ES 3.00 fragment, ratio selection + estimate + camera matrix. */
-        RECOVERY_COMPOSITE("#version 300 es"),
+        /** HLR_CHROMA - GLSL ES 3.00 fragment, pass 4: multi-scale pair ratios -> least-squares kappa per cell. */
+        HLR_CHROMA("#version 300 es"),
+
+        /** HLR_FILL - GLSL ES 3.00 fragment, pass 5: every site's value, clipped sites reconstructed. */
+        HLR_FILL("#version 300 es"),
+
+        /** HLR_DEMOSAIC - GLSL ES 3.00 fragment, pass 6: PRE's demosaic + WB + camera matrix on HLR_FILL's sites. */
+        HLR_DEMOSAIC("#version 300 es"),
 
         /** CANVAS_TRANSFORM - GLSL ES 3.00 fragment, the WP 3.3 project-canvas placement (CanvasCompositor's twin). */
         CANVAS_TRANSFORM("#version 300 es"),
@@ -224,16 +233,19 @@ object GlesShaderValidator {
             Kind.NR_CHROMA_V -> nrChromaVProblems(stripped, out)
             Kind.NR_LUMA -> nrLumaProblems(stripped, out)
             Kind.GLITTER_ENCODE -> glitterEncodeProblems(stripped, out)
+            Kind.HIGHLIGHTS_BASE -> highlightsBaseProblems(stripped, out)
             Kind.STORE_FRAGMENT -> storeFragmentProblems(stripped, out)
             Kind.CLL_REDUCE_FRAGMENT -> cllReduceProblems(stripped, out)
             Kind.BLIT_FRAGMENT -> blitFragmentProblems(stripped, out)
             Kind.WINDOW_FRAGMENT -> windowFragmentProblems(stripped, out)
             Kind.NODES -> nodesProblems(stripped, out)
             Kind.DEVELOP_FRAGMENT_TAIL_DRT -> tailDrtProblems(stripped, out)
-            Kind.RECOVERY_PRE -> recoveryPreProblems(stripped, out)
-            Kind.RECOVERY_BLOCK0 -> recoveryBlock0Problems(stripped, out)
-            Kind.RECOVERY_BLOCK_UP -> recoveryBlockUpProblems(stripped, out)
-            Kind.RECOVERY_COMPOSITE -> recoveryCompositeProblems(stripped, out)
+            Kind.HLR_QUAD -> hlrQuadProblems(stripped, out)
+            Kind.HLR_BLOCK -> hlrBlockProblems(stripped, out)
+            Kind.HLR_GRID -> hlrGridProblems(stripped, out)
+            Kind.HLR_CHROMA -> hlrChromaProblems(stripped, out)
+            Kind.HLR_FILL -> hlrFillProblems(stripped, out)
+            Kind.HLR_DEMOSAIC -> hlrDemosaicProblems(stripped, out)
             Kind.CANVAS_TRANSFORM -> canvasTransformProblems(stripped, out)
             Kind.FILM_STAGE -> filmStageProblems(stripped, out)
             Kind.FILM_GRAIN -> requireAll(stripped, out, FILM_GRAIN_CONTRACT)
@@ -383,66 +395,76 @@ object GlesShaderValidator {
         if (!s.contains(text)) out += "missing `$text` ($why)"
     }
 
-    private fun recoveryPreProblems(s: String, out: MutableList<String>) {
-        for (u in kDevelopPreUniformDecls) recoveryRequire(s, out, u, "the recovery PRE pass shares the PRE uniform set")
+    // Round 4: Recovery = highlight reconstruction on the CFA (CPU rawedit::reconstructHighlightsCfa; draw sequence
+    // app/src/main/cpp/gles/HlrPasses.h). Every check names the CPU line it mirrors.
+    private fun hlrQuadProblems(s: String, out: MutableList<String>) {
+        for (u in kDevelopPreUniformDecls) recoveryRequire(s, out, u, "HLR_QUAD shares the PRE uniform set (HlrPasses.h hlrSetPre)")
+        recoveryRequire(s, out, "uniform ivec2 uHlrQuads;", "quad grid size (hlrGeometry qw, qh)")
         recoveryRequire(s, out, "out vec4 oCol;", "single color output")
-        recoveryRequire(s, out, "return clipFlag(p) ? 1.0 : 0.0;",
-            "the clip mask is the PRE-shading stage-1 value against its channel threshold (the CPU's norm >= threshold)")
-        recoveryRequire(s, out, "px[t] = normAt(g);", "stage 3 is REPLACED: the pixel is the lens-shaded value, never hrAt")
-        recoveryRequire(s, out, "mk[t] = n > 0 ? msum / float(n) : clipAt(g);", "the mask is demosaiced by the same bilinear as the pixels")
-        recoveryRequire(s, out, "vec3 c = vec3(px[0], px[1], px[2]) * uWb;", "WB division before recovery, no camera matrix here")
-        recoveryRequire(s, out, "oCol = vec4(c, bits);", "rgb + the 3-bit clip mask in alpha")
-        if (s.contains("hrAt(g)") || s.contains("uCam2rgb *")) out += "recovery PRE must not run stage 3 or the camera matrix"
+        recoveryRequire(s, out, "sum += sel * (normAt(p) * uWb[c]);", "CPU: sum[c] += norm[i] * wb[c] (post-shading, white-balanced)")
+        recoveryRequire(s, out, "if (clipFlag(p)) bits |= 1 << c;", "CPU: if (clip[i]) bits |= 1 << c (pre-shading clip flag)")
+        recoveryRequire(s, out, "if (cnt.x == 0.0 || cnt.y == 0.0 || cnt.z == 0.0) bits |= 8;", "CPU: a missing colour sets bit 8")
+        recoveryRequire(s, out, "oCol = vec4(v, float(bits));", "rgb + clip bits in alpha")
+        if (s.contains("= hrAt(")) out += "HLR_QUAD must not run stage 3"
     }
 
-    private fun recoveryBlock0Problems(s: String, out: MutableList<String>) {
-        recoveryRequire(s, out, "uniform highp sampler2D uSrc;", "the chain source on unit 1")
-        recoveryRequire(s, out, "uniform ivec2 uSize;", "full-resolution size")
-        recoveryRequire(s, out, "uniform int uPairBase;", "first ordered pair of the draw")
-        for (i in 0..2) recoveryRequire(s, out, "layout(location = $i) out vec4 oP$i;", "MRT attachment $i of the layered block texture")
-        recoveryRequire(s, out, "bool ok = (bits & mc) == 0 && (bits & mr) == 0 && vr > 1e-4 && vc >= 0.0;",
-            "the CPU's unclipped-pair predicate (!clipped[c] && !clipped[r] && vr > kEps && vc >= 0)")
-        recoveryRequire(s, out, "ivec2 o = b * 4;", "4-pixel blocks, grid aligned at 0 (summed 2x2 to the 8-pixel level)")
-        recoveryRequire(s, out, "float inb = (p.x < uSize.x && p.y < uSize.y) ? 1.0 : 0.0;", "partial edge blocks count only real pixels")
+    private fun hlrBlockProblems(s: String, out: MutableList<String>) {
+        recoveryRequire(s, out, "uniform highp sampler2D uHlrQuad;", "HLR_QUAD's output on unit 12")
+        recoveryRequire(s, out, "uniform ivec2 uHlrQuads;", "quad grid size")
+        recoveryRequire(s, out, "uniform int uHlrRing;", "candidate ring (hlrGeometry ring)")
+        recoveryRequire(s, out, "layout(location = 0) out vec4 oS;", "MRT 0: pair sums")
+        recoveryRequire(s, out, "layout(location = 1) out vec4 oW;", "MRT 1: pair weights")
+        recoveryRequire(s, out, "if ((qany & 8) != 0 || (qany & 7) == 7) continue;", "CPU candidate rule: complete, not fully clipped")
+        recoveryRequire(s, out, "float cr = 0.5625 * t00.r + 0.1875 * t10.r + 0.1875 * t01.r + 0.0625 * t11.r;", "CPU: R interpolated to the quad centre")
+        recoveryRequire(s, out, "float cb = 0.5625 * t00.b + 0.1875 * tm0.b + 0.1875 * t0m.b + 0.0625 * tmm.b;", "CPU: B interpolated to the quad centre")
+        recoveryRequire(s, out, "float wgt = (qany & 7) != 0 ? kHlrPartialWeight * m * m : m * m;", "CPU candidate weight")
+        recoveryRequire(s, out, "s.x += wgt * clamp(l.r - l.g, -kHlrChromaMax, kHlrChromaMax);", "pair RG")
+        recoveryRequire(s, out, "s.y += wgt * clamp(l.g - l.b, -kHlrChromaMax, kHlrChromaMax);", "pair GB")
+        recoveryRequire(s, out, "s.z += wgt * clamp(l.b - l.r, -kHlrChromaMax, kHlrChromaMax);", "pair BR")
     }
 
-    private fun recoveryBlockUpProblems(s: String, out: MutableList<String>) {
-        recoveryRequire(s, out, "uniform highp sampler2DArray uPrev;", "the previous level's layered sums on unit 1")
-        recoveryRequire(s, out, "uniform ivec2 uPrevSize;", "the previous level's grid")
-        recoveryRequire(s, out, "uniform int uPairBase;", "first layer of the draw")
-        for (i in 0..2) recoveryRequire(s, out, "layout(location = $i) out vec4 oP$i;", "MRT attachment $i")
-        recoveryRequire(s, out, "uniform int uFactor;", "children per axis (2: 4 -> 8, 4: 8 -> 32 -> 128 -> 512)")
-        recoveryRequire(s, out, "ivec2 o = ivec2(gl_FragCoord.xy) * uFactor;", "uFactor x uFactor children per output block")
-        recoveryRequire(s, out, "float w = (x < uFactor && y < uFactor && p.x < uPrevSize.x && p.y < uPrevSize.y) ? 1.0 : 0.0;", "partial edge blocks")
+    private fun hlrGridProblems(s: String, out: MutableList<String>) {
+        recoveryRequire(s, out, "uniform highp sampler2D uHlrS;", "block pair sums on unit 12")
+        recoveryRequire(s, out, "uniform highp sampler2D uHlrW;", "block pair weights on unit 13")
+        recoveryRequire(s, out, "uniform ivec2 uHlrBlocks;", "block grid size")
+        recoveryRequire(s, out, "uniform int uHlrBpc;", "blocks per cell side (cellQ / 4)")
+        recoveryRequire(s, out, "layout(location = 0) out vec4 oS;", "MRT 0")
+        recoveryRequire(s, out, "layout(location = 1) out vec4 oW;", "MRT 1")
     }
 
-    private fun recoveryCompositeProblems(s: String, out: MutableList<String>) {
+    private fun hlrChromaProblems(s: String, out: MutableList<String>) {
+        recoveryRequire(s, out, "uniform ivec2 uHlrGrid;", "grid size")
+        recoveryRequire(s, out, "int r = lv == 0 ? 1 : (lv == 1 ? 3 : 8);", "CPU kHlrLevelRadius {1, 3, 8}")
+        recoveryRequire(s, out, "float a = lv == 0 ? 1.0 : (lv == 1 ? 0.03125 : 0.0009765625);", "CPU kHlrLevelWeight[0..2]")
+        recoveryRequire(s, out, "num += 0.000030517578125 * allS.xyz;", "CPU kHlrLevelWeight[3] (whole frame)")
+        recoveryRequire(s, out, "float lam = 1.0e-3 * tot;", "CPU hlrSolveKappa ridge")
+        recoveryRequire(s, out, "oCol = vec4(hlrSolveKappa(num, den), 1.0);", "kappa per cell")
+    }
+
+    private fun hlrFillProblems(s: String, out: MutableList<String>) {
+        for (u in kDevelopPreUniformDecls) recoveryRequire(s, out, u, "HLR_FILL shares the PRE uniform set")
+        recoveryRequire(s, out, "uniform highp sampler2D uHlrChroma;", "kappa per cell on unit 12")
+        recoveryRequire(s, out, "uniform ivec2 uHlrGrid;", "grid size")
+        recoveryRequire(s, out, "uniform float uHlrCellPx;", "pixels per cell (2 cellQ)")
+        recoveryRequire(s, out, "if (!clipFlag(p)) return n;", "unclipped sites pass through bit-exactly")
+        recoveryRequire(s, out, "if (bits == 7) k *= kHlrFullChroma;", "fully clipped: damped neighbour chroma")
+        recoveryRequire(s, out, "float est = exp2(max(refU, refC) + k[c]);", "ref = max(unclipped level, clipped lower bound)")
+        recoveryRequire(s, out, "if (!(est > s)) return n;", "only upward")
+        recoveryRequire(s, out, "return min(est, kHlrHeadroom * s) / uWb[c];", "headroom cap")
+        if (s.contains("= hrAt(")) out += "HLR_FILL must not run stage 3"
+    }
+
+    private fun hlrDemosaicProblems(s: String, out: MutableList<String>) {
+        // (2026-12-05 merge) Keep WP 6.4 DCP contract on HLR_DEMOSAIC.
         dcpProblems(s, out)
-        recoveryRequire(s, out, "uniform highp sampler2D uSrc;", "the recovery PRE output on unit 1")
-        for ((i, u) in listOf("uL0", "uL1", "uL2", "uL3").withIndex())
-            recoveryRequire(s, out, "uniform highp sampler2DArray $u;", "block level $i on unit ${12 + i}")
-        recoveryRequire(s, out, "uniform ivec2 uSize;", "full-resolution size")
-        recoveryRequire(s, out, "uniform mat3 uCam2rgb;", "camera matrix uploaded transpose=GL_TRUE")
-        recoveryRequire(s, out, "uniform int uHasProfile;", "profile gate")
+        for (u in listOf("uniform highp sampler2D uSrc;", "uniform ivec2 uSize;", "uniform ivec4 uCell;", "uniform vec3 uWb;",
+                         "uniform mat3 uCam2rgb;", "uniform int uHasProfile;"))
+            recoveryRequire(s, out, u, "HlrPasses.h hlrDraw pass 6")
         recoveryRequire(s, out, "out vec4 oCol;", "single color output")
-        recoveryRequire(s, out, "for (int dy = -4; dy <= 4; ++dy) {", "the CPU's 9x9 box scale")
-        recoveryRequire(s, out, "if (s.x >= 4.05 && s.z > 0.0) return s.y / s.z;", "scale 0 support 5% of 81")
-        recoveryRequire(s, out, "nbSum(uL0, g, 8, layer);", "scale 1: 8-pixel blocks")
-        recoveryRequire(s, out, "if (s.x >= 28.8 && s.z > 0.0) return s.y / s.z;", "scale 1 support 5% of 9*64")
-        recoveryRequire(s, out, "nbSum(uL1, g, 32, layer);", "scale 2: 32-pixel blocks")
-        recoveryRequire(s, out, "if (s.x >= 460.8 && s.z > 0.0) return s.y / s.z;", "scale 2 support")
-        recoveryRequire(s, out, "nbSum(uL2, g, 128, layer);", "scale 3: 128-pixel blocks")
-        recoveryRequire(s, out, "if (s.x >= 7372.8 && s.z > 0.0) return s.y / s.z;", "scale 3 support")
-        recoveryRequire(s, out, "nbSum(uL3, g, 512, layer);", "scale 4: 512-pixel blocks")
-        recoveryRequire(s, out, "if (s.x >= 117964.8 && s.z > 0.0) return s.y / s.z;", "scale 4 support")
-        recoveryRequire(s, out, "if (!cf[1]) r = 1;", "reference channel: green when it is unclipped")
-        recoveryRequire(s, out, "else r = (v.r >= v.b) ? (cf[0] ? 2 : 0) : (cf[2] ? 0 : 2);", "reference channel when green is clipped")
-        recoveryRequire(s, out, "float e = max(v[c], vr * rho);", "estimate = ref x ratio, never below the clipped value")
-        recoveryRequire(s, out, "if (v[c] > 0.0) e = min(e, 4.0 * v[c]);", "headroom cap K = 4 (the CPU's kRecoveryHeadroom)")
-        recoveryRequire(s, out, "v = vec3(m);", "all three clipped: neutral at the lowest channel")
-        // A dynamic index into a sampler array is invalid on Adreno ES 3.00: every level is one
-        // constant uniform, never indexed.
-        if (Regex("""uL\d?\s*\[""").containsMatchIn(s)) out += "dynamic sampler array indexing is banned (Adreno ES 3.00)"
+        recoveryRequire(s, out, "return texelFetch(uSrc, p, 0).r;", "the site values are HLR_FILL's")
+        recoveryRequire(s, out, "vec3 c = vec3(px[0], px[1], px[2]) * uWb;", "stage 5 WB")
+        recoveryRequire(s, out, "c = uCam2rgb * c;", "stage 6 camera matrix")
+        if (s.contains("hrAt(")) out += "HLR_DEMOSAIC must not run stage 3"
     }
 
     /**
@@ -793,59 +815,6 @@ object GlesShaderValidator {
                 "the whole stage, exactly like the CPU's own " +
                 "`if (grade.highlights != 0.0f)`)"
         }
-        if (!s.contains("const float knee = 0.18;")) {
-            out += "missing the stage-15 knee " +
-                "(`const float knee = 0.18;` — the shoulder keeps the legacy 0.18 on the clip-normalised max)"
-        }
-        if (!s.contains("const float span = 1.0 - knee;")) {
-            out += "missing the stage-15 span " +
-                "(`const float span = 1.0 - knee;` — the CPU's 1 - knee)"
-        }
-        if (!s.contains(
-                "float kScale = uHighlightKneeRef > 0.0\n" +
-                    "            ? 0.18 / clamp(uHighlightKneeRef * uExposure, 0.02, 0.18) : 1.0;",
-            )
-        ) {
-            out += "missing the stage-15 clip scale " +
-                "(`float kScale = uHighlightKneeRef > 0.0 ? 0.18 / clamp(uHighlightKneeRef * uExposure, " +
-                "0.02, 0.18) : 1.0;` — core: kScale = kHighlightKneeMax / highlightKnee(ref, gainScale); " +
-                "unmeasured is a literal 1.0)"
-        }
-        if (!s.contains("float s = -uHighlights / 100.0;")) {
-            out += "missing the stage-15 strength " +
-                "(`float s = -uHighlights / 100.0;` — the SIGN is the " +
-                "recovery/lift direction; a dropped minus flips recovery " +
-                "into lift)"
-        }
-        if (!s.contains("float mx = kScale * max(c.r, max(c.g, c.b));")) {
-            out += "missing the stage-15 max " +
-                "(`float mx = kScale * max(c.r, max(c.g, c.b));` — the CPU's per-pixel " +
-                "channel max on the clip-normalised scale)"
-        }
-        if (!s.contains("if (mx > knee) {")) {
-            out += "missing the stage-15 knee test " +
-                "(`if (mx > knee) {` — the CPU skips pixels with mx <= knee)"
-        }
-        if (!s.contains("float shoulder = knee + span * (t / (1.0 + t));")) {
-            out += "missing the stage-15 monotone shoulder " +
-                "(`float shoulder = knee + span * (t / (1.0 + t));` — bounded, " +
-                "order-preserving for all t, the CPU's exact form)"
-        }
-        if (!s.contains("float newMx = mx + s * (shoulder - mx);")) {
-            out += "missing the stage-15 blend " +
-                "(`float newMx = mx + s * (shoulder - mx);` — original blended " +
-                "toward the shoulder by strength, s in [-1, 1])"
-        }
-        if (!s.contains("float gain = mx > 0.0 ? newMx / mx : 1.0;")) {
-            out += "missing the stage-15 gain guard " +
-                "(`float gain = mx > 0.0 ? newMx / mx : 1.0;` — the mx==0 " +
-                "fallback keeps black at exactly 0)"
-        }
-        if (!s.contains("c *= gain;")) {
-            out += "missing the stage-15 gain multiply " +
-                "(`c *= gain;` — the uniform per-pixel gain, neutrals stay " +
-                "neutral)"
-        }
         // Stages 16-20: the CPU pointwise color grade loop, verbatim. The
         // 16/17 asShot gate is hoisted to the CPU-computed int uWbManual
         // and the 19 split gate to uSplitActive (the GLSL default of an
@@ -1022,7 +991,8 @@ object GlesShaderValidator {
             s.contains("const float mx") || s.contains("const float over") ||
             s.contains("const float t =") || s.contains("const float shoulder") ||
             s.contains("const float newMx") || s.contains("const float gain") ||
-            s.contains("const float luma")
+            s.contains("const float luma") || s.contains("const float d =") ||
+            s.contains("const float dNew") || s.contains("const float hotThr")
         ) {
             out += "a pointwise-stage local uses `const` " +
                 "with a non-constant initializer (GLSL ES 3.00 requires " +
@@ -1461,6 +1431,7 @@ object GlesShaderValidator {
                 "baked into the intermediate)"
         }
         checkGlitterStageText(s, out)
+        checkHighlightsLocalStageText(s, out)
         checkDevelopPointwiseStageText(s, out)
         // The boundary honesty: NO pre-stage uniform may appear in the
         // POST pass. A leaked declaration would mean the cut landed
@@ -1496,6 +1467,127 @@ object GlesShaderValidator {
             out += "the demosaic kernel leaked into the POST pass " +
                 "(the kDx offsets are PRE-text; POST's input is the " +
                 "intermediate texel, not the CFA)"
+        }
+    }
+
+    /**
+     * Stage 15 (highlights) as LOCAL tone mapping, POST-only (rawedit::applyHighlightsLocal, core/src/Develop.cpp):
+     * the base-layer texture read, the pivot, the strength sign, the shoulder/lift, the pure luminance gain, the detail damping and
+     * the clip-edge cleanup are pinned so a silent edit of either twin is loud.
+     */
+    private fun checkHighlightsLocalStageText(s: String, out: MutableList<String>) {
+        val pins = listOf(
+            "uniform highp sampler2D uHlBase;",
+            "uniform ivec2 uHlLow;",
+            "uniform float uHlPivot;",
+            "uniform int uHlBlock;",
+            "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
+            "const float kHlRecoverSlope = ${GlesShaderSources.HL_RECOVER_SLOPE};",
+            "const float kHlRecoverSoft = ${GlesShaderSources.HL_RECOVER_SOFT};",
+            "const float kHlLiftEv = ${GlesShaderSources.HL_LIFT_EV};",
+            "const float kHlClipLo = ${GlesShaderSources.HL_CLIP_LO};",
+            "const float kHlClipHi = ${GlesShaderSources.HL_CLIP_HI};",
+            "const float kHlDetailMin = ${GlesShaderSources.HL_DETAIL_MIN};",
+            "const float kHlChromaLo = ${GlesShaderSources.HL_CHROMA_LO};",
+            "const float kHlChromaHi = ${GlesShaderSources.HL_CHROMA_HI};",
+            "const float kHlChromaConf = ${GlesShaderSources.HL_CHROMA_CONF};",
+            "float s = -uHighlights / 100.0;",
+            "prox = smoothstepf(kHlClipLo * uExposure, kHlClipHi * uExposure, max(c.r, max(c.g, c.b)));",
+            "c = hlClipColour(g, c, s * prox);",
+            "vec3 cp = texelFetch(uHlGuide, q, 0).gba;",
+            "float alpha = alphaScale * smoothstepf(0.0, kHlChromaConf, nw);",
+            "float a1 = lab.y + alpha * (ta - lab.y);",
+            "return x < 0.0 ? -pow(-x, 1.0 / 3.0) : pow(x, 1.0 / 3.0);",
+            "float L = log2(max(hlNorm(c), 1e-6));",
+            "float q = hlBaseQ(g, L);",
+            "float d = q - uHlPivot;",
+            "if (d > 0.0) {",
+            "float dNew = hlShoulderEv(d, s);",
+            "float wD = 1.0 - s * prox * (1.0 - kHlDetailMin);",
+            "float detD = det > 0.0 ? det : det * prox;",
+            "c *= exp2((dNew - d) + (wD - 1.0) * detD);",
+            "float drop = (1.0 - kHlRecoverSlope) * (sqrt(d * d + kHlRecoverSoft * kHlRecoverSoft) - kHlRecoverSoft);",
+            "return d - s * drop;",
+            "return d + t * (d * kHlLiftEv / (d + kHlLiftEv));",
+            "vec2 f = min(max((vec2(g) + 0.5) * (1.0 / float(uHlBlock)) - 0.5, vec2(0.0)), vec2(uHlLow - ivec2(1)));",
+            "float gi = texelFetch(uHlGuide, q, 0).r;",
+            "float dl = L - gi;",
+            "float wgt = bw * (exp(-(dl * dl) / (2.0 * kHlUpSigmaEv * kHlUpSigmaEv)) + 1e-4);",
+            "num += wgt * (ab.x * gi + ab.y);",
+            "return num / den;",
+            "const float kHlUpSigmaEv = ${GlesShaderSources.HL_UP_SIGMA_EV};",
+            "uniform highp sampler2D uHlGuide;",
+        )
+        for (pin in pins) {
+            if (!s.contains(pin)) {
+                out += "missing the local-highlights pin `$pin` (stage 15 must stay the CPU applyHighlightsLocal's " +
+                    "twin: base-layer bilinear read, pivot, shoulder/lift on the BASE only, gain 2^(base'-base), " +
+                    "own-pixel clip-proximity detail damping, OKLab clipped-colour move)"
+            }
+        }
+        if (s.contains("float kScale") || s.contains("float shoulder = knee")) {
+            out += "the legacy global shoulder is back in the POST pass (stage 15 is local tone mapping now)"
+        }
+        // Round 3 (owner, wedding clip): the square-dilated full-res clip-edge taps spilled colour / lift outside the
+        // lamp. Stage 15 must read only the pixel itself and the low-res planes.
+        if (s.contains("hlSrc(") || s.contains("nearHot") || s.contains("uHlStep")) {
+            out += "the full-res clip-edge neighbour taps are back in stage 15 (they spilled outside the clipped region)"
+        }
+        // The band function must be the SAME text as the inline stage 9-14 block (the base pass and the cleanup
+        // read post-stage-14 samples through it).
+        if (!s.contains("vec3 hlBand914(vec3 c) {")) {
+            out += "missing the hlBand914 function (the base layer / cleanup run stages 9-14 per sample)"
+        }
+    }
+
+    /**
+     * HIGHLIGHTS_BASE's contract: the C++ pipeline binds uSrc (unit 1) / uSize / uLow / uRadius /
+     * uMode and the six stage 9-14 uniforms, draws five passes into the low-res grid. The maths is the CPU
+     * highlightsBaseLayer's: block mean of the post-stage-14 norm, log2, clamped box means with their own count,
+     * a = var/(var+eps), b = mean*(1-a), q = mean(a)*I + mean(b).
+     */
+    private fun highlightsBaseProblems(s: String, out: MutableList<String>) {
+        val pins = listOf(
+            "uniform highp sampler2D uSrc;",
+            "uniform ivec2 uSize;",
+            "uniform ivec2 uLow;",
+            "uniform int uRadius;",
+            "uniform int uBlock;",
+            "uniform int uMode;",
+            "out vec4 oCol;",
+            "const float kHlGuideEps = ${GlesShaderSources.HL_GUIDE_EPS};",
+            "vec3 hlBand914(vec3 c) {",
+            "float hlNorm(vec3 v) {",
+            "float y = 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;",
+            "return 0.5 * (y + m);",
+            "ivec2 b0 = g * uBlock;",
+            "ivec2 b1 = min(b0 + ivec2(uBlock), uSize);",
+            "vec3 p = hlBand914(texelFetch(uSrc, ivec2(x, y), 0).rgb);",
+            "sum += hlNorm(p);",
+            "float w = (1.0 - smoothstepf(cLo, cHi, mx)) * smoothstepf(rLo, rHi, mx);",
+            "sa += w * lab.y * il;",
+            "float cnt = float((b1.x - b0.x) * (b1.y - b0.y));",
+            "float mean = sum / cnt;",
+            "oCol = vec4(log2(max(mean, 1e-6)), sa / cnt, sb / cnt, sw / cnt);",
+            "int lo = max(pos - uRadius, 0);",
+            "int hi = min(pos + uRadius, n - 1);",
+            "s1 += v.r * v.r;",
+            "float cnt = float(hi - lo + 1);",
+            "float var = max(s1 - s0 * s0, 0.0);",
+            "float a = var / (var + kHlGuideEps);",
+            "oCol = vec4(a, s0 - a * s0, 0.0, 1.0);",
+            "oCol = vec4(s0, s1, 0.0, 1.0);",
+        )
+        for (pin in pins) {
+            if (!s.contains(pin)) {
+                out += "missing the highlights-base pin `$pin` (the base pass is the CPU highlightsBaseLayer's twin)"
+            }
+        }
+        if (s.contains("uHighlights") && s.contains("hlShoulderEv")) {
+            out += "the base pass carries the stage-15 shoulder (it only builds the base layer)"
+        }
+        if (s.contains("uCfa") || s.contains("uCam2rgb") || s.contains("uTonemap") || s.contains("uOetf")) {
+            out += "a PRE or TAIL uniform leaked into the highlights-base pass"
         }
     }
 
@@ -1559,7 +1651,8 @@ object GlesShaderValidator {
         }
         val fetchIdx = s.indexOf("vec3 c = texelFetch(uSrc, g, 0).rgb;")
         val glitterIdx = s.indexOf("if (uGlitter == 1) {")
-        val blackIdx = s.indexOf("if (uBlackPoint != 0.0) {")
+        // POST also carries stages 9-14 inside hlBand914 (helpers, before main): the main-body stage 9 is the LAST one.
+        val blackIdx = s.lastIndexOf("if (uBlackPoint != 0.0) {")
         if (fetchIdx < 0 || glitterIdx < 0 || blackIdx < 0 ||
             !(fetchIdx < glitterIdx && glitterIdx < blackIdx)) {
             out += "the glitter block is mispositioned (stage 8b runs on the " +
@@ -3206,6 +3299,21 @@ object GlesShaderValidator {
                 "the crop branch's 4-tap sampling, mirroring " +
                 "CropState.sampleArgbBilinear; texture() on the NEAREST-" +
                 "pinned develop texture would give blocky crop edges)"
+        }
+        // The present-filter pins (GPU preview blit fix, 2026-11-30): the
+        // window draw's filtered resample must exist and be gated, or the
+        // window falls back to the NEAREST read that stair-stepped the
+        // GPU preview against the CPU one.
+        if (!s.contains("uniform int uFilter;")) {
+            out += "missing `uniform int uFilter;` (the session's " +
+                "windowFilterLoc lookup — the window draw sets 1, the stats " +
+                "draw 0; without it the window samples NEAREST and looks " +
+                "pixelated next to the CPU preview)"
+        }
+        if (!s.contains("uFilter == 1") || !s.contains("c = filteredSample(st);")) {
+            out += "missing the present filter (`uFilter == 1` -> " +
+                "`c = filteredSample(st);` — the window's manual bilinear / " +
+                "supersampled resample of the NEAREST-pinned develop texture)"
         }
         // The A3 zebra pins (owner request 2026-11-23, guide A3): the four
         // uniforms exist because GlesPreviewSession's window program looks

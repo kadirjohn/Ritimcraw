@@ -109,7 +109,7 @@ bool reduceCfaBinnedReconstructed(const uint16_t* cfa, const FrameInfo& info,
 uint32_t thumbnailWidth(uint32_t width, int strideEvery);
 uint32_t thumbnailHeight(uint32_t height, int strideEvery);
 
-// D3 (adaptive Highlights knee): the clip's luma P85 at UNIT gain, measured ONCE per clip.
+// D3 (adaptive Highlights knee): the clip's luma P99.5 (kHighlightKneePercentile) at UNIT gain, measured ONCE per clip.
 // `frames` evenly spaced frames (first..last) are decoded, developed with a NEUTRAL grade
 // (stages 1-13 only, tonemap off, default RAW levels) on a CFA binned so the long edge is
 // <= maxDim, every pixel's Rec.709 luma pooled, and the kHighlightKneePercentile quantile

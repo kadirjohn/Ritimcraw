@@ -1220,8 +1220,7 @@ class EncodedSource(
             // The tier can ask for the source size (a paused 8K frame: 7680x4320 = 132 MB of ARGB, which OOMs
             // the 256 MB heap): the encoded GPU path never outputs more than GPU_MAX_EDGE on its long edge.
             // maxDim 0 = SOURCE_MAX_DIM (the paused full-res follow-up), also capped here.
-            val budget = if (maxDim == 0) GPU_MAX_EDGE else minOf(maxDim, GPU_MAX_EDGE)
-            val reduce = maxOf(1, (maxOf(planes.width, planes.height) + budget - 1) / budget).coerceAtMost(8)
+            val reduce = previewReduceFor(planes.width, planes.height, maxDim)
             val tDev = System.nanoTime()
             val out = if (g != null) gpu!!.develop(g, color, grade, reduce, lutPath, chainWire) else null
             val now = System.nanoTime()
@@ -1487,8 +1486,10 @@ class EncodedSource(
             recycleOwned(planes)
             return null
         }
-        val budget = if (maxDim == 0) GPU_MAX_EDGE else minOf(maxDim, GPU_MAX_EDGE)
-        val reduce = maxOf(1, (maxOf(planes.width, planes.height) + budget - 1) / budget).coerceAtMost(8)
+        // The SAME reduce the CPU-backend render picks for this request
+        // (previewReduceFor, single-sourced): the window never develops a
+        // smaller frame than the bitmap path would show.
+        val reduce = previewReduceFor(planes.width, planes.height, maxDim)
         return EncodedGpuInput(g, fmt.color.withDecodedBitDepth(planes.bitDepth), reduce, wire, planes)
     }
 
@@ -2103,6 +2104,17 @@ class EncodedSource(
         private const val AHEAD_JOIN_MS = 3_000L
         /** Longest edge the encoded GPU preview develops to (8K reduces by 2 to 3840x2160 = 33 MB ARGB). */
         private const val GPU_MAX_EDGE = 3840
+
+        /**
+         * The integer plane reduction the encoded preview develops at for a [width] x [height] frame and a tier
+         * [maxDim] (0 = SOURCE, capped at [GPU_MAX_EDGE]). Single-sourced (GPU preview blit fix, 2026-11-30) for
+         * the CPU-backend render ([renderFrame]'s GPU-develop leg) and the GPU window arm ([gpuInput]), so both
+         * backends develop the SAME frame size for the same request (pinned by PreviewRenderSizeTest).
+         */
+        fun previewReduceFor(width: Int, height: Int, maxDim: Int): Int {
+            val budget = if (maxDim == 0) GPU_MAX_EDGE else minOf(maxDim, GPU_MAX_EDGE)
+            return maxOf(1, (maxOf(width, height) + budget - 1) / budget).coerceAtMost(8)
+        }
         /** The largest ARGB frame the CPU preview path may allocate (4K = 33 MB passes, 8K = 132 MB does not). */
         private const val CPU_PREVIEW_MAX_ARGB_BYTES = 64L * 1024 * 1024
         /** A decoded frame above this many plane bytes (8K) is only queued one deep: heap limit 256 MB. */

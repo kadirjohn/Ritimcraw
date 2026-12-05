@@ -470,7 +470,9 @@ TEST_CASE("developCpu_golden_hashes_unchanged_without_lut") {
         g.tint = 12.0f;
         g.asShot = false;
         auto img = developCpu(s.cfa.data(), s.info, s.meta, g, nullptr);
-        CHECK(fnv1a(img) == 0xe72df5bb2d63b683ULL);
+        // Re-baselined 2026-11-30 (round 2): Highlights != 0 fixtures. Knee 0.18 -> 0.8 cap, shoulder with slope 0.12
+        // instead of an asymptote, and no desaturation (pure luminance gain). Not a drift: the algorithm changed.
+        CHECK(fnv1a(img) == 0x8eba0c3dda26cd83ULL);
     }
     {
         // Fixture C: exposure + heavy highlights recovery.
@@ -479,7 +481,9 @@ TEST_CASE("developCpu_golden_hashes_unchanged_without_lut") {
         g.exposureEv = 2.1f;
         g.highlights = -55.0f;
         auto img = developCpu(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(img) == 0x2919a47e6d669183ULL);
+        // Re-baselined 2026-11-30 (round 2), same reason as fixture B (this one has Highlights -55).
+        // Round 3 re-baseline (2026-11-30): own-pixel clip proximity, P^2 damping of darker detail, clipped-colour move.
+        CHECK(fnv1a(img) == 0x9f2df16e2924cd83ULL);
     }
 }
 

@@ -30,9 +30,9 @@ class DcpShaderTest {
     @Test
     fun dcp_passes_pass_the_validator() {
         val pre = GlesShaderSources.DEVELOP_FRAGMENT_PRE
-        val composite = GlesShaderSources.RECOVERY_COMPOSITE
+        val composite = GlesShaderSources.HLR_DEMOSAIC
         assertEquals(emptyList<String>(), GlesShaderValidator.problems(pre, GlesShaderValidator.Kind.DEVELOP_FRAGMENT_PRE))
-        assertEquals(emptyList<String>(), GlesShaderValidator.problems(composite, GlesShaderValidator.Kind.RECOVERY_COMPOSITE))
+        assertEquals(emptyList<String>(), GlesShaderValidator.problems(composite, GlesShaderValidator.Kind.HLR_DEMOSAIC))
         assertEquals(
             emptyList<String>(),
             GlesShaderValidator.problems(GlesShaderSources.DEVELOP_FRAGMENT, GlesShaderValidator.Kind.DEVELOP_FRAGMENT),
@@ -62,7 +62,7 @@ class DcpShaderTest {
         assertTrue(dcpCpp.contains("uvw[0] = (hS + kDcpGpuTexelCenter) / static_cast<float>(t.hueDiv + kDcpGpuHuePad);"))
         assertTrue(dcpCpp.contains("uvw[1] = (sS + kDcpGpuTexelCenter) / static_cast<float>(t.satDiv);"))
         assertTrue(dcpCpp.contains("uvw[2] = (vS + kDcpGpuTexelCenter) / static_cast<float>(t.valDiv);"))
-        for (pass in listOf(GlesShaderSources.DEVELOP_FRAGMENT_PRE, GlesShaderSources.RECOVERY_COMPOSITE)) {
+        for (pass in listOf(GlesShaderSources.DEVELOP_FRAGMENT_PRE, GlesShaderSources.HLR_DEMOSAIC)) {
             assertTrue(pass.contains("const int kDcpHuePad = ${GlesShaderSources.DCP_HUE_PAD};"))
             assertTrue(pass.contains("const float kDcpTexelCenter = ${GlesShaderSources.DCP_TEXEL_CENTER};"))
             assertTrue(pass.contains("const int kDcpToneRow = ${GlesShaderSources.DCP_TONE_ROW_WIDTH};"))

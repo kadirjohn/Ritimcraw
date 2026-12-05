@@ -70,11 +70,15 @@
 #include <rawedit/Develop.h>
 #include <mutex>
 #include <sys/system_properties.h>
+#include <sys/stat.h>
+#include "HighlightsPasses.h"
+#include "HlrPasses.h"
 
 namespace gles {
 namespace {
 
-// Highlight recovery's shader texts: the Kotlin single source of truth (GlesShaderSources.RECOVERY_*),
+// Highlight recovery's shader texts: the Kotlin single source of truth (GlesShaderSources.HLR_*, highlights round 4:
+// highlight reconstruction on the CFA),
 // registered ONCE per process through nativeRegisterRecoveryShaders (jni_bridge.cpp) so the many session
 // open signatures stay untouched. Pipelines compile them lazily on the first recovery draw.
 // DEBUG: `setprop debug.ritim.rectime 1` makes the PRE / recovery passes bracket themselves with glFinish and
@@ -104,13 +108,16 @@ double nowMs() {
 }
 
 struct RecoverySources {
-    std::string pre, block0, blockUp, composite;
+    std::string quad, block, grid, chroma, fill, demosaic;
 };
 std::mutex gRecoveryMutex;
 RecoverySources gRecoverySources;
 // Glitter suppression's encode pass text (registered once per process like the recovery sources).
 std::mutex gGlitterMutex;
 std::string gGlitterEncodeSource;
+// Highlights local tone map's base-layer program text (GlesShaderSources.HIGHLIGHTS_BASE), registered like glitter's.
+std::mutex gHlMutex;
+std::string gHlBaseSource;
 
 // ---- Documented copies (each verbatim from its source, which stays the
 // ---- owner of the text; see the per-copy notes). -------------------------
@@ -510,27 +517,35 @@ struct GpuDevelopPipeline::Impl {
     GLuint storeProgram = 0;
     // ---- highlight recovery (docs/HIGHLIGHT_RECOVERY_PLAN.md): compiled lazily on the first recovery draw ----
     std::string vertexSourceKept;
-    GLuint recPreProgram = 0, recBlock0Program = 0, recBlockUpProgram = 0, recCompositeProgram = 0;
+    // Highlights round 4: Recovery = highlight reconstruction on the CFA, six passes (HlrPasses.h, shared with the
+    // desktop GPU harness core/tests/hlr_gpu_parity.cpp) + their low-res targets; FILL writes the texB slot.
+    gles::HlrPrograms hlrProg;
+    gles::HlrTargets hlrTargets;
     bool recoveryReady = false;
-    // RECOVERY_PRE uniform locations (the PRE set it shares + the clip thresholds).
-    GLint rpClipUse = -1;
-    GLint rpCfa = -1, rpSize = -1, rpCell = -1, rpBlack = -1, rpRange = -1, rpHasShading = -1, rpShading = -1,
-          rpShadingSize = -1, rpWb = -1, rpClipThr = -1;
-    GLint rb0Src = -1, rb0Size = -1, rb0PairBase = -1;
-    GLint rbuPrev = -1, rbuPrevSize = -1, rbuPairBase = -1, rbuFactor = -1;
-    GLint rcSrc = -1, rcL[4] = {-1, -1, -1, -1}, rcSize = -1, rcCam = -1, rcHasProfile = -1;
-    // The block-sum pyramid: 5 levels (4/8/32/128/512-pixel blocks; the 4-pixel one is only a staging level) of RGBA32F array textures, one layer per
-    // ordered channel pair; two framebuffers per level (layers 0-2 / 3-5 as three colour attachments).
-    GLuint recLvlTex[5] = {0, 0, 0, 0, 0};
-    GLuint recLvlFbo[5][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}};
-    int recLvlW[5] = {0, 0, 0, 0, 0}, recLvlH[5] = {0, 0, 0, 0, 0};
-    uint32_t recW = 0, recH = 0;
     bool ensureRecovery(uint32_t w, uint32_t h, std::string* detail);
     // Glitter suppression's encode pass (stage 8b pass 1 of 2): compiled lazily from the registered source on
     // the first glitter frame; (eR-eG, eB-eG, eG) per pixel into the chain's free slot, read by POST on unit 6.
     GLuint glitterProgram = 0;
     GLint glitterSrcLoc = -1, glitterSizeLoc = -1;
     bool ensureGlitter(std::string* detail);
+    // Highlights local tone map (stage 15): the five low-res base-layer passes (ONE program, uMode) + their three
+    // RGBA32F textures, compiled/allocated lazily on the first Highlights frame. A missing registered source is a
+    // LOUD frame failure, never a silent skip or a CPU fallback.
+    GLuint hlProgram = 0;
+    GLint hlSrcLoc = -1, hlSizeLoc = -1, hlLowLoc = -1, hlRadiusLoc = -1, hlBlockLoc = -1, hlModeLoc = -1,
+          hlExposureLoc = -1, hlBlackLoc = -1, hlWhiteLoc = -1, hlShadowsLoc = -1, hlMidtonesLoc = -1,
+          hlContrastLoc = -1;
+    GLuint hlTex[3] = {0, 0, 0};
+    GLuint hlFbo[3] = {0, 0, 0};
+    uint32_t hlLowW = 0, hlLowH = 0;
+    GLint hlBaseLoc = -1, hlGuideLoc = -1, hlLowPostLoc = -1, hlPivotLoc = -1, hlBlockPostLoc = -1;  // POST's stage-15 uniforms
+    bool ensureHighlights(uint32_t lw, uint32_t lh, std::string* detail);
+    void highlightsRelease();
+    // DEBUG (setprop debug.ritim.hldump 1): one-shot dump of POST's input and output + the grade, for the host
+    // CPU-vs-GPU check (core/tests/hl_dump_check.cpp). Compiled out of release builds.
+    void hlDebugDump(const DevelopFrameRequest& req, uint32_t w, uint32_t h, const rawedit::HighlightsGeometry& geo,
+                     GLuint inFbo, GLuint outFbo);
+    bool hlDumpArmed = true;
     bool recoveryDraw(const DevelopFrameRequest& req, const rawedit::RecoveryClipLevels& levels, uint32_t w, uint32_t h, const float* black,
                       const float* range, const float* invNeutral, const int* cell, bool applyShading,
                       const float* cam2rgb, bool hasProfile, std::string* detail);
@@ -1103,6 +1118,15 @@ bool GpuDevelopPipeline::Impl::init(
     saturationLoc = glGetUniformLocation(postProgram, "uSaturation");
     glitterLoc = glGetUniformLocation(postProgram, "uGlitter");
     glitterChromaLoc = glGetUniformLocation(postProgram, "uGlitterChroma");
+    hlBaseLoc = glGetUniformLocation(postProgram, "uHlBase");
+    hlGuideLoc = glGetUniformLocation(postProgram, "uHlGuide");
+    hlLowPostLoc = glGetUniformLocation(postProgram, "uHlLow");
+    hlPivotLoc = glGetUniformLocation(postProgram, "uHlPivot");
+    hlBlockPostLoc = glGetUniformLocation(postProgram, "uHlBlock");
+    if (hlBaseLoc < 0 || hlGuideLoc < 0 || hlLowPostLoc < 0 || hlPivotLoc < 0 || hlBlockPostLoc < 0) {
+        *detail = "shader-contract: missing a develop-post highlights uniform";
+        return false;
+    }
     if (postSrcLoc < 0 || postSizeLoc < 0 || exposureLoc < 0 ||
         highlightsLoc < 0 ||
         blackPointLoc < 0 || whitePointLoc < 0 || shadowsLoc < 0 ||
@@ -1241,6 +1265,8 @@ bool GpuDevelopPipeline::Impl::init(
     glUseProgram(postProgram);
     glUniform1i(postSrcLoc, 1); // post source: GL_TEXTURE1 (the chain's
                                 // intermediate, rebound per frame)
+    glUniform1i(hlBaseLoc, 7);   // highlights (a, b) coefficients: GL_TEXTURE7 (pinned at init like glitter's unit 6)
+    glUniform1i(hlGuideLoc, 8);  // highlights guide plane I: GL_TEXTURE8
     glUniform1i(glitterChromaLoc, 6);  // glitter's encoded chroma: GL_TEXTURE6 (pinned at init: an
                                        // unset sampler would default to unit 0 = the integer CFA)
     glUseProgram(tailProgram);
@@ -2252,6 +2278,28 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, slotTex[freeSlot]);
     }
+    // Stage 15 (highlights) is a LOCAL tone map: five low-res passes build the base layer from POST's own input
+    // (stages 9-14 applied per sample in-shader), then POST reads it on unit 7. Only when Highlights != 0.
+    rawedit::HighlightsGeometry hlGeo;
+    if (req.highlights != 0.0f) {
+        hlGeo = rawedit::highlightsGeometry(w, h);
+        if (!ensureHighlights(hlGeo.lw, hlGeo.lh, &r.detail)) return r;
+        glUseProgram(hlProgram);
+        // The band uniforms (stages 9-14 run per sample in the base pass); the pass loop and its own uniforms live
+        // in HighlightsPasses.h, shared with the desktop GPU harness (core/tests/hl_gpu_parity.cpp).
+        glUniform1f(hlExposureLoc, exposure);
+        glUniform1f(hlBlackLoc, req.blackPoint);
+        glUniform1f(hlWhiteLoc, req.whitePoint);
+        glUniform1f(hlShadowsLoc, req.shadows);
+        glUniform1f(hlMidtonesLoc, req.midtones);
+        glUniform1f(hlContrastLoc, req.contrast);
+        gles::HlBaseLocs bl;
+        bl.size = hlSizeLoc; bl.low = hlLowLoc; bl.radius = hlRadiusLoc; bl.block = hlBlockLoc; bl.mode = hlModeLoc;
+        const bool hlOk = gles::hlDrawBasePasses(bl, hlGeo, w, h, postSrc, hlTex, hlFbo, [&](int) {
+            return glErrorAfter("glDrawArrays(highlights-base)", &r.detail) == GL_NO_ERROR;
+        });
+        if (!hlOk) return r;
+    }
     glUseProgram(postProgram);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, postSrc);
@@ -2284,9 +2332,15 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
     glUniform1f(splitBalanceLoc, req.splitBalance);
     glUniform1f(saturationLoc, req.saturation);
     glUniform1i(glitterLoc, req.glitterSuppress ? 1 : 0);  // stage 8b, the POST pass's own median block
+    if (req.highlights != 0.0f) {
+        gles::HlPostLocs pl;
+        pl.low = hlLowPostLoc; pl.pivot = hlPivotLoc; pl.block = hlBlockPostLoc;
+        gles::hlBindPost(pl, hlGeo, req.highlightKneeRef, exposure, hlTex);
+    }
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (glErrorAfter("glDrawArrays(post)", &r.detail) != GL_NO_ERROR) return r;
     probePass("post", postDst);
+    if (req.highlights != 0.0f) hlDebugDump(req, w, h, hlGeo, slotFbo[postPlan.in], slotFbo[postPlan.out]);
     chainTex = postDst;
 
     // --- draws 6-9: the unsharp passes (stages 21/22), gated per grade ------
@@ -2718,18 +2772,12 @@ GpuDevelopPipeline::DrawResult GpuDevelopPipeline::Impl::draw(
 // ---- highlight recovery (docs/HIGHLIGHT_RECOVERY_PLAN.md) -------------------
 
 void GpuDevelopPipeline::Impl::recoveryRelease() {
-    for (int k = 0; k < 5; ++k) {
-        for (int g = 0; g < 2; ++g) {
-            if (recLvlFbo[k][g] != 0) { glDeleteFramebuffers(1, &recLvlFbo[k][g]); recLvlFbo[k][g] = 0; }
-        }
-        if (recLvlTex[k] != 0) { glDeleteTextures(1, &recLvlTex[k]); recLvlTex[k] = 0; }
-        recLvlW[k] = recLvlH[k] = 0;
+    gles::hlrRelease(hlrTargets);
+    GLuint* progs[6] = {&hlrProg.quad, &hlrProg.block, &hlrProg.grid, &hlrProg.chroma, &hlrProg.fill, &hlrProg.demosaic};
+    for (GLuint* pr : progs) {
+        if (*pr != 0) { glDeleteProgram(*pr); *pr = 0; }
     }
-    recW = recH = 0;
-    if (recPreProgram != 0) { glDeleteProgram(recPreProgram); recPreProgram = 0; }
-    if (recBlock0Program != 0) { glDeleteProgram(recBlock0Program); recBlock0Program = 0; }
-    if (recBlockUpProgram != 0) { glDeleteProgram(recBlockUpProgram); recBlockUpProgram = 0; }
-    if (recCompositeProgram != 0) { glDeleteProgram(recCompositeProgram); recCompositeProgram = 0; }
+    hlrProg = gles::HlrPrograms();
     recoveryReady = false;
 }
 
@@ -2772,7 +2820,8 @@ bool GpuDevelopPipeline::Impl::ensureRecovery(uint32_t w, uint32_t h, std::strin
             std::lock_guard<std::mutex> lock(gRecoveryMutex);
             src = gRecoverySources;
         }
-        if (src.pre.empty() || src.block0.empty() || src.blockUp.empty() || src.composite.empty()) {
+        if (src.quad.empty() || src.block.empty() || src.grid.empty() || src.chroma.empty() || src.fill.empty() ||
+            src.demosaic.empty()) {
             *detail = "recovery: shader sources not registered";
             return false;
         }
@@ -2786,99 +2835,21 @@ bool GpuDevelopPipeline::Impl::ensureRecovery(uint32_t w, uint32_t h, std::strin
             *prog = linkProgram(vert.id, frag.id, stage, detail);
             return *prog != 0;
         };
-        if (!build(src.pre, "recovery-pre", &recPreProgram) ||
-            !build(src.block0, "recovery-block0", &recBlock0Program) ||
-            !build(src.blockUp, "recovery-block-up", &recBlockUpProgram) ||
-            !build(src.composite, "recovery-composite", &recCompositeProgram)) {
+        if (!build(src.quad, "hlr-quad", &hlrProg.quad) || !build(src.block, "hlr-block", &hlrProg.block) ||
+            !build(src.grid, "hlr-grid", &hlrProg.grid) || !build(src.chroma, "hlr-chroma", &hlrProg.chroma) ||
+            !build(src.fill, "hlr-fill", &hlrProg.fill) || !build(src.demosaic, "hlr-demosaic", &hlrProg.demosaic) ||
+            !gles::hlrResolve(hlrProg, detail)) {
             recoveryRelease();
             return false;
         }
-        rpCfa = glGetUniformLocation(recPreProgram, "uCfa");
-        rpSize = glGetUniformLocation(recPreProgram, "uSize");
-        rpCell = glGetUniformLocation(recPreProgram, "uCell");
-        rpBlack = glGetUniformLocation(recPreProgram, "uBlack");
-        rpRange = glGetUniformLocation(recPreProgram, "uRange");
-        rpHasShading = glGetUniformLocation(recPreProgram, "uHasShading");
-        rpShading = glGetUniformLocation(recPreProgram, "uShading");
-        rpShadingSize = glGetUniformLocation(recPreProgram, "uShadingSize");
-        rpWb = glGetUniformLocation(recPreProgram, "uWb");
-        rpClipThr = glGetUniformLocation(recPreProgram, "uClipThr");
-        rpClipUse = glGetUniformLocation(recPreProgram, "uClipUse");
-        rb0Src = glGetUniformLocation(recBlock0Program, "uSrc");
-        rb0Size = glGetUniformLocation(recBlock0Program, "uSize");
-        rb0PairBase = glGetUniformLocation(recBlock0Program, "uPairBase");
-        rbuPrev = glGetUniformLocation(recBlockUpProgram, "uPrev");
-        rbuPrevSize = glGetUniformLocation(recBlockUpProgram, "uPrevSize");
-        rbuPairBase = glGetUniformLocation(recBlockUpProgram, "uPairBase");
-        rbuFactor = glGetUniformLocation(recBlockUpProgram, "uFactor");
-        rcSrc = glGetUniformLocation(recCompositeProgram, "uSrc");
-        rcL[0] = glGetUniformLocation(recCompositeProgram, "uL0");
-        rcL[1] = glGetUniformLocation(recCompositeProgram, "uL1");
-        rcL[2] = glGetUniformLocation(recCompositeProgram, "uL2");
-        rcL[3] = glGetUniformLocation(recCompositeProgram, "uL3");
-        rcSize = glGetUniformLocation(recCompositeProgram, "uSize");
-        rcCam = glGetUniformLocation(recCompositeProgram, "uCam2rgb");
-        rcHasProfile = glGetUniformLocation(recCompositeProgram, "uHasProfile");
-        if (rpCfa < 0 || rpSize < 0 || rpCell < 0 || rpBlack < 0 || rpRange < 0 || rpHasShading < 0 ||
-            rpShading < 0 || rpShadingSize < 0 || rpWb < 0 || rpClipThr < 0 || rpClipUse < 0 || rb0Src < 0 || rb0Size < 0 ||
-            rb0PairBase < 0 || rbuPrev < 0 || rbuPrevSize < 0 || rbuPairBase < 0 || rbuFactor < 0 || rcSrc < 0 || rcL[0] < 0 ||
-            rcL[1] < 0 || rcL[2] < 0 || rcL[3] < 0 || rcSize < 0 || rcCam < 0 || rcHasProfile < 0) {
-            *detail = "recovery: shader-contract: missing uniform";
-            recoveryRelease();
-            return false;
-        }
-        glUseProgram(recPreProgram);
-        glUniform1i(rpCfa, 0);
-        glUniform1i(rpShading, 3);
-        glUseProgram(recBlock0Program);
-        glUniform1i(rb0Src, 1);
-        glUseProgram(recBlockUpProgram);
-        glUniform1i(rbuPrev, 1);
-        glUseProgram(recCompositeProgram);
-        glUniform1i(rcSrc, 1);
-        for (int k = 0; k < 4; ++k) glUniform1i(rcL[k], 12 + k);
-        lookupDcp(recCompositeProgram, &compDcp);  // WP 6.4
+        // (2026-12-05 merge) Keep WP 6.4 DCP camera-to-working support on HLR_DEMOSAIC
+        // (which replaced RECOVERY_COMPOSITE) so Recovery ON + DCP profiles work together.
+        glUseProgram(hlrProg.demosaic);
+        lookupDcp(hlrProg.demosaic, &compDcp);
         glUseProgram(0);
         recoveryReady = true;
     }
-    if (recW == w && recH == h && recLvlTex[0] != 0) return true;
-    // (Re)allocate the pyramid for this resolution.
-    for (int k = 0; k < 5; ++k) {
-        for (int g = 0; g < 2; ++g) {
-            if (recLvlFbo[k][g] != 0) { glDeleteFramebuffers(1, &recLvlFbo[k][g]); recLvlFbo[k][g] = 0; }
-        }
-        if (recLvlTex[k] != 0) { glDeleteTextures(1, &recLvlTex[k]); recLvlTex[k] = 0; }
-    }
-    int div = 4;
-    for (int k = 0; k < 5; ++k, div *= (k == 1 ? 2 : 4)) {
-        recLvlW[k] = (static_cast<int>(w) + div - 1) / div;
-        recLvlH[k] = (static_cast<int>(h) + div - 1) / div;
-        glGenTextures(1, &recLvlTex[k]);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, recLvlTex[k]);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA32F, recLvlW[k], recLvlH[k], 6);
-        if (glErrorAfter("glTexStorage3D(recovery level)", detail) != GL_NO_ERROR) return false;
-        for (int g = 0; g < 2; ++g) {
-            glGenFramebuffers(1, &recLvlFbo[k][g]);
-            glBindFramebuffer(GL_FRAMEBUFFER, recLvlFbo[k][g]);
-            for (int i = 0; i < 3; ++i) {
-                glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, recLvlTex[k], 0, g * 3 + i);
-            }
-            const GLenum bufs[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
-            glDrawBuffers(3, bufs);
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                *detail = "recovery: level fbo incomplete (3 x RGBA32F layered attachments)";
-                return false;
-            }
-        }
-    }
-    recW = w;
-    recH = h;
-    return true;
+    return gles::hlrEnsureTargets(hlrTargets, w, h, detail);
 }
 
 bool GpuDevelopPipeline::Impl::recoveryDraw(const DevelopFrameRequest& req, const rawedit::RecoveryClipLevels& levels, uint32_t w, uint32_t h,
@@ -2891,106 +2862,184 @@ bool GpuDevelopPipeline::Impl::recoveryDraw(const DevelopFrameRequest& req, cons
     const double t0 = timing ? nowMs() : 0.0;
     // The clip thresholds arrive measured (draw() ran the CPU oracle's own recoveryClipLevels once, user clip
     // thresholds applied), so the GPU cannot disagree about which sites are clipped.
-    const double tLv = timing ? nowMs() : 0.0;
-    // Ordered pair p = c*2 + (r > c ? r-1 : r). A pair is needed when its c can clip and (green can clip, so
-    // any reference may be chosen) or (the reference is green, the only choice while green never clips).
-    // A channel can clip only when some site reaches its threshold (the frame's measured per-channel maximum).
-    const bool canClip[3] = {levels.maxNorm[0] >= levels.threshold[0], levels.maxNorm[1] >= levels.threshold[1],
-                             levels.maxNorm[2] >= levels.threshold[2]};
-    bool groupNeeded[2] = {false, false};
-    for (int c = 0; c < 3; ++c) {
-        if (!canClip[c]) continue;
-        for (int rr = 0; rr < 3; ++rr) {
-            if (rr == c) continue;
-            if (!canClip[1] && rr != 1) continue;
-            const int pair = c * 2 + (rr > c ? rr - 1 : rr);
-            groupNeeded[pair / 3] = true;
-        }
-    }
-
-    // Pass 1: demosaic + WB + clip bits into texB (free: PRE's slot is texA).
-    glUseProgram(recPreProgram);
-    glBindFramebuffer(GL_FRAMEBUFFER, fboB);
-    glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
-    glUniform2i(rpSize, static_cast<GLint>(w), static_cast<GLint>(h));
-    glUniform4i(rpCell, cell[0], cell[1], cell[2], cell[3]);
-    glUniform4f(rpBlack, black[0], black[1], black[2], black[3]);
-    glUniform4f(rpRange, range[0], range[1], range[2], range[3]);
-    glUniform1i(rpHasShading, applyShading ? 1 : 0);
-    glUniform2i(rpShadingSize, static_cast<GLint>(applyShading ? req.meta->shadingW : 1),
-                static_cast<GLint>(applyShading ? req.meta->shadingH : 1));
-    glUniform3f(rpWb, invNeutral[0], invNeutral[1], invNeutral[2]);
-    glUniform1i(rpClipUse, 1);
-    glUniform3f(rpClipThr, levels.threshold[0], levels.threshold[1], levels.threshold[2]);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    if (glErrorAfter("glDrawArrays(recovery-pre)", detail) != GL_NO_ERROR) return false;
-    if (timing) glFinish();
-    const double t1 = timing ? nowMs() : 0.0;
-
-    double tB0 = 0.0;
-    // Block pyramid, only when some channel can clip in this frame (a clip-free frame needs no ratios).
-    if (groupNeeded[0] || groupNeeded[1]) {
-        for (int g = 0; g < 2; ++g) {
-            if (!groupNeeded[g]) continue;
-            glUseProgram(recBlock0Program);
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, texB);
-            glBindFramebuffer(GL_FRAMEBUFFER, recLvlFbo[0][g]);
-            glViewport(0, 0, recLvlW[0], recLvlH[0]);
-            glUniform2i(rb0Size, static_cast<GLint>(w), static_cast<GLint>(h));
-            glUniform1i(rb0PairBase, g * 3);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            if (glErrorAfter("glDrawArrays(recovery-block0)", detail) != GL_NO_ERROR) return false;
-        }
-        if (timing) glFinish();
-        tB0 = timing ? nowMs() : 0.0;
-        for (int k = 1; k < 5; ++k) {
-            for (int g = 0; g < 2; ++g) {
-                if (!groupNeeded[g]) continue;
-                glUseProgram(recBlockUpProgram);
-                glActiveTexture(GL_TEXTURE1);
-                glBindTexture(GL_TEXTURE_2D_ARRAY, recLvlTex[k - 1]);
-                glBindFramebuffer(GL_FRAMEBUFFER, recLvlFbo[k][g]);
-                glViewport(0, 0, recLvlW[k], recLvlH[k]);
-                glUniform2i(rbuPrevSize, recLvlW[k - 1], recLvlH[k - 1]);
-                glUniform1i(rbuPairBase, g * 3);
-                glUniform1i(rbuFactor, k == 1 ? 2 : 4);
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-                if (glErrorAfter("glDrawArrays(recovery-block-up)", detail) != GL_NO_ERROR) return false;
-            }
-        }
-    }
-
-    if (timing) glFinish();
-    const double t2 = timing ? nowMs() : 0.0;
-    // Composite: texB + the four levels -> texA (the slot PRE writes), camera matrix applied.
-    glUseProgram(recCompositeProgram);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, texB);
-    for (int k = 0; k < 4; ++k) {
-        glActiveTexture(GL_TEXTURE12 + k);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, recLvlTex[k + 1]);  // composite reads the 8/32/128/512 levels
-    }
-    glBindFramebuffer(GL_FRAMEBUFFER, fboA);
-    glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
-    glUniform2i(rcSize, static_cast<GLint>(w), static_cast<GLint>(h));
-    glUniformMatrix3fv(rcCam, 1, GL_TRUE, cam2rgb);
-    glUniform1i(rcHasProfile, hasProfile ? 1 : 0);
+    gles::HlrFrame fr;
+    fr.w = w;
+    fr.h = h;
+    for (int i = 0; i < 4; ++i) { fr.cell[i] = cell[i]; fr.black[i] = black[i]; fr.range[i] = range[i]; }
+    fr.applyShading = applyShading;
+    fr.shadingW = applyShading ? static_cast<int>(req.meta->shadingW) : 1;
+    fr.shadingH = applyShading ? static_cast<int>(req.meta->shadingH) : 1;
+    for (int c = 0; c < 3; ++c) { fr.clipThr[c] = levels.threshold[c]; fr.wb[c] = invNeutral[c]; }
+    for (int i = 0; i < 9; ++i) fr.cam2rgb[i] = cam2rgb[i];
+    fr.hasProfile = hasProfile;
+    // (2026-12-05 merge) Bind WP 6.4 DCP uniforms + units 2/4/6 on hlrProg.demosaic
+    // before hlrDraw; hlrDraw only uses units 0/1/3/12/13 so DCP textures stay intact.
+    glUseProgram(hlrProg.demosaic);
     if (!setDcpUniforms(compDcp, req, detail)) return false;
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    if (glErrorAfter("glDrawArrays(recovery-composite)", detail) != GL_NO_ERROR) return false;
+    // Pass timings only under debug.ritim.rectime (each glFinish costs a pipeline drain).
+    char times[160] = {0};
+    size_t used = 0;
+    double tp = t0;
+    const bool ok = gles::hlrDraw(hlrProg, hlrTargets, fr, texB, fboB, fboA, [&](const char* name) {
+        if (glErrorAfter(name, detail) != GL_NO_ERROR) return false;
+        if (timing) {
+            glFinish();
+            const double tn = nowMs();
+            if (used < sizeof times)
+                used += static_cast<size_t>(std::snprintf(times + used, sizeof times - used, " %s=%.2f", name + 4, tn - tp));
+            tp = tn;
+        }
+        return true;
+    });
+    if (!ok) return false;
     if (timing) {
-        glFinish();
-        const double t3 = nowMs();
-        __android_log_print(ANDROID_LOG_INFO, "ritim-trace",
-            "rectime recovery %ux%u: levels(cpu)=%.2f ms pre=%.2f ms pyramid=%.2f ms (block0 %.2f) ms composite=%.2f ms total=%.2f ms "
-            "thr=(%.4f,%.4f,%.4f)",
-            static_cast<unsigned>(w), static_cast<unsigned>(h), tLv - t0, t1 - tLv, t2 - t1, tB0 - t1, t3 - t2, t3 - t0,
-            static_cast<double>(levels.threshold[0]), static_cast<double>(levels.threshold[1]),
-            static_cast<double>(levels.threshold[2]));
+        __android_log_print(ANDROID_LOG_INFO, "ritim-trace", "rectime hlr %ux%u grid %ux%u cellQ %d ring %d:%s total=%.2f ms",
+                            static_cast<unsigned>(w), static_cast<unsigned>(h), hlrTargets.geo.gw, hlrTargets.geo.gh,
+                            hlrTargets.geo.cellQ, hlrTargets.geo.ring, times, tp - t0);
     }
     glActiveTexture(GL_TEXTURE1);
     return true;
+}
+
+bool GpuDevelopPipeline::Impl::ensureHighlights(uint32_t lw, uint32_t lh, std::string* detail) {
+    if (hlProgram == 0) {
+        std::string src;
+        {
+            std::lock_guard<std::mutex> lock(gHlMutex);
+            src = gHlBaseSource;
+        }
+        if (src.empty()) {
+            *detail = "highlights: base shader source not registered (recovery: NativeSource init must call "
+                      "nativeRegisterHighlightsShader)";
+            return false;
+        }
+        GlShader vert;
+        vert.id = compileShader(GL_VERTEX_SHADER, vertexSourceKept, "vertex", detail);
+        if (vert.id == 0) return false;
+        GlShader frag;
+        frag.id = compileShader(GL_FRAGMENT_SHADER, src, "highlights-base", detail);
+        if (frag.id == 0) return false;
+        hlProgram = linkProgram(vert.id, frag.id, "highlights-base", detail);
+        if (hlProgram == 0) return false;
+        hlSrcLoc = glGetUniformLocation(hlProgram, "uSrc");
+        hlSizeLoc = glGetUniformLocation(hlProgram, "uSize");
+        hlLowLoc = glGetUniformLocation(hlProgram, "uLow");
+        hlRadiusLoc = glGetUniformLocation(hlProgram, "uRadius");
+        hlBlockLoc = glGetUniformLocation(hlProgram, "uBlock");
+        hlModeLoc = glGetUniformLocation(hlProgram, "uMode");
+        hlExposureLoc = glGetUniformLocation(hlProgram, "uExposure");
+        hlBlackLoc = glGetUniformLocation(hlProgram, "uBlackPoint");
+        hlWhiteLoc = glGetUniformLocation(hlProgram, "uWhitePoint");
+        hlShadowsLoc = glGetUniformLocation(hlProgram, "uShadows");
+        hlMidtonesLoc = glGetUniformLocation(hlProgram, "uMidtones");
+        hlContrastLoc = glGetUniformLocation(hlProgram, "uContrast");
+        if (hlSrcLoc < 0 || hlSizeLoc < 0 || hlLowLoc < 0 || hlRadiusLoc < 0 || hlBlockLoc < 0 || hlModeLoc < 0 ||
+            hlExposureLoc < 0 || hlBlackLoc < 0 || hlWhiteLoc < 0 || hlShadowsLoc < 0 || hlMidtonesLoc < 0 ||
+            hlContrastLoc < 0) {
+            *detail = "shader-contract: missing a highlights-base uniform";
+            glDeleteProgram(hlProgram);
+            hlProgram = 0;
+            return false;
+        }
+        glUseProgram(hlProgram);
+        glUniform1i(hlSrcLoc, 1);    // the chain intermediate / previous low-res pass: GL_TEXTURE1
+    }
+    if (hlTex[0] == 0 || hlLowW != lw || hlLowH != lh) {
+        for (int i = 0; i < 3; ++i) {
+            if (hlFbo[i] != 0) { glDeleteFramebuffers(1, &hlFbo[i]); hlFbo[i] = 0; }
+            if (hlTex[i] != 0) { glDeleteTextures(1, &hlTex[i]); hlTex[i] = 0; }
+        }
+        for (int i = 0; i < 3; ++i) {
+            glGenTextures(1, &hlTex[i]);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, hlTex[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), 0, GL_RGBA,
+                         GL_FLOAT, nullptr);
+            if (glErrorAfter("glTexImage2D(highlights-base)", detail) != GL_NO_ERROR) return false;
+            glGenFramebuffers(1, &hlFbo[i]);
+            glBindFramebuffer(GL_FRAMEBUFFER, hlFbo[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hlTex[i], 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                *detail = "highlights: base fbo incomplete (RGBA32F)";
+                return false;
+            }
+        }
+        hlLowW = lw;
+        hlLowH = lh;
+    }
+    return true;
+}
+
+void GpuDevelopPipeline::Impl::hlDebugDump(const DevelopFrameRequest& req, uint32_t w, uint32_t h,
+                                           const rawedit::HighlightsGeometry& geo, GLuint inFbo, GLuint outFbo) {
+#ifdef NDEBUG
+    (void)req; (void)w; (void)h; (void)geo; (void)inFbo; (void)outFbo;
+#else
+    // One shot per arming: setprop debug.ritim.hldump 1 dumps the NEXT Highlights frame, then nothing until the
+    // property is set to 0 and back to 1. Files land in the app's cache dir (debug builds only):
+    //   hldump/params.txt  (w h + every POST grade value + the geometry), hldump/in.f32, hldump/out.f32 (RGB float,
+    //   row 0 = GL row 0 = image row 0: the chain textures are written in image order).
+    if (!debugPropOn("debug.ritim.hldump")) { hlDumpArmed = true; return; }
+    if (!hlDumpArmed) return;
+    hlDumpArmed = false;
+    char dir[PROP_VALUE_MAX] = {0};
+    std::string base = "/data/data/com.kadirjohn.ritimcraw.debug/cache";  // the debug applicationId (dump is debug-only)
+    if (__system_property_get("debug.ritim.hldump.dir", dir) > 0) base = dir;
+    const std::string out = base + "/hldump";
+    ::mkdir(out.c_str(), 0770);
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<float> rgba(n * 4), rgb(n * 3);
+    auto dumpFbo = [&](GLuint fbo, const char* name) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        glReadPixels(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RGBA, GL_FLOAT, rgba.data());
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        if (glGetError() != GL_NO_ERROR) return false;
+        for (size_t i = 0; i < n; ++i) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2]; }
+        FILE* f = std::fopen((out + "/" + name).c_str(), "wb");
+        if (!f) return false;
+        const bool ok = std::fwrite(rgb.data(), sizeof(float), rgb.size(), f) == rgb.size();
+        std::fclose(f);
+        return ok;
+    };
+    const bool okIn = dumpFbo(inFbo, "in.f32");
+    const bool okOut = dumpFbo(outFbo, "out.f32");
+    FILE* f = std::fopen((out + "/params.txt").c_str(), "w");
+    if (f) {
+        std::fprintf(f, "w %u\nh %u\nexposureEv %.9g\nhighlights %.9g\nhighlightKneeRef %.9g\nblackPoint %.9g\n"
+                        "whitePoint %.9g\nshadows %.9g\nmidtones %.9g\ncontrast %.9g\nasShot %d\ntempK %.9g\ntint %.9g\n"
+                        "wheelShadowX %.9g\nwheelShadowY %.9g\nwheelMidX %.9g\nwheelMidY %.9g\nwheelHighX %.9g\n"
+                        "wheelHighY %.9g\nsplitShadowHue %.9g\nsplitHighlightHue %.9g\nsplitBalance %.9g\nsaturation %.9g\n"
+                        "glitterSuppress %d\nhighlightRecovery %d\nhighlightReconstruction %d\nblock %d\nlw %u\nlh %u\nradius %d\n",
+                     w, h, req.exposureEv, req.highlights, req.highlightKneeRef, req.blackPoint, req.whitePoint, req.shadows,
+                     req.midtones, req.contrast, req.asShot ? 1 : 0, req.tempK, req.tint, req.wheelShadowX, req.wheelShadowY,
+                     req.wheelMidX, req.wheelMidY, req.wheelHighX, req.wheelHighY, req.splitShadowHue, req.splitHighlightHue,
+                     req.splitBalance, req.saturation, req.glitterSuppress ? 1 : 0, req.highlightRecovery ? 1 : 0,
+                     req.highlightReconstruction ? 1 : 0, geo.block, geo.lw, geo.lh, geo.radius);
+        std::fclose(f);
+    }
+    __android_log_print(ANDROID_LOG_INFO, "ritim-hl",
+                        "hldump %s: %ux%u block %d grid %ux%u radius %d highlights %.1f ev %.3f recovery %d (in %d out %d)",
+                        out.c_str(), w, h, geo.block, geo.lw, geo.lh, geo.radius, static_cast<double>(req.highlights),
+                        static_cast<double>(req.exposureEv), req.highlightRecovery ? 1 : 0, okIn ? 1 : 0, okOut ? 1 : 0);
+#endif
+}
+
+void GpuDevelopPipeline::Impl::highlightsRelease() {
+    for (int i = 0; i < 3; ++i) {
+        if (hlFbo[i] != 0) { glDeleteFramebuffers(1, &hlFbo[i]); hlFbo[i] = 0; }
+        if (hlTex[i] != 0) { glDeleteTextures(1, &hlTex[i]); hlTex[i] = 0; }
+    }
+    if (hlProgram != 0) { glDeleteProgram(hlProgram); hlProgram = 0; }
+    hlLowW = hlLowH = 0;
+}
+
+void setHighlightsShaderSource(const std::string& base) {
+    std::lock_guard<std::mutex> lock(gHlMutex);
+    gHlBaseSource = base;
 }
 
 void setGlitterShaderSource(const std::string& encode) {
@@ -2998,13 +3047,15 @@ void setGlitterShaderSource(const std::string& encode) {
     gGlitterEncodeSource = encode;
 }
 
-void setRecoveryShaderSources(const std::string& pre, const std::string& block0, const std::string& blockUp,
-                              const std::string& composite) {
+void setRecoveryShaderSources(const std::string& quad, const std::string& block, const std::string& grid,
+                              const std::string& chroma, const std::string& fill, const std::string& demosaic) {
     std::lock_guard<std::mutex> lock(gRecoveryMutex);
-    gRecoverySources.pre = pre;
-    gRecoverySources.block0 = block0;
-    gRecoverySources.blockUp = blockUp;
-    gRecoverySources.composite = composite;
+    gRecoverySources.quad = quad;
+    gRecoverySources.block = block;
+    gRecoverySources.grid = grid;
+    gRecoverySources.chroma = chroma;
+    gRecoverySources.fill = fill;
+    gRecoverySources.demosaic = demosaic;
 }
 
 // ---- teardown ---------------------------------------------------------------
@@ -3053,6 +3104,7 @@ void GpuDevelopPipeline::Impl::teardown() {
     if (glitterProgram != 0) { glDeleteProgram(glitterProgram); glitterProgram = 0; }
     if (storeProgram != 0) { glDeleteProgram(storeProgram); storeProgram = 0; }
     recoveryRelease();
+    highlightsRelease();
     // The F1-5 additions (initNodes' own objects; guarded no-ops on a
     // pre-F1-5 session — every handle starts at 0).
     if (nodesProgram != 0) { glDeleteProgram(nodesProgram); nodesProgram = 0; }

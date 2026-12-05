@@ -383,11 +383,11 @@ TEST_CASE("highlights_slider_changes_bright_region_only") {
 }
 
 TEST_CASE("highlights_slider_reaches_upper_midtones") {
-    // Regression (owner 2026-11-25: "highlight slider has little effect"):
-    // the old 0.75 knee left everything below display ~0.88 untouched. An
-    // upper-mid patch (0.7) must now visibly darken at -100 and brighten at
-    // +100, and the response must be monotone in the slider.
-    Synthetic hi = syntheticFlat(CfaPattern::RGGB, 0.7f, 0.7f, 0.7f);
+    // Regression (owner 2026-11-25: "highlight slider has little effect"). Round 2 (2026-11-30) moved the knee
+    // ABOVE diffuse white (cap 0.8) so white curtains stop turning grey-brown: a 0.7 patch is now below the knee and
+    // untouched, but a patch at the top of the shelf (0.95) must still visibly darken at -100 and brighten at +100,
+    // and the response must be monotone in the slider.
+    Synthetic hi = syntheticFlat(CfaPattern::RGGB, 0.95f, 0.95f, 0.95f);
     Grade rec; rec.highlights = -100.0f;
     Grade half; half.highlights = -50.0f;
     Grade lift; lift.highlights = 100.0f;
@@ -418,7 +418,9 @@ TEST_CASE("highlights_recovery_never_turns_bright_sky_black") {
     Grade extreme; extreme.exposureEv = 2.1f; extreme.highlights = -100.0f;
     auto img2 = developCpu(s.cfa.data(), s.info, s.meta, extreme);
     const float m2 = centerMean(img2, 1);
-    CHECK(m2 > 0.4f);
+    // 2026-11-30: Highlights is local tone mapping now; -100 on a FLAT bright field drives the base to the
+    // pivot (0.18, ~-2.5 EV) by design, so "not black" is the contract (was > 0.4 with the old global shoulder).
+    CHECK(m2 > 0.15f);
 }
 
 TEST_CASE("highlights_recovery_preserves_brightness_order") {
@@ -508,10 +510,12 @@ TEST_CASE("neutral_tone_grade_is_bit_identical_to_old_pipeline") {
         g.tint = 12.0f;
         g.asShot = false;
         auto img = developCpu(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(img) == 0xe72df5bb2d63b683ULL);
-        CHECK(centerPx(img, 0) == 0x1.b23ed4p-1f);
-        CHECK(centerPx(img, 1) == 0x1.bfcd26p-2f);
-        CHECK(centerPx(img, 2) == 0x1.3de4aep-3f);
+        // Re-baselined 2026-11-30 (round 2): Highlights != 0 fixtures. Knee 0.18 -> 0.8 cap, shoulder with slope 0.12
+        // instead of an asymptote, and no desaturation (pure luminance gain). Not a drift: the algorithm changed.
+        CHECK(fnv1a(img) == 0x8eba0c3dda26cd83ULL);
+        CHECK(centerPx(img, 0) == 0x1.f31868p-1f);
+        CHECK(centerPx(img, 1) == 0x1.01567ep-1f);
+        CHECK(centerPx(img, 2) == 0x1.6d5e04p-3f);
     }
     {
         // Fixture C: exposure + heavy highlights recovery on a bright patch.
@@ -520,8 +524,11 @@ TEST_CASE("neutral_tone_grade_is_bit_identical_to_old_pipeline") {
         g.exposureEv = 2.1f;
         g.highlights = -55.0f;
         auto img = developCpu(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(img) == 0x2919a47e6d669183ULL);
-        CHECK(centerPx(img, 0) == 0x1.26ee94p+1f);
+        // Re-baselined 2026-11-30 (round 2), same reason as fixture B (this one has Highlights -55).
+        // Re-baselined again 2026-11-30 (round 3): clip proximity is the pixel's OWN (no 5x5 dilation), darker-than-base
+        // detail is damped by P^2, the clipped-colour move replaced the hot-pixel chroma cleanup. Centre pixel unchanged.
+        CHECK(fnv1a(img) == 0x9f2df16e2924cd83ULL);
+        CHECK(centerPx(img, 0) == 0x1.0c213ap+1f);
     }
 }
 
@@ -1179,7 +1186,7 @@ TEST_CASE("tonemap_off_is_bit_identical_passthrough") {
     auto b = developCpu(s.cfa.data(), s.info, s.meta, neutralToneGrade());
     // Same graded fixture as golden test B but tonemap explicitly 0: the
     // hash must equal the captured pre-tonemapping value.
-    CHECK(fnv1a(a) == 0xe72df5bb2d63b683ULL);
+    CHECK(fnv1a(a) == 0x8eba0c3dda26cd83ULL);
     // Default Grade vs explicitly-neutral Grade: bit identical.
     auto c = developCpu(s.cfa.data(), s.info, s.meta, Grade{});
     auto d = developCpu(s.cfa.data(), s.info, s.meta, neutralToneGrade());
@@ -1614,7 +1621,7 @@ TEST_CASE("develop_cpu_serial_vs_parallel_all_grade_permutations") {
         g.asShot = false;
         ImageF par = developCpu(s.cfa.data(), s.info, s.meta, g);
         ImageF ser = developSerial(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(par) == 0xe72df5bb2d63b683ULL);
+        CHECK(fnv1a(par) == 0x8eba0c3dda26cd83ULL);
         CHECK(byteEqual(ser, par));
     }
 
@@ -1626,7 +1633,7 @@ TEST_CASE("develop_cpu_serial_vs_parallel_all_grade_permutations") {
         g.highlights = -55.0f;
         ImageF par = developCpu(s.cfa.data(), s.info, s.meta, g);
         ImageF ser = developSerial(s.cfa.data(), s.info, s.meta, g);
-        CHECK(fnv1a(par) == 0x2919a47e6d669183ULL);
+        CHECK(fnv1a(par) == 0x9f2df16e2924cd83ULL);  // round 3 re-baseline (see fixture C above)
         CHECK(byteEqual(ser, par));
     }
 
@@ -1913,6 +1920,8 @@ TEST_CASE("stage3_caps_unclipped_rb_when_green_clips_first") {
     Grade off = on;
     off.highlightReconstruction = false;
     const ImageF imgOff = developCpu(s.cfa.data(), s.info, s.meta, off);
-    CHECK(centerMean(imgOff, 0) > centerMean(imgOff, 1) + 0.25f);
-    CHECK(centerMean(imgOff, 2) > centerMean(imgOff, 1) + 0.20f);
+    // Relative form (2026-11-30): the local stage multiplies the whole pixel, so absolute channel differences
+    // shrink with the brightness; the colour RATIO of the preserved sensor clip is what must survive.
+    CHECK(centerMean(imgOff, 0) > centerMean(imgOff, 1) * 1.25f);
+    CHECK(centerMean(imgOff, 2) > centerMean(imgOff, 1) * 1.2f);
 }

@@ -163,6 +163,11 @@ echo "== building tests =="
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_lut"
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_highlight_recovery.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_highlight_recovery"
+# test_highlight_reconstruction: highlights round 4 - Recovery = highlight reconstruction on the CFA before the demosaic
+# (warm LEDs + cool source + fully clipped patch + green-only clipped curtain folds, OKLCH hue / magenta / untouched band,
+# two resolutions). Synthetic, no cwd needs.
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_highlight_reconstruction.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_highlight_reconstruction"
 # test_recovery_clip_levels: recoveryClipLevels unit contracts (night A2,
 # 2026-11-26) — the sharp-peak/saturation gates on DCG-style synthetic
 # frames. Pure logic, no cwd needs.
@@ -218,6 +223,33 @@ echo "== building tests =="
 #     real fixtures; run by hand from the repo root, not a test.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/bp_measure.cpp" \
   "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/bp_measure"
+# hl_measure <clip.mcraw> <frame> <prefix> [highlights] — Highlights local tone mapping measurement
+# (lamp/curtain EV drop + local contrast + stage cost; see core/tests/hl_measure.cpp).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hl_measure.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/hl_measure"
+# hl_dump_check <dir> — host side of the on-device Highlights CPU-vs-GPU dump (setprop debug.ritim.hldump 1;
+# see core/tests/hl_dump_check.cpp for the adb steps).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hl_dump_check.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/hl_dump_check"
+# hl_gpu_parity <shader dir> — the shipped Highlights shaders on the host GPU (macOS OpenGL 4.1) vs the CPU, driven
+# by the device's own pass loop (app/src/main/cpp/gles/HighlightsPasses.h). Run by the Android unit test
+# HighlightsHostGpuParityTest (it writes the shader texts); macOS only.
+if [[ "$(uname)" == "Darwin" ]]; then
+  "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -I"$ROOT/app/src/main/cpp/gles" "$ROOT/core/tests/hl_gpu_parity.cpp" \
+    "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -framework OpenGL -o "$BUILD/hl_gpu_parity"
+  # hlr_gpu_parity <shader dir> — Recovery (round 4, CFA highlight reconstruction): the shipped HLR_* shaders on the host
+  # GPU vs reconstructHighlightsCfa, driven by app/src/main/cpp/gles/HlrPasses.h. Run by HlrHostGpuParityTest.
+  "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" -I"$ROOT/app/src/main/cpp/gles" "$ROOT/core/tests/hlr_gpu_parity.cpp" \
+    "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -framework OpenGL -o "$BUILD/hlr_gpu_parity"
+  # window_filter_gpu <shader dir> — the GPU preview's window present (WINDOW_FRAGMENT, uFilter 1) on the host GPU
+  # vs its documented filter (GPU preview blit fix, 2026-11-30). Run by WindowFilterHostGpuTest; macOS only.
+  "$CXX" "${FLAGS[@]}" "$ROOT/core/tests/window_filter_gpu.cpp" -framework OpenGL -o "$BUILD/window_filter_gpu"
+fi
+# test_preview_dims: the GPU preview develops at exactly the CPU preview tier's size
+# (app/src/main/cpp/gles/PreviewDims.h vs real developThumbnail runs).
+"$CXX" "${FLAGS[@]}" -I"$ROOT/app/src/main/cpp/gles" "${INCLUDES[@]}" "$ROOT/core/tests/test_preview_dims.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_preview_dims"
+
 # hr_measure <clip.mcraw> <frame> — highlight-recovery M0 (docs/HIGHLIGHT_RECOVERY_PLAN.md): where the sensor
 # channels really clip (raw code pile-up vs metadata white, stage-3 detection hits/misses) on a real frame.
 "$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/hr_measure.cpp" \
@@ -478,6 +510,9 @@ echo "== running test_dng_sequence_source =="
 "$BUILD/test_dng_sequence_source"
 echo "== running test_dng_reader =="
 "$BUILD/test_dng_reader"
+# test_highlights_local: Highlights as local tone mapping (monotone, CPU == GLSL twin <= 1 LSB, halo, bypass).
+"$CXX" "${FLAGS[@]}" "${INCLUDES[@]}" "$ROOT/core/tests/test_highlights_local.cpp" \
+  "${CORE_OBJS[@]}" "${DECODED_OBJS[@]}" -o "$BUILD/test_highlights_local"
 echo "== running test_develop =="
 "$BUILD/test_develop"
 echo "== running test_noise =="
@@ -496,6 +531,8 @@ echo "== running test_lut =="
 (cd "$ROOT" && "$BUILD/test_lut")
 echo "== running test_highlight_recovery =="
 "$BUILD/test_highlight_recovery"
+echo "== running test_highlight_reconstruction =="
+"$BUILD/test_highlight_reconstruction"
 echo "== running test_recovery_clip_levels =="
 "$BUILD/test_recovery_clip_levels"
 echo "== running test_raw_levels =="
@@ -554,6 +591,8 @@ echo "== running test_opendrt =="
 (cd "$ROOT" && "$BUILD/test_opendrt")
 echo "== running test_opendrt_async =="
 "$BUILD/test_opendrt_async"
+echo "== running test_preview_dims =="
+"$BUILD/test_preview_dims"
 echo "== running test_gpu_nodes_logic =="
 "$BUILD/test_gpu_nodes_logic"
 echo "== running test_node_chain_wire =="
@@ -564,6 +603,9 @@ echo "== running test_audio_normalize =="
 "$BUILD/test_audio_normalize"
 echo "== running test_audio_reshape =="
 "$BUILD/test_audio_reshape"
+echo "== running test_highlights_local =="
+"$BUILD/test_highlights_local"
+
 echo "== running test_develop_stripes =="
 "$BUILD/test_develop_stripes"
 echo "== running test_glitter =="

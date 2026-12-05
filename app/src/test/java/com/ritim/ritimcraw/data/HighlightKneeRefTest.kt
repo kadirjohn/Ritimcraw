@@ -38,9 +38,9 @@ class HighlightKneeRefTest {
 
     @Test fun v1_json_roundtrip_keeps_the_ref_and_rejects_garbage() {
         val text = GradeStore.renderGrade(GradeK(highlightKneeRef = 0.05f))
-        assertTrue(text.contains("\"highlightKneeRef\":"))
+        assertTrue(text.contains("\"highlightKneeRef995\":"))
         // A non-positive stored value parses back as unmeasured, never as a knee.
-        val bad = "{\"version\":1,\"grades\":{\"a\":{\"highlightKneeRef\":-3.0}}}"
+        val bad = "{\"version\":1,\"grades\":{\"a\":{\"highlightKneeRef995\":-3.0}}}"
         assertEquals(0f, GradeStore.parseGrades(bad)["a"]?.highlightKneeRef ?: 0f, 0f)
     }
 
