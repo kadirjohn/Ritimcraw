@@ -61,11 +61,13 @@ tools/film-ref/golden/
 tools/film-ref/src/
 tools/film-ref/venv/
 tools/film-ref/manifest.json
-# WP 6.2: baked film tables and packs (.rfp) are data too — local only,
-# never in the repo or any APK (~/.ritimcraw-dev/film-ref/tables|packs/).
+# WP 6.2: baked film tables and packs are data — local only, never in the
+# repo (~/.ritimcraw-dev/film-ref/tables|packs/). (2026-12-05) ONE exception:
+# the built-in pack shipped as an app asset (assets/film/*.rfp).
 tools/film-ref/tables/
 tools/film-ref/packs/
 *.rfp
+!app/src/main/assets/film/*.rfp
 *.f16
 *.npz
 *.npy

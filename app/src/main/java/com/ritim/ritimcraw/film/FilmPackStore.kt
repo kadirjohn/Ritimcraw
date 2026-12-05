@@ -7,12 +7,18 @@ import java.io.IOException
 /**
  * The app-private library of imported film packs (WP 6.2): `files/film-packs/<packId>.rfp`.
  *
- * Plan D13: the app ships NO film data. The ONLY way a pack gets here is
- * [importFrom] a document the user picked (SAF uri) — the bytes are copied
- * into the private directory (no persistable permission needed), fully
- * verified ([FilmPackReader.read]: magic, version, SHA-256 trailer, every
- * table hash) and only then moved into place. A refused file never
- * replaces a good pack and leaves nothing behind.
+ * (2026-12-05) BUILT-IN PACK: the app now ALSO ships one pack as an asset
+ * (`assets/film/ritimcraw.film.core-2.rfp`) and installs it on first
+ * use — same reader, same verification, same storage path as an imported
+ * pack. The user's own import still wins: a pack whose id matches a
+ * user-imported newer version is NOT downgraded by the builtin (the
+ * version string is compared; a newer user pack stays).
+ *
+ * An imported SAF pack: the bytes are copied into the private directory
+ * (no persistable permission needed), fully verified ([FilmPackReader.read]:
+ * magic, version, SHA-256 trailer, every table hash) and only then moved
+ * into place. A refused file never replaces a good pack and leaves nothing
+ * behind.
  *
  * Identity is the manifest's pack id: importing a pack with an id already
  * present REPLACES it atomically (newer or older version alike — the user's
@@ -26,6 +32,8 @@ class FilmPackStore(
     private val resolver: UriResolver,
     /** Import size cap (tests lower it); default = the largest file the format allows. */
     private val maxImportBytes: Long = FilmPackReader.MAX_FILE,
+    /** Reads the built-in asset (tests substitute a synthetic one). */
+    private val builtinAssets: (String) -> java.io.InputStream? = { null },
 ) {
     /** A pack on disk, as listed (manifest only — [load] verifies everything). */
     data class Entry(
@@ -41,6 +49,16 @@ class FilmPackStore(
 
     /** A file in the directory that no longer reads (damaged after import, or foreign). */
     data class Broken(val file: File, val error: FilmPackError)
+
+    /** What installing the built-in pack did. */
+    sealed class BuiltinResult {
+        /** Copied from the assets and verified into place. */
+        data class Installed(val entry: Entry) : BuiltinResult()
+        /** Already installed at this version (or newer — a user's import stays). */
+        data class AlreadyPresent(val entry: Entry?) : BuiltinResult()
+        /** The asset is missing or does not verify — the import path still works. */
+        data class Failed(val error: FilmPackError) : BuiltinResult()
+    }
 
     data class Listing(val packs: List<Entry>, val broken: List<Broken>)
 
@@ -89,6 +107,58 @@ class FilmPackStore(
         } finally {
             if (tmp.exists()) tmp.delete()
         }
+    }
+
+    /**
+     * Installs the BUILT-IN pack (an app asset) when it is not installed
+     * yet, or the installed copy is OLDER than the asset (an app update).
+     * A user-imported pack of the same id at the same or newer version is
+     * left alone (the user's own pick wins). Idempotent: run at every app
+     * start, off the main thread.
+     */
+    fun installBuiltin(): BuiltinResult {
+        val input = runCatching { builtinAssets(BUILTIN_ASSET) }.getOrNull()
+            ?: return BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "no built-in film pack asset"))
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            return BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "cannot create the film pack directory"))
+        }
+        val tmp = File(dir, ".builtin-${System.nanoTime()}$PART")
+        try {
+            input.use { s ->
+                tmp.outputStream().use { o -> s.copyTo(o, 64 * 1024) }
+            }
+            val pack = when (val r = FilmPackReader.read(tmp)) {
+                is FilmPackResult.Ok -> r.pack
+                is FilmPackResult.Err -> return BuiltinResult.Failed(r.error)
+            }
+            val id = pack.manifest.packId
+            val target = fileFor(id)
+            val installed = (FilmPackReader.readManifest(target) as? FilmPackManifestResult.Ok)?.manifest
+            if (installed != null && versionAtLeast(installed.packVersion, pack.manifest.packVersion)) {
+                return BuiltinResult.AlreadyPresent(
+                    Entry(installed.packId, target, target.length(), (FilmPackReader.readManifest(target) as FilmPackManifestResult.Ok).formatMinor, installed),
+                )
+            }
+            val previous = installed?.packVersion
+            if (!tmp.renameTo(target)) {
+                try {
+                    tmp.copyTo(target, overwrite = true)
+                } catch (e: IOException) {
+                    return BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "cannot store the built-in pack: ${e.message}"))
+                }
+            }
+            return BuiltinResult.Installed(Entry(id, target, target.length(), pack.formatMinor, pack.manifest))
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    /** Numeric-aware version compare: "2" < "10"; equal/null counts as present. */
+    private fun versionAtLeast(installed: String, builtin: String): Boolean {
+        val a = installed.trim().toIntOrNull()
+        val b = builtin.trim().toIntOrNull()
+        if (a != null && b != null) return a >= b
+        return installed.isNotBlank() && installed == builtin
     }
 
     /** Every stored pack (sorted by id) plus files that do not read; cheap: header + manifest only. */
@@ -159,7 +229,18 @@ class FilmPackStore(
         const val DIR_NAME = "film-packs"
         private const val PART = ".part"
 
-        /** The store at `<filesDir>/film-packs`. */
+        /** The built-in pack shipped as an app asset (2026-12-05). */
+        const val BUILTIN_ASSET = "film/ritimcraw.film.core-2.rfp"
+
+        /** The store at `<filesDir>/film-packs`, with the app's built-in pack reader. */
         fun inFilesDir(filesDir: File, resolver: UriResolver) = FilmPackStore(File(filesDir, DIR_NAME), resolver)
+
+        /** The store bound to the app's assets (the built-in pack installer). */
+        fun withAssets(context: android.content.Context, resolver: UriResolver): FilmPackStore =
+            FilmPackStore(
+                File(context.filesDir, DIR_NAME),
+                resolver,
+                builtinAssets = { name -> runCatching { context.applicationContext.assets.open(name) }.getOrNull() },
+            )
     }
 }

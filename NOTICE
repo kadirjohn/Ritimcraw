@@ -102,8 +102,11 @@ A11. Camera log and gamut constants (published specifications)
     Mi-Log (developer pack DCTL), Samsung Log and Apple Log 2 (white
     papers), Apple Log via colour-science, Blackmagic Wide Gamut /
     DaVinci Intermediate (Blackmagic documentation), ACES CTL pin 79688e5
-    (D65 coordinate). Constants only; no vendor file ships in the APK. The
-    vendors' redistribution terms are not in this repository (unverified).
+    (D65 coordinate). (2026-12-05) Insta360 I-Log (I-Log White Paper,
+    June 2026) and GoPro GP-Log2 (GoPro Labs' white paper: log base 600,
+    18% grey at log-unit 0.0517). Constants only; no vendor file ships in
+    the APK. The vendors' redistribution terms are not in this repository
+    (unverified).
 
 -- Java/Kotlin libraries (Maven, not vendored) and their assets --
 
@@ -227,11 +230,22 @@ B5. Test-only Maven artifacts: JUnit 4.13.2 (EPL-1.0), AndroidX Test and
 C. Film packs
 ==============================================================================
 
-No film data ships in any build (docs/FILM_PACK_FORMAT.md). A film pack the
-user imports carries its own license names, license-text hashes and source
-(URL + commit) in its manifest; the Licenses screen lists them under
-"Installed film packs" while the pack is installed. They are not part of
-this NOTICE.
+(2026-12-05) THE BUILT-IN PACK. The app ships one film pack as an asset
+(app/src/main/assets/film/ritimcraw.film.core-2.rfp, 26 stock pairs: 22
+negative+print pairs and 4 slide films scanned directly) and installs it
+into files/film-packs/ on first use, through the same reader and the same
+verification as a user's import (FilmPackStore.installBuiltin). The pack
+was baked by tools/film-ref from the pinned desktop reference
+(docs/FILM_REFERENCE.md; the same GPL-3.0 code / CC BY-SA 4.0 data split
+the reference declares); its manifest carries the licence names, licence-
+text hashes and source (URL + commit), and the Licenses screen lists them
+under "Installed film packs" exactly as for an imported pack. A newer pack
+a user imported with the same id is never downgraded by the builtin.
+
+A film pack the user imports carries its own license names, license-text
+hashes and source (URL + commit) in its manifest; the Licenses screen
+lists them under "Installed film packs" while the pack is installed. They
+are not part of this NOTICE.
 
 ------------------------------------------------------------------------------
 Display-rate matching (app/src/main/java/com/ritim/ritimcraw/engine/DisplayRate.kt):
