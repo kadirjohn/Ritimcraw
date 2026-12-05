@@ -1233,22 +1233,33 @@ private fun ClipInfoSheet(
             ListItem(
                 headlineContent = { Text(stringResource(R.string.editor_input_transform)) },
                 supportingContent = {
-                    Text(
-                        when (current) {
-                            com.ritim.ritimcraw.data.ClipInputProfile.AUTO ->
-                                stringResource(R.string.editor_input_transform_auto)
-                            com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS ->
-                                stringResource(R.string.editor_input_transform_bypass)
-                            com.ritim.ritimcraw.data.ClipInputProfile.SAMSUNG_LOG ->
-                                stringResource(R.string.editor_input_transform_samsung_log)
-                            com.ritim.ritimcraw.data.ClipInputProfile.APPLE_LOG_2 ->
-                                stringResource(R.string.editor_input_transform_apple_log_2)
-                            com.ritim.ritimcraw.data.ClipInputProfile.INSTA_ILOG ->
-                                stringResource(R.string.editor_input_transform_insta_ilog)
-                            com.ritim.ritimcraw.data.ClipInputProfile.GOPRO_LOG_2 ->
-                                stringResource(R.string.editor_input_transform_gopro_log_2)
-                        },
-                    )
+                    val currentLabel = when (current) {
+                        com.ritim.ritimcraw.data.ClipInputProfile.AUTO ->
+                            stringResource(R.string.editor_input_transform_auto)
+                        com.ritim.ritimcraw.data.ClipInputProfile.LOG_BYPASS ->
+                            stringResource(R.string.editor_input_transform_bypass)
+                        com.ritim.ritimcraw.data.ClipInputProfile.SAMSUNG_LOG ->
+                            stringResource(R.string.editor_input_transform_samsung_log)
+                        com.ritim.ritimcraw.data.ClipInputProfile.APPLE_LOG_2 ->
+                            stringResource(R.string.editor_input_transform_apple_log_2)
+                        com.ritim.ritimcraw.data.ClipInputProfile.INSTA_ILOG ->
+                            stringResource(R.string.editor_input_transform_insta_ilog)
+                        com.ritim.ritimcraw.data.ClipInputProfile.GOPRO_LOG_2 ->
+                            stringResource(R.string.editor_input_transform_gopro_log_2)
+                    }
+                    // (2026-12-05 fix) Surface ClipLogProbe's container finding
+                    // under Input Transform so users see what the file itself
+                    // declared (especially for Xiaomi Log switch / S-Log3 / V-Log).
+                    Column {
+                        Text(currentLabel)
+                        if (!info.detectedLogTag.isNullOrBlank()) {
+                            Text(
+                                text = stringResource(R.string.editor_input_transform_detected_fmt, info.detectedLogTag),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 },
                 leadingContent = {
                     Icon(
@@ -1482,6 +1493,8 @@ data class ClipInfo(
      * site byte-identical).
      */
     val inputProfile: com.ritim.ritimcraw.data.ClipInputProfile? = null,
+    /** (2026-12-05 fix) Container log tag surfaced by ClipLogProbe; null = none. */
+    val detectedLogTag: String? = null,
     /**
      * A2: the write of a new choice (the row is a picker); null keeps the
      * row read-only — the choice only changes when a caller can persist it.

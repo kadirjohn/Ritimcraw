@@ -169,5 +169,29 @@ class ClipInputProfileStoreTest {
             com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2,
             ClipInputProfile.APPLE_LOG_2.transferOverride,
         )
+        // (2026-12-05 fix) Insta360 I-Log, GoPro GP-Log2, and ClipLogProbe suggestions.
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.InstaLog,
+            ClipInputProfile.INSTA_ILOG.transferOverride,
+        )
+        assertEquals(
+            com.ritim.ritimcraw.data.color.SourceTransfer.GpLog2,
+            ClipInputProfile.GOPRO_LOG_2.transferOverride,
+        )
+        assertEquals(
+            ClipInputProfile.APPLE_LOG_2,
+            ClipInputProfile.forNamedCurve(com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.APPLE_LOG_2),
+        )
+        assertEquals(
+            ClipInputProfile.INSTA_ILOG,
+            ClipInputProfile.forNamedCurve(com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.INSTA_ILOG),
+        )
+        assertEquals(
+            ClipInputProfile.GOPRO_LOG_2,
+            ClipInputProfile.forNamedCurve(com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.GOPRO_LOG_2),
+        )
+        assertNull(
+            ClipInputProfile.forNamedCurve(com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.SLOG3),
+        )
     }
 }

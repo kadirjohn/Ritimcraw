@@ -113,43 +113,64 @@ class FilmPackStore(
      * Installs the BUILT-IN pack (an app asset) when it is not installed
      * yet, or the installed copy is OLDER than the asset (an app update).
      * A user-imported pack of the same id at the same or newer version is
-     * left alone (the user's own pick wins). Idempotent: run at every app
-     * start, off the main thread.
+     * left alone (the user's own pick wins). Idempotent: run at app start
+     * and safe to re-check from UI screens, off the main thread.
+     *
+     * (2026-12-05 fix) Reads ONLY header + manifest from the asset stream
+     * first (~15 kB) and compares against the installed pack's manifest
+     * BEFORE copying the 14.5 MB asset or inflating/verifying all 26 tables.
+     * Previously every FilmPanel open copied 14.5 MB + inflated 26 tables
+     * only to return AlreadyPresent.
      */
-    fun installBuiltin(): BuiltinResult {
+    fun installBuiltin(): BuiltinResult = synchronized(builtinLock) {
         val input = runCatching { builtinAssets(BUILTIN_ASSET) }.getOrNull()
-            ?: return BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "no built-in film pack asset"))
-        if (!dir.isDirectory && !dir.mkdirs()) {
-            return BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "cannot create the film pack directory"))
-        }
-        val tmp = File(dir, ".builtin-${System.nanoTime()}$PART")
-        try {
-            input.use { s ->
-                tmp.outputStream().use { o -> s.copyTo(o, 64 * 1024) }
+            ?: return@synchronized BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "no built-in film pack asset"))
+        input.use { stream ->
+            val assetHead = when (val r = FilmPackReader.readManifest(stream)) {
+                is FilmPackReader.StreamManifestResult.Ok -> r.value
+                is FilmPackReader.StreamManifestResult.Err -> return@synchronized BuiltinResult.Failed(r.error)
             }
-            val pack = when (val r = FilmPackReader.read(tmp)) {
-                is FilmPackResult.Ok -> r.pack
-                is FilmPackResult.Err -> return BuiltinResult.Failed(r.error)
-            }
-            val id = pack.manifest.packId
+            val id = assetHead.manifest.packId
             val target = fileFor(id)
-            val installed = (FilmPackReader.readManifest(target) as? FilmPackManifestResult.Ok)?.manifest
-            if (installed != null && versionAtLeast(installed.packVersion, pack.manifest.packVersion)) {
-                return BuiltinResult.AlreadyPresent(
-                    Entry(installed.packId, target, target.length(), (FilmPackReader.readManifest(target) as FilmPackManifestResult.Ok).formatMinor, installed),
+            val installed = FilmPackReader.readManifest(target) as? FilmPackManifestResult.Ok
+            if (installed != null && versionAtLeast(installed.manifest.packVersion, assetHead.manifest.packVersion)) {
+                return@synchronized BuiltinResult.AlreadyPresent(
+                    Entry(installed.manifest.packId, target, target.length(), installed.formatMinor, installed.manifest),
                 )
             }
-            val previous = installed?.packVersion
-            if (!tmp.renameTo(target)) {
-                try {
-                    tmp.copyTo(target, overwrite = true)
-                } catch (e: IOException) {
-                    return BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "cannot store the built-in pack: ${e.message}"))
-                }
+            if (!dir.isDirectory && !dir.mkdirs()) {
+                return@synchronized BuiltinResult.Failed(FilmPackError(FilmPackError.Kind.IO, "cannot create the film pack directory"))
             }
-            return BuiltinResult.Installed(Entry(id, target, target.length(), pack.formatMinor, pack.manifest))
-        } finally {
-            if (tmp.exists()) tmp.delete()
+            val tmp = File(dir, ".builtin-${System.nanoTime()}$PART")
+            try {
+                tmp.outputStream().use { o ->
+                    o.write(assetHead.headerBytes)
+                    o.write(assetHead.manifestBytes)
+                    stream.copyTo(o, 64 * 1024)
+                }
+                val pack = when (val r = FilmPackReader.read(tmp)) {
+                    is FilmPackResult.Ok -> r.pack
+                    is FilmPackResult.Err -> return@synchronized BuiltinResult.Failed(r.error)
+                }
+                if (!tmp.renameTo(target)) {
+                    try {
+                        tmp.copyTo(target, overwrite = true)
+                    } catch (e: IOException) {
+                        return@synchronized BuiltinResult.Failed(
+                            FilmPackError(FilmPackError.Kind.IO, "cannot store the built-in pack: ${e.message}"),
+                        )
+                    }
+                }
+                return@synchronized BuiltinResult.Installed(
+                    Entry(id, target, target.length(), pack.formatMinor, pack.manifest),
+                )
+            } catch (e: IOException) {
+                return@synchronized BuiltinResult.Failed(
+                    FilmPackError(FilmPackError.Kind.IO, e.message ?: "cannot read built-in film pack"),
+                )
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
         }
     }
 
@@ -225,6 +246,9 @@ class FilmPackStore(
     private fun failed(kind: FilmPackError.Kind, detail: String) = ImportResult.Failed(FilmPackError(kind, detail))
 
     companion object {
+        /** Serializes concurrent [installBuiltin] calls (MainActivity startup vs FilmPanel/LicensesScreen). */
+        private val builtinLock = Any()
+
         /** The directory name under the app's files dir. */
         const val DIR_NAME = "film-packs"
         private const val PART = ".part"

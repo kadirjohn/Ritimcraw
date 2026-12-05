@@ -8763,6 +8763,28 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeReadAudioForFd(
 // stages (developEncoded's contract); the other grade fields travel anyway
 // (flat-register style, one signature for every develop entry point).
 
+// (2026-12-05 fix) Shared ordinal mapper for EncodedColorSpec.nativeTransfer:
+// both nativeEncodedDevelop and the striped path previously duplicated the
+// ternary up to 9 (Hlg), silently falling back to MiLog for InstaLog (10) and
+// GpLog2 (11) added in commit a80ff9a4. Keep this in sync with Transfer.h and
+// gles/EncodedYuvPass.cpp.
+static inline rawedit::EncodedTransfer encodedTransferOf(jint transfer) {
+    switch (transfer) {
+        case 1:  return rawedit::EncodedTransfer::Rec709;
+        case 2:  return rawedit::EncodedTransfer::Srgb;
+        case 3:  return rawedit::EncodedTransfer::Linear;
+        case 4:  return rawedit::EncodedTransfer::McrawProxy;
+        case 5:  return rawedit::EncodedTransfer::MiLogBypass;
+        case 6:  return rawedit::EncodedTransfer::SamsungLog;
+        case 7:  return rawedit::EncodedTransfer::AppleLog2;
+        case 8:  return rawedit::EncodedTransfer::Pq;       // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
+        case 9:  return rawedit::EncodedTransfer::Hlg;
+        case 10: return rawedit::EncodedTransfer::InstaLog; // (2026-12-05) Insta360 I-Log
+        case 11: return rawedit::EncodedTransfer::GpLog2;   // (2026-12-05) GoPro GP-Log2
+        default: return rawedit::EncodedTransfer::MiLog;
+    }
+}
+
 JNIEXPORT jintArray JNICALL
 Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
         JNIEnv* env, jclass,
@@ -8847,16 +8869,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelop(
     frame.matrix = matrix == 0 ? rawedit::YuvMatrix::BT601
                  : matrix == 2 ? rawedit::YuvMatrix::BT2020
                  : rawedit::YuvMatrix::BT709;
-    frame.transfer = transfer == 1 ? rawedit::EncodedTransfer::Rec709
-                   : transfer == 2 ? rawedit::EncodedTransfer::Srgb
-                   : transfer == 3 ? rawedit::EncodedTransfer::Linear
-                   : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
-                   : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
-                   : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
-                   : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
-                   : transfer == 8 ? rawedit::EncodedTransfer::Pq      // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
-                   : transfer == 9 ? rawedit::EncodedTransfer::Hlg
-                   : rawedit::EncodedTransfer::MiLog;
+    // (2026-12-05 fix) route through encodedTransferOf so InstaLog (10) and GpLog2 (11) do not fall back to MiLog.
+    frame.transfer = encodedTransferOf(transfer);
     frame.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                    : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut
                                      : rawedit::EncodedPrimaries::BT709;
@@ -9140,16 +9154,8 @@ Java_com_ritim_ritimcraw_engine_NativeSource_nativeEncodedDevelopStriped(
     view.matrix = matrix == 0 ? rawedit::YuvMatrix::BT601
                  : matrix == 2 ? rawedit::YuvMatrix::BT2020
                  : rawedit::YuvMatrix::BT709;
-    view.transfer = transfer == 1 ? rawedit::EncodedTransfer::Rec709
-                   : transfer == 2 ? rawedit::EncodedTransfer::Srgb
-                   : transfer == 3 ? rawedit::EncodedTransfer::Linear
-                   : transfer == 4 ? rawedit::EncodedTransfer::McrawProxy
-                   : transfer == 5 ? rawedit::EncodedTransfer::MiLogBypass
-                   : transfer == 6 ? rawedit::EncodedTransfer::SamsungLog
-                   : transfer == 7 ? rawedit::EncodedTransfer::AppleLog2
-                   : transfer == 8 ? rawedit::EncodedTransfer::Pq      // BUG-03: real BT.2100 HDR curves (8/9 after the F-03 rebase)
-                   : transfer == 9 ? rawedit::EncodedTransfer::Hlg
-                   : rawedit::EncodedTransfer::MiLog;
+    // (2026-12-05 fix) route through encodedTransferOf so InstaLog (10) and GpLog2 (11) do not fall back to MiLog.
+    view.transfer = encodedTransferOf(transfer);
     view.primaries = primaries == 1 ? rawedit::EncodedPrimaries::BT2020
                    : primaries == 2 ? rawedit::EncodedPrimaries::AppleWideGamut
                                    : rawedit::EncodedPrimaries::BT709;

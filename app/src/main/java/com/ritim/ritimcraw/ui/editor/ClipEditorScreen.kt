@@ -988,6 +988,8 @@ fun ClipEditorScreen(
      * parity rule for A2).
      */
     inputProfile: com.ritim.ritimcraw.data.ClipInputProfile = com.ritim.ritimcraw.data.ClipInputProfile.AUTO,
+    /** (2026-12-05 fix) Container log tag surfaced by ClipLogProbe; null = none. */
+    detectedLogTag: String? = null,
     /** A2: writes the clip's input profile choice (persists; the session reopens on the new profile). */
     onInputProfileChange: (com.ritim.ritimcraw.data.ClipInputProfile) -> Unit = {},
     // Proxy status line (None = nothing) + the info sheet's manual Create/Delete proxy
@@ -4763,6 +4765,7 @@ fun ClipEditorScreen(
             // A2 (12-parity): the INPUT TRANSFORM choice — ENCODED clips only
             // (MCRAW has no container transfer to bypass; the row hides there).
             inputProfile = if (sourcePath == SourcePath.ENCODED) inputProfile else null,
+            detectedLogTag = if (sourcePath == SourcePath.ENCODED) detectedLogTag else null,
             onInputProfileChange = if (sourcePath == SourcePath.ENCODED) {
                 { p -> onInputProfileChange(p) }
             } else {

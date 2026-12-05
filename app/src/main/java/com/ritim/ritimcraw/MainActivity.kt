@@ -41,6 +41,7 @@ import com.ritim.ritimcraw.ui.theme.ThemeSelection
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.min
+import kotlinx.coroutines.launch
 
 /**
  * The theme construction site: [RitimTheme] wraps the whole app here, so
@@ -68,6 +69,18 @@ class MainActivity : ComponentActivity() {
         // process, in the background, AFTER the gate above (it honors the
         // gate's read-only verdict). Never blocks or crashes the start.
         com.ritim.ritimcraw.data.project2.TimelineProjectsHost.start(applicationContext)
+        // (2026-12-05 fix) Install the built-in film pack at app start off the
+        // main thread (idempotent, manifest-first fast path) so LicensesScreen,
+        // archive/export, and the editor's Film panel all see it immediately.
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        ).launch {
+            runCatching {
+                com.ritim.ritimcraw.film.FilmPackStore
+                    .withAssets(applicationContext, com.ritim.ritimcraw.data.AndroidUriResolver(applicationContext))
+                    .installBuiltin()
+            }
+        }
 
         val initialThemeStore = ThemeStore(File(filesDir, "project.json"))
         syncAppNightMode(initialThemeStore.get(), initialThemeStore.getCustomThemeId())

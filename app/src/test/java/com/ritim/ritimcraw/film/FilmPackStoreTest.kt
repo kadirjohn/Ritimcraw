@@ -158,4 +158,88 @@ class FilmPackStoreTest {
         assertTrue(s.list().packs.isEmpty())
         assertFalse(s.delete("ritimcraw.test.synthetic"))
     }
+
+    // ---- (2026-12-05 fix) installBuiltin coverage ----
+
+    @Test
+    fun installBuiltin_installs_once_and_skips_payload_read_when_current() {
+        val dir = File(tmp.newFolder("builtin-files"), FilmPackStore.DIR_NAME)
+        val packBytes = FilmPackWriter.syntheticPack(version = "2", zlib = true)
+        var openCount = 0
+        var maxBytesReadOnSecondCall = 0
+        val store = FilmPackStore(
+            dir = dir,
+            resolver = FakeResolver(),
+            builtinAssets = { name ->
+                assertEquals(FilmPackStore.BUILTIN_ASSET, name)
+                openCount++
+                if (openCount == 1) {
+                    packBytes.inputStream()
+                } else {
+                    // Wrap stream to count how many bytes the manifest-first fast path reads.
+                    object : java.io.ByteArrayInputStream(packBytes) {
+                        override fun read(): Int {
+                            maxBytesReadOnSecondCall++
+                            return super.read()
+                        }
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            val k = super.read(b, off, len)
+                            if (k > 0) maxBytesReadOnSecondCall += k
+                            return k
+                        }
+                    }
+                }
+            },
+        )
+        val first = store.installBuiltin()
+        assertTrue("expected Installed, got $first", first is FilmPackStore.BuiltinResult.Installed)
+        assertEquals("2", (first as FilmPackStore.BuiltinResult.Installed).entry.version)
+        assertTrue(leftovers(dir).isEmpty())
+
+        val second = store.installBuiltin()
+        assertTrue("expected AlreadyPresent, got $second", second is FilmPackStore.BuiltinResult.AlreadyPresent)
+        assertTrue(
+            "expected manifest-only read (< packBytes.size=${packBytes.size}), read $maxBytesReadOnSecondCall",
+            maxBytesReadOnSecondCall < packBytes.size,
+        )
+    }
+
+    @Test
+    fun installBuiltin_never_downgrades_newer_user_pack_and_upgrades_older() {
+        val dir = File(tmp.newFolder("builtin-ver"), FilmPackStore.DIR_NAME)
+        val resolver = FakeResolver(
+            blobs = mapOf(
+                "u:v1" to FilmPackWriter.syntheticPack(version = "1"),
+                "u:v10" to FilmPackWriter.syntheticPack(version = "10"),
+            ),
+        )
+        val builtinV2 = FilmPackWriter.syntheticPack(version = "2")
+        val store = FilmPackStore(dir, resolver, builtinAssets = { builtinV2.inputStream() })
+
+        // Older installed pack (v1) is upgraded to v2.
+        imported(store.importFrom("u:v1"))
+        val upgraded = store.installBuiltin()
+        assertTrue(upgraded is FilmPackStore.BuiltinResult.Installed)
+        assertEquals("2", store.list().packs.single().version)
+
+        // Newer user pack (v10 > v2 numeric) is NOT downgraded.
+        imported(store.importFrom("u:v10"))
+        val kept = store.installBuiltin()
+        assertTrue(kept is FilmPackStore.BuiltinResult.AlreadyPresent)
+        assertEquals("10", store.list().packs.single().version)
+    }
+
+    @Test
+    fun installBuiltin_corrupt_or_missing_asset_returns_failed_cleanly() {
+        val dir = File(tmp.newFolder("builtin-fail"), FilmPackStore.DIR_NAME)
+        val missing = FilmPackStore(dir, FakeResolver(), builtinAssets = { null })
+        assertTrue(missing.installBuiltin() is FilmPackStore.BuiltinResult.Failed)
+
+        val bad = FilmPackWriter.syntheticPack(version = "2").also { it[it.size - 5] = (it[it.size - 5].toInt() xor 1).toByte() }
+        val corrupt = FilmPackStore(dir, FakeResolver(), builtinAssets = { bad.inputStream() })
+        val res = corrupt.installBuiltin()
+        assertTrue(res is FilmPackStore.BuiltinResult.Failed)
+        assertTrue(leftovers(dir).isEmpty())
+        assertTrue(corrupt.list().packs.isEmpty())
+    }
 }

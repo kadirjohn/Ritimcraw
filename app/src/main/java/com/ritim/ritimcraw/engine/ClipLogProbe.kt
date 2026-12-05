@@ -1,5 +1,8 @@
 package com.ritim.ritimcraw.engine
 
+import java.nio.ByteBuffer
+import java.nio.channels.SeekableByteChannel
+
 /**
  * (2026-12-05) What a clip's own file says about the log curve it was
  * recorded in — read from the container's metadata, because the colour tags
@@ -52,7 +55,96 @@ object ClipLogProbe {
         /** Sony S-Log3 — the NonRealTimeMeta XML's CaptureGammaEquation. */
         SLOG3,
         /** Panasonic V-Log — the SemiPro XML's CaptureGamma. */
-        VLOG,
+        VLOG;
+
+        /** Human-readable curve label for the clip-info / input-transform hint. */
+        val displayLabel: String
+            get() = when (this) {
+                APPLE_LOG_2 -> "Apple Log 2"
+                APPLE_LOG -> "Apple Log"
+                INSTA_ILOG -> "Insta360 I-Log"
+                GOPRO_LOG_2 -> "GoPro GP-Log2"
+                DJI_DLOG -> "DJI D-Log"
+                DJI_DLOG2 -> "DJI D-Log2"
+                SLOG3 -> "Sony S-Log3"
+                VLOG -> "Panasonic V-Log"
+            }
+    }
+
+    /**
+     * (2026-12-05 fix) Pure channel reader: walks top-level MP4/QuickTime
+     * boxes to locate `moov` (capped at 8 MB — a phone's moov often sits at
+     * the end, beyond a 256 kB tail slice) plus the first/last 256 kB
+     * (`head`/`tail` for GoPro GPMF or Insta360's trailer), then delegates
+     * to [of]. Never throws on truncated/non-ISOBMFF input.
+     */
+    fun readFromChannel(ch: SeekableByteChannel): Found {
+        val fileSize = runCatching { ch.size() }.getOrDefault(0L)
+        if (fileSize <= 0L) return of(null, null, null)
+        val sliceLimit = 256 * 1024
+        val moovLimit = 8 * 1024 * 1024L
+
+        fun readSlice(offset: Long, len: Int): ByteArray? {
+            if (offset < 0L || len <= 0) return null
+            val avail = minOf(len.toLong(), fileSize - offset).toInt()
+            if (avail <= 0) return null
+            ch.position(offset)
+            val buf = ByteBuffer.allocate(avail)
+            while (buf.hasRemaining()) {
+                if (ch.read(buf) < 0) break
+            }
+            val n = buf.position()
+            return if (n == avail) buf.array() else buf.array().copyOf(n)
+        }
+
+        val head = readSlice(0L, sliceLimit)
+        val tailOffset = maxOf(0L, fileSize - sliceLimit)
+        val tail = if (tailOffset == 0L) head else readSlice(tailOffset, sliceLimit)
+
+        var moov: ByteArray? = null
+        var pos = 0L
+        val hdr = ByteBuffer.allocate(16)
+        while (pos + 8L <= fileSize) {
+            hdr.clear()
+            hdr.limit(8)
+            ch.position(pos)
+            var got = 0
+            while (got < 8) {
+                val r = ch.read(hdr)
+                if (r < 0) break
+                got += r
+            }
+            if (got < 8) break
+            val hb = hdr.array()
+            val size32 = u32(hb, 0)
+            val type = String(hb, 4, 4, Charsets.US_ASCII)
+            val boxSize: Long = when (size32) {
+                0L -> fileSize - pos
+                1L -> {
+                    if (pos + 16L > fileSize) break
+                    hdr.clear()
+                    hdr.limit(8)
+                    var got64 = 0
+                    while (got64 < 8) {
+                        val r = ch.read(hdr)
+                        if (r < 0) break
+                        got64 += r
+                    }
+                    if (got64 < 8) break
+                    ((u32(hb, 0)) shl 32) or u32(hb, 4)
+                }
+                else -> size32
+            }
+            if (boxSize < 8L || pos + boxSize > fileSize) break
+            if (type == "moov") {
+                if (boxSize <= moovLimit) {
+                    moov = readSlice(pos, boxSize.toInt())
+                }
+                break
+            }
+            pos += boxSize
+        }
+        return of(moov, head, tail)
     }
 
     /**
@@ -124,51 +216,82 @@ object ClipLogProbe {
     private val DV_BOXES = listOf("dvcC", "dvvC", "dvwC").map { it.toByteArray(Charsets.US_ASCII) }
     private val INSTA_APP = "Insta360".toByteArray()
 
-    /** The moov's QuickTime metadata values by key (keys + ilst), text only. */
+    /** The moov's QuickTime metadata values by key (keys + ilst), text and small integers. */
     internal fun quickTimeMeta(b: ByteArray): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        val keys = find(b, "keys".toByteArray(Charsets.US_ASCII))
-        if (keys < 4) return out
-        val keysEnd = keys - 4 + u32(b, keys - 4).toInt()
-        if (keysEnd > b.size || keys + 12 > b.size) return out
-        // keys is a FULL BOX: version/flags (4), entry count (4), then the
-        // key entries (each: size, 1-based index, "mdta", the name).
-        val names = ArrayList<String>()
-        var pos = keys + 12
-        val count = u32(b, keys + 8).toInt()
-        for (n in 1..count) {
-            if (pos + 8 > keysEnd) break
-            val len = u32(b, pos).toInt()
-            if (len < 8 || pos + len > keysEnd) break
-            val nameLen = len - 8 - 4 // minus header and the "mdta" namespace
-            if (nameLen > 0 && pos + 8 + nameLen <= b.size) {
-                names += String(b, pos + 8 + 4, nameLen, Charsets.UTF_8)
+        val keysToken = "keys".toByteArray(Charsets.US_ASCII)
+        val ilstToken = "ilst".toByteArray(Charsets.US_ASCII)
+        // (2026-12-05 fix) Search candidates for the real `keys` box (a false
+        // positive `"keys"` inside unrelated data would otherwise abort early).
+        var searchFrom = 0
+        while (true) {
+            val keys = find(b, keysToken, searchFrom)
+            if (keys < 0) return out
+            searchFrom = keys + 4
+            if (keys < 4 || keys + 12 > b.size) continue
+            val keysSize = u32(b, keys - 4)
+            if (keysSize < 16L) continue
+            val keysEndLong = (keys - 4).toLong() + keysSize
+            if (keysEndLong > b.size.toLong()) continue
+            val keysEnd = keysEndLong.toInt()
+            // (2026-12-05 fix) QuickTime `keys` is a FullBox:
+            //   version/flags (4B) + entry_count (4B), then per key:
+            //   key_size (4B) + namespace (4B, e.g. "mdta") + key_name (key_size - 8).
+            // There is NO 4-byte index inside `keys` entries (the 1-based index is
+            // implicit by order); previously `pos + 8 + 4` and `len - 12` skipped
+            // the first 4 bytes of real key names ("com." was dropped).
+            val names = ArrayList<String>()
+            var pos = keys + 12
+            val count = u32(b, keys + 8)
+            var n = 0L
+            while (n < count && pos + 8 <= keysEnd) {
+                val lenLong = u32(b, pos)
+                if (lenLong < 8L || pos.toLong() + lenLong > keysEnd.toLong()) break
+                val len = lenLong.toInt()
+                val nameLen = len - 8 // minus key_size (4) + namespace (4, e.g. "mdta")
+                names += if (nameLen > 0) String(b, pos + 8, nameLen, Charsets.UTF_8) else ""
+                pos += len
+                n++
             }
-            pos += len
-        }
-        val ilst = find(b, "ilst".toByteArray(Charsets.US_ASCII), keysEnd - 4)
-        if (ilst < 4) return out
-        val ilstEnd = minOf(b.size, ilst - 4 + u32(b, ilst - 4).toInt())
-        // ilst is a PLAIN BOX: its children are the indexed items directly.
-        // (find() lands on the TYPE bytes; the box began 4 bytes earlier, so
-        // the body starts at ilst + 4.)
-        pos = ilst + 4
-        while (pos + 8 <= ilstEnd) {
-            val len = u32(b, pos).toInt()
-            if (len < 8 || pos + len > ilstEnd) break
-            val index = u32(b, pos + 4).toInt()
-            val name = names.getOrNull(index - 1) ?: run { pos += len; continue }
-            // the item's data box: size, "data", type indicator (4), locale (4), the value
-            val d = pos + 8
-            if (d + 16 > pos + len) { pos += len; continue }
-            if (String(b, d + 4, 4, Charsets.US_ASCII) != "data") { pos += len; continue }
-            val vLen = u32(b, d).toInt() - 16
-            if (vLen in 1..4096 && d + 16 + vLen <= b.size) {
-                runCatching { out[name] = String(b, d + 16, vLen, Charsets.UTF_8) }
+            if (names.isEmpty()) continue
+            val ilst = find(b, ilstToken, keysEnd)
+            if (ilst < 4 || ilst + 4 > b.size) continue
+            val ilstSize = u32(b, ilst - 4)
+            if (ilstSize < 8L) continue
+            val ilstEnd = minOf(b.size.toLong(), (ilst - 4).toLong() + ilstSize).toInt()
+            // ilst is a PLAIN BOX: its children are the indexed items directly.
+            // (find() lands on the TYPE bytes; the box began 4 bytes earlier, so
+            // the body starts at ilst + 4.)
+            pos = ilst + 4
+            while (pos + 8 <= ilstEnd) {
+                val lenLong = u32(b, pos)
+                if (lenLong < 8L || pos.toLong() + lenLong > ilstEnd.toLong()) break
+                val len = lenLong.toInt()
+                val index = u32(b, pos + 4).toInt()
+                val name = names.getOrNull(index - 1) ?: run { pos += len; continue }
+                // the item's data box: size (4), "data" (4), type indicator (4), locale (4), value
+                val d = pos + 8
+                if (d + 16 > pos + len) { pos += len; continue }
+                if (String(b, d + 4, 4, Charsets.US_ASCII) != "data") { pos += len; continue }
+                val vLenLong = u32(b, d) - 16L
+                if (vLenLong in 1L..4096L && d.toLong() + 16L + vLenLong <= (pos + len).toLong()) {
+                    val vLen = vLenLong.toInt()
+                    val typeInd = u32(b, d + 8).toInt() and 0xFFFFFF
+                    if ((typeInd == 21 || typeInd == 22) && vLen in 1..4) {
+                        // QuickTime big-endian signed/unsigned integer (e.g. com.xiaomi.record_log = 1)
+                        var acc = if (typeInd == 21 && (b[d + 16].toInt() and 0x80) != 0) -1L else 0L
+                        for (k in 0 until vLen) {
+                            acc = (acc shl 8) or (b[d + 16 + k].toLong() and 0xffL)
+                        }
+                        out[name] = acc.toString()
+                    } else {
+                        runCatching { out[name] = String(b, d + 16, vLen, Charsets.UTF_8) }
+                    }
+                }
+                pos += len
             }
-            pos += len
+            if (out.isNotEmpty()) return out
         }
-        return out
     }
 
     /** A QuickTime metadata item's whole-number value by its key. */
@@ -242,8 +365,10 @@ object ClipLogProbe {
 
     private fun norm(s: String?) = s?.lowercase()?.replace(Regex("[^a-z0-9]"), "")
 
+    // (2026-12-05 fix) Require closing '>' of the opening tag (with optional
+    // attributes) so `>V-Log` or attributes are never pulled into the text.
     private fun xmlTag(xml: String, name: String): String? =
-        Regex("<$name\\s*([^<]+?)\\s*</$name>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)
+        Regex("<$name(?:\\s[^>]*)?>\\s*([^<]+?)\\s*</$name>", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)
 
     private fun xmlItem(xml: String, name: String): String? =
         Regex("<Item\\s+name=\"$name\"\\s+value=\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.get(1)

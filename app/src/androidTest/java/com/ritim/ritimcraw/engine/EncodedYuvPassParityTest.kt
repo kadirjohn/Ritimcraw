@@ -126,6 +126,11 @@ class EncodedYuvPassParityTest {
         // keeps the strict bound.
         Case("10-bit full 2020 Pq 2020 (HDR10 clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Pq, SourcePrimaries.BT2020, pq = true),
         Case("10-bit full 2020 Hlg 2020 (HLG clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.Hlg, SourcePrimaries.BT2020),
+        // (2026-12-05 fix) GLSL vs CPU oracle parity for Insta360 I-Log (10)
+        // and GoPro GP-Log2 (11) — ensures EncodedYuvPass stays in lockstep
+        // with core/src/Transfer.cpp and jni_bridge.cpp.
+        Case("10-bit full 2020 InstaLog 2020 (Insta360 I-Log clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.InstaLog, SourcePrimaries.BT2020),
+        Case("10-bit full 2020 GpLog2 2020 (GoPro GP-Log2 clip)", 10, true, SourceMatrix.BT2020, SourceTransfer.GpLog2, SourcePrimaries.BT2020),
     )
 
     @Test

@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.RandomAccessFile
 
 /**
  * (2026-12-05) The container's own words about a log recording: synthetic
@@ -14,6 +17,9 @@ import org.junit.Test
  * trailer).
  */
 class ClipLogProbeTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
 
     // ---- tiny byte builders (the wire formats the probe walks) ----------------
 
@@ -30,18 +36,28 @@ class ClipLogProbeTest {
     }
 
     /**
-     * A QuickTime meta box as a camera writes it. keys is a FULL box
-     * (version/flags + count + key entries); ilst is a plain box whose
-     * children are the indexed items, each holding a data box.
+     * (2026-12-05 fix) A REAL QuickTime meta box as a camera writes it:
+     * `keys` is a FULL box (version/flags + count + entries of
+     * `[key_size (4B)][namespace "mdta" (4B)][key_name]`, NO index field inside
+     * `keys` — 1-based indexes are implicit by order); `ilst` is a plain box
+     * whose children are `[item_size][1-based index][data box]`.
      */
-    private fun metaBox(vararg pairs: Pair<String, String>): ByteArray {
+    private fun metaBox(vararg pairs: Pair<String, String>, intValues: Boolean = false): ByteArray {
         var keysBody = u32(0) + u32(pairs.size.toLong()) // version/flags + count
         var ilstBody = ByteArray(0)
         pairs.forEachIndexed { i, (k, v) ->
-            val name = "mdta".toByteArray(Charsets.US_ASCII) + k.toByteArray(Charsets.UTF_8)
-            keysBody += u32((8 + name.size).toLong()) + u32((i + 1).toLong()) + name
-            val value = v.toByteArray(Charsets.UTF_8)
-            val data = box("data", u32(0) + u32(0) + value)
+            val keyBytes = k.toByteArray(Charsets.UTF_8)
+            val ns = "mdta".toByteArray(Charsets.US_ASCII)
+            // Entry: key_size (4) + namespace (4, "mdta") + keyBytes -> total = 4 + 4 + keyBytes.size.
+            keysBody += u32((4 + ns.size + keyBytes.size).toLong()) + ns + keyBytes
+            val data = if (intValues) {
+                val n = v.toLong()
+                val payload = byteArrayOf(n.toByte())
+                box("data", u32(21) + u32(0) + payload) // type 21 = signed BE int
+            } else {
+                val value = v.toByteArray(Charsets.UTF_8)
+                box("data", u32(1) + u32(0) + value) // type 1 = UTF-8 text
+            }
             // ilst item: [size][index][data] — size covers the two u32s + the data box.
             ilstBody += u32((8 + data.size).toLong()) + u32((i + 1).toLong()) + data
         }
@@ -75,6 +91,21 @@ class ClipLogProbeTest {
         assertNull(f.curve)
         assertTrue(f.xiaomiLogSwitch)
         assertTrue(f.anyLog)
+    }
+
+    @Test
+    fun xiaomi_log_switch_as_binary_int_mdta() {
+        val moov = metaBox("com.xiaomi.record_log" to "1", intValues = true)
+        val f = ClipLogProbe.of(moov, null, null)
+        assertNull(f.curve)
+        assertTrue(f.xiaomiLogSwitch)
+    }
+
+    @Test
+    fun quicktime_keys_preserves_full_key_prefix() {
+        val moov = metaBox("com.apple.proapps.customgamma" to "com.apple.apple-wide-gamut.apple-log2")
+        val map = ClipLogProbe.quickTimeMeta(moov)
+        assertTrue(map.containsKey("com.apple.proapps.customgamma"))
     }
 
     @Test
@@ -129,6 +160,26 @@ class ClipLogProbeTest {
             "<Recording><CaptureGamma>V-Log</CaptureGamma><CaptureGamut>V-Gamut</CaptureGamut></Recording>",
         )
         assertEquals(ClipLogProbe.NamedCurve.VLOG, ClipLogProbe.of(moov, null, null).curve)
+    }
+
+    @Test
+    fun panasonic_xml_vlog_with_tag_attributes() {
+        val moov = xmlBox(
+            "<Recording><CaptureGamma unit=\"name\">V-Log</CaptureGamma><CaptureGamut id=\"1\">V-Gamut</CaptureGamut></Recording>",
+        )
+        assertEquals(ClipLogProbe.NamedCurve.VLOG, ClipLogProbe.of(moov, null, null).curve)
+    }
+
+    @Test
+    fun readFromChannel_finds_moov_after_large_mdat() {
+        val f = tmp.newFile("gopro_tail_moov.mp4")
+        val ftyp = box("ftyp", "isom".toByteArray() + u32(512))
+        val mdat = box("mdat", ByteArray(400 * 1024)) // > 256 kB head/tail slices
+        val udta = box("udta", metaBox("com.apple.proapps.customgamma" to "com.apple.apple-wide-gamut.apple-log2"))
+        val moov = box("moov", udta)
+        f.writeBytes(ftyp + mdat + moov)
+        val found = RandomAccessFile(f, "r").use { raf -> ClipLogProbe.readFromChannel(raf.channel) }
+        assertEquals(ClipLogProbe.NamedCurve.APPLE_LOG_2, found.curve)
     }
 
     @Test
