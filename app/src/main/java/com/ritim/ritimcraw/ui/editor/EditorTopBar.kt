@@ -1243,6 +1243,10 @@ private fun ClipInfoSheet(
                                 stringResource(R.string.editor_input_transform_samsung_log)
                             com.ritim.ritimcraw.data.ClipInputProfile.APPLE_LOG_2 ->
                                 stringResource(R.string.editor_input_transform_apple_log_2)
+                            com.ritim.ritimcraw.data.ClipInputProfile.INSTA_ILOG ->
+                                stringResource(R.string.editor_input_transform_insta_ilog)
+                            com.ritim.ritimcraw.data.ClipInputProfile.GOPRO_LOG_2 ->
+                                stringResource(R.string.editor_input_transform_gopro_log_2)
                         },
                     )
                 },

@@ -92,6 +92,48 @@ float linearToAppleLog2(float r) {
     return kAp2C * (r - kAp2R0) * (r - kAp2R0);
 }
 
+// ---- Insta360 I-Log (see Transfer.h; the white paper's June 2026 curves) ----
+namespace {
+constexpr float kInstaToeCut = 0.154402f;    // toe top, encoded
+constexpr float kInstaToeBlack = 0.09055934f; // 0% anchor (code 93 of 1023)
+constexpr float kInstaToeSlope = 5.77837328f;
+constexpr float kInstaLogAnchor = 0.623992f;
+constexpr float kInstaLogSpan = 0.280055f;
+constexpr float kInstaLogOffset = 0.01f;
+} // namespace
+
+float instaLogToLinear(float y) {
+    if (y < kInstaToeCut) {
+        return (y - kInstaToeBlack) / kInstaToeSlope;
+    }
+    return std::pow(10.0f, (y - kInstaLogAnchor) / kInstaLogSpan) - kInstaLogOffset;
+}
+
+float linearToInstaLog(float x) {
+    // The inverse of the two pieces: the toe's line, else the log segment.
+    if (x <= (kInstaToeCut - kInstaToeBlack) / kInstaToeSlope) {
+        return x * kInstaToeSlope + kInstaToeBlack;
+    }
+    return kInstaLogSpan * std::log10(x + kInstaLogOffset) + kInstaLogAnchor;
+}
+
+// ---- GoPro GP-Log2 (GoPro Labs' white paper: log base 600) ----
+namespace {
+constexpr float kGp2Base = 600.0f;
+constexpr float kGp2Grey = 0.0517f;   // 18% grey in log units
+constexpr float kGp2SceneGrey = 0.18f;
+} // namespace
+
+float gpLog2ToLinear(float v) {
+    const float l = (std::pow(kGp2Base, v) - 1.0f) / (kGp2Base - 1.0f);
+    return l * (kGp2SceneGrey / kGp2Grey);
+}
+
+float linearToGpLog2(float scene) {
+    const float l = scene * (kGp2Grey / kGp2SceneGrey);
+    return std::log(l * (kGp2Base - 1.0f) + 1.0f) / std::log(kGp2Base);
+}
+
 float linearToRec709(float lin) {
     if (lin < 0.018f) return 4.5f * lin;
     return 1.099f * std::pow(lin, 0.45f) - 0.099f;
@@ -243,6 +285,9 @@ float decodeEncodedTransfer(float x, EncodedTransfer t) {
         // HLG -> scene light as-is (1.0 = 1.0).
         case EncodedTransfer::Pq: return pqDecodeNits(x) / 203.0f;
         case EncodedTransfer::Hlg: return hlgDecodeScene(x);
+        // (2026-12-05) the two new phone/action-cam log entrances.
+        case EncodedTransfer::InstaLog: return instaLogToLinear(x);
+        case EncodedTransfer::GpLog2: return gpLog2ToLinear(x);
     }
     return miLogToLinear(x);
 }

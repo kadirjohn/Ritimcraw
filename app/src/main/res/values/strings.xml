@@ -431,6 +431,8 @@
     <string name="editor_input_transform_bypass">Raw Log / Bypass · flat log, no decode</string>
     <string name="editor_input_transform_samsung_log">Samsung Log · Galaxy curve · BT.2020</string>
     <string name="editor_input_transform_apple_log_2">Apple Log 2 · Apple Wide Gamut</string>
+    <string name="editor_input_transform_insta_ilog">Insta360 I-Log · X6 / Luna · BT.2020</string>
+    <string name="editor_input_transform_gopro_log_2">GoPro GP-Log2 · MISSION 1 · BT.2020</string>
     <string name="editor_clip_info_unknown">Unknown</string>
     <string name="editor_rotate_left">Rotate 90° left</string>
     <string name="editor_rotate_right">Rotate 90° right</string>

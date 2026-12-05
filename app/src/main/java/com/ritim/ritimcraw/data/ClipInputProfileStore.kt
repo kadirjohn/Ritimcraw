@@ -155,7 +155,19 @@ enum class ClipInputProfile(val wireName: String) {
      * F-03 Group 1: the clip is an APPLE LOG 2 source — decode through
      * appleLog2ToLinear with Apple Wide Gamut primaries (whitepaper p. 6).
      */
-    APPLE_LOG_2("APPLE_LOG_2");
+    APPLE_LOG_2("APPLE_LOG_2"),
+    /**
+     * (2026-12-05) the clip is an INSTA360 I-LOG source (an X6 / Luna log
+     * clip, or one exported by InstaFrame) — decode through instaLogToLinear
+     * with BT2020 primaries (the I-Log White Paper, June 2026).
+     */
+    INSTA_ILOG("INSTA_ILOG"),
+    /**
+     * (2026-12-05) the clip is a GOPRO GP-LOG2 source (a MISSION 1 / 1 Pro
+     * log clip) — decode through gpLog2ToLinear with BT2020 primaries
+     * (GoPro Labs' GP-Log2 white paper). Not GP-Log (another curve, base 400).
+     */
+    GOPRO_LOG_2("GOPRO_LOG_2");
 
     /**
      * The profile's TRANSFER override (the value the session open and the
@@ -170,11 +182,28 @@ enum class ClipInputProfile(val wireName: String) {
             LOG_BYPASS -> com.ritim.ritimcraw.data.color.SourceTransfer.MiLogBypass
             SAMSUNG_LOG -> com.ritim.ritimcraw.data.color.SourceTransfer.SamsungLog
             APPLE_LOG_2 -> com.ritim.ritimcraw.data.color.SourceTransfer.AppleLog2
+            INSTA_ILOG -> com.ritim.ritimcraw.data.color.SourceTransfer.InstaLog
+            GOPRO_LOG_2 -> com.ritim.ritimcraw.data.color.SourceTransfer.GpLog2
         }
 
     companion object {
         /** The wire name back, or null for an unknown value (row-tolerant parse). */
         fun fromName(name: String): ClipInputProfile? =
             entries.firstOrNull { it.wireName == name }
+
+        /**
+         * (2026-12-05) The profile a NAMED curve suggests — the container's
+         * own words (ClipLogProbe), offered when the user has not chosen
+         * one. The curves our profiles decode map onto their profile; any
+         * other named curve (Apple Log 1, DJI's, Sony's, Panasonic's — we
+         * have no decode for them) suggests nothing.
+         */
+        fun forNamedCurve(curve: com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve?): ClipInputProfile? =
+            when (curve) {
+                com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.APPLE_LOG_2 -> APPLE_LOG_2
+                com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.INSTA_ILOG -> INSTA_ILOG
+                com.ritim.ritimcraw.engine.ClipLogProbe.NamedCurve.GOPRO_LOG_2 -> GOPRO_LOG_2
+                else -> null
+            }
     }
 }
