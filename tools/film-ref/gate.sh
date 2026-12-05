@@ -35,7 +35,11 @@ if [ -n "${FILM_STAGE_EVAL:-}" ] && [ -x "${FILM_STAGE_EVAL:-}" ] && [ -f "$TABL
     [ -f "$T" ] || continue
     CODE="$(basename "$T" .lut3d.f16)"
     [ -d "$HOME_DIR/golden/$CODE" ] || continue
-    "$FILM_STAGE_EVAL" "$T" 49 "$STMP/in.f32" "$STMP/$CODE.f32" || { echo "film-stage: $CODE eval FAILED"; rm -rf "$STMP"; exit 1; }
+    # (2026-12-05) the pair's own grid size from the tables index (49
+    # default; 57/65/81 where the table tier needed more).
+    SIZE="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["pairs"].get(sys.argv[2], {}).get("descriptor", {}).get("size", 49))' \
+      "$TABLES/index.json" "$CODE" 2>/dev/null || echo 49)"
+    "$FILM_STAGE_EVAL" "$T" "$SIZE" "$STMP/in.f32" "$STMP/$CODE.f32" || { echo "film-stage: $CODE eval FAILED"; rm -rf "$STMP"; exit 1; }
     if ! "$PY" "$HERE/compare.py" "$HOME_DIR/golden/$CODE" "$STMP/$CODE.f32" --tier gpu 2>&1 | tail -n 2 | sed "s/^/  film-stage $CODE: /"; then
       echo "film-stage: $CODE gpu tier FAILED"; rm -rf "$STMP"; exit 1
     fi
