@@ -91,10 +91,12 @@ def build(args) -> int:
             return 1
         tables.append((e["descriptor"], raw))
         val = {k: v for k, v in e["validation"].items() if k != "failed_required"}
+        # A slide pair has no print (scanned directly): the name is the stock alone.
+        label = e["negative"] if e.get("print") is None else f"{e['negative']} / {e['print']}"
         pairs.append({
             "code": code,
-            "display_name": {"en": f"{e['negative']} / {e['print']}"},
-            "negative_sha256": e["negative_sha256"], "print_sha256": e["print_sha256"],
+            "display_name": {"en": label},
+            "negative_sha256": e["negative_sha256"], "print_sha256": e.get("print_sha256"),
             "input": INPUT, "output": OUTPUT, "table": e["descriptor"]["id"],
             "validation": val, "golden_sha256": e.get("golden_sha256"),
         })

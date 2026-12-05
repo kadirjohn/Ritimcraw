@@ -57,7 +57,9 @@ class NamingTest(unittest.TestCase):
         if not m.exists():
             self.skipTest("no local manifest on this machine")
         pairs = json.loads(m.read_text()).get("pairs", {})
-        names = {v for p in pairs.values() for k, v in p.items() if k in ("negative", "print")}
+        # print is null for a slide (reversal) pair — scanned directly, no paper.
+        names = {v for p in pairs.values() for k, v in p.items()
+                 if k in ("negative", "print") and isinstance(v, str)}
         if not names:
             self.skipTest("local manifest has no pairs yet")
         files = checked_files() + [REPO / "docs" / "FILM_REFERENCE.md"]

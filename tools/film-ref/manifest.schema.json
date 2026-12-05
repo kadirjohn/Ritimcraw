@@ -66,9 +66,9 @@
     "required": ["negative", "print", "negative_sha256", "print_sha256"],
     "properties": {
      "negative": {"type": "string"},
-     "print": {"type": "string"},
+     "print": {"type": ["string", "null"], "description": "null = a slide (reversal) stock, scanned directly"},
      "negative_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-     "print_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+     "print_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$", "description": "null = no print"},
      "input_reference_illuminant": {"type": "string"},
      "input_dwg_to_film_xyz": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 3}
     }

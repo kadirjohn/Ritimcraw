@@ -345,13 +345,17 @@ class RealTableTierTest(unittest.TestCase):
                                  capture_output=True, text=True, timeout=600)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             index = json.loads((Path(d) / "index.json").read_text())
-            self.assertEqual(sorted(index["pairs"]), ["FR-A", "FR-B", "FR-C", "FR-D"])
+            # (2026-12-05) the pair list is pairs.json's own — 26 pairs, the
+            # per-pair size from its "size" field (49 default, 57/65/81 where
+            # the table tier needed more).
+            expected = {p["code"]: p.get("size", 49) for p in json.loads((TOOLS / "pairs.json").read_text())["pairs"]}
+            self.assertEqual(sorted(index["pairs"]), sorted(expected))
             for code, e in index["pairs"].items():
                 v = e["validation"]
                 self.assertTrue(v["pass"], code)
                 self.assertLessEqual(v["de2000_max"], 1.0)
                 self.assertLessEqual(v["de2000_mean"], 0.35)
-                self.assertEqual(e["descriptor"]["size"], 49)
+                self.assertEqual(e["descriptor"]["size"], expected[code])
             data = fp.write_pack({"schema": fp.SCHEMA, "pack": {"id": "ritimcraw.test.real", "version": "0"},
                                   "source": {"url": "local", "commit": "0" * 40}, "licenses": [],
                                   "pairs": [{"code": c, "display_name": {"en": c}, "table": e["descriptor"]["id"],
@@ -360,7 +364,7 @@ class RealTableTierTest(unittest.TestCase):
                                             for c, e in index["pairs"].items()]},
                                  [(e["descriptor"], (Path(d) / e["file"]).read_bytes())
                                   for e in index["pairs"].values()])
-            self.assertEqual(len(fp.read_pack(data).tables), 4)
+            self.assertEqual(len(fp.read_pack(data).tables), len(expected))
 
 
 if __name__ == "__main__":

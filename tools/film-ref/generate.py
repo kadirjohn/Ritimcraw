@@ -63,17 +63,25 @@ def load_pairs(path: Path = PAIRS_PATH) -> list[dict]:
 
 
 def resolve_pair_names(home: Path, manifest: dict, pairs: list[dict]) -> dict:
-    """Map each pair's profile hashes to profile names in the pinned clone."""
+    """Map each pair's profile hashes to profile names in the pinned clone.
+
+    print_sha256 null = a slide (reversal) stock: simulated as a direct scan
+    of the film itself, no print (the reference's own photo_params path for
+    positives — io.scan_film = True).
+    """
     profiles = home / manifest["reference"]["profiles_dir"]
     by_hash = {mf.sha256_file(f): f.stem for f in sorted(profiles.glob("*.json"))}
     out = {}
     for p in pairs:
-        neg, prn = by_hash.get(p["negative_sha256"]), by_hash.get(p["print_sha256"])
-        if not neg or not prn:
+        neg = by_hash.get(p["negative_sha256"])
+        prn = None if p.get("print_sha256") is None else by_hash.get(p["print_sha256"])
+        if not neg or (p.get("print_sha256") is not None and not prn):
             raise SystemExit(f"{p['code']}: profile hash not found at the pinned commit "
                              f"(negative={'ok' if neg else 'missing'}, print={'ok' if prn else 'missing'})")
         out[p["code"]] = {"negative": neg, "print": prn,
-                          "negative_sha256": p["negative_sha256"], "print_sha256": p["print_sha256"]}
+                          "negative_sha256": p["negative_sha256"], "print_sha256": p.get("print_sha256")}
+        if p.get("size"):
+            out[p["code"]]["size"] = int(p["size"])
     return out
 
 
@@ -81,8 +89,12 @@ def jsonable(obj):
     return json.loads(json.dumps(obj, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)))
 
 
-def build_params(api, neg: str, prn: str):
-    params = api.init_params(film_profile=neg, print_profile=prn)
+def build_params(api, neg: str, prn: str | None):
+    """Deterministic per-pixel reference params. [prn] None = a slide film, scanned directly."""
+    # The params object always carries a print profile (the reference loads one unconditionally);
+    # for a slide film the reference's own default paper is the placeholder and io.scan_film
+    # bypasses it (never a stock name in the repo — the naming rule).
+    params = api.init_params(film_profile=neg, print_profile=prn) if prn else api.init_params(film_profile=neg)
     params.debug.lut_mode = True                 # deterministic per-pixel path
     params.debug.deactivate_spatial_effects = True
     params.debug.deactivate_stochastic_effects = True
@@ -96,7 +108,10 @@ def build_params(api, neg: str, prn: str):
     params.io.output_cctf_encoding = False
     params.io.upscale_factor = 1.0
     params.io.crop = False
-    params.io.scan_film = False
+    # A slide film has no print: the reversal film itself is scanned. The reference's
+    # own io.scan_film switch (photo_params uses it for positives; Klipp's exporter sets
+    # it from the profile type too).
+    params.io.scan_film = prn is None
     return api.digest_params(params)
 
 
